@@ -79,7 +79,7 @@ export interface TabState {
     isSelection?: boolean
 }
 
-export type MapLayout = 'scatter' | 'grid'
+export type MapLayout = 'scatter' | 'grid' | 'timeline'
 
 export interface MapOptions {
     showPoints: boolean
@@ -91,10 +91,13 @@ export interface MapOptions {
     hoverScale?: number
     // Multiplier on the dot size in point mode. Optional for the same reason.
     pointSize?: number
-    // Projection as computed, or one image per grid cell. Optional for the same reason.
+    // Projection as computed, one image per grid cell, or a grid with time along x. Optional
+    // for the same reason.
     layout?: MapLayout
     // Grid cells per image: 1 fills the grid, more leaves empty cells between distant groups.
     gridDensity?: number
+    // Timeline layout: the date or number property along the horizontal axis.
+    timePropertyId?: number | null
     // Outside the grid, factor on the projection's coordinates: more spreads the images apart.
     mapSpread?: number
     // During a similarity search, images under this score (0 to 1, 1 the best) are hidden.

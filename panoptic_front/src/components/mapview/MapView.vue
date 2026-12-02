@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, shallowRef, reactive, onMounted, onUnmounted, watch, computed, toRaw } from 'vue'
-import { Colors, greyColor, ImageAtlas, Instance, MapOptions, PointData } from '@/data/models'
+import { Colors, greyColor, ImageAtlas, Instance, MapOptions, PointData, PropertyType } from '@/data/models'
+import { useI18n } from 'vue-i18n'
 import { useDataStore } from '@/data/stores/dataStore'
 import { useMediaStore } from '@/data/stores/mediaStore'
 import { useColumnStore } from '@/data/stores/columnStore'
@@ -14,6 +15,7 @@ import { imageWorldSize } from '@/mixins/mapview/MapRenderer'
 import { imageTypeSizes } from '@/mixins/mapview/DetailLayer'
 import { apiGetImageTypes } from '@/data/api/projectApi'
 import { cellCenter, DEFAULT_GRID_DENSITY, mapGrid, type MapGrid } from '@/mixins/mapview/GridLayout'
+import { mapTimeline, timePosition, timeTicks, type MapTimeline, type TimeKind } from '@/mixins/mapview/TimelineLayout'
 import { konamiMatcher, SnakeGame, type Cell, type SnakeDir, type SnakeState } from '@/mixins/mapview/GridSnake'
 import { isCellTool, nextBrushSize } from '@/mixins/mapview/GridBrush'
 import { paintableProperty, paintTag } from './paintTag'
@@ -61,6 +63,7 @@ const PAINT_DESATURATE = 0.7
 const data = useDataStore()
 const media = useMediaStore()
 const columnStore = useColumnStore()
+const { t } = useI18n()
 
 const props = defineProps<{
     // The tree the map renders. Same inspection surface as the scrollers (GroupInspector):
@@ -90,10 +93,12 @@ const borderWidth = computed(() => props.mapOptions.borderWidth ?? DEFAULT_BORDE
 const hoverScale = computed(() => props.mapOptions.hoverScale ?? DEFAULT_HOVER_SCALE)
 const pointSize = computed(() => props.mapOptions.pointSize ?? 1)
 const layout = computed(() => props.mapOptions.layout ?? 'grid')
+// One image per cell: the grid and the timeline. Cell tools, outlines and detail tiles work in both.
+const cellLayout = computed(() => layout.value !== 'scatter')
 const gridDensity = computed(() => props.mapOptions.gridDensity ?? DEFAULT_GRID_DENSITY)
 // Outside the grid, how far the projection is stretched: spreads the images apart.
 const mapSpread = computed(() => props.mapOptions.mapSpread ?? 1)
-const fillCells = computed(() => layout.value === 'grid' && (props.mapOptions.fillCells ?? true))
+const fillCells = computed(() => cellLayout.value && (props.mapOptions.fillCells ?? true))
 const groupOutlines = computed(() => props.mapOptions.groupOutlines ?? true)
 // Similarity search: range of the scores on the map (null without a search) and points kept.
 const visibleScoreBounds = shallowRef<ScoreBounds | null>(null)
@@ -111,6 +116,18 @@ watch(() => props.mapOptions, (opts) => {
     if (opts && opts.gridDensity == null) opts.gridDensity = DEFAULT_GRID_DENSITY
     if (opts && opts.fillCells == null) opts.fillCells = true
 }, { immediate: true })
+
+// Timeline layout: the project's date and number properties drive the time axis, then the system
+// dates (file creation). System numbers (ids, sizes) are not times.
+const timeProperties = computed(() => {
+    const list = data.propertyList.filter(p => p.type === PropertyType.date || p.type === PropertyType.number)
+    return [...list.filter(p => !p.systemKey), ...list.filter(p => p.systemKey && p.type === PropertyType.date)]
+})
+const timeProperty = computed(() => timeProperties.value.find(p => p.id === props.mapOptions.timePropertyId) ?? null)
+watch([layout, timeProperties], ([l, list]) => {
+    if (l === 'timeline' && !timeProperty.value) props.mapOptions.timePropertyId = list[0]?.id ?? null
+}, { immediate: true })
+const timeColumnLoaded = (propId: number) => columnStore.fullColumnStatus[propId] === 'loaded'
 
 // The groups selected in the group-list island — their points render at full strength while every
 // other point on the map dims out, giving a "solo these groups" effect. A plain click solos one
@@ -207,6 +224,10 @@ const pointsVersion = ref(0)
 // In the grid layout, the index in `points` of the image in each cell (-1: empty), for the cell
 // tool.
 let gridCells: { cols: number, rows: number, cellPoint: Int32Array } | null = null
+// In the timeline layout, the timeline the points were placed on.
+let timeline: MapTimeline | null = null
+// The time axis is drawn along the bottom of the map (the HUDs move up to clear it).
+const hasTimeAxis = ref(false)
 // Index in `points` of each sha1's point.
 let pointIndex = new Map<string, number>()
 // For each point, the index in `leaves` of the group whose colour it takes (-1: none).
@@ -632,9 +653,13 @@ function updateSelection(baseZChanged = false) {
 // Sets x/y for the current layout. The grid spans the whole map (computed once per map), so a
 // filtered-out image leaves its cell empty and every image keeps its cell across filters.
 function applyLayout(pts: PointData[], mapId: number) {
-    const data = media.maps[mapId]?.data
-    if (layout.value === 'grid' && data) {
-        const grid = mapGrid(toRaw(data), gridDensity.value)
+    const mapData = media.maps[mapId]?.data
+    const grid = !mapData ? null
+        : layout.value === 'grid' ? mapGrid(toRaw(mapData), gridDensity.value)
+        : layout.value === 'timeline' ? currentTimeline(toRaw(mapData))
+        : null
+    timeline = grid && 'axis' in grid ? grid as MapTimeline : null
+    if (grid) {
         const size = imageWorldSize(props.imageSize)
         const cellPoint = new Int32Array(grid.cols * grid.rows).fill(-1)
         pts.forEach((p, i) => {
@@ -650,6 +675,67 @@ function applyLayout(pts: PointData[], mapId: number) {
         }
         gridCells = null
     }
+}
+
+// Value of the time property for each point of the map ([sha1, x, y, ...]), NaN when it has none.
+// Several instances of one sha1 take the first value found.
+function mapTimes(mapData: any[], propId: number): Float64Array {
+    const raw = columnStore.getRawBuffer(propId) as Float64Array | undefined
+    const sha1s = columnStore.sha1s()
+    const deleted = columnStore.deletedMask()
+    const bySha1 = new Map<string, number>()
+    if (raw) {
+        for (let s = 0; s < sha1s.length; s++) {
+            const sha1 = sha1s[s], v = raw[s]
+            if (sha1 && Number.isFinite(v) && !deleted[s] && !bySha1.has(sha1)) bySha1.set(sha1, v)
+        }
+    }
+    const n = Math.floor(mapData.length / 3)
+    const times = new Float64Array(n)
+    for (let i = 0; i < n; i++) times[i] = bySha1.get(mapData[i * 3]) ?? NaN
+    return times
+}
+
+function sameTimes(a: Float64Array, b: Float64Array) {
+    if (a.length !== b.length) return false
+    for (let i = 0; i < a.length; i++) if (a[i] !== b[i] && !(isNaN(a[i]) && isNaN(b[i]))) return false
+    return true
+}
+
+// Like the grid, the timeline spans the whole map, so a filter only empties cells. Rebuilt when
+// the map, the property, the density or a value changes.
+let timelineCache: { data: any[], propId: number, density: number, times: Float64Array, timeline: MapTimeline } | null = null
+function currentTimeline(mapData: any[]): MapTimeline | null {
+    const propId = timeProperty.value?.id
+    if (propId == null || !timeColumnLoaded(propId)) return null
+    const times = mapTimes(mapData, propId)
+    const c = timelineCache
+    if (c && c.data === mapData && c.propId === propId && c.density === gridDensity.value && sameTimes(c.times, times)) return c.timeline
+    const result = mapTimeline(mapData, times, gridDensity.value)
+    timelineCache = { data: mapData, propId, density: gridDensity.value, times, timeline: result }
+    return result
+}
+
+function syncTimeAxis() {
+    const tl = timeline
+    hasTimeAxis.value = !!tl
+    if (!renderer.value) return
+    if (!tl) {
+        renderer.value.setTimeAxis(null)
+        return
+    }
+    const { axis } = tl
+    const kind: TimeKind = timeProperty.value?.type === PropertyType.date ? 'date' : 'number'
+    const integers = kind === 'number' && axis.sorted.every(Number.isInteger)
+    const ticks = axis.sorted.length ? timeTicks(kind, axis.lo, axis.hi, integers) : []
+    renderer.value.setTimeAxis({
+        cols: tl.cols,
+        cellSize: imageWorldSize(props.imageSize),
+        ticks: ticks.map(tick => ({ x: timePosition(axis, tick.value), label: tick.label, level: tick.level })),
+        undated: axis.undatedCol >= 0
+            ? { x0: axis.undatedCol, x1: axis.undatedCol + axis.undatedCols, label: t('map.undated') }
+            : null,
+    })
 }
 
 function syncGroupRegions() {
@@ -693,6 +779,7 @@ function relayout() {
     const inView = renderer.value?.getPointsInView() ?? []
     applyLayout(points.value, builtMapId)
     syncBrushGrid()
+    syncTimeAxis()
     syncGroupRegions()
     pointsVersion.value++
     if (!renderer.value) return
@@ -701,9 +788,10 @@ function relayout() {
 }
 
 function rescaleGrid(imageSize: number, previous: number) {
-    if (layout.value !== 'grid' || builtMapId == null || !points.value.length) return
+    if (!cellLayout.value || builtMapId == null || !points.value.length) return
     applyLayout(points.value, builtMapId)
     syncBrushGrid()
+    syncTimeAxis()
     syncGroupRegions()
     pointsVersion.value++
     if (!renderer.value) return
@@ -751,7 +839,8 @@ async function showMap(mapId: number, force = false) {
         loads.push(load.finally(() => { step.done = true }))
     }
     if (!media.maps[mapId].data) track(reactive({ done: false }), media.loadMapData(mapId))
-    for (const propId of [widthPropId, heightPropId]) {
+    const timePropId = layout.value === 'timeline' ? timeProperty.value?.id : undefined
+    for (const propId of [widthPropId, heightPropId, timePropId]) {
         if (propId === undefined || columnStore.fullColumnStatus[propId] === 'loaded') continue
         track(reactive({ propId, done: false }), columnStore.requireFullColumn(propId))
     }
@@ -845,6 +934,7 @@ async function showMap(mapId: number, force = false) {
     pointOfSlot = newPointOfSlot
     points.value = res
     syncBrushGrid()
+    syncTimeAxis()
     builtMapId = mapId
     builtRoot = root
     builtSlots = slots
@@ -1201,6 +1291,43 @@ watch(points, (pts) => {
 })
 onUnmounted(stopFind)
 
+// ── Timeline values ───────────────────────────────────────────────────────────
+
+// Relayout once the time property's values are loaded (the timeline needs all of them).
+let timeLoadToken = 0
+async function relayoutWhenReady() {
+    const propId = timeProperty.value?.id
+    if (layout.value === 'timeline' && propId != null && !timeColumnLoaded(propId)) {
+        const token = ++timeLoadToken
+        try {
+            await columnStore.requireFullColumn(propId)
+        } catch (e) {
+            console.error('map: could not load the time property values', e)
+            return
+        }
+        if (token !== timeLoadToken || layout.value !== 'timeline') return
+    }
+    relayout()
+}
+
+// A value edit moves its image along the timeline: check once per frame whether any time changed.
+let timelineRefresh = 0
+function scheduleTimelineRefresh() {
+    if (layout.value !== 'timeline' || timelineRefresh) return
+    timelineRefresh = requestAnimationFrame(() => {
+        timelineRefresh = 0
+        const c = timelineCache
+        const mapData = builtMapId != null ? media.maps[builtMapId]?.data : null
+        if (!c || !mapData || layout.value !== 'timeline') return
+        if (!sameTimes(c.times, mapTimes(toRaw(mapData), c.propId))) relayout()
+    })
+}
+data.onChange.addListener(scheduleTimelineRefresh)
+onUnmounted(() => {
+    data.onChange.removeListener(scheduleTimelineRefresh)
+    cancelAnimationFrame(timelineRefresh)
+})
+
 // Watchers
 watch(mouseMode, (newMode) => { renderer.value?.setMouseMode(newMode) })
 watch(brushSize, (size) => renderer.value?.setBrushSize(size))
@@ -1213,12 +1340,13 @@ watch(() => props.imageSize, (val, old) => {
     rescaleGrid(val, old)
 })
 watch(layout, (val) => {
-    renderer.value?.setDetailEnabled(val === 'grid')
-    if (val !== 'grid' && isCellTool(mouseMode.value)) mouseMode.value = 'pan'
-    relayout()
+    renderer.value?.setDetailEnabled(val !== 'scatter')
+    if (val === 'scatter' && isCellTool(mouseMode.value)) mouseMode.value = 'pan'
+    relayoutWhenReady()
 })
-watch(gridDensity, () => { if (layout.value === 'grid') relayout() })
-watch(mapSpread, () => { if (layout.value !== 'grid') relayout() })
+watch(gridDensity, () => { if (cellLayout.value) relayout() })
+watch(mapSpread, () => { if (layout.value === 'scatter') relayout() })
+watch(() => timeProperty.value?.id, () => { if (layout.value === 'timeline') relayoutWhenReady() })
 watch(fillCells, (val) => renderer.value?.setFillCells(val))
 watch(groupOutlines, () => syncGroupRegions())
 watch(borderWidth, () => updateColors())
@@ -1245,10 +1373,11 @@ watch(renderer, (r) => {
         r.setHoverScale(hoverScale.value)
         r.setPointSize(pointSize.value)
         r.setFillCells(fillCells.value)
-        r.setDetailEnabled(layout.value === 'grid')
+        r.setDetailEnabled(cellLayout.value)
         // Flush a createMap call that arrived before the renderer was ready. Read the mode now,
         // not when it was queued: the showPoints watcher had no renderer to reach in between.
         syncBrushGrid()
+        syncTimeAxis()
         syncGroupRegions()
         if (pendingCreateMap) {
             r.createMap(pendingCreateMap.atlas, pendingCreateMap.points, props.mapOptions.showPoints)
@@ -1290,15 +1419,17 @@ onMounted(async () => {
             @update:hover-scale="props.mapOptions.hoverScale = $event"
             :point-size="props.mapOptions.showPoints ? pointSize : null"
             @update:point-size="props.mapOptions.pointSize = $event"
-            :grid-density="layout == 'grid' ? gridDensity : null"
+            :grid-density="cellLayout ? gridDensity : null"
             @update:grid-density="props.mapOptions.gridDensity = $event"
-            :map-spread="layout == 'grid' || props.mapOptions.showPoints ? null : mapSpread"
+            :map-spread="cellLayout || props.mapOptions.showPoints ? null : mapSpread"
             @update:map-spread="props.mapOptions.mapSpread = $event" @delete:map="deleteMap"
+            :time-properties="layout == 'timeline' ? timeProperties : null" :time-property-id="timeProperty?.id ?? null"
+            @update:time-property-id="props.mapOptions.timePropertyId = $event"
             :atlas-load="atlasLoad" :map-missing="mapMissingCount" :score-filter="scoreFilter"
             @update:score-threshold="props.mapOptions.scoreThreshold = $event" />
 
         <div class="map-body">
-            <div class="map-view-container" @mouseenter="pointerInside = true" @mouseleave="pointerInside = false">
+            <div class="map-view-container" :class="{ 'with-time-axis': hasTimeAxis }" @mouseenter="pointerInside = true" @mouseleave="pointerInside = false">
                 <div class="map-container"
                     :class="{ 'cursor-grab': mouseMode == 'pan', 'cursor-lasso': mouseMode.startsWith('lasso') }">
                     <div ref="canvasContainer" class="canvas-wrapper"></div>
@@ -1325,13 +1456,19 @@ onMounted(async () => {
                             <i class="bi bi-grid-3x3"></i>
                         </div>
                     </WithToolTip>
-                    <WithToolTip v-if="layout == 'grid'" message="map.fill_cells">
+                    <WithToolTip message="map.timeline_layout">
+                        <div class="tool" :class="{ selected: layout == 'timeline' }"
+                            @click="props.mapOptions.layout = layout == 'timeline' ? 'scatter' : 'timeline'">
+                            <i class="bi bi-clock-history"></i>
+                        </div>
+                    </WithToolTip>
+                    <WithToolTip v-if="cellLayout" message="map.fill_cells">
                         <div class="tool" :class="{ selected: fillCells }"
                             @click="props.mapOptions.fillCells = !props.mapOptions.fillCells">
                             <i class="bi bi-aspect-ratio"></i>
                         </div>
                     </WithToolTip>
-                    <WithToolTip v-if="layout == 'grid' && leaves.length" message="map.group_outlines">
+                    <WithToolTip v-if="cellLayout && leaves.length" message="map.group_outlines">
                         <div class="tool" :class="{ selected: groupOutlines }"
                             @click="props.mapOptions.groupOutlines = !groupOutlines">
                             <i class="bi bi-collection"></i>
@@ -1342,12 +1479,12 @@ onMounted(async () => {
                             <i class="bi bi-hand-index-thumb"></i>
                         </div>
                     </WithToolTip>
-                    <WithToolTip v-if="layout == 'grid'" message="map.cell_select">
+                    <WithToolTip v-if="cellLayout" message="map.cell_select">
                         <div class="tool" :class="{ selected: mouseMode == 'cells' }" @click="mouseMode = 'cells'">
                             <i class="bi bi-bounding-box"></i>
                         </div>
                     </WithToolTip>
-                    <WithToolTip v-if="layout == 'grid'" message="map.paint">
+                    <WithToolTip v-if="cellLayout" message="map.paint">
                         <div class="tool" :class="{ selected: mouseMode == 'paint' }" @click="mouseMode = 'paint'">
                             <i class="bi bi-brush"></i>
                         </div>
@@ -1427,6 +1564,12 @@ onMounted(async () => {
                         </div>
                         <div class="atlas-bar"><div :style="{ width: prepPercent + '%' }"></div></div>
                     </template>
+                </div>
+
+                <div v-else-if="layout == 'timeline' && !timeProperty" class="atlas-empty">
+                    <i class="bi bi-clock-history atlas-empty-icon"></i>
+                    <div class="atlas-empty-title">{{ $t('map.no_time_property_title') }}</div>
+                    <div class="atlas-empty-text">{{ $t('map.no_time_property') }}</div>
                 </div>
 
                 <div v-else-if="noMatch" class="atlas-empty">
@@ -1510,6 +1653,7 @@ onMounted(async () => {
                                 <TagInput v-if="paintProperty" :key="paintProperty.id" class="paint-tags"
                                     :property="paintProperty" :model-value="paintTagValue ? [paintTagValue.id] : []"
                                     :force-mono="true" :can-create="true" :can-customize="true" :max-height="150"
+                                    :placeholder="$t('tag_menu_hint')"
                                     @update:model-value="(v: number[]) => props.mapOptions.paintTagId = v[0] ?? null" />
                             </template>
                         </div>
@@ -1587,6 +1731,10 @@ onMounted(async () => {
 </template>
 
 <style scoped>
+.with-time-axis .snake-hud {
+    bottom: 46px;
+}
+
 .main-layout {
     display: flex;
     flex-direction: column;
