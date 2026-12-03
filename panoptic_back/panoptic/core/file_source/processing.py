@@ -35,7 +35,7 @@ def process_bytes(
     downloaded IIIF canvas go through the exact same hashing/thumbnailing code.
     Returns {'sha1', 'width', 'height', 'format', 'images': [(type_id, bytes), ...]}.
     """
-    from PIL import Image as PilImage
+    from PIL import Image as PilImage, ImageOps
 
     sha1 = hashlib.sha1(raw).hexdigest()
     width = height = None
@@ -44,6 +44,7 @@ def process_bytes(
 
     try:
         with PilImage.open(io.BytesIO(raw)) as img:
+            ImageOps.exif_transpose(img, in_place=True)
             width, height = img.size
             fmt = (img.format or '').lower() or None
             if image_types:
