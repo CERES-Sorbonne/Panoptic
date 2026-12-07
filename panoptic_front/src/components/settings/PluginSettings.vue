@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ParamDescription, PluginDescription } from '@/data/models';
+import { FunctionDescription, Notif, ParamDescription, PluginDescription } from '@/data/models';
 import { computed, ref, watch } from 'vue';
 import ParamInput from '@/components/inputs/ParamInput.vue';
 import SectionDivider from '../utils/SectionDivider.vue';
@@ -63,6 +63,25 @@ async function toggleRunning() {
     }
 }
 
+// Plugin actions registered with the 'settings' hook, e.g. a connection test, shown as buttons
+const settingsActions = computed(() => (props.plugin.registeredFunctions ?? []).filter(f => f.hooks.includes('settings')))
+const runningAction = ref<string | null>(null)
+const actionResults = ref<{ [id: string]: Notif | undefined }>({})
+
+async function runSettingsAction(action: FunctionDescription) {
+    if (runningAction.value) return
+    runningAction.value = action.id
+    actionResults.value[action.id] = undefined
+    try {
+        // the action reads the saved settings: apply the edited ones first
+        if (changed.value) await applyLocalParams()
+        const res = await project.call({ function: action.id, context: {} })
+        actionResults.value[action.id] = res?.notifs?.[0]
+    } finally {
+        runningAction.value = null
+    }
+}
+
 watch(() => props.plugin, resetLocalParams, { immediate: true })
 </script>
 
@@ -110,6 +129,16 @@ watch(() => props.plugin, resetLocalParams, { immediate: true })
                     </SectionDivider>
                 </div>
             </template>
+            <div v-for="action in settingsActions" :key="action.id" class="ms-3 mt-2 d-flex align-items-center">
+                <span class="bbb" :class="{ disabled: runningAction }" @click="runSettingsAction(action)">
+                    {{ action.description || action.name }}
+                </span>
+                <span v-if="runningAction === action.id" class="ms-2 spinner-border spinner-border-sm text-primary" />
+                <span v-else-if="actionResults[action.id]" class="ms-2 description"
+                    :class="actionResults[action.id].type === 'error' ? 'text-danger' : 'text-success'">
+                    {{ actionResults[action.id].message }}
+                </span>
+            </div>
         </template>
     </div>
 </template>
