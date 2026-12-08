@@ -13,8 +13,9 @@ const linesBuilt = inject(treeLinesBuiltKey, undefined)
 
 const props = defineProps<{
     imageSize: number
+    // Ancestors + own group (non-sticky tree): one indent column each, click scrolls to its top.
+    parentIds?: number[],
     item: ScrollerPileLine
-    parentIds: number[]
     // The tree the line is a range of (the manager's GroupResult).
     result: LineHost
     properties: Property[]

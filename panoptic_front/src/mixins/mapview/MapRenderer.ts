@@ -3,6 +3,7 @@ import { useDataStore } from '@/data/stores/dataStore'
 import { MapControls } from './MapControl'
 import { ImageAtlas, PointData, ZoomParams } from '@/data/models'
 import { SpatialIndex } from './SpatialIndex'
+import { isPointHidden } from './ScoreFilter'
 import { HDLayer } from './HDLayer'
 import { DetailLayer, MAX_DETAIL_TILES } from './DetailLayer'
 import { HoverPointLayer } from './HoverPointLayer'
@@ -12,6 +13,7 @@ import { SnakeLayer } from './SnakeLayer'
 import { GridBrushLayer, type BrushGrid } from './GridBrushLayer'
 import { isCellTool } from './GridBrush'
 import { GridRegionsLayer, type RegionGrid } from './GridRegionsLayer'
+import { TimeAxisLayer, type TimeAxisGrid } from './TimeAxisLayer'
 import { deepCopy, EventEmitter } from '@/utils/utils'
 import { useColumnStore } from '@/data/stores/columnStore'
 
@@ -47,6 +49,7 @@ export class MapRenderer {
     public snakeLayer: SnakeLayer
     private gridBrush: GridBrushLayer
     private regions: GridRegionsLayer
+    private timeAxis: TimeAxisLayer
     // Off while the snake easter egg runs, so the HD preview never covers the board.
     private hoverEnabled = true
     // Off with the cell tool: the enlarged preview would cover the cells being worked on. The
@@ -105,6 +108,7 @@ export class MapRenderer {
         this.snakeLayer = new SnakeLayer(this.scene)
         this.gridBrush = new GridBrushLayer(this.scene, (points, remove) => this.onBrushCommit?.(points, remove))
         this.regions = new GridRegionsLayer(this.scene, this.container)
+        this.timeAxis = new TimeAxisLayer(this.container)
 
         this.controls = new MapControls(this.camera, this.renderer.domElement, this.lassoLayer, this.spatialIndex)
         this.controls.onClick = () => {
@@ -201,6 +205,7 @@ export class MapRenderer {
         this.gridBrush.hover(isCellTool(this.controls.getMode()) && this.controls.isOverCanvas() ? this.controls.getMouseWorldPos() : null)
         this.syncPixelRatio()
         this.regions.update(view, this.container.clientWidth, this.container.clientHeight, this.camera.zoom, this.activeZoomParams())
+        this.timeAxis.update(view, this.container.clientWidth)
         this.updateDetailView()
         this.detailLayer.tick()
         // console.log(this.controls.getMouseWorldPos())
@@ -315,6 +320,11 @@ export class MapRenderer {
         this.regions.setGrid(grid)
     }
 
+    // Time axis of the timeline layout, or null to hide it.
+    public setTimeAxis(axis: TimeAxisGrid | null) {
+        this.timeAxis.setGrid(axis)
+    }
+
     public setBrushSize(size: number) {
         this.gridBrush.setSize(size)
     }
@@ -334,6 +344,9 @@ export class MapRenderer {
     public updateOpacity() {
         this.atlasLayers.updateOpacity()
         this.detailLayer.updateStyles()
+        // Hidden points leave the detail view, and the hover preview would keep them on screen.
+        this.invalidateDetail()
+        if (this.hoveredPoint && isPointHidden(this.hoveredPoint)) this.hoveredPoint = null
     }
 
     public updateBorder() {
@@ -488,6 +501,7 @@ export class MapRenderer {
         this.snakeLayer.dispose()
         this.gridBrush.dispose()
         this.regions.dispose()
+        this.timeAxis.dispose()
         this.scene.clear()
     }
 }

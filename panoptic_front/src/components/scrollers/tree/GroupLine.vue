@@ -8,7 +8,6 @@ import { ClusterRequest, Group, GroupTree, GroupType } from '@/core/GroupManager
 import type { GroupInspector } from '@/core/group/inspector'
 import { ImagePropertyValue, InstancePropertyValue, Property, PropertyMode, PropertyType, Tag, buildTag } from '@/data/models'
 import { GroupLine } from '@/components/scrollers/types'
-import ActionButton from '@/components/actions/ActionButton.vue'
 import { useDataStore } from '@/data/stores/dataStore'
 import { useColumnStore } from '@/data/stores/columnStore' // <-- Imported columnStore
 import { allChildrenSha1Groups } from '@/utils/utils'
@@ -17,15 +16,18 @@ import Dropdown from '@/components/dropdowns/Dropdown.vue'
 import WithToolTip from '../../tooltips/withToolTip.vue'
 import { apiAllocateTags } from '@/data/api/projectApi'
 import { clusterErrorText } from '@/core/group/ClusterManager'
+import { useI18n } from 'vue-i18n'
 
 const data = useDataStore()
 const columnStore = useColumnStore() // <-- Initialized column store
 const selectNamespace = inject<ComputedRef<string>>('selectNamespace', computed(() => 'global'))
+const { t } = useI18n()
 
 const props = defineProps<{
     item: GroupLine
     manager: GroupInspector
-    parentIds: number[];
+    // Ancestors (non-sticky tree): drawn as indent columns instead of the depth padding.
+    parentIds?: number[]
     data: GroupTree,
     hideOptions: boolean
 }>()
@@ -67,7 +69,6 @@ function getImages() {
 }
 
 const subgroupCount = computed(() => (version.value, props.item.data.children?.length ?? 0))
-const hasImages = computed(() => slotCount.value > 0)
 const hasSubgroups = computed(() => subgroupCount.value > 0)
 
 const properties = computed(() => (version.value, props.item.data.meta.propertyValues.map(v => data.properties[v.propertyId])))
@@ -83,9 +84,19 @@ const selected = computed(() => props.manager.isGroupSelected(props.item.data))
 
 const groupName = computed(() => {
     version.value
-    if (props.item.data.type == GroupType.All) return 'All'
+    if (props.item.data.type == GroupType.All) return t('group_all')
     if (props.item.data.type == GroupType.Cluster) return props.item.data.name ?? ('Cluster ' + props.item.data.parentIdx)
     return 'tmp name'
+})
+
+// Px of indent per level of depth.
+const DEPTH_INDENT = 16
+
+// The indent, and where the lead zone ends, for the tree's header styles: the indent, the caret
+// (ms-1, 1em, me-2) and the selection circle (15px, me-1).
+const lineStyle = computed(() => {
+    const indent = props.parentIds ? 0 : props.item.depth * DEPTH_INDENT
+    return { paddingLeft: indent + 'px', '--group-lead-end': `calc(${indent}px + 1em + 1rem + 15px)` }
 })
 
 const isClusterGroup = computed(() => (version.value, props.item.data.subGroupType == GroupType.Cluster))
@@ -94,7 +105,7 @@ const isClusterGroup = computed(() => (version.value, props.item.data.subGroupTy
 // ClusterManager owns the run, so the clusters appear even if this line has been scrolled out
 // of the virtualized list (i.e. unmounted) by the time the backend answers.
 function cluster(req: ClusterRequest) {
-    props.manager.cluster(props.item.data.id, req)
+    return props.manager.cluster(props.item.data.id, req)
 }
 
 // Each button spins only for the run it started (the run remembers its action hook).
@@ -222,13 +233,15 @@ function childrenToTags(children: Group[], nextId: () => number, prefix: string,
 </script>
 
 <template>
-    <div class="d-flex flex-row group-line overflow-hidden"
+    <div class="d-flex flex-row group-line overflow-hidden" :style="lineStyle"
         @mouseenter="hoverGroup = true" @mouseleave="hoverGroup = false">
+        <!-- Indented by depth: stuck at the top, the headers of the groups scrolled through stack
+             up as a path from the root down. -->
         <div v-for="parentId in props.parentIds" style="cursor: pointer;" class="ps-2"
-            @click="$emit('scroll', parentId)" @mouseenter="$emit('hover', parentId)" @mouseleave="$emit('unhover')">
+            @click="emits('scroll', parentId)" @mouseenter="emits('hover', parentId)" @mouseleave="emits('unhover')">
             <div class="group-line-border" :data-border-group="parentId"> </div>
         </div>
-        <div @click="toggleClosed" class="align-self-center me-2" style="cursor: pointer;">
+        <div @click="toggleClosed" class="align-self-center ms-1 me-2" style="cursor: pointer;">
             <i v-if="closed" class="bi bi-caret-right-fill" style="margin-left: 0px;"></i>
             <i v-else class="bi bi-caret-down-fill" style="margin-left: 0px;"></i>
         </div>
@@ -241,14 +254,16 @@ function childrenToTags(children: Group[], nextId: () => number, prefix: string,
         <div v-if="hasSubgroups && !hasOpenChildren"
             class="text-secondary align-self-center bi bi-plus-square-dotted me-1" @click="openChildren">
         </div>
-        <div v-if="properties.length" :style="'font-size: ' + (Math.max(17 - (1 * props.item.depth), 10)) + 'px;'"
-            class="align-self-center me-2">
+        <div v-if="props.item.depth > 1 && !hasSubgroups" :style="'width: ' + (20) +'px;'"></div>
+        <!-- A click on the group's value scrolls to the group's top (see TreeScroller.scrollTo). -->
+        <div v-if="properties.length"
+            class="align-self-center me-2 group-value" @click="emits('scroll', props.item.data.id)">
             <template v-for="propValue in propertyValues">
                 <PropertyValue :value="propValue" />
             </template>
 
         </div>
-        <div v-else class="align-self-center me-2"><b>{{ groupName }}</b></div>
+        <div v-else class="align-self-center me-2 group-value" @click="emits('scroll', props.item.data.id)"><b>{{ groupName }}</b></div>
         <div v-if="groupType == GroupType.Cluster" style="padding-top: 2.5px;" class="me-2">
             <ClusterBadge v-if="score != undefined" :value="Math.round(score)" :score="props.item.data.score" />
         </div>
@@ -375,9 +390,11 @@ function childrenToTags(children: Group[], nextId: () => number, prefix: string,
                 </div>
 
                 <div class="ms-1" v-if="!hasSubgroups">
-                    <ActionButton action="group" :defer="true" :busy="groupBusy"
-                        :message="clusterFailed"
-                        @submit="cluster" />
+                    <ActionButton2 action="group" :no-border="true" :defer="true" :busy="groupBusy"
+                        :message="clusterFailed" @submit="cluster"
+                        @show="onFastShow" @hide="onFastHide">
+                        <i class="bi bi-intersect" style="font-size: 14px; padding: 0px 3px;" />
+                    </ActionButton2>
                 </div>
                 <div class="ms-1">
                     <ActionButton2 :no-border="true" action="execute" :defer="true"
@@ -420,6 +437,10 @@ function childrenToTags(children: Group[], nextId: () => number, prefix: string,
     height: 30px;
     border-left: 1px solid var(--border-color);
     padding-left: 10px;
+}
+
+.group-value {
+    cursor: pointer;
 }
 
 .cluster-close {

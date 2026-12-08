@@ -380,8 +380,19 @@ export function isFinished(state: LoadState): boolean {
         state.finishedPropertyGroups
 }
 
+export function isParamVisible(input: { visibleIf?: { param: string, values: any[] }[] | null },
+                               inputs: { name: string, defaultValue: any }[]) {
+    return (input.visibleIf ?? []).every(c => c.values.includes(inputs.find(i => i.name == c.param)?.defaultValue))
+}
+
 export function sourceFromFunction(func: string) {
     return func.slice(0, func.indexOf('.'))
+}
+
+// 'nb_clusters' -> 'Nb clusters': readable label for a raw plugin identifier.
+export function prettifyName(name: string) {
+    const s = (name ?? '').replace(/_/g, ' ').trim()
+    return s.charAt(0).toUpperCase() + s.slice(1)
 }
 
 export function hasPropertyChanges(commit: DbCommit) {

@@ -38,10 +38,11 @@ FLAG = 'thumbnails_dirty'
 
 def _render_missing(path: str, specs: list[ImageTypeSpec]) -> list[tuple[int, bytes]] | None:
     """Runs in a worker process (must be picklable, hence module-level)."""
-    from PIL import Image as PilImage
+    from PIL import Image as PilImage, ImageOps
 
     try:
         with PilImage.open(path) as img:
+            ImageOps.exif_transpose(img, in_place=True)
             if img.mode != 'RGB':
                 img = img.convert('RGB')
             img.load()

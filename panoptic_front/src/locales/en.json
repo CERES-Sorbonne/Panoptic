@@ -1,6 +1,7 @@
 {
     "filter_by_value": "Filter by this value",
     "copy": "Copy",
+    "group_all": "Collection",
     "launcher": {
         "checking": "Checking installation...",
         "installing_uv": "Installing uv...",
@@ -119,6 +120,7 @@
             "split_view": "Split right",
             "close_view": "Close view",
             "toggle_properties": "Show / hide properties",
+            "toggle_sticky_groups": "Pin group headers at the top while scrolling",
             "folders": {
                 "title": "Folders",
                 "add": "Add an images folder",
@@ -176,6 +178,14 @@
             "rename_tab_tooltip": "Rename tab",
             "delete_tab_tooltip": "Delete tab",
             "search": "Search by text",
+            "search_short": "Search",
+            "search_mode_text": "Text",
+            "search_mode_regex": "Regex",
+            "search_mode_semantic": "Semantic",
+            "search_clear": "Clear",
+            "search_close": "Close",
+            "search_pending": "Searching…",
+            "search_error": "Search failed",
             "search_tooltip": "Search for images matching the text using the CLIP template",
             "grid_view": "Grid",
             "table_view": "Table",
@@ -387,6 +397,10 @@
             "erase": "Erase",
             "add_property": "Add a property",
             "empty": "No property selected yet",
+            "clear_set": "Clear",
+            "visible_set": "Visible",
+            "all_set": "All",
+            "remove_from_set": "Remove from the list",
             "erase_tooltip": "Erase this field for whole selection",
             "cancel_tooltip": "Cancel changes"
         },
@@ -630,6 +644,14 @@
                 "tabs": "Tabs are not preserved.",
                 "vectors": "Vectors must be recomputed (PanopticML)."
             }
+        },
+        "rename_tag": {
+            "title": "Rename tag",
+            "placeholder": "Tag name",
+            "empty": "The name can't be empty",
+            "exists": "Name already used by",
+            "merge_question": "Merge into it?",
+            "merge": "Merge"
         }
     },
     "tutorial": {
@@ -661,6 +683,12 @@
         "step-15": "Once calculations are complete, you can use Panoptic's machine learning features. For example, to create automatic groups.",
         "step-16": "Click on an image to open it in full size, similar images to this image are displayed on the side.",
         "step-17": "Find more detailed tutorials on the CERES website: https://ceres.sorbonne-universite.fr/outils/panoptic"
+    },
+    "action_modal": {
+        "function": "Function",
+        "pending": "Running…",
+        "error": "Failed",
+        "no_result": "the function returned no result"
     },
     "action": {
         "find_similar": "Similar",
@@ -795,14 +823,16 @@
         "remove": "Delete Plugin",
         "update": "Update Plugin",
         "update_local": "Reinstall Plugin",
+        "restart_required": "PyTorch was updated: restart Panoptic to use it.",
+        "cuda_torch_blocked": "Update cancelled: it needs a newer PyTorch than your CUDA build ({torch}), and pip would replace it with a CPU-only one. Upgrade torch and torchvision with CUDA yourself (https://pytorch.org/get-started/locally/), then update the plugin again.",
         "path": "Path",
         "source": "Source"
     },
     "map": {
         "select_map": "Select your points",
         "create": "Create",
-        "no_map": "No map available",
-        "no_map_help": "Create a map to use this view. Map creation functions are provided by plugins",
+        "no_map": "No map yet",
+        "no_map_help": "Click \"Create\" in the top bar to build a map from the images.",
         "no_action": "No map creation function was found.",
         "color_prop": "Color by property",
         "color_cluster": "Color by clustering",
@@ -812,6 +842,11 @@
         "show_image": "Show images",
         "show_points": "Show points",
         "grid_layout": "Grid layout",
+        "timeline_layout": "Timeline layout",
+        "time_property": "Time property of the timeline",
+        "undated": "undated",
+        "no_time_property_title": "No time property",
+        "no_time_property": "The timeline needs a date or number property.",
         "group_outlines": "Group outlines and names",
         "fill_cells": "Fill cells (square crop)",
         "snake": {
@@ -838,6 +873,7 @@
         "group_cluster": "Clusters",
         "groups": "Groups",
         "cluster_all": "Cluster images",
+        "group_search": "Search groups",
         "minimap": "Minimap",
         "collapse_panel": "Collapse panel",
         "open_panel": "Open panel",
@@ -851,6 +887,7 @@
         },
         "preview": "Preview",
         "border_width": "Border width",
+        "score_threshold": "Minimum similarity score",
         "hover_scale": "Hover zoom size",
         "point_size": "Point size",
         "atlas": "Thumbnail atlas",
@@ -867,9 +904,17 @@
         "atlas_loaded": "Sheets loaded",
         "atlas_failed": "Sheets failed to load",
         "atlas_none_title": "No thumbnail atlas",
-        "atlas_empty": "The atlas holds none of this project's images"
+        "atlas_empty": "The atlas holds none of this project's images",
+        "atlas_deferred_title": "Map not loaded",
+        "atlas_deferred": "This project has {count} images: loading the map may freeze the interface for a moment.",
+        "prep_loading": "Preparing the map",
+        "prep_loading_text": "Positions and image sizes",
+        "prep_building": "Building the map…",
+        "atlas_load": "Load map"
     },
     "confirm": "Confirm",
     "cancel": "Cancel",
-    "call": "Run"
+    "call": "Run",
+    "close": "Close",
+    "no_function_available": "No function available"
 }

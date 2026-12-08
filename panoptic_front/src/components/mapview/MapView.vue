@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { ref, shallowRef, onMounted, onUnmounted, watch, computed, toRaw } from 'vue'
-import { Colors, greyColor, Instance, MapOptions, PointData } from '@/data/models'
+import { ref, shallowRef, reactive, onMounted, onUnmounted, watch, computed, toRaw } from 'vue'
+import { Colors, greyColor, ImageAtlas, Instance, MapOptions, PointData, PropertyType } from '@/data/models'
+import { useI18n } from 'vue-i18n'
 import { useDataStore } from '@/data/stores/dataStore'
 import { useMediaStore } from '@/data/stores/mediaStore'
 import { useColumnStore } from '@/data/stores/columnStore'
@@ -14,12 +15,14 @@ import { imageWorldSize } from '@/mixins/mapview/MapRenderer'
 import { imageTypeSizes } from '@/mixins/mapview/DetailLayer'
 import { apiGetImageTypes } from '@/data/api/projectApi'
 import { cellCenter, DEFAULT_GRID_DENSITY, mapGrid, type MapGrid } from '@/mixins/mapview/GridLayout'
+import { mapTimeline, timePosition, timeTicks, type MapTimeline, type TimeKind } from '@/mixins/mapview/TimelineLayout'
 import { konamiMatcher, SnakeGame, type Cell, type SnakeDir, type SnakeState } from '@/mixins/mapview/GridSnake'
 import { isCellTool, nextBrushSize } from '@/mixins/mapview/GridBrush'
 import { paintableProperty, paintTag } from './paintTag'
 import { keyState } from '@/data/composables/keyState'
 import { newZoomOwner, zoomModal } from '../modals/zoomModal'
-import type { AtlasLoadProgress } from '@/mixins/mapview/AtlasLayerManager'
+import { AtlasLayerManager, type AtlasLoadProgress } from '@/mixins/mapview/AtlasLayerManager'
+import { applyScoreThreshold, effectiveThreshold, isPointHidden, scoreBounds, scoreQuality, type ScoreBounds } from '@/mixins/mapview/ScoreFilter'
 
 // Components
 import Toolbar from './Toolbar.vue'
@@ -31,6 +34,7 @@ import ActionButton2 from '../actions/ActionButton2.vue'
 import WithToolTip from '../tooltips/withToolTip.vue'
 import PropertyValueVue from '../properties/PropertyValue.vue'
 import NumText from '../utils/NumText.vue'
+import { RecycleScroller } from 'vue-virtual-scroller'
 import TagInput from '../property_inputs/TagInput.vue'
 
 const DEFAULT_BORDER_WIDTH = 0.05
@@ -49,12 +53,6 @@ const DIM_DESATURATE = 1.0
 const DIM_Z = 0.0
 const BASE_Z = 0.5
 const SELECTED_Z = 1.0
-// Similarity search, on the score within the range the plugin declares: hidden below HIDE, faded in
-// up to FADE_END, then the FADE_END opacity, and fully opaque from FULL.
-const SCORE_HIDE = 0.30
-const SCORE_FADE_END = 0.75
-const SCORE_FADE_END_OPACITY = 0.85
-const SCORE_FULL = 0.85
 // Within a tier, more similar images are lifted in front (stays under the 0.5 tier gap with
 // AtlasLayer's STACK_Z_RANGE).
 const SCORE_Z_RANGE = 0.3
@@ -65,6 +63,7 @@ const PAINT_DESATURATE = 0.7
 const data = useDataStore()
 const media = useMediaStore()
 const columnStore = useColumnStore()
+const { t } = useI18n()
 
 const props = defineProps<{
     // The tree the map renders. Same inspection surface as the scrollers (GroupInspector):
@@ -94,11 +93,22 @@ const borderWidth = computed(() => props.mapOptions.borderWidth ?? DEFAULT_BORDE
 const hoverScale = computed(() => props.mapOptions.hoverScale ?? DEFAULT_HOVER_SCALE)
 const pointSize = computed(() => props.mapOptions.pointSize ?? 1)
 const layout = computed(() => props.mapOptions.layout ?? 'grid')
+// One image per cell: the grid and the timeline. Cell tools, outlines and detail tiles work in both.
+const cellLayout = computed(() => layout.value !== 'scatter')
 const gridDensity = computed(() => props.mapOptions.gridDensity ?? DEFAULT_GRID_DENSITY)
 // Outside the grid, how far the projection is stretched: spreads the images apart.
 const mapSpread = computed(() => props.mapOptions.mapSpread ?? 1)
-const fillCells = computed(() => layout.value === 'grid' && (props.mapOptions.fillCells ?? true))
+const fillCells = computed(() => cellLayout.value && (props.mapOptions.fillCells ?? true))
 const groupOutlines = computed(() => props.mapOptions.groupOutlines ?? true)
+// Similarity search: range of the scores on the map (null without a search) and points kept.
+const visibleScoreBounds = shallowRef<ScoreBounds | null>(null)
+const shownByScore = ref(0)
+const scoreThreshold = computed(() => effectiveThreshold(props.mapOptions.scoreThreshold, visibleScoreBounds.value))
+const scoreFilter = computed(() => {
+    const bounds = visibleScoreBounds.value
+    if (!bounds || bounds.min === bounds.max) return null
+    return { ...bounds, value: scoreThreshold.value, shown: shownByScore.value, total: points.value.length }
+})
 watch(() => props.mapOptions, (opts) => {
     if (opts && opts.borderWidth == null) opts.borderWidth = DEFAULT_BORDER_WIDTH
     if (opts && opts.hoverScale == null) opts.hoverScale = DEFAULT_HOVER_SCALE
@@ -107,12 +117,55 @@ watch(() => props.mapOptions, (opts) => {
     if (opts && opts.fillCells == null) opts.fillCells = true
 }, { immediate: true })
 
-// The group clicked in the group-list island — its points render at full strength while every
-// other point on the map dims out, giving the click a "solo this group" effect. Click the same
-// group again (or it disappears from the tree) to go back to showing everything normally.
-const selectedGroupId = ref<number | null>(null)
-function toggleGroupSelection(leaf: { id: number }) {
-    selectedGroupId.value = selectedGroupId.value === leaf.id ? null : leaf.id
+// Timeline layout: the project's date and number properties drive the time axis, then the system
+// dates (file creation). System numbers (ids, sizes) are not times.
+const timeProperties = computed(() => {
+    const list = data.propertyList.filter(p => p.type === PropertyType.date || p.type === PropertyType.number)
+    return [...list.filter(p => !p.systemKey), ...list.filter(p => p.systemKey && p.type === PropertyType.date)]
+})
+const timeProperty = computed(() => timeProperties.value.find(p => p.id === props.mapOptions.timePropertyId) ?? null)
+watch([layout, timeProperties], ([l, list]) => {
+    if (l === 'timeline' && !timeProperty.value) props.mapOptions.timePropertyId = list[0]?.id ?? null
+}, { immediate: true })
+const timeColumnLoaded = (propId: number) => columnStore.fullColumnStatus[propId] === 'loaded'
+
+// The groups selected in the group-list island — their points render at full strength while every
+// other point on the map dims out, giving a "solo these groups" effect. A plain click solos one
+// group (click it again to clear), ctrl/cmd-click toggles a group, shift-click selects the range
+// from the last clicked group. Groups that disappear from the tree are dropped.
+const selectedGroupIds = shallowRef<ReadonlySet<number>>(new Set())
+// The last group clicked without shift: where a shift-click range starts.
+let groupAnchorId: number | null = null
+// Group-list search. Only the list is filtered: the map keeps colouring every group.
+const groupSearch = ref('')
+const shownLeaves = computed(() => {
+    const q = groupSearch.value.trim().toLowerCase()
+    return q ? leaves.value.filter(l => l.name.toLowerCase().includes(q)) : leaves.value
+})
+// Slot height of one row in the virtualised group list (30px item + 2px gap).
+const GROUP_ROW_HEIGHT = 32
+function toggleGroupSelection(leaf: { id: number }, e: MouseEvent) {
+    const cur = selectedGroupIds.value
+    if (e.shiftKey && groupAnchorId != null) {
+        // Range over the list as shown (search applied), added to the current selection.
+        const list = shownLeaves.value
+        const a = list.findIndex(l => l.id === groupAnchorId)
+        const b = list.findIndex(l => l.id === leaf.id)
+        if (a >= 0 && b >= 0) {
+            const next = new Set(cur)
+            for (let i = Math.min(a, b); i <= Math.max(a, b); i++) next.add(list[i].id)
+            selectedGroupIds.value = next
+            return
+        }
+    }
+    groupAnchorId = leaf.id
+    if (e.ctrlKey || e.metaKey) {
+        const next = new Set(cur)
+        if (!next.delete(leaf.id)) next.add(leaf.id)
+        selectedGroupIds.value = next
+    } else {
+        selectedGroupIds.value = cur.size === 1 && cur.has(leaf.id) ? new Set() : new Set([leaf.id])
+    }
 }
 // Whether the previous updateColors() run had a group soloed — lets updateColors skip the
 // position re-upload on ticks where soloing is (and stays) off.
@@ -120,6 +173,8 @@ let hadActiveLeaf = false
 // Same idea, for whether any image was selected — selection also bumps z (SELECTED_Z) now.
 let hadSelected = false
 let hadScores = false
+// Score of each point in [0, 1], NaN when it has none.
+let pointQuality = new Float64Array(0)
 let hadPainting = false
 
 // Last instance the pointer hovered over a point for — kept sticky (only overwritten on a real
@@ -169,6 +224,10 @@ const pointsVersion = ref(0)
 // In the grid layout, the index in `points` of the image in each cell (-1: empty), for the cell
 // tool.
 let gridCells: { cols: number, rows: number, cellPoint: Int32Array } | null = null
+// In the timeline layout, the timeline the points were placed on.
+let timeline: MapTimeline | null = null
+// The time axis is drawn along the bottom of the map (the HUDs move up to clear it).
+const hasTimeAxis = ref(false)
 // Index in `points` of each sha1's point.
 let pointIndex = new Map<string, number>()
 // For each point, the index in `leaves` of the group whose colour it takes (-1: none).
@@ -188,6 +247,53 @@ const mapMissingCount = ref(0)
 // project to build an atlas.
 const atlasUnusable = computed(() => media.atlasFetched && media.atlasCoverage.total > 0
     && (!media.hasAtlas || media.atlasCoverage.inAtlas === 0))
+// Atlas ready but no map yet: points to the toolbar's create button instead of an empty canvas.
+const noMaps = computed(() => media.mapsFetched && !media.hasMaps)
+
+// Above this many images, a cold atlas load (sheet download + GPU upload) can freeze the UI for
+// a while, so the map asks before loading instead of doing it as soon as the view opens.
+const LARGE_ATLAS_IMAGES = 20000
+// The user agreed to load the atlas (or it was cheap enough to load without asking).
+const atlasLoadAllowed = ref(false)
+// The atlas load is waiting for the user to agree to it.
+const atlasLoadDeferred = ref(false)
+
+function shouldDeferAtlas(atlas: ImageAtlas) {
+    if (atlasLoadAllowed.value) return false
+    if (media.atlasCoverage.total <= LARGE_ATLAS_IMAGES || AtlasLayerManager.wasAtlasLoaded(atlas)) {
+        atlasLoadAllowed.value = true
+        return false
+    }
+    return true
+}
+
+// Data the map waits for before it can place its points: the map's positions and the width /
+// height columns. Shown as a progress bar in the middle while any of it loads.
+interface PrepStep { propId?: number, done: boolean }
+const prepSteps = shallowRef<PrepStep[] | null>(null)
+// The data is loaded and the map is now building its points (the page is busy meanwhile).
+const prepBuilding = ref(false)
+const nextPaint = () => new Promise<void>(r => requestAnimationFrame(() => setTimeout(r)))
+// Each step weighs the same. A column counts its streamed rows; the map data has no progress,
+// so it only counts once done.
+const prepPercent = computed(() => {
+    const steps = prepSteps.value
+    if (!steps?.length) return 0
+    let sum = 0
+    for (const step of steps) {
+        if (step.done) { sum += 1; continue }
+        const p = step.propId !== undefined ? columnStore.columnProgress[step.propId] : undefined
+        if (p?.max) sum += Math.min(1, p.counter / p.max)
+    }
+    return Math.round(sum / steps.length * 100)
+})
+
+function loadDeferredAtlas() {
+    atlasLoadAllowed.value = true
+    atlasLoadDeferred.value = false
+    showMap(props.mapOptions.selectedMap, true)
+}
+
 const showMinimap = computed(() => points.value.length > 0 && !atlasUnusable.value)
 
 // Right panel: resized by dragging its left edge, never narrower than its min width.
@@ -326,8 +432,10 @@ function buildLeaves() {
     // the new leaves — regrouping mints new Group objects with new ids — the dim effect would
     // silently do nothing (activeLeaf never found in updateColors). Drop the stale selection
     // instead of leaving the map looking like soloing broke.
-    if (selectedGroupId.value != null && !res.some(l => l.id === selectedGroupId.value)) {
-        selectedGroupId.value = null
+    if (selectedGroupIds.value.size) {
+        const ids = new Set(res.map(l => l.id))
+        const kept = [...selectedGroupIds.value].filter(id => ids.has(id))
+        if (kept.length !== selectedGroupIds.value.size) selectedGroupIds.value = new Set(kept)
     }
 
     updateColors()
@@ -360,28 +468,31 @@ function updateColors() {
         }
     }
 
-    // Solo a clicked group: dim every point that isn't one of its members, and drop those
-    // dimmed points behind so the focused group is never occluded by an overlapping neighbour.
-    const activeLeaf = selectedGroupId.value != null
-        ? leaves.value.find(l => l.id === selectedGroupId.value)
-        : undefined
+    // Solo the selected groups: dim every point that isn't a member of one, and drop those
+    // dimmed points behind so the focused groups are never occluded by an overlapping neighbour.
+    const selIds = selectedGroupIds.value
+    // Biggest first, so a point in several selected leaves ends with the smallest one's colour.
+    const activeLeaves = selIds.size ? bySize.map(li => ls[li]).filter(l => selIds.has(l.id)) : []
+    const activeLeaf = activeLeaves.length > 0
     if (activeLeaf) {
-        const activeSet = new Set(activeLeaf.points)
+        const activeColor = new Map<PointData, string>()
+        for (const l of activeLeaves) for (const point of l.points) activeColor.set(point, l.color)
         for (let i = 0; i < pts.length; i++) {
             const p = pts[i]
-            if (!activeSet.has(p)) {
+            const color = activeColor.get(p)
+            if (color === undefined) {
                 p.desaturate = DIM_DESATURATE
                 baseZ[i] = DIM_Z
                 // The leaf-colouring pass above already painted every OTHER leaf's border too —
                 // left alone, each dimmed group keeps its own bright border ring around its
                 // (now-grey) photos, which is exactly the "still has colour" a solo is meant to
-                // remove. Only the focused leaf's border should survive.
+                // remove. Only the focused leaves' borders should survive.
                 p.border = 0.0
                 p.borderColor = defaultColor
             } else {
-                // A point in several leaves (multi-tag grouping) took the colour of the last one.
+                // A point in several leaves (multi-tag grouping) took a non-selected one's colour.
                 p.border = borderWidth.value
-                p.borderColor = activeLeaf.color
+                p.borderColor = color
             }
         }
     }
@@ -390,7 +501,7 @@ function updateColors() {
     groupZ = baseZ.slice()
     const painting = applyPaintHighlight()
     syncGroupRegions()
-    const hasScores = applyScoreOpacity()
+    const hasScores = applyScores()
 
     if (renderer.value) {
         renderer.value.updateBorder()
@@ -398,8 +509,8 @@ function updateColors() {
         renderer.value.updateOpacity()
     }
     // Soloing and scores move points in z: positions must be re-uploaded while either is or was on.
-    updateSelection(!!activeLeaf || hadActiveLeaf || hasScores || hadScores || painting || hadPainting)
-    hadActiveLeaf = !!activeLeaf
+    updateSelection(activeLeaf || hadActiveLeaf || hasScores || hadScores || painting || hadPainting)
+    hadActiveLeaf = activeLeaf
     hadScores = hasScores
     hadPainting = painting
 }
@@ -459,20 +570,12 @@ function schedulePaintRefresh() {
     })
 }
 
-// Opacity of each point from the active similarity search's scores.
-function scoreOpacity(t: number) {
-    if (t >= SCORE_FULL) return 1.0
-    if (t >= SCORE_FADE_END) return SCORE_FADE_END_OPACITY
-    if (t < SCORE_HIDE) return 0.0
-    const u = (t - SCORE_HIDE) / (SCORE_FADE_END - SCORE_HIDE)
-    return SCORE_FADE_END_OPACITY * u * u
-}
-
-function applyScoreOpacity(): boolean {
+function applyScores(): boolean {
     const pts = points.value
     const scores = props.collection.result?.root?.scores
     if (!scores) {
         for (const p of pts) p.opacity = 1.0
+        visibleScoreBounds.value = null
         return false
     }
     // Through the slots, not p.id: p.id is one instance of the pile, scores are per instance.
@@ -487,18 +590,16 @@ function applyScoreOpacity(): boolean {
     if (builtSlots) for (const slot of builtSlots) read(slot)
     else for (let slot = 0; slot < pointOfSlot.length; slot++) read(slot)
 
-    const range = scores.max - scores.min
-    for (let i = 0; i < pts.length; i++) {
-        const v = pointScore[i]
-        let t = 0
-        if (!isNaN(v)) {
-            t = range > 0 ? Math.min(1, Math.max(0, (v - scores.min) / range)) : v
-            if (!scores.maxIsBest) t = 1 - t
-        }
-        pts[i].opacity = scoreOpacity(t)
-        baseZ[i] += t * SCORE_Z_RANGE
-    }
+    pointQuality = pointScore.map(v => isNaN(v) ? NaN : scoreQuality(v, scores))
+    for (let i = 0; i < pts.length; i++) baseZ[i] += (pointQuality[i] || 0) * SCORE_Z_RANGE
+    visibleScoreBounds.value = scoreBounds(pointQuality)
+    applyThreshold()
     return true
+}
+
+function applyThreshold() {
+    shownByScore.value = applyScoreThreshold(points.value, pointQuality, scoreThreshold.value)
+    if (findTarget.value && isPointHidden(findTarget.value)) nextFindTarget()
 }
 
 // Selection tint and z lift, on top of the style updateColors set. Selection ticks run only this.
@@ -552,9 +653,13 @@ function updateSelection(baseZChanged = false) {
 // Sets x/y for the current layout. The grid spans the whole map (computed once per map), so a
 // filtered-out image leaves its cell empty and every image keeps its cell across filters.
 function applyLayout(pts: PointData[], mapId: number) {
-    const data = media.maps[mapId]?.data
-    if (layout.value === 'grid' && data) {
-        const grid = mapGrid(toRaw(data), gridDensity.value)
+    const mapData = media.maps[mapId]?.data
+    const grid = !mapData ? null
+        : layout.value === 'grid' ? mapGrid(toRaw(mapData), gridDensity.value)
+        : layout.value === 'timeline' ? currentTimeline(toRaw(mapData))
+        : null
+    timeline = grid && 'axis' in grid ? grid as MapTimeline : null
+    if (grid) {
         const size = imageWorldSize(props.imageSize)
         const cellPoint = new Int32Array(grid.cols * grid.rows).fill(-1)
         pts.forEach((p, i) => {
@@ -572,6 +677,67 @@ function applyLayout(pts: PointData[], mapId: number) {
     }
 }
 
+// Value of the time property for each point of the map ([sha1, x, y, ...]), NaN when it has none.
+// Several instances of one sha1 take the first value found.
+function mapTimes(mapData: any[], propId: number): Float64Array {
+    const raw = columnStore.getRawBuffer(propId) as Float64Array | undefined
+    const sha1s = columnStore.sha1s()
+    const deleted = columnStore.deletedMask()
+    const bySha1 = new Map<string, number>()
+    if (raw) {
+        for (let s = 0; s < sha1s.length; s++) {
+            const sha1 = sha1s[s], v = raw[s]
+            if (sha1 && Number.isFinite(v) && !deleted[s] && !bySha1.has(sha1)) bySha1.set(sha1, v)
+        }
+    }
+    const n = Math.floor(mapData.length / 3)
+    const times = new Float64Array(n)
+    for (let i = 0; i < n; i++) times[i] = bySha1.get(mapData[i * 3]) ?? NaN
+    return times
+}
+
+function sameTimes(a: Float64Array, b: Float64Array) {
+    if (a.length !== b.length) return false
+    for (let i = 0; i < a.length; i++) if (a[i] !== b[i] && !(isNaN(a[i]) && isNaN(b[i]))) return false
+    return true
+}
+
+// Like the grid, the timeline spans the whole map, so a filter only empties cells. Rebuilt when
+// the map, the property, the density or a value changes.
+let timelineCache: { data: any[], propId: number, density: number, times: Float64Array, timeline: MapTimeline } | null = null
+function currentTimeline(mapData: any[]): MapTimeline | null {
+    const propId = timeProperty.value?.id
+    if (propId == null || !timeColumnLoaded(propId)) return null
+    const times = mapTimes(mapData, propId)
+    const c = timelineCache
+    if (c && c.data === mapData && c.propId === propId && c.density === gridDensity.value && sameTimes(c.times, times)) return c.timeline
+    const result = mapTimeline(mapData, times, gridDensity.value)
+    timelineCache = { data: mapData, propId, density: gridDensity.value, times, timeline: result }
+    return result
+}
+
+function syncTimeAxis() {
+    const tl = timeline
+    hasTimeAxis.value = !!tl
+    if (!renderer.value) return
+    if (!tl) {
+        renderer.value.setTimeAxis(null)
+        return
+    }
+    const { axis } = tl
+    const kind: TimeKind = timeProperty.value?.type === PropertyType.date ? 'date' : 'number'
+    const integers = kind === 'number' && axis.sorted.every(Number.isInteger)
+    const ticks = axis.sorted.length ? timeTicks(kind, axis.lo, axis.hi, integers) : []
+    renderer.value.setTimeAxis({
+        cols: tl.cols,
+        cellSize: imageWorldSize(props.imageSize),
+        ticks: ticks.map(tick => ({ x: timePosition(axis, tick.value), label: tick.label, level: tick.level })),
+        undated: axis.undatedCol >= 0
+            ? { x0: axis.undatedCol, x1: axis.undatedCol + axis.undatedCols, label: t('map.undated') }
+            : null,
+    })
+}
+
 function syncGroupRegions() {
     const grid = gridCells
     if (!renderer.value) return
@@ -579,15 +745,14 @@ function syncGroupRegions() {
         renderer.value.setGroupRegions(null)
         return
     }
-    // While a group is soloed, only its outline is kept.
-    const activeLi = selectedGroupId.value != null
-        ? leaves.value.findIndex(l => l.id === selectedGroupId.value)
-        : -1
+    // While groups are soloed, only their outlines are kept.
+    const selIds = selectedGroupIds.value
+    const activeLi = selIds.size ? new Set(leaves.value.flatMap((l, i) => selIds.has(l.id) ? [i] : [])) : null
     const cellGroup = new Int32Array(grid.cellPoint.length)
     for (let cell = 0; cell < cellGroup.length; cell++) {
         const i = grid.cellPoint[cell]
         const li = i >= 0 ? pointLeaf[i] : -1
-        cellGroup[cell] = activeLi >= 0 && li !== activeLi ? -1 : li
+        cellGroup[cell] = activeLi && !activeLi.has(li) ? -1 : li
     }
     renderer.value.setGroupRegions({
         cols: grid.cols,
@@ -614,6 +779,7 @@ function relayout() {
     const inView = renderer.value?.getPointsInView() ?? []
     applyLayout(points.value, builtMapId)
     syncBrushGrid()
+    syncTimeAxis()
     syncGroupRegions()
     pointsVersion.value++
     if (!renderer.value) return
@@ -622,9 +788,10 @@ function relayout() {
 }
 
 function rescaleGrid(imageSize: number, previous: number) {
-    if (layout.value !== 'grid' || builtMapId == null || !points.value.length) return
+    if (!cellLayout.value || builtMapId == null || !points.value.length) return
     applyLayout(points.value, builtMapId)
     syncBrushGrid()
+    syncTimeAxis()
     syncGroupRegions()
     pointsVersion.value++
     if (!renderer.value) return
@@ -635,6 +802,16 @@ function rescaleGrid(imageSize: number, previous: number) {
 
 async function showMap(mapId: number, force = false) {
     if (mapId == null || !media.maps[mapId]) return
+    // Build nothing (points, layout, borders) until the atlas is known and, for a large
+    // project, until the user agreed to load it. The image count is only final once the column
+    // store has streamed every instance. The atlas and isReady watchers call back when they are.
+    if (!atlasLoadAllowed.value) {
+        if (!media.atlasFetched || !columnStore.isReady) return
+        if (media.atlas && shouldDeferAtlas(media.atlas)) {
+            atlasLoadDeferred.value = true
+            return
+        }
+    }
 
     const root = props.collection.result?.root
     const slots = root?.slots ?? null
@@ -656,10 +833,35 @@ async function showMap(mapId: number, force = false) {
     const widthPropId = data.getSysId('width')
     const heightPropId = data.getSysId('height')
     const loads: Promise<unknown>[] = []
-    if (!media.maps[mapId].data) loads.push(media.loadMapData(mapId))
-    if (widthPropId !== undefined) loads.push(columnStore.requireFullColumn(widthPropId))
-    if (heightPropId !== undefined) loads.push(columnStore.requireFullColumn(heightPropId))
-    if (loads.length) await Promise.all(loads)
+    const steps: PrepStep[] = []
+    const track = (step: PrepStep, load: Promise<unknown>) => {
+        steps.push(step)
+        loads.push(load.finally(() => { step.done = true }))
+    }
+    if (!media.maps[mapId].data) track(reactive({ done: false }), media.loadMapData(mapId))
+    const timePropId = layout.value === 'timeline' ? timeProperty.value?.id : undefined
+    for (const propId of [widthPropId, heightPropId, timePropId]) {
+        if (propId === undefined || columnStore.fullColumnStatus[propId] === 'loaded') continue
+        track(reactive({ propId, done: false }), columnStore.requireFullColumn(propId))
+    }
+    if (loads.length) {
+        prepSteps.value = steps
+        prepBuilding.value = false
+        try {
+            await Promise.all(loads)
+        } catch (e) {
+            if (token === showMapToken) prepSteps.value = null
+            throw e
+        }
+        if (token !== showMapToken) return
+        // Building the points below is synchronous and blocks the page, so nothing repaints until
+        // it is done. Switch the box to its "building" state and let it paint first.
+        prepBuilding.value = true
+        await nextPaint()
+        if (token !== showMapToken) return
+        // Runs once the synchronous build below has finished.
+        setTimeout(() => { if (token === showMapToken) prepSteps.value = null })
+    }
     if (token !== showMapToken) return
 
     const values = media.maps[mapId].data
@@ -732,6 +934,7 @@ async function showMap(mapId: number, force = false) {
     pointOfSlot = newPointOfSlot
     points.value = res
     syncBrushGrid()
+    syncTimeAxis()
     builtMapId = mapId
     builtRoot = root
     builtSlots = slots
@@ -836,7 +1039,11 @@ watch([mouseMode, () => paintProperty.value?.id], async ([mode, propId]) => {
     }
     if (paintProperty.value?.id === propId) paintColumnReady.value = propId
 }, { immediate: true })
-watch([mouseMode, paintTagValue, paintColumnReady], () => updateColors())
+// The tag applyPaintHighlight shows, or null. Watched instead of mouseMode so switching between
+// pan and the selection tools does not recolour every point.
+const paintHighlightTag = computed(() => mouseMode.value === 'paint' && paintTagValue.value
+    && paintColumnReady.value === paintProperty.value?.id ? paintTagValue.value : null)
+watch(paintHighlightTag, () => updateColors())
 watch([mouseMode, paintTagValue, paintColor, renderer], ([mode, tag, color]) => {
     renderer.value?.setBrushColor(mode === 'paint' && tag ? color : null)
 })
@@ -854,7 +1061,8 @@ async function deleteMap(mapId: number) {
 // way clicking the group row does — "goto" should land you looking at exactly that group, not a
 // group that still needs a second click to stand out from the rest.
 function focusGroup(leaf: { id: number, points: PointData[] }) {
-    selectedGroupId.value = leaf.id
+    selectedGroupIds.value = new Set([leaf.id])
+    groupAnchorId = leaf.id
     lookAtPoints(leaf.points)
 }
 
@@ -1023,7 +1231,7 @@ let findFeedbackTimer: number | undefined
 function nextFindTarget() {
     // Only images the atlas draws can be found on the map.
     const mapping = media.atlas?.sha1Mapping
-    const pts = mapping ? points.value.filter(p => mapping[p.sha1]) : points.value
+    const pts = points.value.filter(p => !isPointHidden(p) && (!mapping || mapping[p.sha1]))
     if (!pts.length) { stopFind(); return }
     let next = pts[Math.floor(Math.random() * pts.length)]
     if (pts.length > 1) while (next === findTarget.value) next = pts[Math.floor(Math.random() * pts.length)]
@@ -1083,11 +1291,48 @@ watch(points, (pts) => {
 })
 onUnmounted(stopFind)
 
+// ── Timeline values ───────────────────────────────────────────────────────────
+
+// Relayout once the time property's values are loaded (the timeline needs all of them).
+let timeLoadToken = 0
+async function relayoutWhenReady() {
+    const propId = timeProperty.value?.id
+    if (layout.value === 'timeline' && propId != null && !timeColumnLoaded(propId)) {
+        const token = ++timeLoadToken
+        try {
+            await columnStore.requireFullColumn(propId)
+        } catch (e) {
+            console.error('map: could not load the time property values', e)
+            return
+        }
+        if (token !== timeLoadToken || layout.value !== 'timeline') return
+    }
+    relayout()
+}
+
+// A value edit moves its image along the timeline: check once per frame whether any time changed.
+let timelineRefresh = 0
+function scheduleTimelineRefresh() {
+    if (layout.value !== 'timeline' || timelineRefresh) return
+    timelineRefresh = requestAnimationFrame(() => {
+        timelineRefresh = 0
+        const c = timelineCache
+        const mapData = builtMapId != null ? media.maps[builtMapId]?.data : null
+        if (!c || !mapData || layout.value !== 'timeline') return
+        if (!sameTimes(c.times, mapTimes(toRaw(mapData), c.propId))) relayout()
+    })
+}
+data.onChange.addListener(scheduleTimelineRefresh)
+onUnmounted(() => {
+    data.onChange.removeListener(scheduleTimelineRefresh)
+    cancelAnimationFrame(timelineRefresh)
+})
+
 // Watchers
 watch(mouseMode, (newMode) => { renderer.value?.setMouseMode(newMode) })
 watch(brushSize, (size) => renderer.value?.setBrushSize(size))
 watch(() => columnStore.selectionTick(selectNamespace.value), () => updateSelection())
-watch(selectedGroupId, () => updateColors())
+watch(selectedGroupIds, () => updateColors())
 watch(() => props.mapOptions.selectedMap, (mapId) => { if (mapId != null) showMap(mapId) })
 watch(() => props.mapOptions.showPoints, (val) => renderer.value?.setShowAsPoint(val))
 watch(() => props.imageSize, (val, old) => {
@@ -1095,15 +1340,23 @@ watch(() => props.imageSize, (val, old) => {
     rescaleGrid(val, old)
 })
 watch(layout, (val) => {
-    renderer.value?.setDetailEnabled(val === 'grid')
-    if (val !== 'grid' && isCellTool(mouseMode.value)) mouseMode.value = 'pan'
-    relayout()
+    renderer.value?.setDetailEnabled(val !== 'scatter')
+    if (val === 'scatter' && isCellTool(mouseMode.value)) mouseMode.value = 'pan'
+    relayoutWhenReady()
 })
-watch(gridDensity, () => { if (layout.value === 'grid') relayout() })
-watch(mapSpread, () => { if (layout.value !== 'grid') relayout() })
+watch(gridDensity, () => { if (cellLayout.value) relayout() })
+watch(mapSpread, () => { if (layout.value === 'scatter') relayout() })
+watch(() => timeProperty.value?.id, () => { if (layout.value === 'timeline') relayoutWhenReady() })
 watch(fillCells, (val) => renderer.value?.setFillCells(val))
 watch(groupOutlines, () => syncGroupRegions())
 watch(borderWidth, () => updateColors())
+// Only opacity moves: the rest of the restyle would be wasted on every slider step.
+watch(scoreThreshold, () => {
+    if (!visibleScoreBounds.value) return
+    applyThreshold()
+    renderer.value?.updateOpacity()
+    pointsVersion.value++
+})
 watch(hoverScale, (val) => renderer.value?.setHoverScale(val))
 watch(pointSize, (val) => renderer.value?.setPointSize(val))
 
@@ -1120,10 +1373,11 @@ watch(renderer, (r) => {
         r.setHoverScale(hoverScale.value)
         r.setPointSize(pointSize.value)
         r.setFillCells(fillCells.value)
-        r.setDetailEnabled(layout.value === 'grid')
+        r.setDetailEnabled(cellLayout.value)
         // Flush a createMap call that arrived before the renderer was ready. Read the mode now,
         // not when it was queued: the showPoints watcher had no renderer to reach in between.
         syncBrushGrid()
+        syncTimeAxis()
         syncGroupRegions()
         if (pendingCreateMap) {
             r.createMap(pendingCreateMap.atlas, pendingCreateMap.points, props.mapOptions.showPoints)
@@ -1143,6 +1397,7 @@ apiGetImageTypes()
 watch([renderer, detailSizes], ([r, sizes]) => r?.setDetailSizes(sizes))
 
 watch(() => media.atlas, () => showMap(props.mapOptions.selectedMap, true))
+watch(() => columnStore.isReady, (ready) => { if (ready) showMap(props.mapOptions.selectedMap, true) })
 
 // React to tree changes via the version tick — geometry is only rebuilt when it can have moved.
 watch(() => props.collection.version.value, () => showMap(props.mapOptions.selectedMap))
@@ -1164,14 +1419,17 @@ onMounted(async () => {
             @update:hover-scale="props.mapOptions.hoverScale = $event"
             :point-size="props.mapOptions.showPoints ? pointSize : null"
             @update:point-size="props.mapOptions.pointSize = $event"
-            :grid-density="layout == 'grid' ? gridDensity : null"
+            :grid-density="cellLayout ? gridDensity : null"
             @update:grid-density="props.mapOptions.gridDensity = $event"
-            :map-spread="layout == 'grid' || props.mapOptions.showPoints ? null : mapSpread"
+            :map-spread="cellLayout || props.mapOptions.showPoints ? null : mapSpread"
             @update:map-spread="props.mapOptions.mapSpread = $event" @delete:map="deleteMap"
-            :atlas-load="atlasLoad" :map-missing="mapMissingCount" />
+            :time-properties="layout == 'timeline' ? timeProperties : null" :time-property-id="timeProperty?.id ?? null"
+            @update:time-property-id="props.mapOptions.timePropertyId = $event"
+            :atlas-load="atlasLoad" :map-missing="mapMissingCount" :score-filter="scoreFilter"
+            @update:score-threshold="props.mapOptions.scoreThreshold = $event" />
 
         <div class="map-body">
-            <div class="map-view-container" @mouseenter="pointerInside = true" @mouseleave="pointerInside = false">
+            <div class="map-view-container" :class="{ 'with-time-axis': hasTimeAxis }" @mouseenter="pointerInside = true" @mouseleave="pointerInside = false">
                 <div class="map-container"
                     :class="{ 'cursor-grab': mouseMode == 'pan', 'cursor-lasso': mouseMode.startsWith('lasso') }">
                     <div ref="canvasContainer" class="canvas-wrapper"></div>
@@ -1198,13 +1456,19 @@ onMounted(async () => {
                             <i class="bi bi-grid-3x3"></i>
                         </div>
                     </WithToolTip>
-                    <WithToolTip v-if="layout == 'grid'" message="map.fill_cells">
+                    <WithToolTip message="map.timeline_layout">
+                        <div class="tool" :class="{ selected: layout == 'timeline' }"
+                            @click="props.mapOptions.layout = layout == 'timeline' ? 'scatter' : 'timeline'">
+                            <i class="bi bi-clock-history"></i>
+                        </div>
+                    </WithToolTip>
+                    <WithToolTip v-if="cellLayout" message="map.fill_cells">
                         <div class="tool" :class="{ selected: fillCells }"
                             @click="props.mapOptions.fillCells = !props.mapOptions.fillCells">
                             <i class="bi bi-aspect-ratio"></i>
                         </div>
                     </WithToolTip>
-                    <WithToolTip v-if="layout == 'grid' && leaves.length" message="map.group_outlines">
+                    <WithToolTip v-if="cellLayout && leaves.length" message="map.group_outlines">
                         <div class="tool" :class="{ selected: groupOutlines }"
                             @click="props.mapOptions.groupOutlines = !groupOutlines">
                             <i class="bi bi-collection"></i>
@@ -1215,12 +1479,12 @@ onMounted(async () => {
                             <i class="bi bi-hand-index-thumb"></i>
                         </div>
                     </WithToolTip>
-                    <WithToolTip v-if="layout == 'grid'" message="map.cell_select">
+                    <WithToolTip v-if="cellLayout" message="map.cell_select">
                         <div class="tool" :class="{ selected: mouseMode == 'cells' }" @click="mouseMode = 'cells'">
                             <i class="bi bi-bounding-box"></i>
                         </div>
                     </WithToolTip>
-                    <WithToolTip v-if="layout == 'grid'" message="map.paint">
+                    <WithToolTip v-if="cellLayout" message="map.paint">
                         <div class="tool" :class="{ selected: mouseMode == 'paint' }" @click="mouseMode = 'paint'">
                             <i class="bi bi-brush"></i>
                         </div>
@@ -1273,6 +1537,39 @@ onMounted(async () => {
                     <button v-else class="atlas-generate" :disabled="media.atlasRequested" @click="media.generateAtlas()">
                         {{ media.hasAtlas ? $t('map.atlas_regenerate') : $t('map.atlas_generate') }}
                     </button>
+                </div>
+
+                <div v-else-if="noMaps" class="atlas-empty">
+                    <i class="bi bi-boxes atlas-empty-icon"></i>
+                    <div class="atlas-empty-title">{{ $t('map.no_map') }}</div>
+                    <div class="atlas-empty-text">{{ $t('map.no_map_help') }}</div>
+                </div>
+
+                <div v-else-if="atlasLoadDeferred" class="atlas-empty">
+                    <i class="bi bi-images atlas-empty-icon"></i>
+                    <div class="atlas-empty-title">{{ $t('map.atlas_deferred_title') }}</div>
+                    <div class="atlas-empty-text">
+                        <NumText keypath="map.atlas_deferred" :values="{ count: media.atlasCoverage.total.toLocaleString() }" />
+                    </div>
+                    <button class="atlas-generate" @click="loadDeferredAtlas">{{ $t('map.atlas_load') }}</button>
+                </div>
+
+                <div v-else-if="prepSteps" class="atlas-empty">
+                    <div class="atlas-empty-title">{{ $t('map.prep_loading') }}</div>
+                    <div v-if="prepBuilding" class="atlas-empty-text">{{ $t('map.prep_building') }}</div>
+                    <template v-else>
+                        <div class="atlas-empty-progress">
+                            <span>{{ $t('map.prep_loading_text') }}</span>
+                            <span class="num">{{ prepPercent }}%</span>
+                        </div>
+                        <div class="atlas-bar"><div :style="{ width: prepPercent + '%' }"></div></div>
+                    </template>
+                </div>
+
+                <div v-else-if="layout == 'timeline' && !timeProperty" class="atlas-empty">
+                    <i class="bi bi-clock-history atlas-empty-icon"></i>
+                    <div class="atlas-empty-title">{{ $t('map.no_time_property_title') }}</div>
+                    <div class="atlas-empty-text">{{ $t('map.no_time_property') }}</div>
                 </div>
 
                 <div v-else-if="noMatch" class="atlas-empty">
@@ -1356,6 +1653,7 @@ onMounted(async () => {
                                 <TagInput v-if="paintProperty" :key="paintProperty.id" class="paint-tags"
                                     :property="paintProperty" :model-value="paintTagValue ? [paintTagValue.id] : []"
                                     :force-mono="true" :can-create="true" :can-customize="true" :max-height="150"
+                                    :placeholder="$t('tag_menu_hint')"
                                     @update:model-value="(v: number[]) => props.mapOptions.paintTagId = v[0] ?? null" />
                             </template>
                         </div>
@@ -1373,9 +1671,17 @@ onMounted(async () => {
                             </WithToolTip>
                             <span class="section-count num">{{ leaves.length }}</span>
                         </div>
-                        <div v-if="!props.mapOptions.groupsCollapsed" class="group-list-body">
-                            <div v-for="leaf in leaves" :key="leaf.id" class="group-item"
-                                :class="{ active: selectedGroupId === leaf.id }" @click="toggleGroupSelection(leaf)">
+                        <div v-if="!props.mapOptions.groupsCollapsed" class="group-list-tools">
+                            <input v-model="groupSearch" class="group-search" type="search" :placeholder="$t('map.group_search')" />
+                        </div>
+                        <!-- Virtualised: a clustering can produce thousands of leaves. Rows are a fixed
+                             GROUP_ROW_HEIGHT (the 2px gap lives inside the row's slot). -->
+                        <RecycleScroller v-if="!props.mapOptions.groupsCollapsed" class="group-list-body group-list-virtual"
+                            :items="shownLeaves" key-field="id" :item-size="GROUP_ROW_HEIGHT" :buffer="GROUP_ROW_HEIGHT * 10">
+                            <template v-slot="{ item: leaf }">
+                            <div class="group-row" :style="{ height: GROUP_ROW_HEIGHT + 'px' }">
+                            <div class="group-item"
+                                :class="{ active: selectedGroupIds.has(leaf.id) }" @click="toggleGroupSelection(leaf, $event)">
                                 <div class="group-color" :style="{ backgroundColor: leaf.color }"></div>
                                 <PropertyValueVue v-if="leaf.value" class="group-name" :value="leaf.value" />
                                 <span v-else class="group-name">{{ leaf.name }}</span>
@@ -1400,7 +1706,9 @@ onMounted(async () => {
                                     </WithToolTip>
                                 </div>
                             </div>
-                        </div>
+                            </div>
+                            </template>
+                        </RecycleScroller>
                     </template>
                     <!-- No grouping yet: offer to cluster the whole collection (the root). -->
                     <template v-else-if="props.collection.result?.root">
@@ -1423,6 +1731,10 @@ onMounted(async () => {
 </template>
 
 <style scoped>
+.with-time-axis .snake-hud {
+    bottom: 46px;
+}
+
 .main-layout {
     display: flex;
     flex-direction: column;
@@ -1626,7 +1938,46 @@ onMounted(async () => {
     overflow-y: auto;
 }
 
+.group-list-tools {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    flex-shrink: 0;
+    padding: 4px;
+    border-bottom: 1px solid var(--border-color);
+}
+
+.group-search {
+    flex: 1;
+    min-width: 0;
+    height: 24px;
+    padding: 0 6px;
+    font-size: 12px;
+    color: var(--text-primary);
+    background: transparent;
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-sm);
+    outline: none;
+}
+
+.group-search:focus {
+    border-color: var(--primary);
+}
+
+.group-list-virtual {
+    display: block;
+}
+
+.group-row {
+    padding-bottom: 2px;
+}
+
 .group-item {
+    height: 100%;
+    /* shift-click selects a range of groups, not text */
+    user-select: none;
+    box-sizing: border-box;
+    overflow: hidden;
     display: flex;
     align-items: center;
     gap: 8px;

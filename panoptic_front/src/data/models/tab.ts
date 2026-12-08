@@ -40,6 +40,9 @@ export interface ViewState {
     // fills it in on first render). Do not make it required without a TAB_MODEL_VERSION bump.
     graphOptions?: GraphOptions
     showProperties: boolean
+    // Tree view: group headers stick to the top while their group is scrolled through.
+    // Optional (undefined = on) so tabs persisted before the option still load.
+    stickyGroups?: boolean
     // Which collection (filter/sort/group pipeline) this view renders. Two views
     // may share one collectionId (computed once) or reference different ones.
     collectionId: string
@@ -79,7 +82,7 @@ export interface TabState {
     isSelection?: boolean
 }
 
-export type MapLayout = 'scatter' | 'grid'
+export type MapLayout = 'scatter' | 'grid' | 'timeline'
 
 export interface MapOptions {
     showPoints: boolean
@@ -91,12 +94,18 @@ export interface MapOptions {
     hoverScale?: number
     // Multiplier on the dot size in point mode. Optional for the same reason.
     pointSize?: number
-    // Projection as computed, or one image per grid cell. Optional for the same reason.
+    // Projection as computed, one image per grid cell, or a grid with time along x. Optional
+    // for the same reason.
     layout?: MapLayout
     // Grid cells per image: 1 fills the grid, more leaves empty cells between distant groups.
     gridDensity?: number
+    // Timeline layout: the date or number property along the horizontal axis.
+    timePropertyId?: number | null
     // Outside the grid, factor on the projection's coordinates: more spreads the images apart.
     mapSpread?: number
+    // During a similarity search, images under this score (0 to 1, 1 the best) are hidden.
+    // Unset until the slider is moved: the middle of the scores on the map.
+    scoreThreshold?: number
     // In the grid, thumbnails fill their cell with a centred square crop.
     fillCells?: boolean
     // In the grid, lines between groups and group names over their islands.

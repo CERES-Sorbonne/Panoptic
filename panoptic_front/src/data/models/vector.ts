@@ -78,8 +78,8 @@ export interface ImageAtlas {
     cellWidth: number
     cellHeight: number
     sha1Mapping: Record<string, [number, number]>
-    // Client-side only: bumped each time the atlas is (re)fetched. The backend always
-    // reuses id 0, so this is what tells the renderer that the sheets on disk changed.
+    // Changes when the sheets on disk are rebuilt (the backend always reuses id 0), so this is
+    // what tells the renderer and the browser cache that the sheets changed.
     version?: number
 }
 
@@ -99,7 +99,7 @@ export interface PointData {
     // 0 = full colour, 1 = fully desaturated (per-pixel greyscale, not a flat colour wash — kept
     // separate from tint so "dim this group" and "tint this selection" can compose independently.
     desaturate?: number
-    // 1 = fully visible, lower values fade the point into the background (similarity search).
+    // 1 = visible, 0 = hidden by the similarity search's score threshold.
     opacity?: number
     sha1: string
     // Position in the projection; x/y are where the current layout draws the point.

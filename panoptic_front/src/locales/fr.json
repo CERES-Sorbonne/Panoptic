@@ -1,6 +1,7 @@
 {
     "filter_by_value": "Filtrer sur cette valeur",
     "copy": "Copier",
+    "group_all": "Collection",
     "launcher": {
         "checking": "Vérification de l'installation...",
         "installing_uv": "Installation de uv...",
@@ -119,6 +120,7 @@
             "split_view": "Diviser à droite",
             "close_view": "Fermer la vue",
             "toggle_properties": "Afficher ou masquer les propriétés",
+            "toggle_sticky_groups": "Épingler les en-têtes de groupe en haut pendant le défilement",
             "folders": {
                 "title": "Dossiers",
                 "add": "Ajouter un dossier d'images",
@@ -176,6 +178,14 @@
             "rename_tab_tooltip": "Renommer l'onglet",
             "delete_tab_tooltip": "Supprimer l'onglet",
             "search": "Chercher par texte",
+            "search_short": "Rechercher",
+            "search_mode_text": "Texte",
+            "search_mode_regex": "Regex",
+            "search_mode_semantic": "Sémantique",
+            "search_clear": "Effacer",
+            "search_close": "Fermer",
+            "search_pending": "Recherche…",
+            "search_error": "Échec de la recherche",
             "search_tooltip": "Chercher des images ayant le texte recherché dans l'une de leurs propriétés.",
             "grid_view": "Grille",
             "table_view": "Tableau",
@@ -392,6 +402,10 @@
             "erase": "Effacer",
             "add_property": "Ajouter une propriété",
             "empty": "Aucune propriété sélectionnée",
+            "clear_set": "Vider",
+            "visible_set": "Visibles",
+            "all_set": "Toutes",
+            "remove_from_set": "Retirer de la liste",
             "erase_tooltip": "Effacer le champ pour toute la sélection",
             "cancel_tooltip": "Annuler les changements"
         },
@@ -636,6 +650,14 @@
                 "tabs": "Les onglets ne sont pas préservés.",
                 "vectors": "Les vecteurs doivent être recalculés (PanopticML)."
             }
+        },
+        "rename_tag": {
+            "title": "Renommer le tag",
+            "placeholder": "Nom du tag",
+            "empty": "Le nom ne peut pas être vide",
+            "exists": "Nom déjà pris par",
+            "merge_question": "Fusionner dedans ?",
+            "merge": "Fusionner"
         }
     },
     "tutorial": {
@@ -667,6 +689,12 @@
         "step-15": "Une fois les calculs terminés, vous pouvez utiliser les fonctionnalités de machine learning de panoptic. Pour créer des groupes automatiques par exemple.",
         "step-16": "Cliquez sur une image pour l'ouvrir en grand, sur le côté sont affichées les images similaires à cette image.",
         "step-17": "Retrouvez des tutoriels plus détaillés sur le site du CERES: https://ceres.sorbonne-université.fr/outils/panoptic"
+    },
+    "action_modal": {
+        "function": "Fonction",
+        "pending": "Calcul en cours…",
+        "error": "Échec",
+        "no_result": "la fonction n’a renvoyé aucun résultat"
     },
     "action": {
         "find_similar": "Similaire",
@@ -801,14 +829,16 @@
         "remove": "Supprimer le Plugin",
         "update": "Mettre à jour le plugin",
         "update_local": "Réinstaller le plugin",
+        "restart_required": "PyTorch a été mis à jour : redémarrez Panoptic pour l'utiliser.",
+        "cuda_torch_blocked": "Mise à jour annulée : elle nécessite un PyTorch plus récent que votre version CUDA ({torch}), et pip la remplacerait par une version sans GPU. Mettez à jour torch et torchvision avec CUDA vous-même (https://pytorch.org/get-started/locally/), puis relancez la mise à jour du plugin.",
         "path": "Chemin",
         "source": "Source"
     },
     "map": {
         "select_map": "Sélectionnez vos points",
         "create": "Créer",
-        "no_map": "Aucune carte disponible",
-        "no_map_help": "Veuillez creer une carte a visualiser pour pouvoir utiliser cette vue. Les fonctions de creation de carte sont mise a disposition par les plugins",
+        "no_map": "Aucune carte",
+        "no_map_help": "Cliquez sur « Créer » dans la barre du haut pour créer une carte à partir des images.",
         "no_action": "Aucune fonction de creation de carte a été trouvé.",
         "color_prop": "Colorier par propriété",
         "color_cluster": "Colorier par clustering",
@@ -818,6 +848,11 @@
         "show_image": "Afficher les images",
         "show_points": "Afficher les points",
         "grid_layout": "Disposition en grille",
+        "timeline_layout": "Disposition chronologique",
+        "time_property": "Propriété de temps de la chronologie",
+        "undated": "sans date",
+        "no_time_property_title": "Aucune propriété de temps",
+        "no_time_property": "La chronologie a besoin d'une propriété de type date ou nombre.",
         "group_outlines": "Contours et noms des groupes",
         "fill_cells": "Remplir les cases (recadrage carré)",
         "snake": {
@@ -844,6 +879,7 @@
         "group_cluster": "Clusters",
         "groups": "Groupes",
         "cluster_all": "Clusteriser les images",
+        "group_search": "Rechercher des groupes",
         "minimap": "Minimap",
         "collapse_panel": "Replier le panneau",
         "open_panel": "Ouvrir le panneau",
@@ -857,6 +893,7 @@
         },
         "preview": "Aperçu",
         "border_width": "Largeur de bordure",
+        "score_threshold": "Score de similarité minimum",
         "hover_scale": "Taille au survol",
         "point_size": "Taille des points",
         "atlas": "Atlas de vignettes",
@@ -873,7 +910,13 @@
         "atlas_loaded": "Planches chargées",
         "atlas_failed": "Planches en échec",
         "atlas_none_title": "Aucun atlas de vignettes",
-        "atlas_empty": "L'atlas ne contient aucune image de ce projet"
+        "atlas_empty": "L'atlas ne contient aucune image de ce projet",
+        "atlas_deferred_title": "Carte non chargée",
+        "atlas_deferred": "Ce projet contient {count} images : charger la carte peut figer l'interface un moment.",
+        "prep_loading": "Préparation de la carte",
+        "prep_loading_text": "Positions et tailles des images",
+        "prep_building": "Construction de la carte…",
+        "atlas_load": "Charger la carte"
     },
     "none": "Vide...",
     "tag_menu_hint": "Ajoutez ou créez des tags",
@@ -882,5 +925,7 @@
     "installed": "Installé",
     "confirm": "Confirmer",
     "cancel": "Annuler",
-    "call": "Lancer"
+    "call": "Lancer",
+    "close": "Fermer",
+    "no_function_available": "Aucune fonction disponible"
 }

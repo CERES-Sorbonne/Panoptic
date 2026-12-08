@@ -64,19 +64,27 @@ class APlugin(ABC):
                 pass
 
     def update_params(self, params: Any) -> Any:
-        if self.params is not None and isinstance(self.params, BaseModel):
-            self.params = self.params.model_copy(
-                update=params if isinstance(params, dict) else params.dict()
-            )
-        self.project.save_params(self.params.dict() if self.params else {})
+        if isinstance(self.params, BaseModel):
+            update = params if isinstance(params, dict) else params.dict()
+            # Validated so the raw UI values get their declared types back (Enum, numbers)
+            self.params = self.params.__class__(**{**self.params.dict(), **update})
+            self.project.save_params(self.params.model_dump(mode='json'))
+        else:
+            self.project.save_params(self.params.dict() if self.params else {})
         return self.params
 
     # ------------------------------------------------------------------
     # Action registration
     # ------------------------------------------------------------------
 
-    def add_action_easy(self, fn: Callable, hooks: list[str] = None) -> FunctionDescription:
-        desc = self.project.register_action(fn, hooks)
+    def add_action_easy(self, fn: Callable, hooks: list[str] = None,
+                        visible_if: dict[str, dict[str, list]] = None) -> FunctionDescription:
+        """visible_if: {param: {other_param: [values]}}, the UI shows `param` only when
+        `other_param` has one of these values; otherwise the action gets its default."""
+        if visible_if:
+            desc = self.project.register_action(fn, hooks, visible_if)
+        else:
+            desc = self.project.register_action(fn, hooks)
         self.registered_functions.append(desc)
         return desc
 

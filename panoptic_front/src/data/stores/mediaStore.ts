@@ -17,6 +17,7 @@ export const useMediaStore = defineStore('mediaStore', () => {
     // Whether the atlas has been fetched at least once — `atlas` stays undefined both before
     // that and when the project has none, and only the latter means "no atlas".
     const atlasFetched = ref(false)
+    const mapsFetched  = ref(false)
 
     const hasMaps  = computed(() => Object.values(maps.value).length > 0)
     const hasAtlas = computed(() => atlas.value?.id !== undefined)
@@ -109,10 +110,11 @@ export const useMediaStore = defineStore('mediaStore', () => {
 
     async function loadAtlas() {
         const loaded = await apiGetAtlas(0)
-        // GenerateAtlasTask always rewrites atlas id 0 in place, so nothing in the payload
-        // distinguishes a rebuilt atlas from the previous one. Stamp a version so the
-        // renderer can drop its cached sheet textures instead of reusing stale images.
-        if (loaded) loaded.version = Date.now()
+        // GenerateAtlasTask always rewrites atlas id 0 in place. The backend stamps a version
+        // from the sheet files, so the renderer drops cached sheets of a rebuilt atlas and the
+        // browser can keep the sheets of an unchanged one. Older backends send none: stamp one
+        // here so a rebuild is still noticed, at the cost of downloading the sheets every time.
+        if (loaded) loaded.version ??= Date.now()
         atlas.value = loaded
         atlasFetched.value = true
     }
@@ -147,6 +149,7 @@ export const useMediaStore = defineStore('mediaStore', () => {
             if (!idx[m.id]) idx[m.id] = m
         }
         maps.value = idx
+        mapsFetched.value = true
     }
 
     async function loadMapData(mapId: number) {
@@ -172,11 +175,12 @@ export const useMediaStore = defineStore('mediaStore', () => {
         maps.value        = {}
         atlas.value       = undefined
         atlasFetched.value = false
+        mapsFetched.value = false
     }
 
     return {
         // State
-        vectorTypes, vectorStats, vectorTasks, maps, atlas, atlasFetched,
+        vectorTypes, vectorStats, vectorTasks, maps, atlas, atlasFetched, mapsFetched,
         // Computed
         hasMaps, hasAtlas, atlasTask, atlasTaskPercent, atlasCoverage, atlasRequested,
         // Actions

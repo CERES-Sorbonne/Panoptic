@@ -427,6 +427,30 @@ export class ScrollLayout {
         return lineKey(ref)
     }
 
+    /**
+     * Px of the whole node on screen: its header and everything under it (its body, or its
+     * children). What a sticky header may stick over before the end of its group pushes it out.
+     * 0 for a node without a header.
+     */
+    headerSpan(node: NodeId): number {
+        const i = this.index.get(node)
+        return i === undefined || !this.a.header[i] ? 0 : this.a.height[i]
+    }
+
+    /** Px of the whole node on screen, with or without a header line (0 for a node not indexed). */
+    nodeHeight(node: NodeId): number {
+        const i = this.index.get(node)
+        return i === undefined ? 0 : this.a.height[i]
+    }
+
+    /** The node's parent, or undefined for the root (and a node not indexed). */
+    parentOf(node: NodeId): NodeId | undefined {
+        const i = this.index.get(node)
+        if (i === undefined) return undefined
+        const p = this.a.parent[i]
+        return p < 0 ? undefined : this.a.ids[p]
+    }
+
     /** The lines from `from` to `to` included, in display order, at most `max` of them. */
     between(from: LineRef, to: LineRef, max = 1000): LocatedLine[] {
         const out: LocatedLine[] = []
