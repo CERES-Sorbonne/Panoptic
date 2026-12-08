@@ -27,14 +27,13 @@ Out of scope: migrating existing projects to this layout.
 
 ## 1. Scope and requirements
 
-`data.db` holds the annotated data of a project: images, files, instances, subimages, their
+`data.db` holds the annotated data of a project: images, files, instances, boxes, their
 property values, and the history of every change. It is a store, not a query engine. The
 layout must serve four operations, and is chosen for them, not for ad-hoc queries:
 
 1. **Load a property column.** On open, and when a column is first needed, the engine reads
    every value of one property and builds its typed column (note 05 §3.6). This is the hot read
-   path. A column load must be one range read of one B-tree, with no decode per cell except for
-   `box` (§4).
+   path. A column load must be one range read of one B-tree, with no decode per cell.
 2. **Write values.** User edits, imports, scans and plugin results, from one cell to a whole
    column in one transaction. Each transaction takes one `sequence`. Writes the user may undo
    are commits and also write `entity_log` rows (§7).
@@ -46,8 +45,8 @@ layout must serve four operations, and is chosen for them, not for ad-hoc querie
 4. **Stay readable from outside.** Plugins read and write the file directly through the Python
    plugin API (note 09). Scripts read it with plain SQL. Every value must be in a typed column
    of a table documented here: no opaque blobs, no state that only the app can decode, no
-   derived copy that a direct write would leave stale. The few JSON columns (`box` cells,
-   `tags.parents`, `file_sources.excludes` and `metadata`, `entity_log.changes`) must stay
+   derived copy that a direct write would leave stale. The few JSON columns
+   (`tags.parents`, `file_sources.excludes` and `metadata`, `entity_log.changes`) must stay
    readable with SQLite's `json_each` / `json_extract`.
 
 Platform requirements:
@@ -77,8 +76,7 @@ cache) costs about twice a warm one: 1.60 s against 782 ms for the 7 bench colum
 - **No decode per cell.** Values are stored as native SQLite types that map straight to the
   engine's column (§4): numbers as INTEGER / REAL, dates as unix ms INTEGER, checkboxes as
   0 / 1, text as raw UTF-8. No JSON text to unquote, no ISO date to parse (a parsed date
-  column loads in 129 ms against 85 ms for a number column). The one exception is a `box`
-  cell, a short JSON array parsed at load (§3 notes, §5).
+  column loads in 129 ms against 85 ms for a number column).
 - **Small rows.** The disk read scales with table size, so every row byte counts on a cold
   open. Images are referred to by an integer `image_id` into `images`, not by the
   40-character hex sha1 string of today's format. That also removes today's sha1 interning,
@@ -105,7 +103,7 @@ The cost is one B-tree update per table and per index, plus the `entity_log` ent
 ### Changes since a sequence
 
 - Every value table and every large structural table (`images`, `files`, `instances`,
-  `folders`, `subimages`) has an index on `sequence`, so "what changed since S" is a range
+  `folders`, `boxes`) has an index on `sequence`, so "what changed since S" is a range
   read. The other tables are small and read whole.
 - Deletes are read from `tombstones` (indexed by `sequence`), since a deleted row is gone from
   its table. A reader that syncs after every commit spends 12.7 ms in total over 2000 commits
@@ -194,20 +192,25 @@ CREATE INDEX instances_image ON instances(image_id);  -- re-pointing on a conten
 CREATE INDEX instances_file  ON instances(file_id);   -- re-pointing when a file goes
 CREATE INDEX instances_seq   ON instances(sequence);
 
--- Subimages: fixed rectangles of an image, each in a namespace (a property: one per algorithm,
--- import or cut). Written through commits, like values. Separate from `images`: a project with
--- no namespace has empty subimage tables and nothing else changes.
-CREATE TABLE subimages (
+-- Boxes: the rectangles of a box set (a property with dtype 'box'), with what the
+-- set says about them. A box is a value of its set: written through commits, logged, undoable.
+-- Separate from `images`: a project with no box set has empty box tables.
+CREATE TABLE boxes (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  image_id     INTEGER NOT NULL,      -- → images.id
-  namespace_id INTEGER NOT NULL,      -- → properties.id, the namespace (dtype 'namespace')
-  x0 REAL NOT NULL, y0 REAL NOT NULL, -- 0..1, in the EXIF-rotated frame, quantized (§3 notes)
-  x1 REAL NOT NULL, y1 REAL NOT NULL,
+  property_id INTEGER NOT NULL,       -- → properties.id, the box set (dtype 'box')
+  image_id    INTEGER NOT NULL,       -- → images.id, the parent image
+  x0 INTEGER NOT NULL, y0 INTEGER NOT NULL, -- 0..10000, 1/10000 of the EXIF-rotated frame (§3 notes)
+  x1 INTEGER NOT NULL, y1 INTEGER NOT NULL,
+  region BLOB NOT NULL,               -- region key, 20 bytes (§3 notes): the vector key in media.db
+  label       TEXT,                   -- what is in the zone ('face', 'cat'). NULL: none
+  confidence  REAL,                   -- 0..1, set by a detector. NULL: none (drawn by hand)
+  color       INTEGER,                -- as the color type. NULL: the front picks one per label
   sequence INTEGER NOT NULL
 ) STRICT;
-CREATE UNIQUE INDEX subimages_box ON subimages(namespace_id, image_id, x0, y0, x1, y1);  -- one namespace = one range
-CREATE INDEX subimages_image ON subimages(image_id);   -- the subimages of an image: overlays, purge
-CREATE INDEX subimages_seq   ON subimages(sequence);
+CREATE INDEX boxes_property ON boxes(property_id, image_id);  -- one box set = one range
+CREATE INDEX boxes_image    ON boxes(image_id);               -- overlays, purge
+CREATE INDEX boxes_region   ON boxes(region);                 -- boxes sharing vectors, vector sweep
+CREATE INDEX boxes_seq      ON boxes(sequence);
 
 -- Locations. A folder stores a name and a parent, not a path: a move or relink is one row.
 CREATE TABLE file_sources (
@@ -265,13 +268,12 @@ CREATE TABLE property_groups (
 
 CREATE TABLE properties (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  dtype TEXT,                         -- the property type (§4); 'namespace' for a namespace
-  mode TEXT,                          -- 'image', 'instance' or 'subimage'
+  dtype TEXT,                         -- the property type (§4); 'box' for a box set
+  mode TEXT,                          -- 'image', 'instance' or 'box'. Always 'image' for a box set
   name TEXT, access TEXT,
   tag_list_id INTEGER,                -- → tag_lists.id, for tag and multi_tags
   system_key TEXT,                    -- set for a system property (width, height, EXIF…)
   property_group_id INTEGER,          -- → property_groups.id
-  namespace_id INTEGER,               -- → properties.id. Set: a 'subimage' property of one namespace
   sequence INTEGER NOT NULL
 ) STRICT;
 
@@ -319,12 +321,12 @@ CREATE INDEX entity_log_tag    ON entity_log(k3) WHERE k3 > 0;        -- a tag's
 CREATE TABLE sequence (id INTEGER NOT NULL) STRICT;   -- one row: the last sequence handed out (§7)
 INSERT INTO sequence (id) VALUES (0);
 
--- User values, live rows only, on images, instances and subimages (no user file values,
+-- User values, live rows only, on images, instances and boxes (no user file values,
 -- note 03 §6). Property first in the key: one column = one contiguous range of one B-tree.
 CREATE TABLE image_values (
   property_id INTEGER NOT NULL,       -- → properties.id
   image_id    INTEGER NOT NULL,       -- → images.id
-  value       ANY NOT NULL,           -- native INTEGER | REAL | TEXT (§4). JSON only for a 'box' cell
+  value       ANY NOT NULL,           -- native INTEGER | REAL | TEXT (§4)
   sequence    INTEGER NOT NULL,
   PRIMARY KEY (property_id, image_id)
 ) STRICT, WITHOUT ROWID;
@@ -339,14 +341,14 @@ CREATE TABLE instance_values (
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX instance_values_seq ON instance_values(sequence);
 
-CREATE TABLE subimage_values (
+CREATE TABLE box_values (
   property_id INTEGER NOT NULL,
-  subimage_id INTEGER NOT NULL,       -- → subimages.id
+  box_id      INTEGER NOT NULL,       -- → boxes.id
   value       ANY NOT NULL,
   sequence    INTEGER NOT NULL,
-  PRIMARY KEY (property_id, subimage_id)
+  PRIMARY KEY (property_id, box_id)
 ) STRICT, WITHOUT ROWID;
-CREATE INDEX subimage_values_seq ON subimage_values(sequence);
+CREATE INDEX box_values_seq ON box_values(sequence);
 
 -- tag and multi_tags: one row per (entity, tag), property first. See §8 Q5 for `tag`.
 CREATE TABLE image_tag_values (
@@ -369,15 +371,15 @@ CREATE TABLE instance_tag_values (
 CREATE INDEX instance_tag_values_tag ON instance_tag_values(tag_id);
 CREATE INDEX instance_tag_values_seq ON instance_tag_values(sequence);
 
-CREATE TABLE subimage_tag_values (
+CREATE TABLE box_tag_values (
   property_id INTEGER NOT NULL,
-  subimage_id INTEGER NOT NULL,
+  box_id      INTEGER NOT NULL,
   tag_id      INTEGER NOT NULL,
   sequence    INTEGER NOT NULL,
-  PRIMARY KEY (property_id, subimage_id, tag_id)
+  PRIMARY KEY (property_id, box_id, tag_id)
 ) STRICT, WITHOUT ROWID;
-CREATE INDEX subimage_tag_values_tag ON subimage_tag_values(tag_id);
-CREATE INDEX subimage_tag_values_seq ON subimage_tag_values(sequence);
+CREATE INDEX box_tag_values_tag ON box_tag_values(tag_id);
+CREATE INDEX box_tag_values_seq ON box_tag_values(sequence);
 
 -- Deletions, for delta sync only. `table_id` names the source table and k1..k3 hold its key
 -- (ids and key order in §3, table ids). A key can appear more than once (deleted, set again,
@@ -406,63 +408,67 @@ CREATE INDEX tombstones_seq ON tombstones(sequence);
 - **Instances.** `image_id` is what the engine loads as the instance → image map, in one scan
   of `instances`. `file_id` is only a hint and is not followed to find the image. An instance
   with no file keeps its image.
-- **Coordinates.** Subimage boxes and `box` cells use coordinates in 0..1, in the frame shown on
-  screen (after EXIF rotation). Every writer must quantize them to 1e-4 with one formula,
-  computed in double precision: `q(x) = round_half_even(x × 10000) / 10000`. In Python that is
-  `round(x * 10000) / 10000`, in Rust `(x * 10000.0).round_ties_even() / 10000.0`. Both give
-  the same double, which the subimage identity needs (an equal box must be an equal key). A
-  coordinate outside 0..1, or a box with `x0 > x1` or `y0 > y1`, is refused. See §8 Q3 for
-  storing integers instead.
-- **Subimages.** A subimage is a fixed rectangle of an image that is an entity of its own:
-  it has values, tags and vectors. Every subimage belongs to a namespace, a property with
-  `dtype = 'namespace'`. Each algorithm, annotation import or cut (below) writes its own
-  namespace, so subimages from different sources never mix: two namespaces can be compared, and
-  one deleted or renamed without touching the other. Two namespaces finding the same box give
-  two rows, each with its own values and vectors. A subimage's identity is (namespace, image,
-  quantized rectangle), and its geometry never changes once written. A re-run that finds the
-  same box upserts the same row and keeps its values.
-  - Subimages hang off the image, not the file: copies of a photo share their subimages, and a
-    move does not touch them.
-  - No thumbnails are stored for subimages. The front crops the image's thumbnail, and a large
-    preview crops the original on demand. Subimage vectors live in `media.db`, keyed by
-    subimage id.
-  - Subimage ids are their own id space. Instances point to images only, never to subimages.
-  - `mode = 'subimage'` properties hold subimage values. With `namespace_id` set, the property
-    belongs to that namespace (a detector's confidence or class) and is deleted with it. With
-    it NULL, it applies to the subimages of any namespace (a person name, "false positive").
-  - The namespace's value on an image is the list of its subimages, read from `subimages`,
-    not stored. Image-side totals over subimages (count, union of their tags per namespace)
-    are derived columns in the engine, never copied into image values: a tag set on the image
-    and a tag reached through one of its faces stay distinct.
-  - Subimages are written through commits and logged in `entity_log` (table ids 15, 6, 7), so
-    a detector run or a namespace deletion can be undone. On a content change, subimages stay
-    on the old image (note 04 §5.3). Purging an image deletes its subimages.
-- **Boxes.** A `box` property (`mode` `image` or `instance`) holds rectangles that the user
-  draws, moves and deletes, each with a name and a color. Its cell in `image_values` or
-  `instance_values` is the whole list, as JSON text:
-  `[[x0,y0,x1,y1,"name",color],…]`.
-  - Coordinates follow the coordinate rule above. `color` is an INTEGER, as for the `color`
-    type. `name` is free text and may be `""`.
-  - An empty list is no row, like any missing value.
-  - A box cell is always written whole: moving one box rewrites the cell. Its writes, history
-    (`table_id` 1 or 2, with the JSON text in `value`), undo and tombstones are those of any
-    value. There is no box id and no box table.
-  - The backend and the plugin API must check the shape on every write: an array of 6-element
-    arrays, four numbers by the coordinate rule, a string, an integer. A cell of another shape
-    is refused, not stored. A cell written by an outside writer that does not parse is "no
-    value" at load, with a warning (note 05 §3.2).
-  - Boxes are not subimages. A box has no identity, no values of its own and no vectors,
-    since its geometry changes with every edit. Names are free text, not tags.
-  - JSON arrays, not objects or a binary blob: a blob loads 3× faster (§5) but scripts could
-    not read it with plain SQL (§1, requirement 4). JSON arrays stay readable
-    (`json_each(value)`) at under 300 ms for 2.5M boxes.
-  - **Cut.** Cutting a box property into a namespace turns its boxes into subimages. Each box
-    becomes a subimage of the box's image (for an instance box, the instance's image). Its
-    name and color become values of a text property and a color property scoped to the
-    namespace. The cut is a snapshot: editing the boxes later does not change the subimages.
-    Cutting again upserts by subimage identity (namespace, image, box): an unchanged box finds
-    its subimage, which keeps its values and vectors. A moved or new box gives a new subimage.
-    A cut is one commit, so it can be undone. Open points: §8 Q6 and Q7.
+- **Coordinates.** Boxes store coordinates as integers in
+  1/10000 units of the frame shown on screen (after EXIF rotation): 0 is the left or top edge,
+  10000 the right or bottom edge. Scripts read `x0 / 10000.0`. A writer that starts from
+  pixels or floats rounds once, to the nearest integer; after that, every value is exact, so
+  equality is exact on every platform and language, with no rounding rule to share. A
+  coordinate outside 0..10000, or a box with `x0 > x1` or `y0 > y1`, is refused. The
+  precision is 1 pixel on a 10,000 px image.
+- **Region key.** A rectangle of an image is named by
+  `sha1("<image sha1>:<x0>,<y0>,<x1>,<y1>")`, the image's hex sha1 and the four integers in
+  decimal, as UTF-8. It is exact and needs no pixel decoding (a hash of decoded pixels would
+  differ between JPEG decoders). Box vectors in `media.db` are keyed by it, so an equal
+  rectangle on the same picture shares vectors, and a rectangle that comes back finds its old
+  ones. A rectangle is stale for a vector space when its key has no vector there: this is
+  computed, never stored as a flag, so it cannot go out of sync. The vector job fills stale
+  keys now or later, and similarity results leave stale rectangles out until then. The key is
+  stored in `boxes.region`, so the vector join and the sweep use an index. The
+  backend and the plugin API compute it on every coordinate write; callers never pass it.
+- **Box sets and boxes.** A box set is a property with `dtype = 'box'` and
+  `mode = 'image'`. It holds boxes, one `boxes` row each: a parent image, coordinates, the
+  region key, and the box info `label`, `confidence` and `color`. Its cell on an image is its
+  boxes on that image, read like a `multi_tags` cell. Each detector run, annotation import or
+  hand-drawn set is its own box set, so results never mix and two runs are compared side
+  by side. A new run writes a new box set: boxes are never matched to each other
+  automatically.
+  - **Box properties** (`mode = 'box'`) hold everything else said about a box: a
+    person name, "false positive", a review status, a detector's extra scores. They are a
+    property system of their own, separate from image properties, and they group and filter
+    boxes the way image properties do images (a box view). Users and plugins create them
+    like any property. A box property is not tied to any box set: it is visible on
+    the boxes of every box set. Its values are keyed by box id (`box_values`,
+    `box_tag_values`) and belong to the box.
+  - Moving or resizing a box, by hand or by a script, updates its row. Its values follow it,
+    and its region key changes, so its vectors are stale until recomputed.
+  - Deleting a box deletes its box values. Deleting a box set deletes its boxes and
+    all their box values. The box properties themselves (the definitions, the
+    columns) stay, since boxes of other box sets use them.
+  - Values are keyed by box id, so two boxes with the same coordinates, in the same or in
+    different box sets, do not share values. Only vectors are shared (below).
+  - **Sharing annotations between runs** is an explicit action, never a coincidence of
+    coordinates: "transfer values from box set A to box set B" pairs boxes by exact
+    region or by overlap (IoU above a threshold) and copies the chosen box properties, in
+    one undoable commit.
+  - **Vectors** are keyed by region key, not by box: boxes with the same region (two runs of
+    one model, copies of a photo) share them and compute them once. A vector whose key no box
+    holds any more is found by a sweep.
+  - Boxes hang off the image, not the file or the instance: copies of a photo share them, and
+    a move does not touch them. Box ids are their own id space. Instances point to images only.
+  - No thumbnails are stored for boxes. The front crops the image's thumbnail, and a large
+    preview crops the original on demand.
+  - Image-side totals over boxes (count, union of their tags per box set) are derived
+    columns in the engine, never copied into image values: a tag set on the image and a tag reached
+    through one of its faces stay distinct.
+  - Boxes are values of their box set. Creating, moving or deleting a box is a commit,
+    logged in `entity_log` (table id 8), and so are box values (6, 7). A detector run, a box
+    edit and a box delete can all be undone. Deleting a box or a box set is an undoable
+    delete (§3, deletes).
+  - A box's `property_id` and `image_id` are set at creation and never change: the first is
+    in its log key, the second names its owner image. Moving a box to another box set is a
+    delete plus a create, so the moved box has a new id and leaves its values behind.
+  - On a content change, boxes stay on the old image (note 04 §5.3). Purging an image
+    deletes its boxes (§3, deletes).
 - **History.** `entity_log` is the one record of which commit changed what: one row per entity
   a commit touched, with `op` and the changed fields. Result tables (every table with a
   `sequence` column except the observed state below) are its replay over active commits and
@@ -474,12 +480,12 @@ CREATE INDEX tombstones_seq ON tombstones(sequence);
   | entity | `table_id` | `k1`, `k2`, `k3` | logged in |
   |---|---:|---|---|
   | value | 1, 2, 6 | `property_id`, row id | `value`, native, as stored in the value table |
+  | box | 8 | `property_id` (the box set), `id` | `changes`: `image_id`, the coordinates, `region`, `label`, `confidence`, `color` |
   | tag value | 4, 5, 7 | `property_id`, row id, `tag_id` | nothing: `op` 1 adds the row, 3 removes it |
   | instance | 10 | `id` | `changes`: `key`, `image_id`, `file_id` |
   | file | 11 | `id` | `changes`: `folder_id`, `image_id`, `name` |
   | folder | 12 | `id` | `changes`: `source_id`, `parent`, `name` |
   | file source | 13 | `id` | `changes`: `dtype`, `name`, `root_url`, `excludes`, `metadata` |
-  | subimage | 15 | `id` (see §8 Q2) | `changes`: `image_id`, `namespace_id`, the box |
   | property, property group, tag, tag list | 20–23 | `id` | `changes`: every column but `sequence` |
 
   Unused key parts are 0, never NULL. A value row stores its value natively in `value`, not
@@ -500,13 +506,14 @@ CREATE INDEX tombstones_seq ON tombstones(sequence);
   written through commits.
 - **Deletes.** A deleted row takes the rows it owns with it (§3, table ids). There are two kinds
   of delete.
-  - **Undoable:** properties (namespaces included), property groups, tags, tag lists,
-    subimages, files (*Remove missing*, note 04 §6.2), folders and values. The delete is a
-    commit. It logs the deleted row only, not the rows it owns. Undo re-inserts the row with
-    its old id and re-resolves the rows it owns from `entity_log`, whose rows from the
-    commits that wrote them are still active.
-  - **Permanent:** images (purge, note 04 §6.6), instances and file sources. The delete writes
-    no commit and no `entity_log` row. It deletes the row and the rows it owns, drops every
+  - **Undoable:** properties (box sets included), property groups, tags, tag lists, boxes,
+    files (*Remove missing*, note 04 §6.2), folders and values. The delete is a commit. It
+    logs the deleted row only, not the rows it owns. Undo re-inserts the row with its old id
+    and re-resolves the rows it owns from `entity_log`, whose rows from the commits that
+    wrote them are still active. Deleting a box set logs one property row, whatever its
+    number of boxes.
+  - **Permanent:** images (purge, note 04 §6.6), instances and file sources. The delete
+    writes no commit and no `entity_log` row. It deletes the row and the rows it owns, drops every
     `entity_log` row keyed by them, and sets `undoable = 0` on the commits those log rows
     belonged to and on the other commits of their `group_id`, which are undone as one. Such a
     commit can no longer be undone or redone, as a whole: there is no partial undo. The
@@ -519,19 +526,31 @@ CREATE INDEX tombstones_seq ON tombstones(sequence);
   - **Dead owners.** While a row is deleted by an undoable delete, or not created because the
     commit that created it is undone, re-resolution skips the rows it owns. Undoing an older
     commit that set a value of a deleted property writes nothing. The value comes back with
-    the property, if its deletion is undone.
+    the property, if its deletion is undone. A box has two owners, its box set
+    (`property_id`) and its image (`image_id`), and is skipped while either is dead.
+  - **Purged images and boxes.** A purge finds the image's boxes in `boxes` (`boxes_image`),
+    so it drops their log rows and those of their box values. A box created by a commit
+    that is undone at purge time is not in `boxes`, and its `image_id` is only inside
+    `changes`, so the purge does not find it. Its log rows stay. A later redo of that commit
+    must not bring it back: re-resolution skips a box whose `image_id` is no longer in
+    `images`, and so skips its box values too (dead owner). Those log rows are dead weight
+    until compaction (§8 Q8), and never resolve to anything.
   - **Finding the owned rows in `entity_log`** (undo of a delete, drop of a permanent one):
     - a property is `k1`: one range of the primary key, `table_id = ? AND k1 = ?`, per value
       table;
-    - an image, instance or subimage is `k2`: one short range, `table_id = ? AND k1 = ? AND
+    - an image, instance or box is `k2`: one short range, `table_id = ? AND k1 = ? AND
       k2 = ?`, per property of its mode;
     - a tag is `k3`: the partial index `entity_log_tag`. The query must repeat its condition,
       `WHERE k3 = ? AND k3 > 0`, or SQLite scans the whole table. The condition is `k3 > 0`
       and not `table_id IN (4, 5, 7)`: they select the same rows, but the `IN` form slows
       every insert, value rows included, by about 0.8 µs (§5);
-    - the tags of a tag list and the properties of a namespace are found by reading the
-      `table_id` 22 or 20 range and filtering on `changes`: both tables are small;
-    - the subimages of a namespace have no indexed path yet: §8 Q2.
+    - the tags of a tag list are found by reading the `table_id` 22 range and filtering on
+      `changes`: the table is small;
+    - the boxes of a box set are one range, `table_id = 8 AND k1 = ?`. It also holds the
+      boxes created by commits that are undone now, which re-resolve to nothing. Their box
+      values are then, per box property, one range `table_id IN (6, 7) AND k1 = ?`, keeping
+      the rows whose `k2` is one of those boxes: one pass per box property, not one lookup
+      per box and per property.
 
 ### Table ids
 
@@ -547,22 +566,22 @@ pass for a real table.
 | 2 | `image_values` | `property_id` | `image_id` | |
 | 4 | `instance_tag_values` | `property_id` | `instance_id` | `tag_id` |
 | 5 | `image_tag_values` | `property_id` | `image_id` | `tag_id` |
-| 6 | `subimage_values` | `property_id` | `subimage_id` | |
-| 7 | `subimage_tag_values` | `property_id` | `subimage_id` | `tag_id` |
+| 6 | `box_values` | `property_id` | `box_id` | |
+| 7 | `box_tag_values` | `property_id` | `box_id` | `tag_id` |
+| 8 | `boxes` | `property_id` | `id` | |
 | 10 | `instances` | `id` | | |
 | 11 | `files` | `id` | | |
 | 12 | `folders` | `id` | | |
 | 13 | `file_sources` | `id` | | |
 | 14 | `images` | `id` | | |
-| 15 | `subimages` | `id` | | |
 | 20 | `properties` | `id` | | |
 | 21 | `property_groups` | `id` | | |
 | 22 | `tags` | `id` | | |
 | 23 | `tag_lists` | `id` | | |
 
 Not listed: `scans` and `pending_changes` (observed state, re-read whole), `commits`,
-`entity_log` and `sequence` (not delta-synced). `images` (14) appears in `tombstones` only,
-since image rows are not logged.
+`entity_log` and `sequence` (not delta-synced). `images` (14) appears in `tombstones`
+only, since image rows are not logged. 15 is retired: never reuse it.
 
 **One rule for owned rows: a row's tombstone stands for every row it owns.** The writer deletes
 the owned rows in the same transaction, with no tombstone and no `entity_log` row of their own.
@@ -571,16 +590,16 @@ transitive: a row owned by an owned row goes too.
 
 | owner | owns |
 |---|---|
-| `images` (purge only) | its `image_values` and `image_tag_values` rows, its subimages |
+| `images` (purge only) | its `image_values` and `image_tag_values` rows, its boxes |
 | `instances` | its `instance_values` and `instance_tag_values` rows |
-| `subimages` | its `subimage_values` and `subimage_tag_values` rows |
+| `boxes` | its `box_values` and `box_tag_values` rows |
 | `file_sources` | its `folders` and their `files` |
-| `properties` | its value and tag rows. For a namespace, also its subimages and the properties scoped to it (`namespace_id`) |
+| `properties` | its value and tag rows. For a box set, also its boxes |
 | `tags` | its rows in the three tag tables |
 | `tag_lists` | its tags |
 
 A purge of 100k images with 20 properties writes 100k tombstones, not 2M. Deleting a
-namespace of 1M subimages writes one. The undo cost of an undoable delete is in `entity_log`
+box set of 1M boxes writes one. The undo cost of an undoable delete is in `entity_log`
 (§5, history). Whether a delete can be undone is set per owner (§3, deletes).
 
 Reading the deletes of one column since a reader's sequence:
@@ -609,17 +628,23 @@ what a reader does with a wrong type).
 |---|---|---|---|
 | `number` | INTEGER or REAL, native | `f64` | already native today (NUMERIC affinity) |
 | `checkbox` | INTEGER 0 / 1 | one byte | SQLite stores 0 and 1 in the row header, with no payload bytes |
-| `date` | **INTEGER, unix ms** (meaning: §8 Q1) | `f64` ms, exact below 2^53 | removes the per-cell ISO parse |
+| `date` | **INTEGER, unix ms** of the wall-clock time read as UTC (note below) | `f64` ms, exact below 2^53 | removes the per-cell ISO parse |
 | `color` | INTEGER | `f64` | |
 | `text`, `url`, `path`, `image_link` | TEXT, raw UTF-8 | `u32` codes into a string dictionary | no JSON unquoting. Interning stays (150–200 ms at 1M distinct, `bench/collection` README, Load) |
-| `tag`, `multi_tags` | `image_tag_values` / `instance_tag_values` / `subimage_tag_values` rows | CSR | property-first key. `tag` holds at most one row per cell (§8 Q5) |
-| image id (system) | `image_id` INTEGER in `files` / `instances` / `subimages` / value tables | `u32` image id, used as the slot | the id comes from SQLite, so there is nothing to intern. Hex hashes only for the API, built on demand |
+| `tag`, `multi_tags` | `image_tag_values` / `instance_tag_values` / `box_tag_values` rows | CSR | property-first key. `tag` holds at most one row per cell (§8 Q5) |
+| image id (system) | `image_id` INTEGER in `files` / `instances` / `boxes` / value tables | `u32` image id, used as the slot | the id comes from SQLite, so there is nothing to intern. Hex hashes only for the API, built on demand |
 | `folder`, `id`, `size`, `mtime`, `created_at`, `status` | INTEGER in `files` / `instances` / `images` | integer columns | |
 | file `name`, instance `key` | TEXT in `files` / `instances` | string dictionary | |
 | `width`, `height` | INTEGER in `image_values` | `f64` | image system values, as `number` |
-| `namespace` | rows of `subimages`, no value table | CSR image → subimage ids, per namespace | the namespace's column on images. Loaded from `subimages_box`: one namespace is one range |
-| subimage box | four REAL in `subimages` | four `f32` | quantized by the writer (§3 notes) |
-| `box` | TEXT, JSON array of `[x0,y0,x1,y1,"name",color]` | CSR row → boxes: four `f32`, name as a `u32` code into a string dictionary, color `u32` | the one JSON value, parsed at load (§5) |
+| `box` | `boxes` rows | CSR image → box ids, per box set: four `u16`, `label` as a `u32` code into a string dictionary, `confidence` `f32`, `color` `u32` | one box set is one range of `boxes_property` |
+
+**Date values are pure data.** The data is expected to be normalized to one time zone before
+import. A `date` stores the wall-clock time as written, encoded as the unix ms of that time read
+as UTC: "2024-05-03 14:00" is the unix ms of 2024-05-03T14:00Z. No time zone is applied
+anywhere, not in the engine and not in the front, so a date shows, sorts, filters and groups
+into day / month / year buckets exactly the same in every front configuration. EXIF dates
+(local time with no zone) import as written. `commits.timestamp` is different: it records when
+a write happened, so it is a true instant in UTC ms.
 
 ## 5. Measured on the 1M bench db
 
@@ -648,25 +673,8 @@ so read the ratio rather than the absolute time. The Rust decode savings come on
   estimates from the load bench's breakdown. They must be re-measured once
   `bench/collection/load` reads this layout, before note 05 §5.4 uses them as targets.
 
-The two benches below were scratch runs on 2026-11-16. They must be added to
-`bench/collection` before implementation starts, so their numbers can be reproduced.
-
-### Box encodings
-
-1M image cells in `image_values` (the layout above), with 1–4 boxes each, 2.5M boxes in all.
-There are 92k distinct names: mostly 50 class names, plus 10% unique names. Rust with
-`rusqlite`, warm cache, median of 5. *Decode* builds the engine column: the CSR, four `f32`,
-the color, and the name interned into a dictionary.
-
-| encoding | value bytes | scan only | scan + decode |
-|---|---:|---:|---:|
-| JSON objects `{"x0":…,"name":…,"color":…}` | 211 MB | 48 ms | 404 ms |
-| **JSON arrays `[x0,y0,x1,y1,"name",color]`** | **124 MB** | 52 ms | **284 ms** |
-| binary blob (f32 ×4, u32, length + UTF-8) | 73 MB | 47 ms | 93 ms |
-
-JSON arrays are the encoding (§3, boxes). The blob would be 3× faster and 40% smaller, at the
-cost of a value that only the app and the plugin API can decode. A box column is loaded only
-when a view draws it or an operator uses it, never at open unless asked.
+The bench below was a scratch run on 2026-11-16. It must be added to
+`bench/collection` before implementation starts, so its numbers can be reproduced.
 
 ### History
 
@@ -737,7 +745,7 @@ since its sequence.
    updates with that value. `sequence.id` is then the last sequence handed out. SQLite has one
    writer at a time, so sequences are in commit order.
 2. **Decisions are commits.** Every write that the user may undo (values, tags, properties,
-   subimages, imports, the decided part of a scan, report options, plugin results) must insert
+   boxes, imports, the decided part of a scan, report options, plugin results) must insert
    one `commits` row and one `entity_log` row per entity it changed, with the logged columns
    of §3. A value written without its log row is lost the next time an undo or redo
    re-resolves that entity. A large write may split into several commits of one `group_id`,
@@ -788,76 +796,6 @@ for anything else. The Project's change follower decides when (note 00 §5.2).
 Each question gives the context, the options and a proposed answer. A question is closed by
 editing the spec above and removing it here.
 
-### Q1. What a `date` value means
-
-**Context.** §4 stores a date as INTEGER unix ms, so a load does no parsing. That fixes the
-encoding, not the meaning. Today the front treats dates as UTC wall-clock time: `DateInput`
-shows and edits the UTC fields (`getUTCDate`, `getUTCMonth`), grouping buckets days, months
-and years in UTC (`core/group/dateBuckets.ts`), and sorting and filtering compare `getTime()`.
-The Python backend, on its side, writes `datetime.now()` (naive local time) for commit
-timestamps. Once grouping moves to the backend engine, a day bucket needs a fixed rule, or two
-clients in different time zones see different groups.
-
-**Options.**
-
-- (a) **Wall-clock time stored as if it were UTC.** "2024-05-03 14:00" is stored as the unix ms
-  of 2024-05-03T14:00Z, whatever the user's zone. No time zone is applied anywhere: not in the
-  engine, not in the front. It matches the front exactly. EXIF dates (local time with no zone)
-  import as written. Two dates taken in different zones compare by their wall clocks, not by
-  the true instant.
-- (b) **True instants (UTC) plus a display zone.** Correct for comparing instants, but every
-  day bucket, filter bound and display needs a zone. Imports without a zone have to guess one.
-  Today's front behaviour changes.
-
-**Proposed:** (a) for property values, written in §4 as "unix ms of the wall-clock time read as
-UTC". `commits.timestamp` is a true instant in UTC ms, since it records when the write
-happened, not a date the user typed.
-
-### Q2. Finding a namespace's subimages in `entity_log`
-
-**Context.** Deleting a namespace is undoable (§3, deletes). Its undo re-inserts the namespace
-and must re-resolve its subimages from `entity_log`. A subimage is logged as `(15, id)`, with
-its `namespace_id` inside the `changes` JSON, so the only way to find a namespace's subimages
-is to read every subimage log row ever written and parse its JSON: at 1M subimages, a scan of
-1M rows and 1M JSON parses for one undo, growing with every detector run. The same lookup is
-needed to drop log rows when a namespace's subimages go with a purge. Tags of a tag list and
-properties of a namespace have the same shape but are small tables, so a scan is fine there.
-
-**Options.**
-
-- (a) **Key a subimage by its namespace:** `(15, namespace_id, id)`, in `entity_log` and in
-  `tombstones`. The subimages of a namespace become one range of the primary key, like the
-  values of a property. Same size, same insert cost. A purge, which knows each subimage's
-  namespace from the live row before it deletes it, still finds them.
-- (b) Keep `(15, id)` and add a partial index on `json_extract(changes, '$.namespace_id')`
-  for table 15. More bytes, an expression evaluated on every insert, and a key that hides one
-  of its parts in JSON.
-- (c) Make namespace deletion permanent. Simple, but a detector run that went wrong could not
-  be undone, against the goal stated in §3 (subimages).
-
-**Proposed:** (a). Nothing is implemented yet, so changing the key of table 15 costs nothing.
-The subimage row of the table ids would read `15 | subimages | namespace_id | id |`.
-
-### Q3. Coordinates as REAL or as integers
-
-**Context.** A subimage's identity includes its four coordinates (`subimages_box`). With REAL
-columns, identity holds only if every writer produces the exact same double for the same box.
-§3 now fixes one quantization formula (`q(x)`, ties to even) so the backend and the plugin API
-agree, but any writer that rounds differently (another language, a script that ignores the
-rule) silently creates duplicate subimages instead of finding the existing one.
-
-**Options.**
-
-- (a) **REAL with the fixed formula** (the current text). Readable as-is in SQL. Identity
-  depends on every writer applying `q` exactly.
-- (b) **INTEGER in 1/10000 units** (0..10000). Equality is exact by construction, rows are
-  smaller (SQLite stores small integers in 2 bytes, a REAL in 8: about 24 MB less per 1M
-  subimages), and scripts read `x0 / 10000.0`. `box` cells would use the same units in their
-  JSON, for one rule everywhere.
-
-**Proposed:** (b), if the readability cost (`/ 10000.0` in scripts) is acceptable. Otherwise
-keep (a) and have the plugin API refuse coordinates that are not already `q(x)`.
-
 ### Q4. Batch size for plugin writes
 
 **Context.** SQLite has one writer. While a plugin writes a batch, a user edit from the UI waits
@@ -894,7 +832,7 @@ about it, so a new implementation would get it wrong.
 **Options.**
 
 - (a) **Store `tag` as a scalar value:** the `tag_id` INTEGER in `image_values` /
-  `instance_values` / `subimage_values`, logged as a value (table ids 1, 2, 6). The cell is then
+  `instance_values` / `box_values`, logged as a value (table ids 1, 2, 6). The cell is then
   one entity and resolves like any value, with no special case. Deleting a tag reads the
   property ranges of the properties using its tag list (`WHERE value = ?` inside the range), and
   undeleting it reads their `entity_log` ranges: both are bounded by those properties' sizes,
@@ -907,41 +845,6 @@ about it, so a new implementation would get it wrong.
 
 **Proposed:** (a). It removes a correctness rule that every future resolver must remember, at
 the cost of slower tag deletes on `tag` properties, which are rare.
-
-### Q6. Cutting boxes again after boxes moved or were deleted
-
-**Context.** A cut is a snapshot (§3, boxes). Cutting again finds unchanged boxes by identity,
-and moved or new boxes give new subimages. A box that was moved or deleted since the last cut
-leaves its old subimage behind, with the values and vectors it got since.
-
-**Options.**
-
-- (a) **Keep it**, and list such subimages in the cut's report, with an action to remove them
-  (one undoable commit).
-- (b) **Delete it** as part of the cut. The namespace then mirrors the boxes, but values set on
-  the old subimage (a name, a "false positive" flag) are lost, unless the user undoes the cut.
-- (c) Ask at each cut.
-
-**Proposed:** (a). It never loses work silently, and the report keeps the namespace clean on
-request.
-
-### Q7. Cutting an instance box property: two instances, one box
-
-**Context.** Subimages hang off images. Two instances of the same image (two samples of one
-picture) that hold the same box map to one subimage identity (namespace, image, box), so the
-cut merges them into one subimage. Their names or colors may differ, and the scoped text and
-color properties hold one value per subimage.
-
-**Options.**
-
-- (a) **Merge on purpose.** The name and color come from the instance with the smallest id; the
-  cut report lists the conflicts.
-- (b) **Keep them apart** by adding the instance to the subimage identity. This breaks "subimages
-  hang off the image" (note 03): vectors and overlays would no longer be shared by copies.
-- (c) Refuse to cut an instance box property into a namespace where conflicts exist.
-
-**Proposed:** (a). A subimage describes a region of the picture, so two equal boxes are one
-region. Different names on it are a conflict in the data, which the report shows.
 
 ### Q8. History compaction
 
@@ -973,8 +876,8 @@ and the length of the undo history, which note 04 §8 already ties to auto-purge
 - **Deleting a folder.** Folders are an undoable delete (§3, deletes), but the owner table does
   not list them, so a folder delete must tombstone and log each of its subfolders and files.
   Making folders owners would write one tombstone instead, but its undo would then need the
-  files of a folder from `entity_log`, where `folder_id` is inside `changes`: the problem of Q2,
-  on a table that can be large. Proposed: keep per-row deletes for folders, since a user rarely
+  files of a folder from `entity_log`, where `folder_id` is inside `changes`, so finding them
+  means a scan and a JSON parse per log row, on a table that can be large. Proposed: keep per-row deletes for folders, since a user rarely
   deletes a folder from the project (*Remove from project* goes through `excludes`, note 04).
 
 ### Decided or tracked elsewhere
