@@ -848,6 +848,11 @@
         "show_image": "Afficher les images",
         "show_points": "Afficher les points",
         "grid_layout": "Disposition en grille",
+        "timeline_layout": "Disposition chronologique",
+        "time_property": "Propriété de temps de la chronologie",
+        "undated": "sans date",
+        "no_time_property_title": "Aucune propriété de temps",
+        "no_time_property": "La chronologie a besoin d'une propriété de type date ou nombre.",
         "group_outlines": "Contours et noms des groupes",
         "fill_cells": "Remplir les cases (recadrage carré)",
         "snake": {

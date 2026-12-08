@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Instance } from '@/data/models'
+import { Instance, Property } from '@/data/models'
 import PointMapSelection from './PointMapSelection.vue'
 import AtlasDropdown from './AtlasDropdown.vue'
 import type { AtlasLoadProgress } from '@/mixins/mapview/AtlasLayerManager'
@@ -26,6 +26,9 @@ const props = defineProps<{
     gridDensity: number | null
     // Stretch of the projection; null in the grid layout, which hides the slider.
     mapSpread: number | null
+    // Properties the timeline can use for its axis; null outside the timeline, which hides the choice.
+    timeProperties: Property[] | null
+    timePropertyId: number | null
     // Atlas status, shown by the atlas dropdown.
     atlasLoad: AtlasLoadProgress | null
     mapMissing: number
@@ -41,6 +44,7 @@ const emits = defineEmits([
     'update:gridDensity',
     'update:mapSpread',
     'update:scoreThreshold',
+    'update:timePropertyId',
     'delete:map'
 ])
 
@@ -105,6 +109,14 @@ async function updateMap(event) {
                 @update:model-value="emits('update:mapSpread', $event)" />
         </WithToolTip>
 
+        <WithToolTip v-if="props.hasMaps && props.timeProperties?.length" message="map.time_property" class="border-width-control d-flex align-items-center">
+            <i class="bi bi-clock-history" style="font-size: 13px;"></i>
+            <select class="time-select" :value="props.timePropertyId ?? ''"
+                @change="emits('update:timePropertyId', Number(($event.target as HTMLSelectElement).value))">
+                <option v-for="p in props.timeProperties" :key="p.id" :value="p.id">{{ p.name }}</option>
+            </select>
+        </WithToolTip>
+
         <WithToolTip v-if="props.hasMaps && props.scoreFilter" message="map.score_threshold" class="border-width-control d-flex align-items-center">
             <i class="bi bi-funnel me-1" style="font-size: 13px;"></i>
             <RangeInput :min="props.scoreFilter.min" :max="props.scoreFilter.max" :step="0.01" :live="true"
@@ -155,6 +167,16 @@ async function updateMap(event) {
 
 .border-width-control :deep(.custom-slider) {
     width: 90px;
+}
+
+.time-select {
+    max-width: 160px;
+    font-size: 12px;
+    color: var(--text-primary);
+    background: var(--island-surface);
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-sm);
+    padding: 1px 4px;
 }
 
 .score-info {
