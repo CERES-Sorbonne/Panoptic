@@ -9,8 +9,9 @@ import { LineHost, lineIterators, treeLinesBuiltKey } from './treeLines';
 
 const props = defineProps<{
     imageSize: number,
+    // Ancestors + own group (non-sticky tree): one indent column each, click scrolls to its top.
+    parentIds?: number[],
     item: ImageLine,
-    parentIds: number[],
     // The tree the line is a range of (the manager's GroupResult).
     result: LineHost,
     properties: Property[],
