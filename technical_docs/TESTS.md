@@ -91,7 +91,9 @@ chaque tag garde ses images quand une partie des vecteurs texte vient du cache.
 `tests/test_clustering.py` : kNN cosinus torch (comparé à un calcul exhaustif numpy, sur CPU) et
 chemin HDBSCAN (UMAP + HDBSCAN) sur des groupes synthétiques bien séparés. Tourne avec ou sans
 CUDA ; sans CUDA, c'est le kNN pynndescent d'UMAP qui est utilisé. Vérifie aussi que le
-préchauffage du chemin HDBSCAN part une seule fois, au premier clustering k-means.
+préchauffage du chemin HDBSCAN part une seule fois, au premier clustering k-means, et que HDBSCAN
+réutilise la map PaCMAP / UMAP la plus récente du même type de vecteur qui contient toutes les
+images (ni t-SNE, ni map d'un autre type de vecteur, ni map incomplète).
 
 `tests/test_api_embedder.py` : types de vecteurs calculés par une API d'embeddings, contre un faux
 serveur local aux formats llama.cpp et vLLM (batchs, ordre des vecteurs, erreurs, tâche de calcul,
