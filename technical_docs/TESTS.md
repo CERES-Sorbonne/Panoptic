@@ -88,6 +88,11 @@ image→image et texte→image, et le chemin de calcul utilisé en prod (`forwar
 `tests/test_cluster_by_tags.py` : `cluster_by_tags` sans modèle (vecteurs factices), vérifie que
 chaque tag garde ses images quand une partie des vecteurs texte vient du cache.
 
+`tests/test_clustering.py` : kNN cosinus torch (comparé à un calcul exhaustif numpy, sur CPU) et
+chemin HDBSCAN (UMAP + HDBSCAN) sur des groupes synthétiques bien séparés. Tourne avec ou sans
+CUDA ; sans CUDA, c'est le kNN pynndescent d'UMAP qui est utilisé. Vérifie aussi que le
+préchauffage du chemin HDBSCAN part une seule fois, au premier clustering k-means.
+
 `tests/test_api_embedder.py` : types de vecteurs calculés par une API d'embeddings, contre un faux
 serveur local aux formats llama.cpp et vLLM (batchs, ordre des vecteurs, erreurs, tâche de calcul,
 actions du plugin). Avec `PANOPTICML_TEST_API_URL` (et `PANOPTICML_TEST_API_KEY` si besoin), teste
