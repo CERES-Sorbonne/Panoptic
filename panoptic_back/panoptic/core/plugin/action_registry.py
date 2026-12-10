@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import inspect
 import logging
+import math
 from enum import Enum
 from pathlib import Path
 from typing import Callable
@@ -79,6 +80,20 @@ def _raw(value):
     return value.value if isinstance(value, Enum) else value
 
 
+def _parse_str(str_type: str, value: str):
+    """int / float / bool from a string, or None (the parameter keeps its default) if it is not one."""
+    value = value.strip()
+    if str_type == 'bool':
+        return {'true': True, 'false': False}.get(value.lower())
+    try:
+        number = float(value)
+    except ValueError:
+        return None
+    if not math.isfinite(number):
+        return None
+    return int(number) if str_type == 'int' else number
+
+
 def _add_conditions(fn_name: str, params: list[ParamDescription],
                     visible_if: dict[str, dict[str, list]]) -> None:
     """visible_if: {param: {other_param: [values that show param]}}"""
@@ -141,6 +156,11 @@ class Action:
                     raw = VectorType(**raw)
             elif desc.type in ('folder_path', 'file_path'):
                 raw = param_type(raw)
+            elif desc.type in ('int', 'float', 'bool') and isinstance(raw, str):
+                # a number field the browser cannot parse (emptied, or "-" while typing) comes as a string
+                raw = _parse_str(desc.type, raw)
+                if raw is None:
+                    continue
             kwargs[desc.name] = raw
         return self._fn(ctx, **kwargs)
 

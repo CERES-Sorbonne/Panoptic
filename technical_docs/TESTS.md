@@ -17,7 +17,8 @@ cd panoptic_back && python -m pytest test panoptic/core/task/tests
   projets (`test_legacy_migration.py`, `test_conversion.py`), l'import de dossier et l'import / export
   CSV (`test_import_export.py`, sur les images et CSV de `test/data`).
 - Les actions de plugin (`test_action_registry.py`) : conditions d'affichage des paramètres
-  (`visible_if`), un paramètre caché garde sa valeur par défaut même si l'UI l'envoie.
+  (`visible_if`), un paramètre caché garde sa valeur par défaut même si l'UI l'envoie. Un nombre ou un
+  booléen reçu en texte (champ vidé, saisie en cours) est converti, ou garde sa valeur par défaut.
 - La commande de mise à jour d'un plugin pip (`test_plugin_installer.py`) : un torch CUDA passe par
   uv avec `--torch-backend=auto` pour rester CUDA, les autres cas gardent `pip install -U` ; sans uv,
   la mise à jour est refusée si pip remplacerait un torch CUDA (rapport `--dry-run`).
@@ -89,11 +90,13 @@ image→image et texte→image, et le chemin de calcul utilisé en prod (`forwar
 chaque tag garde ses images quand une partie des vecteurs texte vient du cache.
 
 `tests/test_clustering.py` : kNN cosinus torch (comparé à un calcul exhaustif numpy, sur CPU) et
-chemin HDBSCAN (UMAP + HDBSCAN) sur des groupes synthétiques bien séparés. Tourne avec ou sans
-CUDA ; sans CUDA, c'est le kNN pynndescent d'UMAP qui est utilisé. Vérifie aussi que le
-préchauffage du chemin HDBSCAN part une seule fois, au premier clustering k-means, et que HDBSCAN
-réutilise la map PaCMAP / UMAP la plus récente du même type de vecteur qui contient toutes les
-images (ni t-SNE, ni map d'un autre type de vecteur, ni map incomplète).
+action HDBSCAN `compute_density_clusters` (UMAP + HDBSCAN) sur des groupes synthétiques bien
+séparés, plafond de taille des clusters, rattachement des images non classées, très petites
+sélections. Tourne avec ou sans CUDA ; sans CUDA, c'est le kNN pynndescent d'UMAP qui est utilisé.
+Vérifie aussi que le préchauffage du chemin HDBSCAN part une seule fois, au premier clustering
+k-means, que sans sélection les vecteurs sont lus sans filtre sha1, que la réduction UMAP est
+mise en cache par type de vecteur (réutilisée pour le projet et ses sous-ensembles, recalculée
+après un import, jamais remplacée par celle d'une sélection plus petite).
 
 `tests/test_api_embedder.py` : types de vecteurs calculés par une API d'embeddings, contre un faux
 serveur local aux formats llama.cpp et vLLM (batchs, ordre des vecteurs, erreurs, tâche de calcul,
