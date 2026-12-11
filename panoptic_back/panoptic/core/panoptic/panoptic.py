@@ -13,7 +13,9 @@ from panoptic.core.plugin.plugin_installer import (
     SOURCE_GIT, SOURCE_PATH, SOURCE_PIP, PluginInstaller, torch_version,
 )
 from panoptic.core.panoptic.legacy_migration import LegacyMigrationService
-from panoptic.core.project.conversion import STATUS_OK, check_project, convert_project
+from panoptic.core.project.conversion import (
+    STATUS_OK, MigrationError, check_project, convert_project,
+)
 from panoptic.core.project.project import Project
 
 
@@ -66,11 +68,14 @@ class Panoptic:
 
     def get_projects_state(self) -> list[ProjectState]:
         with self._lock:
-            loaded = set(self._loaded_projects.keys())
+            loaded = dict(self._loaded_projects)
         states = []
         for k in self.db.get_projects():
-            # a loaded project was checked when it was opened
+            # a loaded project was checked when it was opened; its `problem` then tells about a
+            # migration done at that open (backup and report paths), the only channel the front
+            # already shows for a project (layout3_plan.md step 7)
             compat = check_project(k.path) if k.id not in loaded else None
+            problem = compat.reason if compat else _migration_note(loaded[k.id])
             states.append(ProjectState(
                 id=k.id,
                 path=k.path,
@@ -78,7 +83,7 @@ class Panoptic:
                 excluded_plugins=k.excluded_plugins,
                 loaded=k.id in loaded,
                 status=compat.status if compat else STATUS_OK,
-                problem=compat.reason if compat else None,
+                problem=problem,
             ))
         return states
 
@@ -142,14 +147,21 @@ class Panoptic:
         all_plugins = self.db.get_plugins()
         project_plugins = [p for p in all_plugins if p.id not in key.excluded_plugins]
         project = Project(Path(key.path), plugin_keys=project_plugins)
-        project.start()
+        try:
+            project.start()
+        except MigrationError as exc:
+            # the original data.db is untouched (migrate_project's contract)
+            project.close()
+            raise ValueError(f"Project {key.name!r} cannot be opened: its data could not be "
+                             f"migrated to the new layout ({exc}). The project files were "
+                             f"not changed.") from exc
 
         with self._lock:
             self._loaded_projects[id_] = project
         return project
 
     def convert_project(self, id_: str) -> Path:
-        """Rebuild an outdated project's data DB in place. Returns the backup path."""
+        """Migrate a project's data DB to layout 3 in place. Returns the backup path."""
         key = next((k for k in self.db.get_projects() if k.id == id_), None)
         if not key:
             raise ValueError(f"Project {id_!r} is not registered")
@@ -161,6 +173,9 @@ class Panoptic:
             self._converting.add(id_)
         try:
             return convert_project(key.path)
+        except MigrationError as exc:
+            raise ValueError(f"Project {key.name!r} could not be migrated ({exc}). The project "
+                             f"files were not changed.") from exc
         finally:
             with self._lock:
                 self._converting.discard(id_)
@@ -318,3 +333,11 @@ def _hash_password(password: str) -> str:
 
 def _verify_password(password: str, stored_hash: str) -> bool:
     return _hash_password(password) == stored_hash
+
+
+def _migration_note(project: Project) -> str | None:
+    m = project.migration
+    if not m:
+        return None
+    return (f"data migrated to the new layout when opened ({m['seconds']} s); "
+            f"backup: {m['backup']}; report: {m['report']}")

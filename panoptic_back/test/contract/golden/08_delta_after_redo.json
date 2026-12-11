@@ -3,7 +3,7 @@
     "image_values": [
       {
         "key": "sha1s",
-        "property_id": 12,
+        "property_id": 1002,
         "rows": [
           [
             "<sha1:a/img_a00.png>",
@@ -17,7 +17,7 @@
       },
       {
         "key": "sha1s",
-        "property_id": 13,
+        "property_id": 1003,
         "rows": [
           [
             "<sha1:a/img_a00.png>",
@@ -33,7 +33,7 @@
     "instance_values": [
       {
         "key": "ids",
-        "property_id": 11,
+        "property_id": 1001,
         "rows": [
           [
             "<inst:a/img_a00.png>",
@@ -47,7 +47,7 @@
       },
       {
         "key": "ids",
-        "property_id": 14,
+        "property_id": 1004,
         "rows": [
           [
             "<inst:a/img_a00.png>",
@@ -76,7 +76,7 @@
       "max_image_value": 0,
       "max_instance": 0,
       "max_instance_value": 0,
-      "max_sequence": "<seq:+4>"
+      "max_sequence": "<seq:+6>"
     }
   },
   "content_type": "application/json",

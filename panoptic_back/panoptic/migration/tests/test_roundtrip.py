@@ -50,16 +50,6 @@ from panoptic.migration.writers.panoptic_db import read_project_config   # noqa:
 FIXTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures")
 SHAPES = ("P0", "P1", "v1", "v2", "v3", "v4", "v5", "v6", "v7a", "v7b", "v7c")
 
-#: `checkbox = false` stops being *stored* at 0.4.5 -- `clean_and_separate_values`
-#: deletes any falsy value -- so v4+ fixtures hold 6 fewer rows per scope than
-#: v1-v3 do from the identical build script (MISSION 1.3).  The round-trip below
-#: compares each fixture against *its own* legacy DB, so it never has to know
-#: this; this table only pins the shape of the ground truth so a silent change
-#: in the fixtures cannot pass unnoticed.
-FALSE_IS_STORED = {"P0": True, "P1": True, "v1": True, "v2": True, "v3": True,
-                   "v4": False, "v5": False, "v6": False, "v7a": False,
-                   "v7b": False, "v7c": False}
-
 TAG_DTYPES = ("tag", "multi_tags")
 
 
@@ -565,8 +555,13 @@ class ValueTests(RoundTripCase):
                     self.assertLess(len(tagged), len(p.after.files),
                                     "unset should not become set")
 
-    def test_the_checkbox_shape_is_the_per_version_one_not_a_uniform_one(self):
-        """`checkbox = false` genuinely vanishes upstream from 0.4.5 on."""
+    def test_no_checkbox_false_is_invented(self):
+        """L5: an unset checkbox stays unset; `false` is never synthesised.
+
+        The fixtures write `check = True` only (0.4.5+ would delete `false`), so
+        no shape holds a falsy row. `CheckboxFalseIsCarriedTests` covers the
+        explicit `false` rows real v1-v3 projects have.
+        """
         for shape, p in self.pairs():
             with self.subTest(shape=shape):
                 checkboxes = [n for n, (d, _m) in p.after.properties.items()
@@ -577,11 +572,8 @@ class ValueTests(RoundTripCase):
                 stored += [v for name, _k, v in p.after.sha1_values
                            if name in checkboxes]
                 falsy = [v for v in stored if v in (("bool", False), ("num", 0.0))]
-                if FALSE_IS_STORED[shape]:
-                    self.assertTrue(falsy, "v1-v3 do store `false` rows")
-                else:
-                    self.assertEqual(falsy, [], "v4+ never stored `false`")
-                # either way, nothing was invented and nothing was lost:
+                self.assertEqual(falsy, [], "the fixtures hold no `false` rows")
+                # nothing was invented and nothing was lost:
                 self.assertEqual(
                     len(stored),
                     len([1 for name, _k, _v in p.before.instance_values
@@ -910,6 +902,68 @@ class SparseInstanceIdsAreNotCompactedTests(unittest.TestCase):
             conn.close()
         self.assertEqual(reg["instances"], self.NEW_ID + 1)
         self.assertEqual(reg["files"], self.NEW_ID + 1)
+
+
+class CheckboxFalseIsCarriedTests(unittest.TestCase):
+    """L5: projects last written by 0.4.4 or older store explicit `false` rows.
+
+    The fixtures write `check = True` only, so set some checkbox rows to
+    `false` on a *copy* of each shape that really stored them, and check every
+    one comes out as `false` next to the untouched `true` rows.
+    """
+
+    SHAPES = ("P0", "P1", "v1", "v2", "v3")
+    FLIPPED_PER_PROPERTY = 6
+
+    #: legacy tables holding non-tag values; v1-v3 use the default pair
+    VALUE_TABLES = {"P0": ("images_properties",), "P1": ("property_values",)}
+    DEFAULT_TABLES = ("instance_property_values", "image_property_values")
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="migrator-rt-false-")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _migrate_with_false_rows(self, shape):
+        """Copy `shape`, set some checkbox rows to `false`, migrate the copy."""
+        work = os.path.join(self.tmp, shape)
+        os.makedirs(work)
+        src = os.path.join(work, "panoptic.db")
+        shutil.copy(os.path.join(FIXTURES, shape, "panoptic.db"), src)
+        conn = sqlite3.connect(src)
+        flipped = 0
+        try:
+            checkboxes = [r[0] for r in conn.execute(
+                "SELECT id FROM properties WHERE type = 'checkbox'")]
+            for table in self.VALUE_TABLES.get(shape, self.DEFAULT_TABLES):
+                for pid in checkboxes:
+                    flipped += conn.execute(
+                        "UPDATE %s SET value = 'false' WHERE rowid IN (SELECT rowid "
+                        "FROM %s WHERE property_id = ? LIMIT ?)" % (table, table),
+                        (pid, self.FLIPPED_PER_PROPERTY)).rowcount
+            conn.commit()
+        finally:
+            conn.close()
+        out = os.path.join(work, "out")
+        detection = detect_db(src)
+        report = Report(work, src, out, dry_run=False)
+        report.set_detection(detection)
+        run_pipeline(detection, src, out, report)
+        return legacy_snapshot(shape, src), migrated_snapshot(out), flipped
+
+    def test_every_false_row_is_carried(self):
+        for shape in self.SHAPES:
+            with self.subTest(shape=shape):
+                before, after, flipped = self._migrate_with_false_rows(shape)
+                self.assertGreater(flipped, 0)
+                self.assertEqual(after.instance_values, before.instance_values)
+                self.assertEqual(after.sha1_values, before.sha1_values)
+                falsy = [v for label in ("instance_values", "sha1_values")
+                         for name, _k, v in getattr(after, label)
+                         if after.properties[name][0] == "checkbox"
+                         and v == ("bool", False)]
+                self.assertEqual(len(falsy), flipped)
 
 
 # ---------------------------------------------------------------------------

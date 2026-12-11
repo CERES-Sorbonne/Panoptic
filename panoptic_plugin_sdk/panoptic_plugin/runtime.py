@@ -279,9 +279,18 @@ class PluginRuntime:
             log.warning(f'{name} received before project.open, ignored')
             return
         try:
-            await self.loop.run_in_executor(self.executor, functools.partial(getattr(self.plugin, name), *args))
+            await self.loop.run_in_executor(
+                self.executor, functools.partial(self._in_unit, None, getattr(self.plugin, name), *args))
         except Exception:
             log.exception(f'{name} failed')
+
+    def _in_unit(self, author, fn, *args, **kwargs):
+        """Run ``fn`` with its data.db writes as one write unit (one commit)."""
+        project = self.plugin.project
+        if project is None:
+            return fn(*args, **kwargs)
+        with project.write_unit(author=author):
+            return fn(*args, **kwargs)
 
     # -- handlers ----------------------------------------------------------------------------
     async def _project_open_handler(self, params: dict) -> dict:
@@ -299,6 +308,7 @@ class PluginRuntime:
                                          direct_data_writes=plugin.direct_data_writes,
                                          project_id=project.get('id') or self.config.project_id)
             plugin._load_params(params.get('params'))
+            plugin.tasks.unit_scope = plugin.project.write_unit   # a task run is one write unit
 
             def start():
                 plugin.refresh_vector_types()
@@ -338,7 +348,10 @@ class PluginRuntime:
             if inspect.iscoroutinefunction(fn):
                 result = await fn(ctx, **kwargs)
             else:
-                result = await self.loop.run_in_executor(self.executor, functools.partial(fn, ctx, **kwargs))
+                # a sync action call is one write unit, one commit (09 §5.3); async actions are
+                # not (their writes are one unit per commit(): see layout3_plan.md step 7b)
+                result = await self.loop.run_in_executor(
+                    self.executor, functools.partial(self._in_unit, ctx.user_id, fn, ctx, **kwargs))
             return result_from_any(result)
         except asyncio.CancelledError:
             ctx.cancelled.set()

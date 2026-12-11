@@ -11,12 +11,17 @@ Plugins import everything they need from `panoptic.plugin`.
 from __future__ import annotations
 
 import threading
+from contextlib import contextmanager
 from pathlib import Path
 from random import randint
 from typing import TYPE_CHECKING, Any, Callable, Iterable, List, Mapping
 
-from panoptic.core.databases.data.data_reader import DataReader
-from panoptic.core.databases.data.data_writer import DataWriter
+from panoptic.core.databases.layout3.adapter import Adapter
+from panoptic.core.databases.layout3.adapter_writes import ApiWriter
+from panoptic.core.databases.layout3 import plugin_api as l5
+from panoptic.core.databases.layout3.errors import WriteError
+from panoptic.core.databases.layout3.reader import Reader
+from panoptic.core.databases.layout3.schema import open_data_db
 from panoptic.core.databases.media.create import datastore_desc
 from panoptic.core.databases.media.media_db import MediaDB
 from panoptic.core.databases.media.models import ImageType, Map, Vector, VectorType
@@ -28,6 +33,7 @@ from panoptic.core.databases.data.models import (
 )
 from panoptic.core.databases.entity_schema import OP_CREATE
 from panoptic.core.plugin.action_registry import ActionRegistry, build_function_description
+from panoptic.core.project.write_group import current_group, is_group_error, joined, write_group
 from panoptic.core.task.task import Task
 from panoptic.models.action_models import ActionContext, FunctionDescription
 from panoptic.models.models import PropertyMode, PropertyType
@@ -36,6 +42,7 @@ if TYPE_CHECKING:
     from panoptic.core.task.task_manager import TaskManager
 
 _TAG_DTYPES = {PropertyType.tag.value, PropertyType.multi_tags.value}
+_TAG_LIST_DTYPES = _TAG_DTYPES | {'weighted_multi_tags'}   # properties with a tag list
 # user_defaults keys under user_id 'plugin.<name>'
 _OWNED_PROPERTIES = 'properties'      # {plugin key: property id}
 _OWNED_GROUPS     = 'property_groups' # {group name: property group id}
@@ -54,6 +61,14 @@ def _plugin_lock(project_db_path: Path, name: str) -> threading.RLock:
 def _first_id(allocated) -> int:
     # ProjectDB.allocate_* returns an int for one id, else a range
     return allocated if isinstance(allocated, int) else list(allocated)[0]
+
+
+def _commit_id(result) -> int | None:
+    if result is None:
+        return None
+    if isinstance(result, dict):
+        return result.get('commit_id')
+    return getattr(result, 'id', None)
 
 
 class PluginProjectInterface:
@@ -89,11 +104,46 @@ class PluginProjectInterface:
     # Private DB helpers — same open/close-per-call pattern as Project
     # ------------------------------------------------------------------
 
-    def __data_reader(self) -> DataReader:
-        return DataReader(str(self._data_path))
+    @contextmanager
+    def __data_reader(self):
+        """The layout 3 read adapter on a connection of its own (v2 `DataReader` API)."""
+        conn = open_data_db(self._data_path, create=False)
+        try:
+            yield Adapter(conn, show_hidden=True)   # plugins see sets, weighted, subimages
+        finally:
+            conn.close()
 
-    def __data_writer(self) -> DataWriter:
-        return DataWriter(str(self._data_path))
+    @contextmanager
+    def __data_writer(self):
+        conn = open_data_db(self._data_path, create=False)
+        try:
+            yield ApiWriter(conn, show_hidden=True)
+        finally:
+            conn.close()
+
+    def __allocate(self, table: str, n: int) -> int:
+        """First of `n` new ids of a data.db table (D14: data.db hands them out)."""
+        with self.__data_writer() as w:
+            return w.allocate(table, n)[0]
+
+    def __write(self, fn, group_id: int | None):
+        """`fn(writer, group_id)`, joining the unit of the current action call (D4) when no
+        `group_id` is given; a unit whose first commit was undone starts a new group."""
+        group = None if group_id is not None else current_group()
+        with self.__data_writer() as w:
+            if group is None:
+                result = fn(w, group_id)
+            else:
+                try:
+                    result = fn(w, group.id)
+                except WriteError as e:
+                    if group.id is None or not is_group_error(e):
+                        raise
+                    group.id = None
+                    result = fn(w, None)
+                group.take(_commit_id(result))
+        self._fire_on_commit()
+        return result
 
     def __media_db(self) -> MediaDB:
         return MediaDB(str(self._media_path), datastore_desc)
@@ -189,11 +239,10 @@ class PluginProjectInterface:
 
         readonly=True marks the property non-editable (access='read'): the UI renders it
         read-only and the HTTP routes refuse any write to it. The plugin itself keeps
-        writing its values normally — this interface commits straight through DataWriter,
+        writing its values normally — this interface commits straight through the writer,
         which is deliberately not guarded.
         """
-        with self.__project_db() as pdb:
-            new_id = _first_id(pdb.allocate_properties(1))
+        new_id = self.__allocate('properties', 1)
         prop = Property(
             id=new_id, dtype=dtype, mode=mode, name=name,
             access='read' if readonly else 'write',
@@ -207,8 +256,7 @@ class PluginProjectInterface:
 
     def add_property_group(self, name: str) -> PropertyGroup:
         """Create a property group and return it with its allocated id."""
-        with self.__project_db() as pdb:
-            new_id = _first_id(pdb.allocate_property_groups(1))
+        new_id = self.__allocate('property_groups', 1)
         group = PropertyGroup(id=new_id, name=name, commit_id=0, operation=OP_CREATE)
         commit = UpsertCommit()
         commit.property_groups[new_id] = group
@@ -289,7 +337,7 @@ class PluginProjectInterface:
 
     def ensure_tags(self, property_id: int, labels: Iterable[str], *,
                     color: int | Callable[[str], int] | None = None) -> dict[str, int]:
-        """Map tag labels to tag ids for a tag / multi_tags property, creating the missing
+        """Map tag labels to tag ids for a tag / (weighted_)multi_tags property, creating the missing
         ones in one commit. Returns {label: id} for the given labels.
 
         color: an int, or a function label -> int, in the UI's 0..11 range. Default: random.
@@ -305,7 +353,7 @@ class PluginProjectInterface:
         found = self.get_properties(id=property_id)
         if not found:
             raise KeyError(f'Property {property_id} does not exist')
-        if found[0].dtype not in _TAG_DTYPES:
+        if found[0].dtype not in _TAG_LIST_DTYPES:
             raise ValueError(f'Property {property_id} is not a tag property')
         return found[0]
 
@@ -317,8 +365,7 @@ class PluginProjectInterface:
         missing = [label for label in wanted if label not in existing]
         new: list[Tag] = []
         if missing:
-            with self.__project_db() as pdb:
-                first = _first_id(pdb.allocate_tags(len(missing)))
+            first = self.__allocate('tags', len(missing))
             for tag_id, label in enumerate(missing, start=first):
                 c = color(label) if callable(color) else color
                 new.append(Tag(id=tag_id, list_id=prop.tag_list_id, parents=[], value=label,
@@ -390,22 +437,136 @@ class PluginProjectInterface:
         Returns None when the payload asserts the state the DB already holds: nothing changed,
         so nothing is committed.
         """
-        with self.__data_writer() as w:
-            result = w.apply_commit(self._name, commit, group_id=group_id)
-        self._fire_on_commit()
-        return result
+        return self.__write(lambda w, gid: w.apply_commit(self._name, commit, group_id=gid),
+                            group_id)
 
     def apply_upsert_commit(self, commit: UpsertCommit, group_id: int = None) -> Commit | None:
-        with self.__data_writer() as w:
-            result = w.apply_upsert_commit(self._name, commit, group_id=group_id)
-        self._fire_on_commit()
-        return result
+        return self.__write(lambda w, gid: w.apply_upsert_commit(self._name, commit, group_id=gid),
+                            group_id)
 
     def apply_delete_commit(self, commit: DeleteCommit, group_id: int = None) -> Commit | None:
-        with self.__data_writer() as w:
-            result = w.apply_delete_commit(self._name, commit, group_id=group_id)
-        self._fire_on_commit()
-        return result
+        return self.__write(lambda w, gid: w.apply_delete_commit(self._name, commit, group_id=gid),
+                            group_id)
+
+    # ------------------------------------------------------------------
+    # Layout 5: subimages, cells by row id, weighted tags, sets (09 §5, `plugin_api`)
+    # Rows are named by id; `level` is 'instance' | 'image' | 'subimage' (None: the
+    # property's first level); subimage coordinates are fractions 0..1. Each write is one
+    # commit (joining the action call's group, D4), undone as one.
+    # ------------------------------------------------------------------
+
+    @contextmanager
+    def __reader(self):
+        conn = open_data_db(self._data_path, create=False)
+        try:
+            yield Reader(conn)
+        finally:
+            conn.close()
+
+    def __commit_changes(self, build) -> Commit | None:
+        """One commit of `build(reader, writer)`'s writer changes (None: nothing to write)."""
+        def fn(w, gid):
+            changes = build(Reader(w.conn), w.writer)
+            if not changes:
+                return None
+            return w._api_commit(w.writer.commit(self._name, None, changes, group_id=gid))
+        return self.__write(fn, None)
+
+    def subimages(self, image_ids: Iterable[int] | None = None,
+                  ids: Iterable[int] | None = None) -> list[dict]:
+        """Subimage rows {id, image_id, x0, y0, x1, y1} (fractions 0..1), by id."""
+        with self.__reader() as r:
+            return l5.read_subimages(r, None if image_ids is None else list(image_ids),
+                                     None if ids is None else list(ids))
+
+    def create_subimages(self, rects: Iterable[tuple]) -> list[int]:
+        """Create subimages from (image_id, x0, y0, x1, y1), coordinates as fractions 0..1 of
+        the EXIF-rotated frame (rounded to 1/10000). Returns the new ids, in order."""
+        rects = list(rects)
+        if not rects:
+            return []
+        made: list[int] = []
+
+        def build(r, writer):
+            made[:] = list(writer.reserve_ids('subimages', len(rects)))
+            return l5.subimage_rows(made, rects)
+        self.__commit_changes(build)
+        return list(made)
+
+    def delete_subimages(self, ids: Iterable[int]) -> Commit | None:
+        """Delete subimages with their values and memberships (undoable)."""
+        ids = l5.check_row_ids(ids)
+        return self.__commit_changes(lambda r, w: l5.subimage_deletes(ids))
+
+    def cell_values(self, property_id: int, level: str | None = None,
+                    ids: Iterable[int] | None = None) -> dict:
+        """{row id: value} of one property at one level. Weighted cells are lists of
+        (tag id, weight), multi_tags cells lists of tag ids."""
+        with self.__reader() as r:
+            return l5.read_values(r, property_id, level, ids)
+
+    def set_values(self, property_id: int, values: Mapping, *, level: str | None = None) -> Commit | None:
+        """Write {row: value} for one property in one commit; None clears a cell.
+
+        With `level`, rows are instance / image / subimage ids. Without it, the legacy keys:
+        sha1 for a sha1-mode property, instance id for an id-mode one (set_sha1_values /
+        set_instance_values)."""
+        if level is None:
+            prop = self.get_properties(id=property_id)
+            if not prop:
+                raise KeyError(f'Property {property_id} does not exist')
+            if prop[0].mode == PropertyMode.sha1.value:
+                return self.set_sha1_values(property_id, values)
+            return self.set_instance_values(property_id, values)
+        return self.__commit_changes(lambda r, w: l5.value_changes(r, property_id, values, level))
+
+    def set_tags(self, property_id: int, tags: Mapping[int, Iterable[int]], *,
+                 level: str | None = None) -> Commit | None:
+        """Write {row id: [tag ids]} for a tag / multi_tags property (the whole cell)."""
+        return self.__commit_changes(
+            lambda r, w: l5.value_changes(r, property_id, tags, level, l5.TAG_ROW_DTYPES))
+
+    def set_weighted_tags(self, property_id: int, tags: Mapping[int, Iterable[tuple]], *,
+                          level: str | None = None) -> Commit | None:
+        """Write {row id: [(tag id, weight)]} for a weighted_multi_tags property (whole cell)."""
+        return self.__commit_changes(
+            lambda r, w: l5.value_changes(r, property_id, tags, level, {'weighted_multi_tags'}))
+
+    def sets(self, kind: str) -> dict[str, int]:
+        """{set name: set id} of a kind ('instance' | 'image' | 'subimage')."""
+        with self.__reader() as r:
+            return l5.read_sets(r, kind)
+
+    def ensure_set(self, kind: str, name: str, parent: int | None = None) -> int:
+        """The id of set `name` of `kind`, created (undoably) when missing, under set `parent`
+        if given (a found set keeps its parent). Thread-safe."""
+        with self.__lock:
+            found = self.sets(kind).get(name)
+            if found is not None:
+                return found
+            made: list[int] = []
+
+            def build(r, writer):
+                made[:] = list(writer.reserve_ids('tags', 1))
+                return [l5.set_tag_row(r, kind, made[0], name, parent)]
+            self.__commit_changes(build)
+            return made[0]
+
+    def add_to_set(self, kind: str, set_id: int, row_ids: Iterable[int]) -> Commit | None:
+        """Put rows (ids of `kind`) in a set. Rows already in it are skipped."""
+        rows = l5.check_row_ids(row_ids)
+        with self.__lock:
+            return self.__commit_changes(lambda r, w: l5.membership_changes(r, kind, set_id, rows, True))
+
+    def remove_from_set(self, kind: str, set_id: int, row_ids: Iterable[int]) -> Commit | None:
+        rows = l5.check_row_ids(row_ids)
+        with self.__lock:
+            return self.__commit_changes(lambda r, w: l5.membership_changes(r, kind, set_id, rows, False))
+
+    def set_members(self, kind: str, set_id: int, direct: bool = False) -> list[int]:
+        """Row ids in a set and its sub-sets, distinct, ascending (`direct=True`: own members only)."""
+        with self.__reader() as r:
+            return l5.read_members(r, kind, set_id, direct)
 
     def _fire_on_commit(self) -> None:
         # Writes bypass Project, so clients are told here to fetch the new delta.
@@ -548,6 +709,16 @@ class PluginProjectInterface:
     def add_task(self, task: Task, high_priority: bool = False) -> Task:
         """Queue a task. It is stopped when the plugin is stopped."""
         task.owner = self._name
+        group = current_group()
+        start = task.start
+
+        def start_in_group(*args, **kwargs):
+            # queued during an action call: its writes join the call's group (D4); queued
+            # outside a call (a hook, another task's thread): the task run is its own unit
+            scope = joined(group) if group is not None else write_group()
+            with scope:
+                return start(*args, **kwargs)
+        task.start = start_in_group
         return self._tasks.add_task(task, high_priority=high_priority)
 
     # ------------------------------------------------------------------

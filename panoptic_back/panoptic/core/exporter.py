@@ -12,7 +12,7 @@ from panoptic.core.databases.data.system_properties import SYSTEM_PROPERTY_MAP
 
 if TYPE_CHECKING:
     from panoptic.core.project.project import Project
-    from panoptic.core.databases.data.data_reader import DataReader
+    from panoptic.core.databases.layout3.adapter import Adapter
 
 _TAG_DTYPES = {'tag', 'multi_tags'}
 
@@ -58,7 +58,7 @@ class Exporter:
     # Internals
     # ------------------------------------------------------------------
 
-    def _write_csv(self, reader: 'DataReader', csv_path: str,
+    def _write_csv(self, reader: 'Adapter', csv_path: str,
                    instance_ids: list[int] | None,
                    property_ids: list[int],
                    key: str) -> None:
@@ -67,13 +67,8 @@ class Exporter:
         tag_map  = {t.id: t.value for t in reader.get_tags()}
 
         # --- base instance list ---
-        from panoptic.core.databases.entity_schema import OP_DELETE
-        from panoptic.core.databases.data.create import (
-            INSTANCES_SCHEMA, FILES_SCHEMA, FOLDERS_SCHEMA,
-        )
-
         if instance_ids is not None:
-            rows = INSTANCES_SCHEMA.get(reader.conn, id=instance_ids)
+            rows = reader.get_instances(id=instance_ids)
         else:
             rows = reader.get_instances()
 
@@ -85,8 +80,7 @@ class Exporter:
             return
 
         # --- key column ---
-        key_col = self._build_key_column(reader, key, all_ids, all_file_ids,
-                                         FILES_SCHEMA, FOLDERS_SCHEMA)
+        key_col = self._build_key_column(reader, key, all_ids, all_file_ids)
 
         # --- column headers ---
         valid_prop_ids = [p for p in property_ids if p in prop_map]
@@ -112,16 +106,15 @@ class Exporter:
 
     # ------------------------------------------------------------------
 
-    def _build_key_column(self, reader, key: str,
-                          all_ids, all_file_ids,
-                          FILES_SCHEMA, FOLDERS_SCHEMA) -> list[str]:
+    def _build_key_column(self, reader, key: str, all_ids, all_file_ids) -> list[str]:
         if key == 'id':
             return [str(i) for i in all_ids]
 
-        file_rows   = FILES_SCHEMA.get(reader.conn)
-        folder_rows = FOLDERS_SCHEMA.get(reader.conn)
-        file_map    = {f.id: f for f in file_rows}
-        folder_map  = {f.id: f for f in folder_rows}
+        wanted = [i for i in set(all_file_ids) if i is not None]
+        file_map   = {f.id: f for f in reader.get_files(id=wanted)} if wanted else {}
+        folder_map = {f.id: f for f in reader.get_folders()}
+        # the full path: the folder's path (from its source's root_url, D21) + the name
+        paths = reader.file_system_values('path', wanted) if wanted else {}
 
         result = []
         for file_id in all_file_ids:
@@ -134,7 +127,7 @@ class Exporter:
                 base   = os.path.basename(f.name or '')
                 result.append(f"{folder.name if folder else ''}/{base}")
             else:  # global_path / path
-                result.append(f.name or '')
+                result.append(paths.get(file_id) or f.name or '')
         return result
 
     # ------------------------------------------------------------------
@@ -200,10 +193,7 @@ class Exporter:
             chunk_ids      = all_ids     [chunk_start: chunk_start + _ROW_CHUNK]
             chunk_file_ids = all_file_ids[chunk_start: chunk_start + _ROW_CHUNK]
 
-            from panoptic.core.databases.data.create import FILES_SCHEMA, FOLDERS_SCHEMA
-            key_col = self._build_key_column(
-                reader, key, chunk_ids, chunk_file_ids, FILES_SCHEMA, FOLDERS_SCHEMA
-            )
+            key_col = self._build_key_column(reader, key, chunk_ids, chunk_file_ids)
             chunk_df = pl.DataFrame({key: key_col})
             id_series = pl.Series('__id__', chunk_ids)
 
@@ -239,13 +229,10 @@ class Exporter:
 
     # ------------------------------------------------------------------
 
-    def _copy_images(self, reader: 'DataReader',
+    def _copy_images(self, reader: 'Adapter',
                      instance_ids: list[int] | None, dest: str) -> None:
-        from panoptic.core.databases.data.create import INSTANCES_SCHEMA, FILES_SCHEMA
-        from panoptic.core.databases.entity_schema import OP_DELETE
-
         if instance_ids is not None:
-            insts = INSTANCES_SCHEMA.get(reader.conn, id=instance_ids)
+            insts = reader.get_instances(id=instance_ids)
         else:
             insts = reader.get_instances()
 
@@ -253,11 +240,12 @@ class Exporter:
         if not file_ids:
             return
 
-        file_map = {f.id: f for f in FILES_SCHEMA.get(reader.conn, id=file_ids)}
+        # the file's full path on disk (folder path from the source's root_url + name)
+        paths = reader.file_system_values('path', file_ids)
         for file_id in file_ids:
-            f = file_map.get(file_id)
-            if f and f.name and os.path.exists(f.name):
+            path = paths.get(file_id)
+            if path and os.path.exists(path):
                 try:
-                    shutil.copy(f.name, dest)
+                    shutil.copy(path, dest)
                 except Exception:
                     pass

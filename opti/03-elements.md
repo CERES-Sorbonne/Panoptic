@@ -16,7 +16,8 @@ reproduced there.
 
 Links only go up. A file always has exactly one image. An instance points to its image (the
 truth) and optionally to a file (a location hint), so an instance whose file is gone keeps its
-image (note 04 §1). Subimages hang off images as a fourth level for values (note 01 §3).
+image (note 04 §1). Subimages (rectangles of an image with their own id) hang off images as a
+fourth level for values; they take the image properties (note 01 §3).
 
 **Naming.** The third level is called **instance**, not element. Today's backend and front
 already use "instance" for the study row. The word also says "one occurrence in the study",
@@ -171,9 +172,13 @@ User properties live on **images** and on **instances**.
   that reaches that image.
 - **Instance properties** say something about one sample: labels, annotations, scores.
 
-A `box` property (rectangles with a name and a color, which the user can edit, note 01 §3)
-lives on either level: on an image for a box about the picture, on an instance for one
-sample's annotation.
+**Subimages** (note 01 §3) have the image properties: a property of mode `image` has cells on
+images and on subimages, kept apart. A detection is a subimage with a `weighted_multi_tags`
+value (class and confidence). There is no `box` property type.
+
+**Sets** are a fixed classification per kind (instances, images, subimages): an entity is in
+zero to all sets of its kind. Each kind has one system `multi_tags` property with its own tag
+list (note 01 §3, sets).
 
 Files keep **system properties** only: path, folder, name, mtime.
 

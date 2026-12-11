@@ -4,7 +4,8 @@ import os
 from pathlib import Path
 from typing import Callable, Coroutine
 
-from panoptic.core.databases.data.data_reader import DataReader
+from panoptic.core.databases.layout3.adapter import Adapter
+from panoptic.core.databases.layout3.schema import open_data_db
 
 WATCH_PANOPTIC_DB: bool = os.getenv('WATCH_PANOPTIC_DB', '0') == '1'
 
@@ -30,13 +31,17 @@ class DbWatcher:
 
     async def run(self) -> None:
         self._running = True
-        with DataReader(str(self._data_db_path)) as reader:
+        conn = open_data_db(self._data_db_path, create=False)
+        try:
+            reader = Adapter(conn)
             self._last_seq = reader.get_next_sequence()
             while self._running:
                 await asyncio.sleep(0.1)
                 await self._check(reader)
+        finally:
+            conn.close()
 
-    async def _check(self, reader: DataReader) -> None:
+    async def _check(self, reader: Adapter) -> None:
         try:
             new_seq = reader.get_next_sequence()
         except Exception:

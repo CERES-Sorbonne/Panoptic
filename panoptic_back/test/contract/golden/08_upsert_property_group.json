@@ -3,7 +3,7 @@
     "properties": [
       {
         "dtype": "text",
-        "id": 11,
+        "id": 1001,
         "mode": "id",
         "name": "Note"
       }

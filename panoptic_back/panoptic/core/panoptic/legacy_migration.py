@@ -30,6 +30,7 @@ logger = logging.getLogger(__name__)
 BYTES_PER_INSTANCE = 1200
 
 STATUS_DONE = 'done'
+LAYOUT3_STEP = 'data_layout3'
 STATUS_FAILED = 'failed'
 STATUS_DISMISSED = 'dismissed'
 
@@ -397,7 +398,7 @@ class LegacyMigrationService:
 
         source_db = os.path.join(run.legacy_path, 'panoptic.db')
         run.status = 'running'
-        run.stage_count = len(PIPELINE)
+        run.stage_count = len(PIPELINE) + 1    # + the data.db layout 3 migration
         self._emit(run)
 
         self.reports_dir.mkdir(parents=True, exist_ok=True)
@@ -423,6 +424,14 @@ class LegacyMigrationService:
             detection = detect_db(source_db)
             report.set_detection(detection)
             run_pipeline(detection, source_db, run.dest_path, report, home_db=None)
+            # the migrator writes a v2 data.db; the app opens layout 3 only (step 7)
+            from panoptic.core.databases.layout3.migrate import migrate_project, needs_migration
+            if needs_migration(run.dest_path):
+                from panoptic.core.project.conversion import assert_migration_available
+                assert_migration_available(run.dest_path)   # step 7: migration deferred
+                l3 = migrate_project(run.dest_path)
+                report.step(LAYOUT3_STEP, f"data.db migrated in {l3.seconds:.1f} s; backup "
+                                          f"{os.path.join(run.dest_path, l3.backup)}")
             report.status = 'ok'
 
             key = self._panoptic.import_project(run.dest_path)

@@ -63,6 +63,12 @@ Stays in the front:
   tab reference it by `collectionId`, so two views can share one collection. It holds the state
   (`CollectionState` with the row kind and `pile_by` + `FilterState` + `SortState` +
   `GroupState` + custom groups and cluster overlay), the computed stages and a revision.
+- **Scope**: the rows a collection starts from, set with the tab: every row of its kind, or the
+  union of one or more sets of that kind, each with its sub-sets (note 01 §3, sets). Several
+  sets are always a union: the scope is not a filter, it limits the starting rows, and the
+  filters refine within it. The `active` stage starts from the scope. A scope lets the store
+  load only the scope's cells (note 05 §10). Saving a selection as a set (`add_to_set` with the
+  selected ids) gives a scope back later.
 - **Stages**: `active → filtered → sorted → tree → piles/overlay`. Each stage is an immutable
   `Arc` value computed from the previous one. A state change recomputes from the first stage it
   affects.

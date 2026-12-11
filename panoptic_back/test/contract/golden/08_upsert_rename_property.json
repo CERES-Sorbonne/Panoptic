@@ -3,7 +3,7 @@
     "properties": [
       {
         "dtype": "number",
-        "id": 12,
+        "id": 1002,
         "mode": "sha1",
         "name": "Rating"
       }

@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import json
 import subprocess
 from pathlib import Path
@@ -11,12 +12,15 @@ ROOT = Path(__file__).resolve().parents[2]
 REF_PYTHON = ROOT / 'panoptic_back' / '.venv' / 'bin' / 'python'
 REF_HELPER = Path(__file__).with_name('ref_helper.py')
 
+# 40-hex sha1 of each test image (layout 3 stores images by their hash)
+SHA = {k: hashlib.sha1(k.encode()).hexdigest() for k in ('a1', 'a2', 'dup', 'b1')}
+
 IMAGES = [
-    ('/data/a', 'a1.jpg', 'sha_a1'),
-    ('/data/a', 'a2.jpg', 'sha_a2'),
-    ('/data/a', 'dup.jpg', 'sha_dup'),
-    ('/data/b', 'b1.jpg', 'sha_b1'),
-    ('/data/b', 'dup.jpg', 'sha_dup'),
+    ('/data/a', 'a1.jpg', SHA['a1']),
+    ('/data/a', 'a2.jpg', SHA['a2']),
+    ('/data/a', 'dup.jpg', SHA['dup']),
+    ('/data/b', 'b1.jpg', SHA['b1']),
+    ('/data/b', 'dup.jpg', SHA['dup']),
 ]
 
 

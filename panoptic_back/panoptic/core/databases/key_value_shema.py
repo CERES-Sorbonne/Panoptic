@@ -44,9 +44,6 @@ class KeyValueSchema(_typing.Generic[T]):
     _defaults: dict[str, Any]               = field(init=False, repr=False)
     _field_names: frozenset[str]            = field(init=False, repr=False)
 
-    @property
-    def trackable(self): return False
-
     def __post_init__(self) -> None:
         self._fields     = list(msgspec.structs.fields(self.struct_cls))
         self._field_names = frozenset(f.name for f in self._fields)

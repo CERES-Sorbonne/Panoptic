@@ -1,0 +1,1652 @@
+{
+ "machine": {
+  "cpu": "Apple M4 Pro",
+  "cores": 14,
+  "python": "3.13.12",
+  "pillow": "11.3.0",
+  "vips": "8.18"
+ },
+ "corpus": {
+  "n": 100,
+  "formats": [
+   "jpeg",
+   "mpo"
+  ],
+  "min_wh": [
+   635,
+   964
+  ],
+  "max_wh": [
+   7360,
+   4912
+  ],
+  "mpix_p50": 4.9152,
+  "file_mb_mean": 2.3907059,
+  "types": [
+   {
+    "id": 1,
+    "name": "small",
+    "format": "jpeg",
+    "width": 256,
+    "height": 256
+   },
+   {
+    "id": 2,
+    "name": "large",
+    "format": "jpeg",
+    "width": 1024,
+    "height": 1024
+   }
+  ]
+ },
+ "images": [
+  {
+   "sha1": "139982be4c979f31d96554134f05dc40798d0b0f",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_14568474601_92b6814883_o/photo.jpeg",
+   "w": 653,
+   "h": 490,
+   "format": "jpeg",
+   "bytes": 98426
+  },
+  {
+   "sha1": "5a98823a05b1952ed48223feaac4bbc941231fce",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_14570125734_98ce62bdb5_o/photo.jpeg",
+   "w": 653,
+   "h": 490,
+   "format": "jpeg",
+   "bytes": 68026
+  },
+  {
+   "sha1": "d24f4f7c9f6f7dc19bfb929ef9ef74e6676949dd",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_14385412827_d939cc0344_o/photo.jpeg",
+   "w": 653,
+   "h": 490,
+   "format": "jpeg",
+   "bytes": 65740
+  },
+  {
+   "sha1": "170f6d7a2852a6b8d1239771c4ae6d344f2c4047",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_5110230504_492bd334cf_o_grid_1_0.004_0.004.xml_1_1_0.992205/photo.jpeg",
+   "w": 900,
+   "h": 600,
+   "format": "jpeg",
+   "bytes": 367803
+  },
+  {
+   "sha1": "b96a9a0d9a518899f74b6cb90c44200852f1f8a1",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_5078695349_beeddd0840_4068_54734366@N02/photo.jpeg",
+   "w": 635,
+   "h": 964,
+   "format": "jpeg",
+   "bytes": 99413
+  },
+  {
+   "sha1": "2237e5bb5c427bd17d9ba0aed0f05cd47f8ea19b",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_5081860468_72e3389bfb_4089_8868875@N03/photo.jpeg",
+   "w": 1024,
+   "h": 648,
+   "format": "jpeg",
+   "bytes": 115691
+  },
+  {
+   "sha1": "0123ce02a952cf8b2c5a9fe18deee5e1a7912e37",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_4982682397_d05ed7c641_4109_11834819@N08_grid_1_0.004_0.004.xml_0_0_0.450823/photo.jpeg",
+   "w": 671,
+   "h": 1010,
+   "format": "jpeg",
+   "bytes": 152736
+  },
+  {
+   "sha1": "56e7086d7cccdd7a3918f89894472cf94c413fcd",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_8241192541_2185ce21f5_8482_23588227@N04/photo.jpeg",
+   "w": 1024,
+   "h": 678,
+   "format": "jpeg",
+   "bytes": 285981
+  },
+  {
+   "sha1": "1aaa17e651b217306671404658f9dc543a95c0d3",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_6626652695_58ca0946a8_7015_33499050@N03/photo.jpeg",
+   "w": 1024,
+   "h": 680,
+   "format": "jpeg",
+   "bytes": 78003
+  },
+  {
+   "sha1": "396d985d1984bdb9eaf9e76e0ea9741108585bdb",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_8700408314_d4a30eb1c5_8125_76384935@N00/photo.jpeg",
+   "w": 1024,
+   "h": 680,
+   "format": "jpeg",
+   "bytes": 128954
+  },
+  {
+   "sha1": "abddf1817e4b2b2e6b4c5212e981769850720f26",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_9608947328_1e97493b78_5548_40465137@N02/photo.jpeg",
+   "w": 1024,
+   "h": 680,
+   "format": "jpeg",
+   "bytes": 212607
+  },
+  {
+   "sha1": "05afde58554c83ceb88d909d680fe21384ac16c0",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_5923250224_0426da77f6_6130_23402444@N07/photo.jpeg",
+   "w": 1024,
+   "h": 681,
+   "format": "jpeg",
+   "bytes": 163945
+  },
+  {
+   "sha1": "90c0bcc20d57a6e52487e5f3d8e96b6f7e69f462",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_5984886953_fa6d534622_6129_99902949@N00/photo.jpeg",
+   "w": 1024,
+   "h": 681,
+   "format": "jpeg",
+   "bytes": 218801
+  },
+  {
+   "sha1": "c2b94c222606258ce5253a8a72a0d4e939062c47",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_4299957887_34586ffb6d_4055_70563951@N00/photo.jpeg",
+   "w": 1024,
+   "h": 681,
+   "format": "jpeg",
+   "bytes": 220081
+  },
+  {
+   "sha1": "eaa2734af9e8bfcc131e3e07651399c26e39ece7",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_5945635691_293571468d_6028_14902850@N05_grid_1_0.004_0.004.xml_1_0_1.05841/photo.jpeg",
+   "w": 1024,
+   "h": 681,
+   "format": "jpeg",
+   "bytes": 221918
+  },
+  {
+   "sha1": "1b671503946564e2e922eb2f1292d09e886b9b8d",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_6586949423_70bfb0025a_7141_8060450@N03_grid_1_0.004_0.004.xml_1_1_0.666489/photo.jpeg",
+   "w": 1024,
+   "h": 683,
+   "format": "jpeg",
+   "bytes": 195233
+  },
+  {
+   "sha1": "5235c0540bac1b1bec12735dde40b14390a795d3",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_14263012119_cf365b88cb_o/photo.jpeg",
+   "w": 1024,
+   "h": 683,
+   "format": "jpeg",
+   "bytes": 152254
+  },
+  {
+   "sha1": "739e0e791d34add601439c7f9a00451e0ae849e7",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_4673875472_05a833414a_b/photo.jpeg",
+   "w": 1024,
+   "h": 683,
+   "format": "jpeg",
+   "bytes": 679570
+  },
+  {
+   "sha1": "a13fcc5b73ba046cb7d973354555c896b71481f0",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_10230536135_de95a53979_7349_29572618@N08/photo.jpeg",
+   "w": 1024,
+   "h": 683,
+   "format": "jpeg",
+   "bytes": 195319
+  },
+  {
+   "sha1": "c5d752ffaf5e76b6170c25fd64231219e70e694c",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_9177430890_392f1960f1_2853_29572618@N08/photo.jpeg",
+   "w": 1024,
+   "h": 683,
+   "format": "jpeg",
+   "bytes": 224087
+  },
+  {
+   "sha1": "fd8c8076ed7209e50b0859d59859cfd7199c2b4e",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_6586887663_329409745d_7143_8060450@N03/photo.jpeg",
+   "w": 1024,
+   "h": 683,
+   "format": "jpeg",
+   "bytes": 144668
+  },
+  {
+   "sha1": "54aff796e7e64dca998a64d466f703e46dfb04fc",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_2938318062_52c303c39d_3048_93452648@N00/photo.jpeg",
+   "w": 1024,
+   "h": 685,
+   "format": "jpeg",
+   "bytes": 158007
+  },
+  {
+   "sha1": "0c4758891147b43067f4d6f38e6cff1fb0432fe6",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_2801981081_b9e3ce2f78_3125_12991473@N00/photo.jpeg",
+   "w": 1024,
+   "h": 687,
+   "format": "jpeg",
+   "bytes": 166488
+  },
+  {
+   "sha1": "4829af6b32e3a894c0f328c0831871d329a08df0",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_6038860476_ecf242d7af_6069_53074617@N00/photo.jpeg",
+   "w": 1024,
+   "h": 706,
+   "format": "jpeg",
+   "bytes": 177086
+  },
+  {
+   "sha1": "00605010b6622942ff4790da5fafc4da994613c8",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_14512479425_a81ba958ac_3880_11602696@N00_grid_1_0.004_0.004.xml_0_0_0.508599/photo.jpeg",
+   "w": 1024,
+   "h": 730,
+   "format": "jpeg",
+   "bytes": 109386
+  },
+  {
+   "sha1": "0cb94e87645162199d0ef02747459f7af07436ee",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_7675453842_33a4cb859b_7261_63866672@N08/photo.jpeg",
+   "w": 1024,
+   "h": 768,
+   "format": "jpeg",
+   "bytes": 222214
+  },
+  {
+   "sha1": "19ee8fe153b3f9c7228e434cb6bf2a22aa073303",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_475715173_d33a5d146b_181_21428225@N00/photo.jpeg",
+   "w": 1024,
+   "h": 768,
+   "format": "jpeg",
+   "bytes": 95263
+  },
+  {
+   "sha1": "3db3cdfc73075013e5b95a98f62edbd4f5eea5ce",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_8012533603_0fa340ecd7_8448_77295011@N06/photo.jpeg",
+   "w": 1024,
+   "h": 768,
+   "format": "jpeg",
+   "bytes": 173204
+  },
+  {
+   "sha1": "5b9440a4e98c0fd80576b3af402db8ab2952ff2f",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_9424652160_30ffe2b5d7_7406_85558707@N00/photo.jpeg",
+   "w": 1024,
+   "h": 768,
+   "format": "jpeg",
+   "bytes": 319885
+  },
+  {
+   "sha1": "788c53032ab80ad76238a4bd9380337a291dcbcf",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_9934637904_45f40d0857_2830_98427232@N03/photo.jpeg",
+   "w": 1024,
+   "h": 768,
+   "format": "jpeg",
+   "bytes": 149392
+  },
+  {
+   "sha1": "91e4bc0acf434af178b21ae574e8c87c53fcaa9f",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_7257590876_cfabb1cb1c_7241_58191568@N03/photo.jpeg",
+   "w": 1024,
+   "h": 768,
+   "format": "jpeg",
+   "bytes": 213247
+  },
+  {
+   "sha1": "a9759bd59dd7bd93b609d8810c3389d78be62db7",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_7705821224_32ab285a9d_7252_53913744@N03/photo.jpeg",
+   "w": 1024,
+   "h": 768,
+   "format": "jpeg",
+   "bytes": 172188
+  },
+  {
+   "sha1": "bdc253be19936ffa5e4c0775aa6f60e995ee8e97",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_9344280293_ba5b75fe2c_7316_87637435@N00/photo.jpeg",
+   "w": 768,
+   "h": 1024,
+   "format": "jpeg",
+   "bytes": 257710
+  },
+  {
+   "sha1": "e0eba974a51a21cba8a4479df2071f576e53f36f",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_469903193_5badf36800_171_75452460@N00/photo.jpeg",
+   "w": 1024,
+   "h": 768,
+   "format": "jpeg",
+   "bytes": 131951
+  },
+  {
+   "sha1": "13f53c769ea283acc5d2ea4e73fbbcd9deb602ed",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_13944445187_49e023efd8_7416_75452460@N00/photo.jpeg",
+   "w": 1024,
+   "h": 769,
+   "format": "jpeg",
+   "bytes": 283622
+  },
+  {
+   "sha1": "7c1aedb2de68daf2bcefc2cfc8f425b072488ed0",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_7281958632_743a5b6c30_7214_18186670@N07/photo.jpeg",
+   "w": 1024,
+   "h": 817,
+   "format": "jpeg",
+   "bytes": 225990
+  },
+  {
+   "sha1": "e79a90a38b091463941dda2232a5b373782c4307",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_8009553693_2970c54d3a_o/photo.jpeg",
+   "w": 1280,
+   "h": 851,
+   "format": "jpeg",
+   "bytes": 184607
+  },
+  {
+   "sha1": "f8059189ba9880a9cbd3cdcaa9a9db539b96d470",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_9208229958_6b9533e204_o/photo.jpeg",
+   "w": 1214,
+   "h": 1178,
+   "format": "jpeg",
+   "bytes": 1114239
+  },
+  {
+   "sha1": "73b9cfa58d9b84e637c967da7a02c7bfdcf20610",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_9028621934_00532cc19c_o/photo.jpeg",
+   "w": 1500,
+   "h": 998,
+   "format": "jpeg",
+   "bytes": 408994
+  },
+  {
+   "sha1": "fb824613b4b63208c624796334b69816d34e579d",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_14079166231_5d8667408f_o/photo.jpeg",
+   "w": 1600,
+   "h": 1067,
+   "format": "jpeg",
+   "bytes": 2574262
+  },
+  {
+   "sha1": "a2dd70d7d8694f843b3e8fc8df6349357f089203",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_249958834_f2b2ebe117_o/photo.jpeg",
+   "w": 1600,
+   "h": 1200,
+   "format": "jpeg",
+   "bytes": 381776
+  },
+  {
+   "sha1": "f55dae76953b339808b575e5fa8e81ca1ccc20d0",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_1389984883_80633ce2d3_o/photo.jpeg",
+   "w": 1600,
+   "h": 1200,
+   "format": "jpeg",
+   "bytes": 560886
+  },
+  {
+   "sha1": "29496e7a4b303df8d2e298de449b90a1a393dca6",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_6817021639_2158d58291_o/photo.jpeg",
+   "w": 1824,
+   "h": 1368,
+   "format": "jpeg",
+   "bytes": 489616
+  },
+  {
+   "sha1": "fd98e7c4a8cb3880c2e22c4e818359b3da2a27f3",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_5411983280_a8c5b9febf_o/photo.jpeg",
+   "w": 1854,
+   "h": 1444,
+   "format": "jpeg",
+   "bytes": 448360
+  },
+  {
+   "sha1": "6aaff99e281edff0b603c0c5e25a51b85900719f",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_8279921943_875cd4ab04_o/photo.jpeg",
+   "w": 2000,
+   "h": 1500,
+   "format": "jpeg",
+   "bytes": 861885
+  },
+  {
+   "sha1": "45db7e24a6036881a6880f7cce5372a1a9fc0ff4",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_3747468168_26b94d8b75_o/photo.jpeg",
+   "w": 2048,
+   "h": 1536,
+   "format": "jpeg",
+   "bytes": 360841
+  },
+  {
+   "sha1": "eb6ee4bfb78ba6332b6ea4635b92dcf8d74f5f16",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_13928279975_cfe9b76042_o/photo.jpeg",
+   "w": 2048,
+   "h": 1536,
+   "format": "jpeg",
+   "bytes": 1252448
+  },
+  {
+   "sha1": "7f57a59128aa5b76e70e015f7ad8b35cd35bd1c2",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_2167157404_bb49eb337b_o/photo.jpeg",
+   "w": 2272,
+   "h": 1704,
+   "format": "jpeg",
+   "bytes": 1117934
+  },
+  {
+   "sha1": "b0f8e72472cab8b9534865eeadb2db5be339e806",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_8580089964_6594a1a730_o_grid_1_0.008_0.008.xml_1_0_0.505659/photo.jpeg",
+   "w": 2600,
+   "h": 1733,
+   "format": "jpeg",
+   "bytes": 1092291
+  },
+  {
+   "sha1": "4e2ded7c2f2c71c24abbdcf4e8cd888916c83488",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_103386372_b7a7a6680f_o/photo.jpeg",
+   "w": 2560,
+   "h": 1920,
+   "format": "jpeg",
+   "bytes": 1479076
+  },
+  {
+   "sha1": "f705113abf441856eeb35328c821bcf83dccd227",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_2117895887_d0888908bc_o/photo.jpeg",
+   "w": 2560,
+   "h": 1920,
+   "format": "jpeg",
+   "bytes": 870471
+  },
+  {
+   "sha1": "4e9885853be5b3f4cee6b8a8f716a065543663dd",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_3111768766_910ae6e712_o/photo.jpeg",
+   "w": 2592,
+   "h": 1944,
+   "format": "jpeg",
+   "bytes": 1008606
+  },
+  {
+   "sha1": "4f42d1a16799f6df606bcaa2ea5cc91f6b351f63",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_14356008539_32ddeca949_o/photo.jpeg",
+   "w": 2800,
+   "h": 2100,
+   "format": "jpeg",
+   "bytes": 2147792
+  },
+  {
+   "sha1": "373fdb052829f36f8b76ca4df4df36576bf915e3",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_8116694653_c4dcbec8e7_o_grid_1_0.004_0.004.xml_1_0_0.884749/photo.jpeg",
+   "w": 2816,
+   "h": 2112,
+   "format": "jpeg",
+   "bytes": 2286046
+  },
+  {
+   "sha1": "f28ac884b48a28d158d098864d4a408c05c83a2d",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_8127926172_fe5d0c126e_o/photo.jpeg",
+   "w": 2816,
+   "h": 2112,
+   "format": "jpeg",
+   "bytes": 3711322
+  },
+  {
+   "sha1": "b5e078991bca501831c094efb61bf2db9ef3d067",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_2182879168_8028c72196_o_grid_1_0.004_0.004.xml_1_1_0.552798/photo.jpeg",
+   "w": 2848,
+   "h": 2136,
+   "format": "jpeg",
+   "bytes": 3701259
+  },
+  {
+   "sha1": "cba90f4378d16512e8087fc07ccd91b5cde4f7c4",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_3273244486_bc7d782fcc_o_grid_1_0.004_0.004.xml_1_0_0.398143/photo.jpeg",
+   "w": 3280,
+   "h": 2150,
+   "format": "jpeg",
+   "bytes": 4301333
+  },
+  {
+   "sha1": "5d618e20b76ccf44e8613fc5f582250ae069a54f",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_4610916401_73f8834fa1_o/photo.jpeg",
+   "w": 3072,
+   "h": 2304,
+   "format": "jpeg",
+   "bytes": 2462592
+  },
+  {
+   "sha1": "8018c163eecac1eb2754267b953818dc8d696b2f",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_5971329640_575c06556d_o/photo.jpeg",
+   "w": 3072,
+   "h": 2304,
+   "format": "jpeg",
+   "bytes": 1717105
+  },
+  {
+   "sha1": "b2b773b85181cfc8bdda396fb7e16c1fb5aef83f",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_9411444554_258ed92089_o/photo.jpeg",
+   "w": 3346,
+   "h": 2317,
+   "format": "jpeg",
+   "bytes": 2990442
+  },
+  {
+   "sha1": "45926a992a9bcf8e031e35fb628b1e3bf62b3ac6",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_9351902269_666df24d94_o/photo.jpeg",
+   "w": 3456,
+   "h": 2304,
+   "format": "jpeg",
+   "bytes": 2133827
+  },
+  {
+   "sha1": "184e06cc961d5e13148e581c5ea8b337328addfb",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_3620041114_5ff27db8e1_o_grid_1_0.004_0.004.xml_1_0_0.631202/photo.jpeg",
+   "w": 3264,
+   "h": 2448,
+   "format": "jpeg",
+   "bytes": 1429275
+  },
+  {
+   "sha1": "27c225e68029bb7f12dfa606ef07c1a03e819fc7",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_3615283186_c123d3cb44_o/photo.jpeg",
+   "w": 3264,
+   "h": 2448,
+   "format": "jpeg",
+   "bytes": 1928770
+  },
+  {
+   "sha1": "4710ba3facdd5c7355005f36dcc0a28f154340a0",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_3619573179_1683b14980_o/photo.jpeg",
+   "w": 3264,
+   "h": 2448,
+   "format": "jpeg",
+   "bytes": 2546011
+  },
+  {
+   "sha1": "5b6d5a01758dd0573487eedaeacf00f80a76885f",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_3165754849_0fb7a13d2c_o/photo.jpeg",
+   "w": 3264,
+   "h": 2448,
+   "format": "jpeg",
+   "bytes": 1693160
+  },
+  {
+   "sha1": "7e4e94da30263b0c0d43995ba5e5b80d1f9a3541",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_3998080771_63030a9f08_o/photo.jpeg",
+   "w": 3264,
+   "h": 2448,
+   "format": "jpeg",
+   "bytes": 1832968
+  },
+  {
+   "sha1": "8d7aa014270b9c0d6b546cac47ba39f73a7fe62c",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_12769193995_864035cdd8_o/photo.jpeg",
+   "w": 3264,
+   "h": 2448,
+   "format": "jpeg",
+   "bytes": 3135080
+  },
+  {
+   "sha1": "ae71793d0751c482ae6e06ebb67968e19542b483",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_3620419840_0e1668438f_o_grid_1_0.004_0.004.xml_0_1_0.535787/photo.jpeg",
+   "w": 3264,
+   "h": 2448,
+   "format": "jpeg",
+   "bytes": 1639920
+  },
+  {
+   "sha1": "bb4185369c497d89153d00b47ee08e0ed004ff27",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_3615244144_356f5ae053_o/photo.jpeg",
+   "w": 3264,
+   "h": 2448,
+   "format": "jpeg",
+   "bytes": 1565127
+  },
+  {
+   "sha1": "de879fcfd10db0754b5acfe81c92002cd8812b2a",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_3614684950_2624c8d6bc_o/photo.jpeg",
+   "w": 3264,
+   "h": 2448,
+   "format": "jpeg",
+   "bytes": 2089082
+  },
+  {
+   "sha1": "f958aa925f11ac127ba65fb3aeea39992c712351",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_3619103437_0b09d02c50_o/photo.jpeg",
+   "w": 3264,
+   "h": 2448,
+   "format": "jpeg",
+   "bytes": 1346473
+  },
+  {
+   "sha1": "9c0b6988225261fa29560f51427e0d3fb00b6021",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_2522982989_9fba77445d_o/photo.jpeg",
+   "w": 3504,
+   "h": 2336,
+   "format": "jpeg",
+   "bytes": 3859197
+  },
+  {
+   "sha1": "af7d8029f47a1a638a650dc07ae83819d43d17d2",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_9536486083_9797452940_o_grid_1_0.008_0.008.xml_0_0_1.14268/photo.jpeg",
+   "w": 3456,
+   "h": 2592,
+   "format": "jpeg",
+   "bytes": 4629012
+  },
+  {
+   "sha1": "09ca1a715b30b84705a95a38640b0208099995b9",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_5494934917_1a7afe0225_o/photo.jpeg",
+   "w": 3648,
+   "h": 2736,
+   "format": "jpeg",
+   "bytes": 3504077
+  },
+  {
+   "sha1": "22dab408b438fceaa76e82f02cb15cecd178213a",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_2974072164_bf7c177984_o/photo.jpeg",
+   "w": 3648,
+   "h": 2736,
+   "format": "jpeg",
+   "bytes": 2928968
+  },
+  {
+   "sha1": "817544cb17d3c6da25d053d58ec9d4fb4cf2d901",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_14510543006_4e50dda6ab_o_grid_1_0.004_0.004.xml_1_1_0.846936/photo.jpeg",
+   "w": 3648,
+   "h": 2736,
+   "format": "jpeg",
+   "bytes": 2004168
+  },
+  {
+   "sha1": "9b5c66d56aab6e8005513e32c9bdd00de0848c38",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_2991786582_e15546dbb9_o/photo.jpeg",
+   "w": 3648,
+   "h": 2736,
+   "format": "jpeg",
+   "bytes": 5401786
+  },
+  {
+   "sha1": "17a90f294c31b0defeb110584f3885026788904a",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_5243148462_dd09e4b77f_o/photo.jpeg",
+   "w": 2592,
+   "h": 3872,
+   "format": "mpo",
+   "bytes": 3420158
+  },
+  {
+   "sha1": "86b3554ec4959f1c6a03c8b798062eab641ca9ce",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_3909835965_0038b9f6ef_o/photo.jpeg",
+   "w": 3872,
+   "h": 2592,
+   "format": "jpeg",
+   "bytes": 2211569
+  },
+  {
+   "sha1": "5d9cbd0e98ad6b505bdd88cb90c2b3c6d4ca689d",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_4981432311_e4843f5451_o_grid_1_0.004_0.004.xml_0_1_0.831646/photo.jpeg",
+   "w": 3888,
+   "h": 2592,
+   "format": "jpeg",
+   "bytes": 1019110
+  },
+  {
+   "sha1": "01291f2288ea853863692f30d777c62309d0987a",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_11027677923_305025d4c8_o/photo.jpeg",
+   "w": 3000,
+   "h": 4000,
+   "format": "jpeg",
+   "bytes": 6128446
+  },
+  {
+   "sha1": "1e49ef85295422deea23c53a3d960e7bc6829e5d",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_11805609176_9789eecb3d_o/photo.jpeg",
+   "w": 4000,
+   "h": 3000,
+   "format": "jpeg",
+   "bytes": 6103430
+  },
+  {
+   "sha1": "651417ffb0fc624576e7f3fb207403d67ff2dc17",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_4998264216_52b22d838b_o/photo.jpeg",
+   "w": 3000,
+   "h": 4000,
+   "format": "jpeg",
+   "bytes": 8422542
+  },
+  {
+   "sha1": "78fb61da9757800f2ae7a9cd6103f8e5efacbc84",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_4999813642_95bc5db332_o_grid_1_0.004_0.004.xml_1_1_0.955011/photo.jpeg",
+   "w": 4000,
+   "h": 3000,
+   "format": "jpeg",
+   "bytes": 2439660
+  },
+  {
+   "sha1": "9e91dd5ad48c99e091d05ef17a2a80a8ef5a82cb",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_7002479076_4b5827ef57_o_grid_1_0.004_0.004.xml_1_1_0.342759/photo.jpeg",
+   "w": 4000,
+   "h": 3000,
+   "format": "mpo",
+   "bytes": 4712024
+  },
+  {
+   "sha1": "06de48cfc7cf3c371e8e115895f42af2888474c9",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_3857581572_e98e710e65_o/photo.jpeg",
+   "w": 4272,
+   "h": 2848,
+   "format": "jpeg",
+   "bytes": 5559930
+  },
+  {
+   "sha1": "55a48bb877b7bcf9cb72aca0f4319b79ee53cbb8",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_10163813063_b1f5d5dc23_o/photo.jpeg",
+   "w": 4272,
+   "h": 2848,
+   "format": "jpeg",
+   "bytes": 8929190
+  },
+  {
+   "sha1": "c1472dfcf250a1f01a02811bfe4809becdd5c4cc",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_7773111212_255a95afc3_o/photo.jpeg",
+   "w": 4288,
+   "h": 2848,
+   "format": "jpeg",
+   "bytes": 9149292
+  },
+  {
+   "sha1": "d9de6acc4c801db60783805722692ce461ea9f96",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_3775681413_b1719d4792_o/photo.jpeg",
+   "w": 4288,
+   "h": 2848,
+   "format": "jpeg",
+   "bytes": 3250176
+  },
+  {
+   "sha1": "82859f8b96d36ff034d7647140d1adf02e93e7f7",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_5067072893_0b69c716fa_o_grid_1_0.008_0.008.xml_1_1_0.809784/photo.jpeg",
+   "w": 4592,
+   "h": 3056,
+   "format": "mpo",
+   "bytes": 6352702
+  },
+  {
+   "sha1": "95d3f843356151e8b80ca224c13fd633cd6b6b00",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_3895145815_daa6b1b3c4_o/photo.jpeg",
+   "w": 4752,
+   "h": 3168,
+   "format": "jpeg",
+   "bytes": 3922832
+  },
+  {
+   "sha1": "0a2ebd3037fdd4e84f38958ed3ad9decf3e52396",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_9605745021_838d9aef1c_o/photo.jpeg",
+   "w": 4912,
+   "h": 3264,
+   "format": "jpeg",
+   "bytes": 5329101
+  },
+  {
+   "sha1": "c0003a0336bafad7d6d2ec68db4b944ef862ca56",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_11671957454_89cca3827e_o/photo.jpeg",
+   "w": 5061,
+   "h": 3374,
+   "format": "jpeg",
+   "bytes": 3703359
+  },
+  {
+   "sha1": "c1a84aadcaafcfbf9ba586ebf96d7b993b0707ae",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_6244323010_4642722b65_o/photo.jpeg",
+   "w": 5184,
+   "h": 3456,
+   "format": "jpeg",
+   "bytes": 4814978
+  },
+  {
+   "sha1": "b2ced46ff47052f4e90ddd50f51d6c5932916670",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_6419101863_24f9b6b450_o/photo.jpeg",
+   "w": 5212,
+   "h": 3468,
+   "format": "jpeg",
+   "bytes": 16500196
+  },
+  {
+   "sha1": "20d555870f93d65149e623c0d34eb05a6a89c4ef",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_14173053883_d34237f440_o/photo.jpeg",
+   "w": 5472,
+   "h": 3648,
+   "format": "jpeg",
+   "bytes": 4709060
+  },
+  {
+   "sha1": "79a96fff88aa279f8e4df4df01f2877c06a4ff56",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/mc__MG_3396/photo.jpeg",
+   "w": 5472,
+   "h": 3648,
+   "format": "jpeg",
+   "bytes": 5874367
+  },
+  {
+   "sha1": "becdf38c2a96d2cc74259ddee0bb4a9257a0b352",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/mc__MG_5350/photo.jpeg",
+   "w": 5472,
+   "h": 3648,
+   "format": "jpeg",
+   "bytes": 4697735
+  },
+  {
+   "sha1": "f163ad9a34d7f3ebc9d635c11542dfe7a55f30ee",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_9566345899_3ef6ac2c96_o/photo.jpeg",
+   "w": 5472,
+   "h": 3648,
+   "format": "jpeg",
+   "bytes": 8282899
+  },
+  {
+   "sha1": "869bbc3f76d6e3a19f565a6f22fa5e4de74649d0",
+   "path": "/Users/david/tmp/geopose3k/geoPose3K_final_publish/flickr_sge_11657101914_3f4c56c51d_o/photo.jpeg",
+   "w": 7360,
+   "h": 4912,
+   "format": "jpeg",
+   "bytes": 25401861
+  }
+ ],
+ "results": [
+  {
+   "variant": "pil_draft",
+   "mode": "single",
+   "workers": 1,
+   "wall_s": 6.729326416971162,
+   "n": 300,
+   "p50_ms": 12.458041950594634,
+   "p95_ms": 72.71845801733434,
+   "max_ms": 195.73495798977092,
+   "mean_ms": 22.43038614629768,
+   "page100_s": 2.243108805657054,
+   "bytes_mean": 7779.95,
+   "bytes_p95": 14445,
+   "by_area": {
+    "0.05": {
+     "n": 100,
+     "p50_ms": 17.14725000783801,
+     "p95_ms": 74.8508750111796,
+     "max_ms": 185.40404102532193,
+     "mean_ms": 24.367531319730915
+    },
+    "0.25": {
+     "n": 100,
+     "p50_ms": 12.226708000525832,
+     "p95_ms": 70.19837497500703,
+     "max_ms": 175.05175003316253,
+     "mean_ms": 21.46240999805741
+    },
+    "0.6": {
+     "n": 100,
+     "p50_ms": 11.997583031188697,
+     "p95_ms": 72.03058304730803,
+     "max_ms": 195.73495798977092,
+     "mean_ms": 21.46121712110471
+    }
+   },
+   "cache": "first-touch (no purge)"
+  },
+  {
+   "variant": "stored_small",
+   "mode": "single",
+   "workers": 1,
+   "wall_s": 0.0012519590090960264,
+   "n": 100,
+   "p50_ms": 0.005375011824071407,
+   "p95_ms": 0.014291959814727306,
+   "max_ms": 0.24212501011788845,
+   "mean_ms": 0.01235875766724348,
+   "page100_s": 0.0012519590090960264,
+   "bytes_mean": 8665.28,
+   "bytes_p95": 12762,
+   "by_area": {
+    "0.05": {
+     "n": 100,
+     "p50_ms": 0.005375011824071407,
+     "p95_ms": 0.014291959814727306,
+     "max_ms": 0.24212501011788845,
+     "mean_ms": 0.01235875766724348
+    }
+   },
+   "cache": "warm"
+  },
+  {
+   "variant": "stored_small",
+   "mode": "threads",
+   "workers": 14,
+   "wall_s": 0.005558750010095537,
+   "n": 100,
+   "p50_ms": 0.5758750485256314,
+   "p95_ms": 1.6829590313136578,
+   "max_ms": 2.296124992426485,
+   "mean_ms": 0.6865237554302439,
+   "page100_s": 0.005558750010095537,
+   "bytes_mean": 8665.28,
+   "bytes_p95": 12762,
+   "by_area": {
+    "0.05": {
+     "n": 100,
+     "p50_ms": 0.5758750485256314,
+     "p95_ms": 1.6829590313136578,
+     "max_ms": 2.296124992426485,
+     "mean_ms": 0.6865237554302439
+    }
+   },
+   "cache": "warm"
+  },
+  {
+   "variant": "stored_small",
+   "mode": "processes",
+   "workers": 14,
+   "wall_s": 0.005486375011969358,
+   "n": 100,
+   "p50_ms": 0.017000013031065464,
+   "p95_ms": 0.02662499900907278,
+   "max_ms": 0.3022919991053641,
+   "mean_ms": 0.023106290609575808,
+   "page100_s": 0.005486375011969358,
+   "bytes_mean": 8665.28,
+   "bytes_p95": 12762,
+   "by_area": {
+    "0.05": {
+     "n": 100,
+     "p50_ms": 0.017000013031065464,
+     "p95_ms": 0.02662499900907278,
+     "max_ms": 0.3022919991053641,
+     "mean_ms": 0.023106290609575808
+    }
+   },
+   "cache": "warm"
+  },
+  {
+   "variant": "pil_full",
+   "mode": "single",
+   "workers": 1,
+   "wall_s": 8.81429599999683,
+   "n": 300,
+   "p50_ms": 17.16687501175329,
+   "p95_ms": 82.20879203872755,
+   "max_ms": 213.2155410363339,
+   "mean_ms": 29.380456061141256,
+   "page100_s": 2.93809866666561,
+   "bytes_mean": 7895.346666666666,
+   "bytes_p95": 14716,
+   "by_area": {
+    "0.05": {
+     "n": 100,
+     "p50_ms": 17.017292033415288,
+     "p95_ms": 80.1697499700822,
+     "max_ms": 204.91733303060755,
+     "mean_ms": 28.41320456180256
+    },
+    "0.25": {
+     "n": 100,
+     "p50_ms": 17.80554198194295,
+     "p95_ms": 80.50012501189485,
+     "max_ms": 211.25470800325274,
+     "mean_ms": 29.161419112351723
+    },
+    "0.6": {
+     "n": 100,
+     "p50_ms": 18.597207963466644,
+     "p95_ms": 82.44037500116974,
+     "max_ms": 213.2155410363339,
+     "mean_ms": 30.566744509269483
+    }
+   },
+   "cache": "warm"
+  },
+  {
+   "variant": "pil_full",
+   "mode": "threads",
+   "workers": 14,
+   "wall_s": 1.6693622500170022,
+   "n": 300,
+   "p50_ms": 44.71645801095292,
+   "p95_ms": 190.07470802171156,
+   "max_ms": 342.9225839790888,
+   "mean_ms": 69.46591705374885,
+   "page100_s": 0.5564540833390007,
+   "bytes_mean": 7895.346666666666,
+   "bytes_p95": 14716,
+   "by_area": {
+    "0.05": {
+     "n": 100,
+     "p50_ms": 45.573458017315716,
+     "p95_ms": 186.07491703005508,
+     "max_ms": 328.7246249965392,
+     "mean_ms": 67.19698878121562
+    },
+    "0.25": {
+     "n": 100,
+     "p50_ms": 44.71645801095292,
+     "p95_ms": 185.43620902346447,
+     "max_ms": 334.5992919639684,
+     "mean_ms": 68.09417159121949
+    },
+    "0.6": {
+     "n": 100,
+     "p50_ms": 54.05104102101177,
+     "p95_ms": 195.0792500283569,
+     "max_ms": 342.9225839790888,
+     "mean_ms": 73.10659078881145
+    }
+   },
+   "cache": "warm"
+  },
+  {
+   "variant": "pil_full",
+   "mode": "processes",
+   "workers": 14,
+   "wall_s": 1.1452539579477161,
+   "n": 300,
+   "p50_ms": 32.37366699613631,
+   "p95_ms": 118.63395798718557,
+   "max_ms": 303.32324997289106,
+   "mean_ms": 45.33961068295563,
+   "page100_s": 0.3817513193159054,
+   "bytes_mean": 7895.346666666666,
+   "bytes_p95": 14716,
+   "by_area": {
+    "0.05": {
+     "n": 100,
+     "p50_ms": 30.947041988838464,
+     "p95_ms": 114.94045896688476,
+     "max_ms": 265.28791699092835,
+     "mean_ms": 42.89056790759787
+    },
+    "0.25": {
+     "n": 100,
+     "p50_ms": 32.93662500800565,
+     "p95_ms": 116.24091601697728,
+     "max_ms": 298.19412500364706,
+     "mean_ms": 44.28247953066602
+    },
+    "0.6": {
+     "n": 100,
+     "p50_ms": 35.439833998680115,
+     "p95_ms": 120.07345800520852,
+     "max_ms": 303.32324997289106,
+     "mean_ms": 48.845784610603005
+    }
+   },
+   "cache": "warm"
+  },
+  {
+   "variant": "pil_draft",
+   "mode": "single",
+   "workers": 1,
+   "wall_s": 6.345424874976743,
+   "n": 300,
+   "p50_ms": 11.988707992713898,
+   "p95_ms": 69.48870903579518,
+   "max_ms": 173.52920805569738,
+   "mean_ms": 21.15097682767858,
+   "page100_s": 2.1151416249922477,
+   "bytes_mean": 7779.95,
+   "bytes_p95": 14445,
+   "by_area": {
+    "0.05": {
+     "n": 100,
+     "p50_ms": 15.520582965109497,
+     "p95_ms": 70.85020805243403,
+     "max_ms": 173.52920805569738,
+     "mean_ms": 22.44170371966902
+    },
+    "0.25": {
+     "n": 100,
+     "p50_ms": 11.935792048461735,
+     "p95_ms": 67.25829199422151,
+     "max_ms": 171.82058305479586,
+     "mean_ms": 20.76803670206573
+    },
+    "0.6": {
+     "n": 100,
+     "p50_ms": 10.591208992991596,
+     "p95_ms": 66.91566598601639,
+     "max_ms": 170.96933297580108,
+     "mean_ms": 20.243190061300993
+    }
+   },
+   "cache": "warm"
+  },
+  {
+   "variant": "pil_draft",
+   "mode": "threads",
+   "workers": 14,
+   "wall_s": 0.8860326249850914,
+   "n": 300,
+   "p50_ms": 21.265791030600667,
+   "p95_ms": 108.41475002234802,
+   "max_ms": 235.30633404152468,
+   "mean_ms": 35.99453848786652,
+   "page100_s": 0.2953442083283638,
+   "bytes_mean": 7779.95,
+   "bytes_p95": 14445,
+   "by_area": {
+    "0.05": {
+     "n": 100,
+     "p50_ms": 23.57037499314174,
+     "p95_ms": 113.49650000920519,
+     "max_ms": 235.15512503217906,
+     "mean_ms": 37.39140458230395
+    },
+    "0.25": {
+     "n": 100,
+     "p50_ms": 20.561540964990854,
+     "p95_ms": 101.84191697044298,
+     "max_ms": 231.48179199779406,
+     "mean_ms": 35.452565893065184
+    },
+    "0.6": {
+     "n": 100,
+     "p50_ms": 18.55237496783957,
+     "p95_ms": 101.87733400380239,
+     "max_ms": 235.30633404152468,
+     "mean_ms": 35.13964498823043
+    }
+   },
+   "cache": "warm"
+  },
+  {
+   "variant": "pil_draft",
+   "mode": "processes",
+   "workers": 14,
+   "wall_s": 0.7992489580065012,
+   "n": 300,
+   "p50_ms": 18.26037495629862,
+   "p95_ms": 109.5670000067912,
+   "max_ms": 267.8928340319544,
+   "mean_ms": 32.34579082714239,
+   "page100_s": 0.2664163193355004,
+   "bytes_mean": 7779.95,
+   "bytes_p95": 14445,
+   "by_area": {
+    "0.05": {
+     "n": 100,
+     "p50_ms": 22.3824999993667,
+     "p95_ms": 109.5670000067912,
+     "max_ms": 267.8928340319544,
+     "mean_ms": 34.86242124054115
+    },
+    "0.25": {
+     "n": 100,
+     "p50_ms": 16.676749975886196,
+     "p95_ms": 97.03116700984538,
+     "max_ms": 259.6707079792395,
+     "mean_ms": 31.06933790957555
+    },
+    "0.6": {
+     "n": 100,
+     "p50_ms": 15.362541016656905,
+     "p95_ms": 120.76991604408249,
+     "max_ms": 262.48737500282004,
+     "mean_ms": 31.10561333131045
+    }
+   },
+   "cache": "warm"
+  },
+  {
+   "variant": "crop_large",
+   "mode": "single",
+   "workers": 1,
+   "wall_s": 0.7127567080315202,
+   "n": 300,
+   "p50_ms": 2.3387499968521297,
+   "p95_ms": 3.3672909485176206,
+   "max_ms": 4.187291953712702,
+   "mean_ms": 2.375559176822814,
+   "page100_s": 0.2375855693438401,
+   "bytes_mean": 7782.243333333333,
+   "bytes_p95": 13804,
+   "by_area": {
+    "0.05": {
+     "n": 100,
+     "p50_ms": 1.7607920453883708,
+     "p95_ms": 2.451209002174437,
+     "max_ms": 2.789375022985041,
+     "mean_ms": 1.7801345704356208
+    },
+    "0.25": {
+     "n": 100,
+     "p50_ms": 2.2889579995535314,
+     "p95_ms": 3.0670830165036023,
+     "max_ms": 3.316792019177228,
+     "mean_ms": 2.338227601721883
+    },
+    "0.6": {
+     "n": 100,
+     "p50_ms": 3.03762499243021,
+     "p95_ms": 3.6729169660247862,
+     "max_ms": 4.187291953712702,
+     "mean_ms": 3.008315358310938
+    }
+   },
+   "cache": "warm"
+  },
+  {
+   "variant": "crop_large",
+   "mode": "threads",
+   "workers": 14,
+   "wall_s": 0.17285033297957852,
+   "n": 300,
+   "p50_ms": 7.868084008805454,
+   "p95_ms": 11.118791997432709,
+   "max_ms": 17.141750024165958,
+   "mean_ms": 7.891179149931607,
+   "page100_s": 0.05761677765985951,
+   "bytes_mean": 7782.243333333333,
+   "bytes_p95": 13804,
+   "by_area": {
+    "0.05": {
+     "n": 100,
+     "p50_ms": 6.85041694669053,
+     "p95_ms": 10.41549997171387,
+     "max_ms": 12.363707995973527,
+     "mean_ms": 6.8009653891203925
+    },
+    "0.25": {
+     "n": 100,
+     "p50_ms": 7.728333002887666,
+     "p95_ms": 11.0335000208579,
+     "max_ms": 12.978750048205256,
+     "mean_ms": 8.080545832635835
+    },
+    "0.6": {
+     "n": 100,
+     "p50_ms": 8.599792025052011,
+     "p95_ms": 12.434042000677437,
+     "max_ms": 17.141750024165958,
+     "mean_ms": 8.792026228038594
+    }
+   },
+   "cache": "warm"
+  },
+  {
+   "variant": "crop_large",
+   "mode": "processes",
+   "workers": 14,
+   "wall_s": 0.09220808296231553,
+   "n": 300,
+   "p50_ms": 3.576749993953854,
+   "p95_ms": 7.51287501771003,
+   "max_ms": 12.800583965145051,
+   "mean_ms": 3.9805397546539703,
+   "page100_s": 0.030736027654105175,
+   "bytes_mean": 7782.243333333333,
+   "bytes_p95": 13804,
+   "by_area": {
+    "0.05": {
+     "n": 100,
+     "p50_ms": 2.495791995897889,
+     "p95_ms": 5.77637500828132,
+     "max_ms": 11.714000022038817,
+     "mean_ms": 2.918419241323136
+    },
+    "0.25": {
+     "n": 100,
+     "p50_ms": 3.36533400695771,
+     "p95_ms": 7.735999999567866,
+     "max_ms": 12.800583965145051,
+     "mean_ms": 4.064720009919256
+    },
+    "0.6": {
+     "n": 100,
+     "p50_ms": 4.3334170477464795,
+     "p95_ms": 8.498249982949346,
+     "max_ms": 12.26737501565367,
+     "mean_ms": 4.958480012719519
+    }
+   },
+   "cache": "warm"
+  },
+  {
+   "variant": "crop_small",
+   "mode": "single",
+   "workers": 1,
+   "wall_s": 0.06127708300482482,
+   "n": 300,
+   "p50_ms": 0.19108399283140898,
+   "p95_ms": 0.33362500835210085,
+   "max_ms": 0.6704159895889461,
+   "mean_ms": 0.20407877668427923,
+   "page100_s": 0.020425694334941607,
+   "bytes_mean": 3287.9333333333334,
+   "bytes_p95": 7238,
+   "by_area": {
+    "0.05": {
+     "n": 100,
+     "p50_ms": 0.1871660351753235,
+     "p95_ms": 0.35679101711139083,
+     "max_ms": 0.6704159895889461,
+     "mean_ms": 0.22703878057654947
+    },
+    "0.25": {
+     "n": 100,
+     "p50_ms": 0.20070798927918077,
+     "p95_ms": 0.2472909982316196,
+     "max_ms": 0.5107080214656889,
+     "mean_ms": 0.20044537144713104
+    },
+    "0.6": {
+     "n": 100,
+     "p50_ms": 0.1799999736249447,
+     "p95_ms": 0.2396659692749381,
+     "max_ms": 0.28041598852723837,
+     "mean_ms": 0.18475217802915722
+    }
+   },
+   "cache": "warm"
+  },
+  {
+   "variant": "crop_small",
+   "mode": "threads",
+   "workers": 14,
+   "wall_s": 0.04132904199650511,
+   "n": 300,
+   "p50_ms": 1.8180409679189324,
+   "p95_ms": 3.2434589811600745,
+   "max_ms": 4.513333027716726,
+   "mean_ms": 1.8643433377534773,
+   "page100_s": 0.01377634733216837,
+   "bytes_mean": 3287.9333333333334,
+   "bytes_p95": 7238,
+   "by_area": {
+    "0.05": {
+     "n": 100,
+     "p50_ms": 1.833332993555814,
+     "p95_ms": 3.0039999983273447,
+     "max_ms": 4.040958010591567,
+     "mean_ms": 1.8105762830236927
+    },
+    "0.25": {
+     "n": 100,
+     "p50_ms": 1.7400839715264738,
+     "p95_ms": 3.2434589811600745,
+     "max_ms": 4.152791982050985,
+     "mean_ms": 1.8029866891447455
+    },
+    "0.6": {
+     "n": 100,
+     "p50_ms": 1.8531250534579158,
+     "p95_ms": 3.4273749915882945,
+     "max_ms": 4.513333027716726,
+     "mean_ms": 1.9794670410919935
+    }
+   },
+   "cache": "warm"
+  },
+  {
+   "variant": "crop_small",
+   "mode": "processes",
+   "workers": 14,
+   "wall_s": 0.021248625009320676,
+   "n": 300,
+   "p50_ms": 0.303708016872406,
+   "p95_ms": 0.5691249971278012,
+   "max_ms": 0.8511659689247608,
+   "mean_ms": 0.33402080395414185,
+   "page100_s": 0.007082875003106892,
+   "bytes_mean": 3287.9333333333334,
+   "bytes_p95": 7238,
+   "by_area": {
+    "0.05": {
+     "n": 100,
+     "p50_ms": 0.2632089890539646,
+     "p95_ms": 0.530333025380969,
+     "max_ms": 0.629457994364202,
+     "mean_ms": 0.2970866608666256
+    },
+    "0.25": {
+     "n": 100,
+     "p50_ms": 0.3032079548574984,
+     "p95_ms": 0.4948749556206167,
+     "max_ms": 0.6070830277167261,
+     "mean_ms": 0.3175991092575714
+    },
+    "0.6": {
+     "n": 100,
+     "p50_ms": 0.3458330174908042,
+     "p95_ms": 0.649042020086199,
+     "max_ms": 0.8511659689247608,
+     "mean_ms": 0.3873766417382285
+    }
+   },
+   "cache": "warm"
+  },
+  {
+   "variant": "vips_full",
+   "mode": "single",
+   "workers": 1,
+   "wall_s": 9.063843292009551,
+   "n": 300,
+   "p50_ms": 19.05804203124717,
+   "p95_ms": 83.60020798863843,
+   "max_ms": 212.85200002603233,
+   "mean_ms": 30.21196933579631,
+   "page100_s": 3.021281097336517,
+   "bytes_mean": 8129.573333333334,
+   "bytes_p95": 15262,
+   "by_area": {
+    "0.05": {
+     "n": 100,
+     "p50_ms": 19.05804203124717,
+     "p95_ms": 82.87933300016448,
+     "max_ms": 207.51766697503626,
+     "mean_ms": 29.616173421381973
+    },
+    "0.25": {
+     "n": 100,
+     "p50_ms": 19.4287920021452,
+     "p95_ms": 83.60020798863843,
+     "max_ms": 210.16933402279392,
+     "mean_ms": 30.323994633508846
+    },
+    "0.6": {
+     "n": 100,
+     "p50_ms": 19.52041604090482,
+     "p95_ms": 84.87770898500457,
+     "max_ms": 212.85200002603233,
+     "mean_ms": 30.695739952498116
+    }
+   },
+   "cache": "warm"
+  },
+  {
+   "variant": "vips_full",
+   "mode": "threads",
+   "workers": 14,
+   "wall_s": 1.7721850840025581,
+   "n": 300,
+   "p50_ms": 55.973874987103045,
+   "p95_ms": 166.32750001735985,
+   "max_ms": 296.81495804106817,
+   "mean_ms": 74.52112972231892,
+   "page100_s": 0.590728361334186,
+   "bytes_mean": 8129.573333333334,
+   "bytes_p95": 15262,
+   "by_area": {
+    "0.05": {
+     "n": 100,
+     "p50_ms": 54.927291988860816,
+     "p95_ms": 165.34412500914186,
+     "max_ms": 296.81495804106817,
+     "mean_ms": 71.74055956478696
+    },
+    "0.25": {
+     "n": 100,
+     "p50_ms": 56.175916048232466,
+     "p95_ms": 161.53095802292228,
+     "max_ms": 295.63574999338016,
+     "mean_ms": 75.4125866794493
+    },
+    "0.6": {
+     "n": 100,
+     "p50_ms": 56.617291003931314,
+     "p95_ms": 166.32750001735985,
+     "max_ms": 289.8208750411868,
+     "mean_ms": 76.4102429227205
+    }
+   },
+   "cache": "warm"
+  },
+  {
+   "variant": "vips_full",
+   "mode": "processes",
+   "workers": 14,
+   "wall_s": 1.5467682090238668,
+   "n": 300,
+   "p50_ms": 43.27312496025115,
+   "p95_ms": 175.4170000203885,
+   "max_ms": 409.7460840130225,
+   "mean_ms": 64.19271247306217,
+   "page100_s": 0.5155894030079556,
+   "bytes_mean": 8129.573333333334,
+   "bytes_p95": 15262,
+   "by_area": {
+    "0.05": {
+     "n": 100,
+     "p50_ms": 41.90283402567729,
+     "p95_ms": 175.4170000203885,
+     "max_ms": 343.55908300494775,
+     "mean_ms": 63.29949706152548
+    },
+    "0.25": {
+     "n": 100,
+     "p50_ms": 44.77733303792775,
+     "p95_ms": 181.51520797982812,
+     "max_ms": 409.7460840130225,
+     "mean_ms": 64.57357330713421
+    },
+    "0.6": {
+     "n": 100,
+     "p50_ms": 43.99804101558402,
+     "p95_ms": 168.102000025101,
+     "max_ms": 409.4908750266768,
+     "mean_ms": 64.70506705052685
+    }
+   },
+   "cache": "warm"
+  },
+  {
+   "variant": "vips_shrink",
+   "mode": "single",
+   "workers": 1,
+   "wall_s": 7.06952108402038,
+   "n": 300,
+   "p50_ms": 14.098917017690837,
+   "p95_ms": 74.67712496872991,
+   "max_ms": 204.71887500025332,
+   "mean_ms": 23.56427584638974,
+   "page100_s": 2.3565070280067935,
+   "bytes_mean": 7996.84,
+   "bytes_p95": 15032,
+   "by_area": {
+    "0.05": {
+     "n": 100,
+     "p50_ms": 16.260833013802767,
+     "p95_ms": 76.96666696574539,
+     "max_ms": 188.76912503037602,
+     "mean_ms": 25.249802919570357
+    },
+    "0.25": {
+     "n": 100,
+     "p50_ms": 13.894999981857836,
+     "p95_ms": 73.85654200334102,
+     "max_ms": 184.423541999422,
+     "mean_ms": 22.842700848705135
+    },
+    "0.6": {
+     "n": 100,
+     "p50_ms": 12.554250017274171,
+     "p95_ms": 74.65287501690909,
+     "max_ms": 204.71887500025332,
+     "mean_ms": 22.600323770893738
+    }
+   },
+   "cache": "warm"
+  },
+  {
+   "variant": "vips_shrink",
+   "mode": "threads",
+   "workers": 14,
+   "wall_s": 1.441205125011038,
+   "n": 300,
+   "p50_ms": 49.23683399101719,
+   "p95_ms": 163.60929200891405,
+   "max_ms": 279.5212500495836,
+   "mean_ms": 61.10178080775464,
+   "page100_s": 0.4804017083370127,
+   "bytes_mean": 7996.84,
+   "bytes_p95": 15032,
+   "by_area": {
+    "0.05": {
+     "n": 100,
+     "p50_ms": 52.55575000774115,
+     "p95_ms": 151.84137498727068,
+     "max_ms": 278.0451250146143,
+     "mean_ms": 63.66081916610711
+    },
+    "0.25": {
+     "n": 100,
+     "p50_ms": 48.714333039242774,
+     "p95_ms": 163.60929200891405,
+     "max_ms": 270.47095802845433,
+     "mean_ms": 60.795454513281584
+    },
+    "0.6": {
+     "n": 100,
+     "p50_ms": 48.23554202448577,
+     "p95_ms": 155.92833299888298,
+     "max_ms": 279.5212500495836,
+     "mean_ms": 58.84906874387525
+    }
+   },
+   "cache": "warm"
+  },
+  {
+   "variant": "vips_shrink",
+   "mode": "processes",
+   "workers": 14,
+   "wall_s": 0.9848508749855682,
+   "n": 300,
+   "p50_ms": 26.652249973267317,
+   "p95_ms": 123.46066598547623,
+   "max_ms": 297.4337500054389,
+   "mean_ms": 39.72216166245441,
+   "page100_s": 0.3282836249951894,
+   "bytes_mean": 7996.84,
+   "bytes_p95": 15032,
+   "by_area": {
+    "0.05": {
+     "n": 100,
+     "p50_ms": 31.500708020757884,
+     "p95_ms": 122.93208303162828,
+     "max_ms": 297.4337500054389,
+     "mean_ms": 43.48927165963687
+    },
+    "0.25": {
+     "n": 100,
+     "p50_ms": 21.643000014591962,
+     "p95_ms": 124.87229204270989,
+     "max_ms": 275.4086669883691,
+     "mean_ms": 38.314359208452515
+    },
+    "0.6": {
+     "n": 100,
+     "p50_ms": 22.368500009179115,
+     "p95_ms": 115.35595799796283,
+     "max_ms": 285.71529197506607,
+     "mean_ms": 37.362854119273834
+    }
+   },
+   "cache": "warm"
+  }
+ ],
+ "precompute": {
+  "decode_ms_per_image": 33.76968125172425,
+  "crop_encode_ms_per_box": 2.7271225014701486,
+  "bytes_per_box": 7797.435,
+  "project_images": 2913,
+  "boxes": 29130,
+  "total_cpu_s": 177.81215995409818,
+  "extra_cpu_s_if_done_during_import": 79.44107846782543,
+  "total_mb": 227.13928155000002
+ },
+ "purged": false,
+ "seed": 42
+}

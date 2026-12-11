@@ -33,10 +33,13 @@ collection computes. Thumbnails and media. Writing to `data.db`: the store only 
   reused, so a slot never denotes another row. Deleted ids leave holes. When the holes of a
   level pass a threshold (25% of its max id, note 04 §6.5), the next full reload (§6.5) maps
   ids to dense slots, in memory only.
-- **Property mode**: the level a property's values live on. `image` → `image_values`,
-  `instance` → `instance_values`, `subimage` → `subimage_values`. Tag properties use the matching
-  `*_tag_values` table. Files carry system properties only.
-- **Column**: the values of one property for every slot of its level.
+- **Property mode**: the levels a property's values live on. `instance` → `instance_values`;
+  `image` → `image_values` for images and `subimage_values` for subimages (note 01 §3,
+  subimages). `multi_tags`, `weighted_multi_tags` and set properties use the matching
+  `*_tag_values` table; a `tag` cell is a plain value (its tag id, note 01 §4). Files carry
+  system properties only.
+- **Column**: the values of one property for every slot of one level. An `image` property has
+  up to two columns, image and subimage, loaded separately.
 - **Sequence**: the `data.db` write clock. Every write transaction takes the next sequence
   (note 01 §7), and every sequenced row carries the sequence of the write that last touched it.
 - **Version**: one state of the store. Each version reflects `data.db` exactly up to one sequence.
@@ -50,7 +53,7 @@ collection computes. Thumbnails and media. Writing to `data.db`: the store only 
 | image | alive or not | `images` |
 | file | image, folder, alive or not | `files` |
 | instance | image, file (a hint), alive or not | `instances` |
-| subimage | image, namespace, alive or not | `subimages` |
+| subimage | image, four coordinates, alive or not | `subimages` |
 
 These links are the row spaces of note 03 §8: a column at the image level is read from a file
 or instance row through its image id. The reverse lookups (image → files, image → instances,
@@ -61,7 +64,7 @@ answer, not a scan of every slot.
 
 The values the store gives to the engine must be the values the front reads today, so that the
 golden tests of note 06 §6 hold. Values are stored natively (note 01 §4), so a load does no
-parsing, except for `box`:
+parsing:
 
 | property type | stored | value | "no value" |
 |---|---|---|---|
@@ -69,12 +72,13 @@ parsing, except for `box`:
 | `date` | INTEGER, unix ms UTC | f64 ms | same |
 | `checkbox` | INTEGER 0 / 1 | true / false | distinct from false |
 | `text`, `url`, `path`, `image_link` | TEXT | string | distinct from the empty string |
-| `tag`, `multi_tags` | `*_tag_values` rows | list of tag ids | an empty list. The front treats `[]` and no value alike |
-| `box` | TEXT, JSON array of `[x0,y0,x1,y1,"name",color]` (note 01 §3, boxes) | list of boxes: four f32, name, color | an empty list. The one type parsed at load |
+| `tag` | INTEGER tag id in the value table | list of one tag id | an empty list. The front treats `[]` and no value alike |
+| `multi_tags`, sets | `*_tag_values` rows, `weight` NULL | list of tag ids | same |
+| `weighted_multi_tags` | `*_tag_values` rows, `weight` REAL 0..1 | list of (tag id, f32 weight) | same |
 
 A cell whose stored type does not match its property (TEXT in a number column, written by an
 outside writer) is "no value" and counts as a load warning. It never fails a column. The same
-holds for a `box` cell that does not parse.
+holds for a weight outside 0..1, or a missing one in a `weighted_multi_tags` column.
 
 ### 3.3 System properties
 
@@ -94,8 +98,9 @@ derived:
 | file | `path` | path | derived (§3.4) |
 | instance | `key` | text | `instances.key` |
 | instance | `has file` | checkbox | derived (§3.4) |
-| subimage | `namespace` | property id | `subimages.namespace_id` |
-| subimage | box | four numbers | `subimages.x0 … y1` |
+| subimage | `image` | image id | `subimages.image_id` |
+| subimage | `x0`, `y0`, `x1`, `y1` | number | `subimages`, in 1/10000 of the frame |
+| instance, image, subimage | sets | `multi_tags` | the kind's set property (note 01 §3, sets) |
 
 A file or instance row also reads every image column through its image (note 03 §8).
 
@@ -112,12 +117,11 @@ its change is notified like any other.
 | `files`, `missing files` | image | count of present / missing files per image |
 | `instances` | image | count of instances per image |
 | `has file` | instance | `file_id` set and that file present |
-| subimage count, subimage tags | image | per namespace: the number of subimages, and the union of their tags (note 01 §3, subimages). Never copied into image values |
-| box count, box names | image or instance, the box property's mode | per box property: the number of boxes, and the set of their names, for filters such as "has a box named cat" |
+| subimage count, subimage tags | image | the number of subimages, and per tag property the union of its subimages' tags, for filters such as "has a subimage tagged cat" (note 01 §3, subimages). Never copied into image values |
 
 ### 3.5 The schema
 
-Properties (id, type, mode, namespace, system key), tags (id, list, parents), tag lists,
+Properties (id, type, mode, system key), tags (id, list, parents), tag lists,
 property groups, folders (id, source, parent, name, status) and file sources. The engine needs
 it to interpret columns, to expand tag parents and to build paths, so it is versioned with the
 columns: a version pairs the columns with the schema they were read under.
@@ -182,14 +186,14 @@ them all.
 |---|---|
 | `image` mode | `image_values WHERE property_id = ?` |
 | `instance` mode | `instance_values WHERE property_id = ?` |
-| `subimage` mode | `subimage_values WHERE property_id = ?` |
-| tags | the matching `*_tag_values WHERE property_id = ?` |
-| a namespace (`dtype = 'namespace'`) | `subimages WHERE namespace_id = ?`: its subimages, as image → subimage ids |
+| `image` mode, subimage column | `subimage_values WHERE property_id = ?` |
+| `multi_tags`, `weighted_multi_tags`, sets | the matching `*_tag_values WHERE property_id = ?` |
+| subimage identity | `subimages`: image → subimage ids and the coordinates |
 | system | the identity tables (§3.3) |
 
 - Value tables hold live rows only, so a load filters nothing. A deleted property has no rows
   and no column.
-- A tag column is read in key order, so each row's tags arrive together. The store must keep
+- A `multi_tags` column is read in key order, so each row's tags arrive together. The store must keep
   each row's tags whole. (The Python route today splits a row across two batches when a batch
   fills up, `bench/collection` README, Load.)
 
@@ -260,13 +264,13 @@ that writes and then reads (and the engine's `settle`, note 06 §4.2) uses it.
 | value deleted (tombstone), loaded property | the cell becomes "no value" |
 | tag rows, loaded property | the tag list of each touched (row, property), read again |
 | any change to a property that is not loaded | nothing loaded. It is still reported (§7) |
-| subimage written or deleted, namespace loaded | the image → subimages lists of its image, and the derived subimage columns |
+| subimage created or deleted | the image → subimages list of its image, and the derived subimage columns |
 | tag deleted | the tag id is removed from every loaded tag column |
 | tag parents changed | columns unchanged, the schema changes (the engine's tag expansion depends on it) |
 | folder renamed or moved | `path` is recomputed for its subtree |
 | folder or file status changed | the file `status` column, and the image counts through it |
 | property created | nothing to load. It can be known empty right away |
-| property deleted (`properties` tombstone) | its column is dropped. For a namespace, its subimages and scoped properties go too |
+| property deleted (`properties` tombstone) | its columns (image and subimage) are dropped |
 | property type changed to another kind of value (text ↔ number ↔ tags), or mode changed | its column is dropped and loaded again on the next `ensure` |
 | property type changed within a kind (number ↔ date) | values unchanged, the change is reported so the engine drops what it derived from them |
 
@@ -389,6 +393,11 @@ cache stays valid across versions that do not touch its column.
   bound from the measurements of §9.8.
 - Thresholds: the catch-up coalescing delay, the dictionary rebuild ratio, the remap share of
   holes, the encoding switch of changed slots between a list and a bitset.
-- Subimages as a row kind: a view of one namespace (one tile per subimage, cropped from the
-  image's thumbnail) needs subimage rows in the engine. The store already holds subimage
-  columns; is the row kind wanted?
+- Subimages as a row kind: a view of subimages (one tile per subimage, cropped from the
+  image's thumbnail), typically one set of them, needs subimage rows in the engine. The store
+  already holds subimage columns; is the row kind wanted?
+- Scoped loads: a tab scoped to sets (note 06 §3, scope) must open without loading the whole
+  corpus. Loading only the scope's cells pays below about half the rows (note 01 §3, sets), but
+  breaks "one column per property, shared by every collection" (§1): partial columns need their
+  own versioning, or a column grows from the scopes loaded so far. Measure in
+  `bench/collection` and choose.

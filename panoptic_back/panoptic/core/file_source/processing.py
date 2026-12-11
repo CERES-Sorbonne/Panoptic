@@ -33,7 +33,8 @@ def process_bytes(
 
     Source-agnostic: shared by every FileSourceReader so a locally-read file and a
     downloaded IIIF canvas go through the exact same hashing/thumbnailing code.
-    Returns {'sha1', 'width', 'height', 'format', 'images': [(type_id, bytes), ...]}.
+    Returns {'sha1', 'size', 'width', 'height', 'format', 'images': [(type_id, bytes), ...]}
+    (`size`: bytes of the original, D18).
     """
     from PIL import Image as PilImage, ImageOps
 
@@ -57,4 +58,5 @@ def process_bytes(
         if on_pil_error:
             on_pil_error(e)
 
-    return {'sha1': sha1, 'width': width, 'height': height, 'format': fmt, 'images': images}
+    return {'sha1': sha1, 'size': len(raw), 'width': width, 'height': height, 'format': fmt,
+            'images': images}

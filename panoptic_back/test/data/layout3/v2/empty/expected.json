@@ -1,0 +1,900 @@
+{
+ "column_cells": {
+  "1": {},
+  "10": {},
+  "2": {},
+  "3": {},
+  "4": {},
+  "5": {},
+  "6": {},
+  "7": {},
+  "8": {},
+  "9": {}
+ },
+ "columns": {
+  "1": [],
+  "10": [],
+  "2": [],
+  "3": [],
+  "4": [],
+  "5": [],
+  "6": [],
+  "7": [],
+  "8": [],
+  "9": []
+ },
+ "commits": [
+  {
+   "active": 1,
+   "author": null,
+   "group_id": 1,
+   "id": 1,
+   "source": "system",
+   "timestamp": "2026-12-09T11:27:42.669481"
+  }
+ ],
+ "db_state_slim": [
+  {
+   "chunk": {
+    "properties": [
+     {
+      "access": "read",
+      "dtype": "id",
+      "id": 1,
+      "mode": "id",
+      "name": "id",
+      "property_group_id": null,
+      "system_key": "id",
+      "tag_list_id": null
+     },
+     {
+      "access": "read",
+      "dtype": "sha1",
+      "id": 2,
+      "mode": "sha1",
+      "name": "sha1",
+      "property_group_id": null,
+      "system_key": "sha1",
+      "tag_list_id": null
+     },
+     {
+      "access": "read",
+      "dtype": "number",
+      "id": 3,
+      "mode": "id",
+      "name": "file_id",
+      "property_group_id": null,
+      "system_key": "file_id",
+      "tag_list_id": null
+     },
+     {
+      "access": "read",
+      "dtype": "folder",
+      "id": 4,
+      "mode": "sha1",
+      "name": "folder",
+      "property_group_id": null,
+      "system_key": "folder",
+      "tag_list_id": null
+     },
+     {
+      "access": "read",
+      "dtype": "text",
+      "id": 5,
+      "mode": "file",
+      "name": "name",
+      "property_group_id": null,
+      "system_key": "name",
+      "tag_list_id": null
+     },
+     {
+      "access": "read",
+      "dtype": "path",
+      "id": 6,
+      "mode": "file",
+      "name": "path",
+      "property_group_id": null,
+      "system_key": "path",
+      "tag_list_id": null
+     },
+     {
+      "access": "read",
+      "dtype": "text",
+      "id": 7,
+      "mode": "sha1",
+      "name": "format",
+      "property_group_id": null,
+      "system_key": "format",
+      "tag_list_id": null
+     },
+     {
+      "access": "read",
+      "dtype": "number",
+      "id": 8,
+      "mode": "sha1",
+      "name": "width",
+      "property_group_id": null,
+      "system_key": "width",
+      "tag_list_id": null
+     },
+     {
+      "access": "read",
+      "dtype": "number",
+      "id": 9,
+      "mode": "sha1",
+      "name": "height",
+      "property_group_id": null,
+      "system_key": "height",
+      "tag_list_id": null
+     },
+     {
+      "access": "read",
+      "dtype": "date",
+      "id": 10,
+      "mode": "file",
+      "name": "created_at",
+      "property_group_id": null,
+      "system_key": "created_at",
+      "tag_list_id": null
+     }
+    ],
+    "property_groups": []
+   },
+   "state": {
+    "counter_file_value": 0,
+    "counter_image_value": 0,
+    "counter_instance": 0,
+    "counter_instance_value": 0,
+    "finished_file_values": false,
+    "finished_image_values": false,
+    "finished_instance": false,
+    "finished_instance_values": false,
+    "finished_property": true,
+    "finished_property_groups": true,
+    "finished_tags": false,
+    "max_file_value": 0,
+    "max_image_value": 0,
+    "max_instance": 0,
+    "max_instance_value": 0,
+    "max_sequence": 0
+   }
+  },
+  {
+   "chunk": {
+    "tags": []
+   },
+   "state": {
+    "counter_file_value": 0,
+    "counter_image_value": 0,
+    "counter_instance": 0,
+    "counter_instance_value": 0,
+    "finished_file_values": false,
+    "finished_image_values": false,
+    "finished_instance": false,
+    "finished_instance_values": false,
+    "finished_property": true,
+    "finished_property_groups": true,
+    "finished_tags": true,
+    "max_file_value": 0,
+    "max_image_value": 0,
+    "max_instance": 0,
+    "max_instance_value": 0,
+    "max_sequence": 0
+   }
+  },
+  {
+   "chunk": {
+    "instances": []
+   },
+   "state": {
+    "counter_file_value": 0,
+    "counter_image_value": 0,
+    "counter_instance": 0,
+    "counter_instance_value": 0,
+    "finished_file_values": false,
+    "finished_image_values": false,
+    "finished_instance": true,
+    "finished_instance_values": false,
+    "finished_property": true,
+    "finished_property_groups": true,
+    "finished_tags": true,
+    "max_file_value": 0,
+    "max_image_value": 0,
+    "max_instance": 0,
+    "max_instance_value": 0,
+    "max_sequence": 0
+   }
+  },
+  {
+   "state": {
+    "counter_file_value": 0,
+    "counter_image_value": 0,
+    "counter_instance": 0,
+    "counter_instance_value": 0,
+    "finished_file_values": true,
+    "finished_image_values": true,
+    "finished_instance": true,
+    "finished_instance_values": true,
+    "finished_property": true,
+    "finished_property_groups": true,
+    "finished_tags": true,
+    "max_file_value": 0,
+    "max_image_value": 0,
+    "max_instance": 0,
+    "max_instance_value": 0,
+    "max_sequence": 2
+   }
+  }
+ ],
+ "db_state_stream": [
+  {
+   "chunk": {
+    "properties": [
+     {
+      "access": "read",
+      "dtype": "id",
+      "id": 1,
+      "mode": "id",
+      "name": "id",
+      "property_group_id": null,
+      "system_key": "id",
+      "tag_list_id": null
+     },
+     {
+      "access": "read",
+      "dtype": "sha1",
+      "id": 2,
+      "mode": "sha1",
+      "name": "sha1",
+      "property_group_id": null,
+      "system_key": "sha1",
+      "tag_list_id": null
+     },
+     {
+      "access": "read",
+      "dtype": "number",
+      "id": 3,
+      "mode": "id",
+      "name": "file_id",
+      "property_group_id": null,
+      "system_key": "file_id",
+      "tag_list_id": null
+     },
+     {
+      "access": "read",
+      "dtype": "folder",
+      "id": 4,
+      "mode": "sha1",
+      "name": "folder",
+      "property_group_id": null,
+      "system_key": "folder",
+      "tag_list_id": null
+     },
+     {
+      "access": "read",
+      "dtype": "text",
+      "id": 5,
+      "mode": "file",
+      "name": "name",
+      "property_group_id": null,
+      "system_key": "name",
+      "tag_list_id": null
+     },
+     {
+      "access": "read",
+      "dtype": "path",
+      "id": 6,
+      "mode": "file",
+      "name": "path",
+      "property_group_id": null,
+      "system_key": "path",
+      "tag_list_id": null
+     },
+     {
+      "access": "read",
+      "dtype": "text",
+      "id": 7,
+      "mode": "sha1",
+      "name": "format",
+      "property_group_id": null,
+      "system_key": "format",
+      "tag_list_id": null
+     },
+     {
+      "access": "read",
+      "dtype": "number",
+      "id": 8,
+      "mode": "sha1",
+      "name": "width",
+      "property_group_id": null,
+      "system_key": "width",
+      "tag_list_id": null
+     },
+     {
+      "access": "read",
+      "dtype": "number",
+      "id": 9,
+      "mode": "sha1",
+      "name": "height",
+      "property_group_id": null,
+      "system_key": "height",
+      "tag_list_id": null
+     },
+     {
+      "access": "read",
+      "dtype": "date",
+      "id": 10,
+      "mode": "file",
+      "name": "created_at",
+      "property_group_id": null,
+      "system_key": "created_at",
+      "tag_list_id": null
+     }
+    ],
+    "property_groups": []
+   },
+   "state": {
+    "counter_file_value": 0,
+    "counter_image_value": 0,
+    "counter_instance": 0,
+    "counter_instance_value": 0,
+    "finished_file_values": false,
+    "finished_image_values": false,
+    "finished_instance": false,
+    "finished_instance_values": false,
+    "finished_property": true,
+    "finished_property_groups": true,
+    "finished_tags": false,
+    "max_file_value": 0,
+    "max_image_value": 0,
+    "max_instance": 0,
+    "max_instance_value": 0,
+    "max_sequence": 0
+   }
+  },
+  {
+   "chunk": {
+    "tags": []
+   },
+   "state": {
+    "counter_file_value": 0,
+    "counter_image_value": 0,
+    "counter_instance": 0,
+    "counter_instance_value": 0,
+    "finished_file_values": false,
+    "finished_image_values": false,
+    "finished_instance": false,
+    "finished_instance_values": false,
+    "finished_property": true,
+    "finished_property_groups": true,
+    "finished_tags": true,
+    "max_file_value": 0,
+    "max_image_value": 0,
+    "max_instance": 0,
+    "max_instance_value": 0,
+    "max_sequence": 0
+   }
+  },
+  {
+   "chunk": {
+    "instances": []
+   },
+   "state": {
+    "counter_file_value": 0,
+    "counter_image_value": 0,
+    "counter_instance": 0,
+    "counter_instance_value": 0,
+    "finished_file_values": false,
+    "finished_image_values": false,
+    "finished_instance": true,
+    "finished_instance_values": false,
+    "finished_property": true,
+    "finished_property_groups": true,
+    "finished_tags": true,
+    "max_file_value": 0,
+    "max_image_value": 0,
+    "max_instance": 0,
+    "max_instance_value": 0,
+    "max_sequence": 0
+   }
+  },
+  {
+   "state": {
+    "counter_file_value": 0,
+    "counter_image_value": 0,
+    "counter_instance": 0,
+    "counter_instance_value": 0,
+    "finished_file_values": true,
+    "finished_image_values": true,
+    "finished_instance": true,
+    "finished_instance_values": true,
+    "finished_property": true,
+    "finished_property_groups": true,
+    "finished_tags": true,
+    "max_file_value": 0,
+    "max_image_value": 0,
+    "max_instance": 0,
+    "max_instance_value": 0,
+    "max_sequence": 2
+   }
+  }
+ ],
+ "delta_since_0": {
+  "chunk": {
+   "properties": [
+    {
+     "access": "read",
+     "dtype": "id",
+     "id": 1,
+     "mode": "id",
+     "name": "id",
+     "property_group_id": null,
+     "system_key": "id",
+     "tag_list_id": null
+    },
+    {
+     "access": "read",
+     "dtype": "sha1",
+     "id": 2,
+     "mode": "sha1",
+     "name": "sha1",
+     "property_group_id": null,
+     "system_key": "sha1",
+     "tag_list_id": null
+    },
+    {
+     "access": "read",
+     "dtype": "number",
+     "id": 3,
+     "mode": "id",
+     "name": "file_id",
+     "property_group_id": null,
+     "system_key": "file_id",
+     "tag_list_id": null
+    },
+    {
+     "access": "read",
+     "dtype": "folder",
+     "id": 4,
+     "mode": "sha1",
+     "name": "folder",
+     "property_group_id": null,
+     "system_key": "folder",
+     "tag_list_id": null
+    },
+    {
+     "access": "read",
+     "dtype": "text",
+     "id": 5,
+     "mode": "file",
+     "name": "name",
+     "property_group_id": null,
+     "system_key": "name",
+     "tag_list_id": null
+    },
+    {
+     "access": "read",
+     "dtype": "path",
+     "id": 6,
+     "mode": "file",
+     "name": "path",
+     "property_group_id": null,
+     "system_key": "path",
+     "tag_list_id": null
+    },
+    {
+     "access": "read",
+     "dtype": "text",
+     "id": 7,
+     "mode": "sha1",
+     "name": "format",
+     "property_group_id": null,
+     "system_key": "format",
+     "tag_list_id": null
+    },
+    {
+     "access": "read",
+     "dtype": "number",
+     "id": 8,
+     "mode": "sha1",
+     "name": "width",
+     "property_group_id": null,
+     "system_key": "width",
+     "tag_list_id": null
+    },
+    {
+     "access": "read",
+     "dtype": "number",
+     "id": 9,
+     "mode": "sha1",
+     "name": "height",
+     "property_group_id": null,
+     "system_key": "height",
+     "tag_list_id": null
+    },
+    {
+     "access": "read",
+     "dtype": "date",
+     "id": 10,
+     "mode": "file",
+     "name": "created_at",
+     "property_group_id": null,
+     "system_key": "created_at",
+     "tag_list_id": null
+    }
+   ]
+  },
+  "state": {
+   "counter_file_value": 0,
+   "counter_image_value": 0,
+   "counter_instance": 0,
+   "counter_instance_value": 0,
+   "finished_file_values": true,
+   "finished_image_values": true,
+   "finished_instance": true,
+   "finished_instance_values": true,
+   "finished_property": true,
+   "finished_property_groups": true,
+   "finished_tags": true,
+   "max_file_value": 0,
+   "max_image_value": 0,
+   "max_instance": 0,
+   "max_instance_value": 0,
+   "max_sequence": 1
+  }
+ },
+ "folder_counts": {},
+ "history": {
+  "all:None": {
+   "redo": [],
+   "undo": [
+    {
+     "author": null,
+     "id": 1,
+     "own": true,
+     "source": "system",
+     "tags": 0,
+     "timestamp": "2026-12-09T11:27:42.669481",
+     "values": 0
+    }
+   ]
+  },
+  "all:alice": {
+   "redo": [],
+   "undo": [
+    {
+     "author": null,
+     "id": 1,
+     "own": false,
+     "source": "system",
+     "tags": 0,
+     "timestamp": "2026-12-09T11:27:42.669481",
+     "values": 0
+    }
+   ]
+  },
+  "all:bob": {
+   "redo": [],
+   "undo": [
+    {
+     "author": null,
+     "id": 1,
+     "own": false,
+     "source": "system",
+     "tags": 0,
+     "timestamp": "2026-12-09T11:27:42.669481",
+     "values": 0
+    }
+   ]
+  },
+  "own:None": {
+   "redo": [],
+   "undo": [
+    {
+     "author": null,
+     "id": 1,
+     "own": true,
+     "source": "system",
+     "tags": 0,
+     "timestamp": "2026-12-09T11:27:42.669481",
+     "values": 0
+    }
+   ]
+  },
+  "own:alice": {
+   "redo": [],
+   "undo": []
+  },
+  "own:bob": {
+   "redo": [],
+   "undo": []
+  }
+ },
+ "init_state": {
+  "file_sources": [
+   {
+    "dtype": "local",
+    "id": 1,
+    "metadata": null,
+    "name": "local_filesystem",
+    "root_url": null,
+    "sync_status": null
+   }
+  ],
+  "folders": [],
+  "properties": [
+   {
+    "access": "read",
+    "dtype": "id",
+    "id": 1,
+    "mode": "id",
+    "name": "id",
+    "property_group_id": null,
+    "system_key": "id",
+    "tag_list_id": null
+   },
+   {
+    "access": "read",
+    "dtype": "sha1",
+    "id": 2,
+    "mode": "sha1",
+    "name": "sha1",
+    "property_group_id": null,
+    "system_key": "sha1",
+    "tag_list_id": null
+   },
+   {
+    "access": "read",
+    "dtype": "number",
+    "id": 3,
+    "mode": "id",
+    "name": "file_id",
+    "property_group_id": null,
+    "system_key": "file_id",
+    "tag_list_id": null
+   },
+   {
+    "access": "read",
+    "dtype": "folder",
+    "id": 4,
+    "mode": "sha1",
+    "name": "folder",
+    "property_group_id": null,
+    "system_key": "folder",
+    "tag_list_id": null
+   },
+   {
+    "access": "read",
+    "dtype": "text",
+    "id": 5,
+    "mode": "file",
+    "name": "name",
+    "property_group_id": null,
+    "system_key": "name",
+    "tag_list_id": null
+   },
+   {
+    "access": "read",
+    "dtype": "path",
+    "id": 6,
+    "mode": "file",
+    "name": "path",
+    "property_group_id": null,
+    "system_key": "path",
+    "tag_list_id": null
+   },
+   {
+    "access": "read",
+    "dtype": "text",
+    "id": 7,
+    "mode": "sha1",
+    "name": "format",
+    "property_group_id": null,
+    "system_key": "format",
+    "tag_list_id": null
+   },
+   {
+    "access": "read",
+    "dtype": "number",
+    "id": 8,
+    "mode": "sha1",
+    "name": "width",
+    "property_group_id": null,
+    "system_key": "width",
+    "tag_list_id": null
+   },
+   {
+    "access": "read",
+    "dtype": "number",
+    "id": 9,
+    "mode": "sha1",
+    "name": "height",
+    "property_group_id": null,
+    "system_key": "height",
+    "tag_list_id": null
+   },
+   {
+    "access": "read",
+    "dtype": "date",
+    "id": 10,
+    "mode": "file",
+    "name": "created_at",
+    "property_group_id": null,
+    "system_key": "created_at",
+    "tag_list_id": null
+   }
+  ],
+  "property_groups": [],
+  "sequence": 2,
+  "tags": []
+ },
+ "instance_values": {},
+ "instances_base": [],
+ "meta": {
+  "git_head": "034bb19e8c7ea9750258466d5170028781261b41",
+  "made_at": "2026-12-09T11:27:42",
+  "made_by": "test/data/layout3/make_v2_fixtures.py",
+  "sqlite_version": "3.50.4"
+ },
+ "property": [
+  [
+   1,
+   "id",
+   "id",
+   "id",
+   "read",
+   null,
+   "id",
+   null,
+   1,
+   1
+  ],
+  [
+   2,
+   "sha1",
+   "sha1",
+   "sha1",
+   "read",
+   null,
+   "sha1",
+   null,
+   1,
+   1
+  ],
+  [
+   3,
+   "number",
+   "id",
+   "file_id",
+   "read",
+   null,
+   "file_id",
+   null,
+   1,
+   1
+  ],
+  [
+   4,
+   "folder",
+   "sha1",
+   "folder",
+   "read",
+   null,
+   "folder",
+   null,
+   1,
+   1
+  ],
+  [
+   5,
+   "text",
+   "file",
+   "name",
+   "read",
+   null,
+   "name",
+   null,
+   1,
+   1
+  ],
+  [
+   6,
+   "path",
+   "file",
+   "path",
+   "read",
+   null,
+   "path",
+   null,
+   1,
+   1
+  ],
+  [
+   7,
+   "text",
+   "sha1",
+   "format",
+   "read",
+   null,
+   "format",
+   null,
+   1,
+   1
+  ],
+  [
+   8,
+   "number",
+   "sha1",
+   "width",
+   "read",
+   null,
+   "width",
+   null,
+   1,
+   1
+  ],
+  [
+   9,
+   "number",
+   "sha1",
+   "height",
+   "read",
+   null,
+   "height",
+   null,
+   1,
+   1
+  ],
+  [
+   10,
+   "date",
+   "file",
+   "created_at",
+   "read",
+   null,
+   "created_at",
+   null,
+   1,
+   1
+  ]
+ ],
+ "raw": {
+  "commits": [
+   [
+    1,
+    1,
+    "system",
+    "2026-12-09 11:27:42.669481",
+    1,
+    null,
+    1
+   ]
+  ],
+  "entity_log_by_commit": {
+   "1": 10
+  },
+  "row_counts": {
+   "_version": 1,
+   "commits": 1,
+   "entity_log": 10,
+   "file_sources": 1,
+   "file_values": 0,
+   "files": 0,
+   "folders": 0,
+   "instance_tag_values": 0,
+   "instance_values": 0,
+   "instances": 0,
+   "properties": 10,
+   "property_groups": 0,
+   "sequence": 1,
+   "sha1_tag_values": 0,
+   "sha1_values": 0,
+   "tag_lists": 0,
+   "tags": 0
+  },
+  "sequence": 3,
+  "version": 2
+ },
+ "tag_counts": [],
+ "tags": []
+}

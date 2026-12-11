@@ -546,6 +546,9 @@ def test_07_images(ctx):
         cells = sorted(tuple(v) for v in mapping.values())
         assert len(set(cells)) == len(cells), 'one atlas cell per sha1'
         d['sha1_mapping_cells'] = sorted([list(v) for v in mapping.values()])
+        # newest sheet mtime in ms: changes every build, so only its type is compared
+        assert isinstance(d['version'], int) and d['version'] > 0
+        d['version'] = '<mtime_ms>'
         return d
     check(c, '07_atlas', r, atlas_tr)
     r = c.api.pget('/atlas_sheet/0/0')

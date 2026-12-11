@@ -283,15 +283,18 @@ class ReadAllFixtures(unittest.TestCase):
         self.assertTrue(all(i.created_at is None
                             for i in read_fixture("v7c", stat_files=False).instances))
 
-    def test_checkbox_false_loss_is_visible_and_not_papered_over(self):
-        """L5: 118/48 rows at v1-v3, 112/42 from v4. Migrate what exists."""
+    def test_checkbox_rows_are_the_same_before_and_after_0_4_5(self):
+        """L5: the builders write `check = True` only, so v4 loses nothing.
+
+        0.4.5's `clean_and_separate_values` deletes falsy values, and the
+        fixture scripts set every checkbox to True to keep the build identical
+        across versions. So v3 and v4 read the same rows. The explicit-`false`
+        path that real v1-v3 projects need is pinned on mutated fixture copies
+        in `test_roundtrip.CheckboxFalseIsCarriedTests`.
+        """
         v3, v4 = self.irs["v3"], self.irs["v4"]
         self.assertEqual((len(v3.instance_values), len(v3.sha1_values)), (96, 36))
-        self.assertEqual((len(v4.instance_values), len(v4.sha1_values)), (90, 30))
-        # exactly the 6 + 6 `checkbox = false` rows `clean_and_separate_values`
-        # deleted at 0.4.5; nothing synthesises them back (L5).
-        self.assertEqual(len(v3.instance_values) - len(v4.instance_values), 6)
-        self.assertEqual(len(v3.sha1_values) - len(v4.sha1_values), 6)
+        self.assertEqual((len(v4.instance_values), len(v4.sha1_values)), (96, 36))
 
     def test_ids_are_preserved_from_v1_on(self):
         """Legacy folder/instance/property/tag ids survive (MAPPING "not lost")."""

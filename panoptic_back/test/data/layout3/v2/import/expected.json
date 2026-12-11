@@ -1,0 +1,3622 @@
+{
+ "column_cells": {
+  "1": {
+   "1": 1,
+   "10": 10,
+   "11": 11,
+   "12": 12,
+   "2": 2,
+   "3": 3,
+   "4": 4,
+   "5": 5,
+   "6": 6,
+   "7": 7,
+   "8": 8,
+   "9": 9
+  },
+  "10": {
+   "1": "2026-05-19T16:57:35.287228",
+   "10": "2026-05-19T16:57:35.287090",
+   "11": "2026-05-19T16:57:35.286890",
+   "12": "2026-05-19T16:57:35.287584",
+   "2": "2026-05-19T16:57:35.287584",
+   "3": "2026-05-19T16:57:35.287395",
+   "4": "2026-05-19T16:57:35.286676",
+   "5": "2026-05-19T16:57:35.286988",
+   "6": "2026-05-19T16:57:35.286799",
+   "7": "2026-05-19T16:57:35.287541",
+   "8": "2026-05-19T16:57:35.287294",
+   "9": "2026-12-09T11:27:42.122815"
+  },
+  "11": {
+   "1": "edited after import",
+   "12": "second row same image",
+   "2": "first",
+   "4": "two",
+   "9": "copy"
+  },
+  "12": {
+   "12": 2,
+   "2": 1,
+   "4": 2.5,
+   "9": 3
+  },
+  "13": {
+   "12": [
+    2
+   ],
+   "2": [
+    1,
+    2
+   ],
+   "4": [
+    4
+   ],
+   "9": [
+    1
+   ]
+  },
+  "14": {
+   "12": "2024-09-02T00:00:00Z",
+   "2": "2024-09-01T00:00:00Z",
+   "9": "2024-09-03T00:00:00Z"
+  },
+  "15": {
+   "2": true,
+   "4": true
+  },
+  "16": {
+   "12": "one",
+   "2": "one",
+   "4": "two",
+   "7": "nine",
+   "9": "one"
+  },
+  "17": {
+   "12": [
+    3
+   ],
+   "2": [
+    3
+   ],
+   "4": [
+    3
+   ],
+   "7": [
+    5
+   ],
+   "9": [
+    3
+   ]
+  },
+  "2": {
+   "1": "20ccf93105a221e8d815890f072a0633656e0f17",
+   "10": "4ac2ffb90507cc5e09393b0c2e62896ee3f84b02",
+   "11": "29feaac468e10514fb9d9746536b1eb34b173b66",
+   "12": "40fbacfa76f9678e6d9e8eaed927ecf1e910f6bb",
+   "2": "40fbacfa76f9678e6d9e8eaed927ecf1e910f6bb",
+   "3": "4bfb8b364d5622e75d6ef8900131a9e234b4f903",
+   "4": "7e777cca552a1bf8290a780cb2f3c6cf806bb2fd",
+   "5": "837e1ff3888afe86d602b4fc5c9b1f8a7310b241",
+   "6": "05ad17fc005303ab6285f984de61b97d31d4ded8",
+   "7": "cc6fb5aefe3065134c56902d1c9196bfc75733ed",
+   "8": "d6bc3c268ff68d4b9491d8154bbad5ac273d3ab9",
+   "9": "40fbacfa76f9678e6d9e8eaed927ecf1e910f6bb"
+  },
+  "3": {
+   "1": 1,
+   "10": 10,
+   "11": 11,
+   "12": 2,
+   "2": 2,
+   "3": 3,
+   "4": 4,
+   "5": 5,
+   "6": 6,
+   "7": 7,
+   "8": 8,
+   "9": 9
+  },
+  "4": {
+   "1": 4,
+   "10": 3,
+   "11": 3,
+   "12": 1,
+   "2": 1,
+   "3": 4,
+   "4": 2,
+   "5": 3,
+   "6": 2,
+   "7": 4,
+   "8": 4,
+   "9": 5
+  },
+  "5": {
+   "1": "number_10.png",
+   "10": "number_6.png",
+   "11": "number_4.png",
+   "12": "number_1.png",
+   "2": "number_1.png",
+   "3": "number_8.png",
+   "4": "number_2.png",
+   "5": "number_5.png",
+   "6": "number_3.png",
+   "7": "number_9.png",
+   "8": "number_7.png",
+   "9": "number_1_copy.png"
+  },
+  "6": {
+   "1": "/private/tmp/claude-501/-Users-david-Panoptic/453ca850-6852-4442-a5e0-1a55a7f1bc3e/scratchpad/step1/fixtures_work/import_images/images/7-10/number_10.png",
+   "10": "/private/tmp/claude-501/-Users-david-Panoptic/453ca850-6852-4442-a5e0-1a55a7f1bc3e/scratchpad/step1/fixtures_work/import_images/images/4-6/number_6.png",
+   "11": "/private/tmp/claude-501/-Users-david-Panoptic/453ca850-6852-4442-a5e0-1a55a7f1bc3e/scratchpad/step1/fixtures_work/import_images/images/4-6/number_4.png",
+   "12": "/private/tmp/claude-501/-Users-david-Panoptic/453ca850-6852-4442-a5e0-1a55a7f1bc3e/scratchpad/step1/fixtures_work/import_images/images/number_1.png",
+   "2": "/private/tmp/claude-501/-Users-david-Panoptic/453ca850-6852-4442-a5e0-1a55a7f1bc3e/scratchpad/step1/fixtures_work/import_images/images/number_1.png",
+   "3": "/private/tmp/claude-501/-Users-david-Panoptic/453ca850-6852-4442-a5e0-1a55a7f1bc3e/scratchpad/step1/fixtures_work/import_images/images/7-10/number_8.png",
+   "4": "/private/tmp/claude-501/-Users-david-Panoptic/453ca850-6852-4442-a5e0-1a55a7f1bc3e/scratchpad/step1/fixtures_work/import_images/images/2-3/number_2.png",
+   "5": "/private/tmp/claude-501/-Users-david-Panoptic/453ca850-6852-4442-a5e0-1a55a7f1bc3e/scratchpad/step1/fixtures_work/import_images/images/4-6/number_5.png",
+   "6": "/private/tmp/claude-501/-Users-david-Panoptic/453ca850-6852-4442-a5e0-1a55a7f1bc3e/scratchpad/step1/fixtures_work/import_images/images/2-3/number_3.png",
+   "7": "/private/tmp/claude-501/-Users-david-Panoptic/453ca850-6852-4442-a5e0-1a55a7f1bc3e/scratchpad/step1/fixtures_work/import_images/images/7-10/number_9.png",
+   "8": "/private/tmp/claude-501/-Users-david-Panoptic/453ca850-6852-4442-a5e0-1a55a7f1bc3e/scratchpad/step1/fixtures_work/import_images/images/7-10/number_7.png",
+   "9": "/private/tmp/claude-501/-Users-david-Panoptic/453ca850-6852-4442-a5e0-1a55a7f1bc3e/scratchpad/step1/fixtures_work/import_images/images/dup/number_1_copy.png"
+  },
+  "7": {
+   "1": "png",
+   "10": "png",
+   "11": "png",
+   "12": "png",
+   "2": "png",
+   "3": "png",
+   "4": "png",
+   "5": "png",
+   "6": "png",
+   "7": "png",
+   "8": "png",
+   "9": "png"
+  },
+  "8": {
+   "1": 500,
+   "10": 500,
+   "11": 500,
+   "12": 500,
+   "2": 500,
+   "3": 500,
+   "4": 500,
+   "5": 500,
+   "6": 500,
+   "7": 500,
+   "8": 500,
+   "9": 500
+  },
+  "9": {
+   "1": 500,
+   "10": 500,
+   "11": 500,
+   "12": 500,
+   "2": 500,
+   "3": 500,
+   "4": 500,
+   "5": 500,
+   "6": 500,
+   "7": 500,
+   "8": 500,
+   "9": 500
+  }
+ },
+ "columns": {
+  "1": [
+   {
+    "instance_values": [
+     {
+      "ids": [
+       1,
+       2,
+       3,
+       4,
+       5,
+       6,
+       7,
+       8,
+       9,
+       10,
+       11,
+       12
+      ],
+      "property_id": 1,
+      "values": [
+       "1",
+       "2",
+       "3",
+       "4",
+       "5",
+       "6",
+       "7",
+       "8",
+       "9",
+       "10",
+       "11",
+       "12"
+      ]
+     }
+    ],
+    "state": {
+     "counter_file_value": 0,
+     "counter_image_value": 0,
+     "counter_instance": 0,
+     "counter_instance_value": 12,
+     "finished_file_values": false,
+     "finished_image_values": false,
+     "finished_instance": false,
+     "finished_instance_values": false,
+     "finished_property": false,
+     "finished_property_groups": false,
+     "finished_tags": false,
+     "max_file_value": 0,
+     "max_image_value": 0,
+     "max_instance": 0,
+     "max_instance_value": 12,
+     "max_sequence": 0
+    }
+   }
+  ],
+  "10": [
+   {
+    "instance_values": [
+     {
+      "ids": [
+       1,
+       2,
+       3,
+       4,
+       5,
+       6,
+       7,
+       8,
+       9,
+       10,
+       11,
+       12
+      ],
+      "property_id": 10,
+      "values": [
+       "\"2026-05-19T16:57:35.287228\"",
+       "\"2026-05-19T16:57:35.287584\"",
+       "\"2026-05-19T16:57:35.287395\"",
+       "\"2026-05-19T16:57:35.286676\"",
+       "\"2026-05-19T16:57:35.286988\"",
+       "\"2026-05-19T16:57:35.286799\"",
+       "\"2026-05-19T16:57:35.287541\"",
+       "\"2026-05-19T16:57:35.287294\"",
+       "\"2026-12-09T11:27:42.122815\"",
+       "\"2026-05-19T16:57:35.287090\"",
+       "\"2026-05-19T16:57:35.286890\"",
+       "\"2026-05-19T16:57:35.287584\""
+      ]
+     }
+    ],
+    "state": {
+     "counter_file_value": 0,
+     "counter_image_value": 0,
+     "counter_instance": 0,
+     "counter_instance_value": 12,
+     "finished_file_values": false,
+     "finished_image_values": false,
+     "finished_instance": false,
+     "finished_instance_values": false,
+     "finished_property": false,
+     "finished_property_groups": false,
+     "finished_tags": false,
+     "max_file_value": 0,
+     "max_image_value": 0,
+     "max_instance": 0,
+     "max_instance_value": 12,
+     "max_sequence": 0
+    }
+   }
+  ],
+  "11": [
+   {
+    "instance_values": [
+     {
+      "ids": [
+       1,
+       2,
+       4,
+       9,
+       12
+      ],
+      "property_id": 11,
+      "values": [
+       "\"edited after import\"",
+       "\"first\"",
+       "\"two\"",
+       "\"copy\"",
+       "\"second row same image\""
+      ]
+     }
+    ],
+    "state": {
+     "counter_file_value": 0,
+     "counter_image_value": 0,
+     "counter_instance": 0,
+     "counter_instance_value": 5,
+     "finished_file_values": false,
+     "finished_image_values": false,
+     "finished_instance": false,
+     "finished_instance_values": false,
+     "finished_property": false,
+     "finished_property_groups": false,
+     "finished_tags": false,
+     "max_file_value": 0,
+     "max_image_value": 0,
+     "max_instance": 0,
+     "max_instance_value": 5,
+     "max_sequence": 0
+    }
+   }
+  ],
+  "12": [
+   {
+    "instance_values": [
+     {
+      "ids": [
+       2,
+       4,
+       9,
+       12
+      ],
+      "property_id": 12,
+      "values": [
+       1,
+       2.5,
+       3,
+       2
+      ]
+     }
+    ],
+    "state": {
+     "counter_file_value": 0,
+     "counter_image_value": 0,
+     "counter_instance": 0,
+     "counter_instance_value": 4,
+     "finished_file_values": false,
+     "finished_image_values": false,
+     "finished_instance": false,
+     "finished_instance_values": false,
+     "finished_property": false,
+     "finished_property_groups": false,
+     "finished_tags": false,
+     "max_file_value": 0,
+     "max_image_value": 0,
+     "max_instance": 0,
+     "max_instance_value": 4,
+     "max_sequence": 0
+    }
+   }
+  ],
+  "13": [
+   {
+    "instance_values": [
+     {
+      "ids": [
+       2,
+       12,
+       4,
+       9
+      ],
+      "property_id": 13,
+      "values": [
+       "[1,2]",
+       "[2]",
+       "[4]",
+       "[1]"
+      ]
+     }
+    ],
+    "state": {
+     "counter_file_value": 0,
+     "counter_image_value": 0,
+     "counter_instance": 0,
+     "counter_instance_value": 4,
+     "finished_file_values": false,
+     "finished_image_values": false,
+     "finished_instance": false,
+     "finished_instance_values": false,
+     "finished_property": false,
+     "finished_property_groups": false,
+     "finished_tags": false,
+     "max_file_value": 0,
+     "max_image_value": 0,
+     "max_instance": 0,
+     "max_instance_value": 5,
+     "max_sequence": 0
+    }
+   }
+  ],
+  "14": [
+   {
+    "instance_values": [
+     {
+      "ids": [
+       2,
+       9,
+       12
+      ],
+      "property_id": 14,
+      "values": [
+       "\"2024-09-01T00:00:00Z\"",
+       "\"2024-09-03T00:00:00Z\"",
+       "\"2024-09-02T00:00:00Z\""
+      ]
+     }
+    ],
+    "state": {
+     "counter_file_value": 0,
+     "counter_image_value": 0,
+     "counter_instance": 0,
+     "counter_instance_value": 3,
+     "finished_file_values": false,
+     "finished_image_values": false,
+     "finished_instance": false,
+     "finished_instance_values": false,
+     "finished_property": false,
+     "finished_property_groups": false,
+     "finished_tags": false,
+     "max_file_value": 0,
+     "max_image_value": 0,
+     "max_instance": 0,
+     "max_instance_value": 3,
+     "max_sequence": 0
+    }
+   }
+  ],
+  "15": [
+   {
+    "instance_values": [
+     {
+      "ids": [
+       2,
+       4
+      ],
+      "property_id": 15,
+      "values": [
+       "true",
+       "true"
+      ]
+     }
+    ],
+    "state": {
+     "counter_file_value": 0,
+     "counter_image_value": 0,
+     "counter_instance": 0,
+     "counter_instance_value": 2,
+     "finished_file_values": false,
+     "finished_image_values": false,
+     "finished_instance": false,
+     "finished_instance_values": false,
+     "finished_property": false,
+     "finished_property_groups": false,
+     "finished_tags": false,
+     "max_file_value": 0,
+     "max_image_value": 0,
+     "max_instance": 0,
+     "max_instance_value": 2,
+     "max_sequence": 0
+    }
+   }
+  ],
+  "16": [
+   {
+    "instance_values": [
+     {
+      "ids": [
+       2,
+       9,
+       12,
+       4,
+       7
+      ],
+      "property_id": 16,
+      "values": [
+       "\"one\"",
+       "\"one\"",
+       "\"one\"",
+       "\"two\"",
+       "\"nine\""
+      ]
+     }
+    ],
+    "state": {
+     "counter_file_value": 0,
+     "counter_image_value": 0,
+     "counter_instance": 0,
+     "counter_instance_value": 5,
+     "finished_file_values": false,
+     "finished_image_values": false,
+     "finished_instance": false,
+     "finished_instance_values": false,
+     "finished_property": false,
+     "finished_property_groups": false,
+     "finished_tags": false,
+     "max_file_value": 0,
+     "max_image_value": 0,
+     "max_instance": 0,
+     "max_instance_value": 3,
+     "max_sequence": 0
+    }
+   }
+  ],
+  "17": [
+   {
+    "instance_values": [
+     {
+      "ids": [
+       7,
+       4,
+       2,
+       9,
+       12
+      ],
+      "property_id": 17,
+      "values": [
+       "[5]",
+       "[3]",
+       "[3]",
+       "[3]",
+       "[3]"
+      ]
+     }
+    ],
+    "state": {
+     "counter_file_value": 0,
+     "counter_image_value": 0,
+     "counter_instance": 0,
+     "counter_instance_value": 5,
+     "finished_file_values": false,
+     "finished_image_values": false,
+     "finished_instance": false,
+     "finished_instance_values": false,
+     "finished_property": false,
+     "finished_property_groups": false,
+     "finished_tags": false,
+     "max_file_value": 0,
+     "max_image_value": 0,
+     "max_instance": 0,
+     "max_instance_value": 5,
+     "max_sequence": 0
+    }
+   }
+  ],
+  "2": [
+   {
+    "instance_values": [
+     {
+      "ids": [
+       6,
+       1,
+       11,
+       2,
+       9,
+       12,
+       10,
+       3,
+       4,
+       5,
+       7,
+       8
+      ],
+      "property_id": 2,
+      "values": [
+       "\"05ad17fc005303ab6285f984de61b97d31d4ded8\"",
+       "\"20ccf93105a221e8d815890f072a0633656e0f17\"",
+       "\"29feaac468e10514fb9d9746536b1eb34b173b66\"",
+       "\"40fbacfa76f9678e6d9e8eaed927ecf1e910f6bb\"",
+       "\"40fbacfa76f9678e6d9e8eaed927ecf1e910f6bb\"",
+       "\"40fbacfa76f9678e6d9e8eaed927ecf1e910f6bb\"",
+       "\"4ac2ffb90507cc5e09393b0c2e62896ee3f84b02\"",
+       "\"4bfb8b364d5622e75d6ef8900131a9e234b4f903\"",
+       "\"7e777cca552a1bf8290a780cb2f3c6cf806bb2fd\"",
+       "\"837e1ff3888afe86d602b4fc5c9b1f8a7310b241\"",
+       "\"cc6fb5aefe3065134c56902d1c9196bfc75733ed\"",
+       "\"d6bc3c268ff68d4b9491d8154bbad5ac273d3ab9\""
+      ]
+     }
+    ],
+    "state": {
+     "counter_file_value": 0,
+     "counter_image_value": 0,
+     "counter_instance": 0,
+     "counter_instance_value": 12,
+     "finished_file_values": false,
+     "finished_image_values": false,
+     "finished_instance": false,
+     "finished_instance_values": false,
+     "finished_property": false,
+     "finished_property_groups": false,
+     "finished_tags": false,
+     "max_file_value": 0,
+     "max_image_value": 0,
+     "max_instance": 0,
+     "max_instance_value": 12,
+     "max_sequence": 0
+    }
+   }
+  ],
+  "3": [
+   {
+    "instance_values": [
+     {
+      "ids": [
+       1,
+       2,
+       3,
+       4,
+       5,
+       6,
+       7,
+       8,
+       9,
+       10,
+       11,
+       12
+      ],
+      "property_id": 3,
+      "values": [
+       "1",
+       "2",
+       "3",
+       "4",
+       "5",
+       "6",
+       "7",
+       "8",
+       "9",
+       "10",
+       "11",
+       "2"
+      ]
+     }
+    ],
+    "state": {
+     "counter_file_value": 0,
+     "counter_image_value": 0,
+     "counter_instance": 0,
+     "counter_instance_value": 12,
+     "finished_file_values": false,
+     "finished_image_values": false,
+     "finished_instance": false,
+     "finished_instance_values": false,
+     "finished_property": false,
+     "finished_property_groups": false,
+     "finished_tags": false,
+     "max_file_value": 0,
+     "max_image_value": 0,
+     "max_instance": 0,
+     "max_instance_value": 12,
+     "max_sequence": 0
+    }
+   }
+  ],
+  "4": [
+   {
+    "instance_values": [
+     {
+      "ids": [
+       1,
+       2,
+       3,
+       4,
+       5,
+       6,
+       7,
+       8,
+       9,
+       10,
+       11,
+       12
+      ],
+      "property_id": 4,
+      "values": [
+       "4",
+       "1",
+       "4",
+       "2",
+       "3",
+       "2",
+       "4",
+       "4",
+       "5",
+       "3",
+       "3",
+       "1"
+      ]
+     }
+    ],
+    "state": {
+     "counter_file_value": 0,
+     "counter_image_value": 0,
+     "counter_instance": 0,
+     "counter_instance_value": 12,
+     "finished_file_values": false,
+     "finished_image_values": false,
+     "finished_instance": false,
+     "finished_instance_values": false,
+     "finished_property": false,
+     "finished_property_groups": false,
+     "finished_tags": false,
+     "max_file_value": 0,
+     "max_image_value": 0,
+     "max_instance": 0,
+     "max_instance_value": 12,
+     "max_sequence": 0
+    }
+   }
+  ],
+  "5": [
+   {
+    "instance_values": [
+     {
+      "ids": [
+       1,
+       2,
+       3,
+       4,
+       5,
+       6,
+       7,
+       8,
+       9,
+       10,
+       11,
+       12
+      ],
+      "property_id": 5,
+      "values": [
+       "\"number_10.png\"",
+       "\"number_1.png\"",
+       "\"number_8.png\"",
+       "\"number_2.png\"",
+       "\"number_5.png\"",
+       "\"number_3.png\"",
+       "\"number_9.png\"",
+       "\"number_7.png\"",
+       "\"number_1_copy.png\"",
+       "\"number_6.png\"",
+       "\"number_4.png\"",
+       "\"number_1.png\""
+      ]
+     }
+    ],
+    "state": {
+     "counter_file_value": 0,
+     "counter_image_value": 0,
+     "counter_instance": 0,
+     "counter_instance_value": 12,
+     "finished_file_values": false,
+     "finished_image_values": false,
+     "finished_instance": false,
+     "finished_instance_values": false,
+     "finished_property": false,
+     "finished_property_groups": false,
+     "finished_tags": false,
+     "max_file_value": 0,
+     "max_image_value": 0,
+     "max_instance": 0,
+     "max_instance_value": 12,
+     "max_sequence": 0
+    }
+   }
+  ],
+  "6": [
+   {
+    "instance_values": [
+     {
+      "ids": [
+       1,
+       2,
+       3,
+       4,
+       5,
+       6,
+       7,
+       8,
+       9,
+       10,
+       11,
+       12
+      ],
+      "property_id": 6,
+      "values": [
+       "\"/private/tmp/claude-501/-Users-david-Panoptic/453ca850-6852-4442-a5e0-1a55a7f1bc3e/scratchpad/step1/fixtures_work/import_images/images/7-10/number_10.png\"",
+       "\"/private/tmp/claude-501/-Users-david-Panoptic/453ca850-6852-4442-a5e0-1a55a7f1bc3e/scratchpad/step1/fixtures_work/import_images/images/number_1.png\"",
+       "\"/private/tmp/claude-501/-Users-david-Panoptic/453ca850-6852-4442-a5e0-1a55a7f1bc3e/scratchpad/step1/fixtures_work/import_images/images/7-10/number_8.png\"",
+       "\"/private/tmp/claude-501/-Users-david-Panoptic/453ca850-6852-4442-a5e0-1a55a7f1bc3e/scratchpad/step1/fixtures_work/import_images/images/2-3/number_2.png\"",
+       "\"/private/tmp/claude-501/-Users-david-Panoptic/453ca850-6852-4442-a5e0-1a55a7f1bc3e/scratchpad/step1/fixtures_work/import_images/images/4-6/number_5.png\"",
+       "\"/private/tmp/claude-501/-Users-david-Panoptic/453ca850-6852-4442-a5e0-1a55a7f1bc3e/scratchpad/step1/fixtures_work/import_images/images/2-3/number_3.png\"",
+       "\"/private/tmp/claude-501/-Users-david-Panoptic/453ca850-6852-4442-a5e0-1a55a7f1bc3e/scratchpad/step1/fixtures_work/import_images/images/7-10/number_9.png\"",
+       "\"/private/tmp/claude-501/-Users-david-Panoptic/453ca850-6852-4442-a5e0-1a55a7f1bc3e/scratchpad/step1/fixtures_work/import_images/images/7-10/number_7.png\"",
+       "\"/private/tmp/claude-501/-Users-david-Panoptic/453ca850-6852-4442-a5e0-1a55a7f1bc3e/scratchpad/step1/fixtures_work/import_images/images/dup/number_1_copy.png\"",
+       "\"/private/tmp/claude-501/-Users-david-Panoptic/453ca850-6852-4442-a5e0-1a55a7f1bc3e/scratchpad/step1/fixtures_work/import_images/images/4-6/number_6.png\"",
+       "\"/private/tmp/claude-501/-Users-david-Panoptic/453ca850-6852-4442-a5e0-1a55a7f1bc3e/scratchpad/step1/fixtures_work/import_images/images/4-6/number_4.png\"",
+       "\"/private/tmp/claude-501/-Users-david-Panoptic/453ca850-6852-4442-a5e0-1a55a7f1bc3e/scratchpad/step1/fixtures_work/import_images/images/number_1.png\""
+      ]
+     }
+    ],
+    "state": {
+     "counter_file_value": 0,
+     "counter_image_value": 0,
+     "counter_instance": 0,
+     "counter_instance_value": 12,
+     "finished_file_values": false,
+     "finished_image_values": false,
+     "finished_instance": false,
+     "finished_instance_values": false,
+     "finished_property": false,
+     "finished_property_groups": false,
+     "finished_tags": false,
+     "max_file_value": 0,
+     "max_image_value": 0,
+     "max_instance": 0,
+     "max_instance_value": 12,
+     "max_sequence": 0
+    }
+   }
+  ],
+  "7": [
+   {
+    "instance_values": [
+     {
+      "ids": [
+       1,
+       2,
+       3,
+       4,
+       5,
+       6,
+       7,
+       8,
+       9,
+       10,
+       11,
+       12
+      ],
+      "property_id": 7,
+      "values": [
+       "\"png\"",
+       "\"png\"",
+       "\"png\"",
+       "\"png\"",
+       "\"png\"",
+       "\"png\"",
+       "\"png\"",
+       "\"png\"",
+       "\"png\"",
+       "\"png\"",
+       "\"png\"",
+       "\"png\""
+      ]
+     }
+    ],
+    "state": {
+     "counter_file_value": 0,
+     "counter_image_value": 0,
+     "counter_instance": 0,
+     "counter_instance_value": 12,
+     "finished_file_values": false,
+     "finished_image_values": false,
+     "finished_instance": false,
+     "finished_instance_values": false,
+     "finished_property": false,
+     "finished_property_groups": false,
+     "finished_tags": false,
+     "max_file_value": 0,
+     "max_image_value": 0,
+     "max_instance": 0,
+     "max_instance_value": 12,
+     "max_sequence": 0
+    }
+   }
+  ],
+  "8": [
+   {
+    "instance_values": [
+     {
+      "ids": [
+       1,
+       2,
+       3,
+       4,
+       5,
+       6,
+       7,
+       8,
+       9,
+       10,
+       11,
+       12
+      ],
+      "property_id": 8,
+      "values": [
+       "500",
+       "500",
+       "500",
+       "500",
+       "500",
+       "500",
+       "500",
+       "500",
+       "500",
+       "500",
+       "500",
+       "500"
+      ]
+     }
+    ],
+    "state": {
+     "counter_file_value": 0,
+     "counter_image_value": 0,
+     "counter_instance": 0,
+     "counter_instance_value": 12,
+     "finished_file_values": false,
+     "finished_image_values": false,
+     "finished_instance": false,
+     "finished_instance_values": false,
+     "finished_property": false,
+     "finished_property_groups": false,
+     "finished_tags": false,
+     "max_file_value": 0,
+     "max_image_value": 0,
+     "max_instance": 0,
+     "max_instance_value": 12,
+     "max_sequence": 0
+    }
+   }
+  ],
+  "9": [
+   {
+    "instance_values": [
+     {
+      "ids": [
+       1,
+       2,
+       3,
+       4,
+       5,
+       6,
+       7,
+       8,
+       9,
+       10,
+       11,
+       12
+      ],
+      "property_id": 9,
+      "values": [
+       "500",
+       "500",
+       "500",
+       "500",
+       "500",
+       "500",
+       "500",
+       "500",
+       "500",
+       "500",
+       "500",
+       "500"
+      ]
+     }
+    ],
+    "state": {
+     "counter_file_value": 0,
+     "counter_image_value": 0,
+     "counter_instance": 0,
+     "counter_instance_value": 12,
+     "finished_file_values": false,
+     "finished_image_values": false,
+     "finished_instance": false,
+     "finished_instance_values": false,
+     "finished_property": false,
+     "finished_property_groups": false,
+     "finished_tags": false,
+     "max_file_value": 0,
+     "max_image_value": 0,
+     "max_instance": 0,
+     "max_instance_value": 12,
+     "max_sequence": 0
+    }
+   }
+  ]
+ },
+ "commits": [
+  {
+   "active": 1,
+   "author": "alice",
+   "group_id": 4,
+   "id": 4,
+   "source": "ui",
+   "timestamp": "2026-12-09T11:27:42.623814"
+  },
+  {
+   "active": 1,
+   "author": null,
+   "group_id": 3,
+   "id": 3,
+   "source": "import",
+   "timestamp": "2026-12-09T11:27:42.620529"
+  },
+  {
+   "active": 1,
+   "author": null,
+   "group_id": 2,
+   "id": 2,
+   "source": "import",
+   "timestamp": "2026-12-09T11:27:42.618241"
+  },
+  {
+   "active": 1,
+   "author": null,
+   "group_id": 1,
+   "id": 1,
+   "source": "system",
+   "timestamp": "2026-12-09T11:27:42.129088"
+  }
+ ],
+ "db_state_slim": [
+  {
+   "chunk": {
+    "properties": [
+     {
+      "access": "read",
+      "dtype": "id",
+      "id": 1,
+      "mode": "id",
+      "name": "id",
+      "property_group_id": null,
+      "system_key": "id",
+      "tag_list_id": null
+     },
+     {
+      "access": "read",
+      "dtype": "sha1",
+      "id": 2,
+      "mode": "sha1",
+      "name": "sha1",
+      "property_group_id": null,
+      "system_key": "sha1",
+      "tag_list_id": null
+     },
+     {
+      "access": "read",
+      "dtype": "number",
+      "id": 3,
+      "mode": "id",
+      "name": "file_id",
+      "property_group_id": null,
+      "system_key": "file_id",
+      "tag_list_id": null
+     },
+     {
+      "access": "read",
+      "dtype": "folder",
+      "id": 4,
+      "mode": "sha1",
+      "name": "folder",
+      "property_group_id": null,
+      "system_key": "folder",
+      "tag_list_id": null
+     },
+     {
+      "access": "read",
+      "dtype": "text",
+      "id": 5,
+      "mode": "file",
+      "name": "name",
+      "property_group_id": null,
+      "system_key": "name",
+      "tag_list_id": null
+     },
+     {
+      "access": "read",
+      "dtype": "path",
+      "id": 6,
+      "mode": "file",
+      "name": "path",
+      "property_group_id": null,
+      "system_key": "path",
+      "tag_list_id": null
+     },
+     {
+      "access": "read",
+      "dtype": "text",
+      "id": 7,
+      "mode": "sha1",
+      "name": "format",
+      "property_group_id": null,
+      "system_key": "format",
+      "tag_list_id": null
+     },
+     {
+      "access": "read",
+      "dtype": "number",
+      "id": 8,
+      "mode": "sha1",
+      "name": "width",
+      "property_group_id": null,
+      "system_key": "width",
+      "tag_list_id": null
+     },
+     {
+      "access": "read",
+      "dtype": "number",
+      "id": 9,
+      "mode": "sha1",
+      "name": "height",
+      "property_group_id": null,
+      "system_key": "height",
+      "tag_list_id": null
+     },
+     {
+      "access": "read",
+      "dtype": "date",
+      "id": 10,
+      "mode": "file",
+      "name": "created_at",
+      "property_group_id": null,
+      "system_key": "created_at",
+      "tag_list_id": null
+     },
+     {
+      "access": "write",
+      "dtype": "text",
+      "id": 11,
+      "mode": "id",
+      "name": "inote",
+      "property_group_id": null,
+      "system_key": null,
+      "tag_list_id": 11
+     },
+     {
+      "access": "write",
+      "dtype": "number",
+      "id": 12,
+      "mode": "id",
+      "name": "iscore",
+      "property_group_id": null,
+      "system_key": null,
+      "tag_list_id": 12
+     },
+     {
+      "access": "write",
+      "dtype": "multi_tags",
+      "id": 13,
+      "mode": "id",
+      "name": "itags",
+      "property_group_id": null,
+      "system_key": null,
+      "tag_list_id": 13
+     },
+     {
+      "access": "write",
+      "dtype": "date",
+      "id": 14,
+      "mode": "id",
+      "name": "idate",
+      "property_group_id": null,
+      "system_key": null,
+      "tag_list_id": 14
+     },
+     {
+      "access": "write",
+      "dtype": "checkbox",
+      "id": 15,
+      "mode": "id",
+      "name": "icheck",
+      "property_group_id": null,
+      "system_key": null,
+      "tag_list_id": 15
+     },
+     {
+      "access": "write",
+      "dtype": "text",
+      "id": 16,
+      "mode": "sha1",
+      "name": "shared",
+      "property_group_id": null,
+      "system_key": null,
+      "tag_list_id": 16
+     },
+     {
+      "access": "write",
+      "dtype": "tag",
+      "id": 17,
+      "mode": "sha1",
+      "name": "stag",
+      "property_group_id": null,
+      "system_key": null,
+      "tag_list_id": 17
+     }
+    ],
+    "property_groups": []
+   },
+   "state": {
+    "counter_file_value": 0,
+    "counter_image_value": 0,
+    "counter_instance": 0,
+    "counter_instance_value": 0,
+    "finished_file_values": false,
+    "finished_image_values": false,
+    "finished_instance": false,
+    "finished_instance_values": false,
+    "finished_property": true,
+    "finished_property_groups": true,
+    "finished_tags": false,
+    "max_file_value": 0,
+    "max_image_value": 0,
+    "max_instance": 0,
+    "max_instance_value": 0,
+    "max_sequence": 0
+   }
+  },
+  {
+   "chunk": {
+    "tags": [
+     {
+      "color": 3,
+      "id": 1,
+      "list_id": 13,
+      "parents": [],
+      "value": "a"
+     },
+     {
+      "color": 9,
+      "id": 2,
+      "list_id": 13,
+      "parents": [],
+      "value": "b"
+     },
+     {
+      "color": 8,
+      "id": 3,
+      "list_id": 17,
+      "parents": [],
+      "value": "red"
+     },
+     {
+      "color": 2,
+      "id": 4,
+      "list_id": 13,
+      "parents": [],
+      "value": "c"
+     },
+     {
+      "color": 5,
+      "id": 5,
+      "list_id": 17,
+      "parents": [],
+      "value": "green"
+     }
+    ]
+   },
+   "state": {
+    "counter_file_value": 0,
+    "counter_image_value": 0,
+    "counter_instance": 0,
+    "counter_instance_value": 0,
+    "finished_file_values": false,
+    "finished_image_values": false,
+    "finished_instance": false,
+    "finished_instance_values": false,
+    "finished_property": true,
+    "finished_property_groups": true,
+    "finished_tags": true,
+    "max_file_value": 0,
+    "max_image_value": 0,
+    "max_instance": 0,
+    "max_instance_value": 0,
+    "max_sequence": 0
+   }
+  },
+  {
+   "chunk": {
+    "instances": [
+     {
+      "ahash": "",
+      "extension": "png",
+      "file_id": 1,
+      "folder_id": 4,
+      "height": 500,
+      "id": 1,
+      "name": "number_10.png",
+      "properties": {},
+      "sha1": "20ccf93105a221e8d815890f072a0633656e0f17",
+      "url": "number_10.png",
+      "width": 500
+     },
+     {
+      "ahash": "",
+      "extension": "png",
+      "file_id": 2,
+      "folder_id": 1,
+      "height": 500,
+      "id": 2,
+      "name": "number_1.png",
+      "properties": {},
+      "sha1": "40fbacfa76f9678e6d9e8eaed927ecf1e910f6bb",
+      "url": "number_1.png",
+      "width": 500
+     },
+     {
+      "ahash": "",
+      "extension": "png",
+      "file_id": 3,
+      "folder_id": 4,
+      "height": 500,
+      "id": 3,
+      "name": "number_8.png",
+      "properties": {},
+      "sha1": "4bfb8b364d5622e75d6ef8900131a9e234b4f903",
+      "url": "number_8.png",
+      "width": 500
+     },
+     {
+      "ahash": "",
+      "extension": "png",
+      "file_id": 4,
+      "folder_id": 2,
+      "height": 500,
+      "id": 4,
+      "name": "number_2.png",
+      "properties": {},
+      "sha1": "7e777cca552a1bf8290a780cb2f3c6cf806bb2fd",
+      "url": "number_2.png",
+      "width": 500
+     },
+     {
+      "ahash": "",
+      "extension": "png",
+      "file_id": 5,
+      "folder_id": 3,
+      "height": 500,
+      "id": 5,
+      "name": "number_5.png",
+      "properties": {},
+      "sha1": "837e1ff3888afe86d602b4fc5c9b1f8a7310b241",
+      "url": "number_5.png",
+      "width": 500
+     },
+     {
+      "ahash": "",
+      "extension": "png",
+      "file_id": 6,
+      "folder_id": 2,
+      "height": 500,
+      "id": 6,
+      "name": "number_3.png",
+      "properties": {},
+      "sha1": "05ad17fc005303ab6285f984de61b97d31d4ded8",
+      "url": "number_3.png",
+      "width": 500
+     },
+     {
+      "ahash": "",
+      "extension": "png",
+      "file_id": 7,
+      "folder_id": 4,
+      "height": 500,
+      "id": 7,
+      "name": "number_9.png",
+      "properties": {},
+      "sha1": "cc6fb5aefe3065134c56902d1c9196bfc75733ed",
+      "url": "number_9.png",
+      "width": 500
+     },
+     {
+      "ahash": "",
+      "extension": "png",
+      "file_id": 8,
+      "folder_id": 4,
+      "height": 500,
+      "id": 8,
+      "name": "number_7.png",
+      "properties": {},
+      "sha1": "d6bc3c268ff68d4b9491d8154bbad5ac273d3ab9",
+      "url": "number_7.png",
+      "width": 500
+     },
+     {
+      "ahash": "",
+      "extension": "png",
+      "file_id": 9,
+      "folder_id": 5,
+      "height": 500,
+      "id": 9,
+      "name": "number_1_copy.png",
+      "properties": {},
+      "sha1": "40fbacfa76f9678e6d9e8eaed927ecf1e910f6bb",
+      "url": "number_1_copy.png",
+      "width": 500
+     },
+     {
+      "ahash": "",
+      "extension": "png",
+      "file_id": 10,
+      "folder_id": 3,
+      "height": 500,
+      "id": 10,
+      "name": "number_6.png",
+      "properties": {},
+      "sha1": "4ac2ffb90507cc5e09393b0c2e62896ee3f84b02",
+      "url": "number_6.png",
+      "width": 500
+     },
+     {
+      "ahash": "",
+      "extension": "png",
+      "file_id": 11,
+      "folder_id": 3,
+      "height": 500,
+      "id": 11,
+      "name": "number_4.png",
+      "properties": {},
+      "sha1": "29feaac468e10514fb9d9746536b1eb34b173b66",
+      "url": "number_4.png",
+      "width": 500
+     },
+     {
+      "ahash": "",
+      "extension": "png",
+      "file_id": 2,
+      "folder_id": 1,
+      "height": 500,
+      "id": 12,
+      "name": "number_1.png",
+      "properties": {},
+      "sha1": "40fbacfa76f9678e6d9e8eaed927ecf1e910f6bb",
+      "url": "number_1.png",
+      "width": 500
+     }
+    ]
+   },
+   "state": {
+    "counter_file_value": 0,
+    "counter_image_value": 0,
+    "counter_instance": 12,
+    "counter_instance_value": 0,
+    "finished_file_values": false,
+    "finished_image_values": false,
+    "finished_instance": true,
+    "finished_instance_values": false,
+    "finished_property": true,
+    "finished_property_groups": true,
+    "finished_tags": true,
+    "max_file_value": 0,
+    "max_image_value": 0,
+    "max_instance": 12,
+    "max_instance_value": 0,
+    "max_sequence": 0
+   }
+  },
+  {
+   "state": {
+    "counter_file_value": 0,
+    "counter_image_value": 0,
+    "counter_instance": 12,
+    "counter_instance_value": 0,
+    "finished_file_values": true,
+    "finished_image_values": true,
+    "finished_instance": true,
+    "finished_instance_values": true,
+    "finished_property": true,
+    "finished_property_groups": true,
+    "finished_tags": true,
+    "max_file_value": 0,
+    "max_image_value": 0,
+    "max_instance": 12,
+    "max_instance_value": 0,
+    "max_sequence": 9
+   }
+  }
+ ],
+ "db_state_stream": [
+  {
+   "chunk": {
+    "properties": [
+     {
+      "access": "read",
+      "dtype": "id",
+      "id": 1,
+      "mode": "id",
+      "name": "id",
+      "property_group_id": null,
+      "system_key": "id",
+      "tag_list_id": null
+     },
+     {
+      "access": "read",
+      "dtype": "sha1",
+      "id": 2,
+      "mode": "sha1",
+      "name": "sha1",
+      "property_group_id": null,
+      "system_key": "sha1",
+      "tag_list_id": null
+     },
+     {
+      "access": "read",
+      "dtype": "number",
+      "id": 3,
+      "mode": "id",
+      "name": "file_id",
+      "property_group_id": null,
+      "system_key": "file_id",
+      "tag_list_id": null
+     },
+     {
+      "access": "read",
+      "dtype": "folder",
+      "id": 4,
+      "mode": "sha1",
+      "name": "folder",
+      "property_group_id": null,
+      "system_key": "folder",
+      "tag_list_id": null
+     },
+     {
+      "access": "read",
+      "dtype": "text",
+      "id": 5,
+      "mode": "file",
+      "name": "name",
+      "property_group_id": null,
+      "system_key": "name",
+      "tag_list_id": null
+     },
+     {
+      "access": "read",
+      "dtype": "path",
+      "id": 6,
+      "mode": "file",
+      "name": "path",
+      "property_group_id": null,
+      "system_key": "path",
+      "tag_list_id": null
+     },
+     {
+      "access": "read",
+      "dtype": "text",
+      "id": 7,
+      "mode": "sha1",
+      "name": "format",
+      "property_group_id": null,
+      "system_key": "format",
+      "tag_list_id": null
+     },
+     {
+      "access": "read",
+      "dtype": "number",
+      "id": 8,
+      "mode": "sha1",
+      "name": "width",
+      "property_group_id": null,
+      "system_key": "width",
+      "tag_list_id": null
+     },
+     {
+      "access": "read",
+      "dtype": "number",
+      "id": 9,
+      "mode": "sha1",
+      "name": "height",
+      "property_group_id": null,
+      "system_key": "height",
+      "tag_list_id": null
+     },
+     {
+      "access": "read",
+      "dtype": "date",
+      "id": 10,
+      "mode": "file",
+      "name": "created_at",
+      "property_group_id": null,
+      "system_key": "created_at",
+      "tag_list_id": null
+     },
+     {
+      "access": "write",
+      "dtype": "text",
+      "id": 11,
+      "mode": "id",
+      "name": "inote",
+      "property_group_id": null,
+      "system_key": null,
+      "tag_list_id": 11
+     },
+     {
+      "access": "write",
+      "dtype": "number",
+      "id": 12,
+      "mode": "id",
+      "name": "iscore",
+      "property_group_id": null,
+      "system_key": null,
+      "tag_list_id": 12
+     },
+     {
+      "access": "write",
+      "dtype": "multi_tags",
+      "id": 13,
+      "mode": "id",
+      "name": "itags",
+      "property_group_id": null,
+      "system_key": null,
+      "tag_list_id": 13
+     },
+     {
+      "access": "write",
+      "dtype": "date",
+      "id": 14,
+      "mode": "id",
+      "name": "idate",
+      "property_group_id": null,
+      "system_key": null,
+      "tag_list_id": 14
+     },
+     {
+      "access": "write",
+      "dtype": "checkbox",
+      "id": 15,
+      "mode": "id",
+      "name": "icheck",
+      "property_group_id": null,
+      "system_key": null,
+      "tag_list_id": 15
+     },
+     {
+      "access": "write",
+      "dtype": "text",
+      "id": 16,
+      "mode": "sha1",
+      "name": "shared",
+      "property_group_id": null,
+      "system_key": null,
+      "tag_list_id": 16
+     },
+     {
+      "access": "write",
+      "dtype": "tag",
+      "id": 17,
+      "mode": "sha1",
+      "name": "stag",
+      "property_group_id": null,
+      "system_key": null,
+      "tag_list_id": 17
+     }
+    ],
+    "property_groups": []
+   },
+   "state": {
+    "counter_file_value": 0,
+    "counter_image_value": 0,
+    "counter_instance": 0,
+    "counter_instance_value": 0,
+    "finished_file_values": false,
+    "finished_image_values": false,
+    "finished_instance": false,
+    "finished_instance_values": false,
+    "finished_property": true,
+    "finished_property_groups": true,
+    "finished_tags": false,
+    "max_file_value": 0,
+    "max_image_value": 0,
+    "max_instance": 0,
+    "max_instance_value": 0,
+    "max_sequence": 0
+   }
+  },
+  {
+   "chunk": {
+    "tags": [
+     {
+      "color": 3,
+      "id": 1,
+      "list_id": 13,
+      "parents": [],
+      "value": "a"
+     },
+     {
+      "color": 9,
+      "id": 2,
+      "list_id": 13,
+      "parents": [],
+      "value": "b"
+     },
+     {
+      "color": 8,
+      "id": 3,
+      "list_id": 17,
+      "parents": [],
+      "value": "red"
+     },
+     {
+      "color": 2,
+      "id": 4,
+      "list_id": 13,
+      "parents": [],
+      "value": "c"
+     },
+     {
+      "color": 5,
+      "id": 5,
+      "list_id": 17,
+      "parents": [],
+      "value": "green"
+     }
+    ]
+   },
+   "state": {
+    "counter_file_value": 0,
+    "counter_image_value": 0,
+    "counter_instance": 0,
+    "counter_instance_value": 0,
+    "finished_file_values": false,
+    "finished_image_values": false,
+    "finished_instance": false,
+    "finished_instance_values": false,
+    "finished_property": true,
+    "finished_property_groups": true,
+    "finished_tags": true,
+    "max_file_value": 0,
+    "max_image_value": 0,
+    "max_instance": 0,
+    "max_instance_value": 0,
+    "max_sequence": 0
+   }
+  },
+  {
+   "chunk": {
+    "instances": [
+     {
+      "ahash": "",
+      "extension": "png",
+      "file_id": 1,
+      "folder_id": 4,
+      "height": 500,
+      "id": 1,
+      "name": "number_10.png",
+      "properties": {},
+      "sha1": "20ccf93105a221e8d815890f072a0633656e0f17",
+      "url": "number_10.png",
+      "width": 500
+     },
+     {
+      "ahash": "",
+      "extension": "png",
+      "file_id": 2,
+      "folder_id": 1,
+      "height": 500,
+      "id": 2,
+      "name": "number_1.png",
+      "properties": {},
+      "sha1": "40fbacfa76f9678e6d9e8eaed927ecf1e910f6bb",
+      "url": "number_1.png",
+      "width": 500
+     },
+     {
+      "ahash": "",
+      "extension": "png",
+      "file_id": 3,
+      "folder_id": 4,
+      "height": 500,
+      "id": 3,
+      "name": "number_8.png",
+      "properties": {},
+      "sha1": "4bfb8b364d5622e75d6ef8900131a9e234b4f903",
+      "url": "number_8.png",
+      "width": 500
+     },
+     {
+      "ahash": "",
+      "extension": "png",
+      "file_id": 4,
+      "folder_id": 2,
+      "height": 500,
+      "id": 4,
+      "name": "number_2.png",
+      "properties": {},
+      "sha1": "7e777cca552a1bf8290a780cb2f3c6cf806bb2fd",
+      "url": "number_2.png",
+      "width": 500
+     },
+     {
+      "ahash": "",
+      "extension": "png",
+      "file_id": 5,
+      "folder_id": 3,
+      "height": 500,
+      "id": 5,
+      "name": "number_5.png",
+      "properties": {},
+      "sha1": "837e1ff3888afe86d602b4fc5c9b1f8a7310b241",
+      "url": "number_5.png",
+      "width": 500
+     },
+     {
+      "ahash": "",
+      "extension": "png",
+      "file_id": 6,
+      "folder_id": 2,
+      "height": 500,
+      "id": 6,
+      "name": "number_3.png",
+      "properties": {},
+      "sha1": "05ad17fc005303ab6285f984de61b97d31d4ded8",
+      "url": "number_3.png",
+      "width": 500
+     },
+     {
+      "ahash": "",
+      "extension": "png",
+      "file_id": 7,
+      "folder_id": 4,
+      "height": 500,
+      "id": 7,
+      "name": "number_9.png",
+      "properties": {},
+      "sha1": "cc6fb5aefe3065134c56902d1c9196bfc75733ed",
+      "url": "number_9.png",
+      "width": 500
+     },
+     {
+      "ahash": "",
+      "extension": "png",
+      "file_id": 8,
+      "folder_id": 4,
+      "height": 500,
+      "id": 8,
+      "name": "number_7.png",
+      "properties": {},
+      "sha1": "d6bc3c268ff68d4b9491d8154bbad5ac273d3ab9",
+      "url": "number_7.png",
+      "width": 500
+     },
+     {
+      "ahash": "",
+      "extension": "png",
+      "file_id": 9,
+      "folder_id": 5,
+      "height": 500,
+      "id": 9,
+      "name": "number_1_copy.png",
+      "properties": {},
+      "sha1": "40fbacfa76f9678e6d9e8eaed927ecf1e910f6bb",
+      "url": "number_1_copy.png",
+      "width": 500
+     },
+     {
+      "ahash": "",
+      "extension": "png",
+      "file_id": 10,
+      "folder_id": 3,
+      "height": 500,
+      "id": 10,
+      "name": "number_6.png",
+      "properties": {},
+      "sha1": "4ac2ffb90507cc5e09393b0c2e62896ee3f84b02",
+      "url": "number_6.png",
+      "width": 500
+     },
+     {
+      "ahash": "",
+      "extension": "png",
+      "file_id": 11,
+      "folder_id": 3,
+      "height": 500,
+      "id": 11,
+      "name": "number_4.png",
+      "properties": {},
+      "sha1": "29feaac468e10514fb9d9746536b1eb34b173b66",
+      "url": "number_4.png",
+      "width": 500
+     },
+     {
+      "ahash": "",
+      "extension": "png",
+      "file_id": 2,
+      "folder_id": 1,
+      "height": 500,
+      "id": 12,
+      "name": "number_1.png",
+      "properties": {},
+      "sha1": "40fbacfa76f9678e6d9e8eaed927ecf1e910f6bb",
+      "url": "number_1.png",
+      "width": 500
+     }
+    ]
+   },
+   "state": {
+    "counter_file_value": 0,
+    "counter_image_value": 0,
+    "counter_instance": 12,
+    "counter_instance_value": 0,
+    "finished_file_values": false,
+    "finished_image_values": false,
+    "finished_instance": true,
+    "finished_instance_values": false,
+    "finished_property": true,
+    "finished_property_groups": true,
+    "finished_tags": true,
+    "max_file_value": 0,
+    "max_image_value": 0,
+    "max_instance": 12,
+    "max_instance_value": 0,
+    "max_sequence": 0
+   }
+  },
+  {
+   "instance_values": [
+    {
+     "ids": [
+      2,
+      12,
+      9
+     ],
+     "property_id": 14,
+     "values": [
+      "\"2024-09-01T00:00:00Z\"",
+      "\"2024-09-02T00:00:00Z\"",
+      "\"2024-09-03T00:00:00Z\""
+     ]
+    },
+    {
+     "ids": [
+      2,
+      4,
+      9,
+      12,
+      1
+     ],
+     "property_id": 11,
+     "values": [
+      "\"first\"",
+      "\"two\"",
+      "\"copy\"",
+      "\"second row same image\"",
+      "\"edited after import\""
+     ]
+    },
+    {
+     "ids": [
+      12,
+      4,
+      9,
+      2
+     ],
+     "property_id": 12,
+     "values": [
+      "2",
+      "2.5",
+      "3",
+      "1"
+     ]
+    },
+    {
+     "ids": [
+      4,
+      2
+     ],
+     "property_id": 15,
+     "values": [
+      "true",
+      "true"
+     ]
+    }
+   ],
+   "state": {
+    "counter_file_value": 0,
+    "counter_image_value": 0,
+    "counter_instance": 12,
+    "counter_instance_value": 14,
+    "finished_file_values": false,
+    "finished_image_values": false,
+    "finished_instance": true,
+    "finished_instance_values": true,
+    "finished_property": true,
+    "finished_property_groups": true,
+    "finished_tags": true,
+    "max_file_value": 0,
+    "max_image_value": 3,
+    "max_instance": 12,
+    "max_instance_value": 14,
+    "max_sequence": 0
+   }
+  },
+  {
+   "image_values": [
+    {
+     "property_id": 16,
+     "sha1s": [
+      "7e777cca552a1bf8290a780cb2f3c6cf806bb2fd",
+      "40fbacfa76f9678e6d9e8eaed927ecf1e910f6bb",
+      "cc6fb5aefe3065134c56902d1c9196bfc75733ed"
+     ],
+     "values": [
+      "\"two\"",
+      "\"one\"",
+      "\"nine\""
+     ]
+    }
+   ],
+   "state": {
+    "counter_file_value": 0,
+    "counter_image_value": 3,
+    "counter_instance": 12,
+    "counter_instance_value": 14,
+    "finished_file_values": false,
+    "finished_image_values": true,
+    "finished_instance": true,
+    "finished_instance_values": true,
+    "finished_property": true,
+    "finished_property_groups": true,
+    "finished_tags": true,
+    "max_file_value": 0,
+    "max_image_value": 3,
+    "max_instance": 12,
+    "max_instance_value": 14,
+    "max_sequence": 0
+   }
+  },
+  {
+   "state": {
+    "counter_file_value": 0,
+    "counter_image_value": 3,
+    "counter_instance": 12,
+    "counter_instance_value": 14,
+    "finished_file_values": true,
+    "finished_image_values": true,
+    "finished_instance": true,
+    "finished_instance_values": true,
+    "finished_property": true,
+    "finished_property_groups": true,
+    "finished_tags": true,
+    "max_file_value": 0,
+    "max_image_value": 3,
+    "max_instance": 12,
+    "max_instance_value": 14,
+    "max_sequence": 9
+   }
+  }
+ ],
+ "delta_since_0": {
+  "chunk": {
+   "instances": [
+    {
+     "ahash": "",
+     "extension": "png",
+     "file_id": 1,
+     "folder_id": 4,
+     "height": 500,
+     "id": 1,
+     "name": "number_10.png",
+     "properties": {},
+     "sha1": "20ccf93105a221e8d815890f072a0633656e0f17",
+     "url": "number_10.png",
+     "width": 500
+    },
+    {
+     "ahash": "",
+     "extension": "png",
+     "file_id": 2,
+     "folder_id": 1,
+     "height": 500,
+     "id": 2,
+     "name": "number_1.png",
+     "properties": {},
+     "sha1": "40fbacfa76f9678e6d9e8eaed927ecf1e910f6bb",
+     "url": "number_1.png",
+     "width": 500
+    },
+    {
+     "ahash": "",
+     "extension": "png",
+     "file_id": 3,
+     "folder_id": 4,
+     "height": 500,
+     "id": 3,
+     "name": "number_8.png",
+     "properties": {},
+     "sha1": "4bfb8b364d5622e75d6ef8900131a9e234b4f903",
+     "url": "number_8.png",
+     "width": 500
+    },
+    {
+     "ahash": "",
+     "extension": "png",
+     "file_id": 4,
+     "folder_id": 2,
+     "height": 500,
+     "id": 4,
+     "name": "number_2.png",
+     "properties": {},
+     "sha1": "7e777cca552a1bf8290a780cb2f3c6cf806bb2fd",
+     "url": "number_2.png",
+     "width": 500
+    },
+    {
+     "ahash": "",
+     "extension": "png",
+     "file_id": 5,
+     "folder_id": 3,
+     "height": 500,
+     "id": 5,
+     "name": "number_5.png",
+     "properties": {},
+     "sha1": "837e1ff3888afe86d602b4fc5c9b1f8a7310b241",
+     "url": "number_5.png",
+     "width": 500
+    },
+    {
+     "ahash": "",
+     "extension": "png",
+     "file_id": 6,
+     "folder_id": 2,
+     "height": 500,
+     "id": 6,
+     "name": "number_3.png",
+     "properties": {},
+     "sha1": "05ad17fc005303ab6285f984de61b97d31d4ded8",
+     "url": "number_3.png",
+     "width": 500
+    },
+    {
+     "ahash": "",
+     "extension": "png",
+     "file_id": 7,
+     "folder_id": 4,
+     "height": 500,
+     "id": 7,
+     "name": "number_9.png",
+     "properties": {},
+     "sha1": "cc6fb5aefe3065134c56902d1c9196bfc75733ed",
+     "url": "number_9.png",
+     "width": 500
+    },
+    {
+     "ahash": "",
+     "extension": "png",
+     "file_id": 8,
+     "folder_id": 4,
+     "height": 500,
+     "id": 8,
+     "name": "number_7.png",
+     "properties": {},
+     "sha1": "d6bc3c268ff68d4b9491d8154bbad5ac273d3ab9",
+     "url": "number_7.png",
+     "width": 500
+    },
+    {
+     "ahash": "",
+     "extension": "png",
+     "file_id": 9,
+     "folder_id": 5,
+     "height": 500,
+     "id": 9,
+     "name": "number_1_copy.png",
+     "properties": {},
+     "sha1": "40fbacfa76f9678e6d9e8eaed927ecf1e910f6bb",
+     "url": "number_1_copy.png",
+     "width": 500
+    },
+    {
+     "ahash": "",
+     "extension": "png",
+     "file_id": 10,
+     "folder_id": 3,
+     "height": 500,
+     "id": 10,
+     "name": "number_6.png",
+     "properties": {},
+     "sha1": "4ac2ffb90507cc5e09393b0c2e62896ee3f84b02",
+     "url": "number_6.png",
+     "width": 500
+    },
+    {
+     "ahash": "",
+     "extension": "png",
+     "file_id": 11,
+     "folder_id": 3,
+     "height": 500,
+     "id": 11,
+     "name": "number_4.png",
+     "properties": {},
+     "sha1": "29feaac468e10514fb9d9746536b1eb34b173b66",
+     "url": "number_4.png",
+     "width": 500
+    },
+    {
+     "ahash": "",
+     "extension": "png",
+     "file_id": 2,
+     "folder_id": 1,
+     "height": 500,
+     "id": 12,
+     "name": "number_1.png",
+     "properties": {},
+     "sha1": "40fbacfa76f9678e6d9e8eaed927ecf1e910f6bb",
+     "url": "number_1.png",
+     "width": 500
+    }
+   ],
+   "properties": [
+    {
+     "access": "read",
+     "dtype": "id",
+     "id": 1,
+     "mode": "id",
+     "name": "id",
+     "property_group_id": null,
+     "system_key": "id",
+     "tag_list_id": null
+    },
+    {
+     "access": "read",
+     "dtype": "sha1",
+     "id": 2,
+     "mode": "sha1",
+     "name": "sha1",
+     "property_group_id": null,
+     "system_key": "sha1",
+     "tag_list_id": null
+    },
+    {
+     "access": "read",
+     "dtype": "number",
+     "id": 3,
+     "mode": "id",
+     "name": "file_id",
+     "property_group_id": null,
+     "system_key": "file_id",
+     "tag_list_id": null
+    },
+    {
+     "access": "read",
+     "dtype": "folder",
+     "id": 4,
+     "mode": "sha1",
+     "name": "folder",
+     "property_group_id": null,
+     "system_key": "folder",
+     "tag_list_id": null
+    },
+    {
+     "access": "read",
+     "dtype": "text",
+     "id": 5,
+     "mode": "file",
+     "name": "name",
+     "property_group_id": null,
+     "system_key": "name",
+     "tag_list_id": null
+    },
+    {
+     "access": "read",
+     "dtype": "path",
+     "id": 6,
+     "mode": "file",
+     "name": "path",
+     "property_group_id": null,
+     "system_key": "path",
+     "tag_list_id": null
+    },
+    {
+     "access": "read",
+     "dtype": "text",
+     "id": 7,
+     "mode": "sha1",
+     "name": "format",
+     "property_group_id": null,
+     "system_key": "format",
+     "tag_list_id": null
+    },
+    {
+     "access": "read",
+     "dtype": "number",
+     "id": 8,
+     "mode": "sha1",
+     "name": "width",
+     "property_group_id": null,
+     "system_key": "width",
+     "tag_list_id": null
+    },
+    {
+     "access": "read",
+     "dtype": "number",
+     "id": 9,
+     "mode": "sha1",
+     "name": "height",
+     "property_group_id": null,
+     "system_key": "height",
+     "tag_list_id": null
+    },
+    {
+     "access": "read",
+     "dtype": "date",
+     "id": 10,
+     "mode": "file",
+     "name": "created_at",
+     "property_group_id": null,
+     "system_key": "created_at",
+     "tag_list_id": null
+    },
+    {
+     "access": "write",
+     "dtype": "text",
+     "id": 11,
+     "mode": "id",
+     "name": "inote",
+     "property_group_id": null,
+     "system_key": null,
+     "tag_list_id": 11
+    },
+    {
+     "access": "write",
+     "dtype": "number",
+     "id": 12,
+     "mode": "id",
+     "name": "iscore",
+     "property_group_id": null,
+     "system_key": null,
+     "tag_list_id": 12
+    },
+    {
+     "access": "write",
+     "dtype": "multi_tags",
+     "id": 13,
+     "mode": "id",
+     "name": "itags",
+     "property_group_id": null,
+     "system_key": null,
+     "tag_list_id": 13
+    },
+    {
+     "access": "write",
+     "dtype": "date",
+     "id": 14,
+     "mode": "id",
+     "name": "idate",
+     "property_group_id": null,
+     "system_key": null,
+     "tag_list_id": 14
+    },
+    {
+     "access": "write",
+     "dtype": "checkbox",
+     "id": 15,
+     "mode": "id",
+     "name": "icheck",
+     "property_group_id": null,
+     "system_key": null,
+     "tag_list_id": 15
+    },
+    {
+     "access": "write",
+     "dtype": "text",
+     "id": 16,
+     "mode": "sha1",
+     "name": "shared",
+     "property_group_id": null,
+     "system_key": null,
+     "tag_list_id": 16
+    },
+    {
+     "access": "write",
+     "dtype": "tag",
+     "id": 17,
+     "mode": "sha1",
+     "name": "stag",
+     "property_group_id": null,
+     "system_key": null,
+     "tag_list_id": 17
+    }
+   ],
+   "tags": [
+    {
+     "color": 3,
+     "id": 1,
+     "list_id": 13,
+     "parents": [],
+     "value": "a"
+    },
+    {
+     "color": 9,
+     "id": 2,
+     "list_id": 13,
+     "parents": [],
+     "value": "b"
+    },
+    {
+     "color": 8,
+     "id": 3,
+     "list_id": 17,
+     "parents": [],
+     "value": "red"
+    },
+    {
+     "color": 2,
+     "id": 4,
+     "list_id": 13,
+     "parents": [],
+     "value": "c"
+    },
+    {
+     "color": 5,
+     "id": 5,
+     "list_id": 17,
+     "parents": [],
+     "value": "green"
+    }
+   ]
+  },
+  "image_values": [
+   {
+    "property_id": 16,
+    "sha1s": [
+     "7e777cca552a1bf8290a780cb2f3c6cf806bb2fd",
+     "40fbacfa76f9678e6d9e8eaed927ecf1e910f6bb",
+     "cc6fb5aefe3065134c56902d1c9196bfc75733ed"
+    ],
+    "values": [
+     "\"two\"",
+     "\"one\"",
+     "\"nine\""
+    ]
+   },
+   {
+    "property_id": 17,
+    "sha1s": [
+     "cc6fb5aefe3065134c56902d1c9196bfc75733ed",
+     "7e777cca552a1bf8290a780cb2f3c6cf806bb2fd",
+     "40fbacfa76f9678e6d9e8eaed927ecf1e910f6bb"
+    ],
+    "values": [
+     "[5]",
+     "[3]",
+     "[3]"
+    ]
+   }
+  ],
+  "instance_values": [
+   {
+    "ids": [
+     2,
+     12,
+     9
+    ],
+    "property_id": 14,
+    "values": [
+     "\"2024-09-01T00:00:00Z\"",
+     "\"2024-09-02T00:00:00Z\"",
+     "\"2024-09-03T00:00:00Z\""
+    ]
+   },
+   {
+    "ids": [
+     2,
+     4,
+     9,
+     12,
+     1
+    ],
+    "property_id": 11,
+    "values": [
+     "\"first\"",
+     "\"two\"",
+     "\"copy\"",
+     "\"second row same image\"",
+     "\"edited after import\""
+    ]
+   },
+   {
+    "ids": [
+     12,
+     4,
+     9,
+     2
+    ],
+    "property_id": 12,
+    "values": [
+     "2",
+     "2.5",
+     "3",
+     "1"
+    ]
+   },
+   {
+    "ids": [
+     4,
+     2
+    ],
+    "property_id": 15,
+    "values": [
+     "true",
+     "true"
+    ]
+   },
+   {
+    "ids": [
+     2,
+     12,
+     4,
+     9
+    ],
+    "property_id": 13,
+    "values": [
+     "[1,2]",
+     "[2]",
+     "[4]",
+     "[1]"
+    ]
+   }
+  ],
+  "state": {
+   "counter_file_value": 0,
+   "counter_image_value": 0,
+   "counter_instance": 0,
+   "counter_instance_value": 0,
+   "finished_file_values": true,
+   "finished_image_values": true,
+   "finished_instance": true,
+   "finished_instance_values": true,
+   "finished_property": true,
+   "finished_property_groups": true,
+   "finished_tags": true,
+   "max_file_value": 0,
+   "max_image_value": 0,
+   "max_instance": 0,
+   "max_instance_value": 0,
+   "max_sequence": 9
+  }
+ },
+ "folder_counts": {
+  "1": 12,
+  "2": 2,
+  "3": 3,
+  "4": 4,
+  "5": 1
+ },
+ "history": {
+  "all:None": {
+   "redo": [],
+   "undo": [
+    {
+     "author": null,
+     "id": 1,
+     "own": true,
+     "source": "system",
+     "tags": 0,
+     "timestamp": "2026-12-09T11:27:42.129088",
+     "values": 0
+    },
+    {
+     "author": null,
+     "id": 2,
+     "own": true,
+     "source": "import",
+     "tags": 0,
+     "timestamp": "2026-12-09T11:27:42.618241",
+     "values": 0
+    },
+    {
+     "author": null,
+     "id": 3,
+     "own": true,
+     "source": "import",
+     "tags": 8,
+     "timestamp": "2026-12-09T11:27:42.620529",
+     "values": 16
+    },
+    {
+     "author": "alice",
+     "id": 4,
+     "own": false,
+     "source": "ui",
+     "tags": 0,
+     "timestamp": "2026-12-09T11:27:42.623814",
+     "values": 1
+    }
+   ]
+  },
+  "all:alice": {
+   "redo": [],
+   "undo": [
+    {
+     "author": null,
+     "id": 1,
+     "own": false,
+     "source": "system",
+     "tags": 0,
+     "timestamp": "2026-12-09T11:27:42.129088",
+     "values": 0
+    },
+    {
+     "author": null,
+     "id": 2,
+     "own": false,
+     "source": "import",
+     "tags": 0,
+     "timestamp": "2026-12-09T11:27:42.618241",
+     "values": 0
+    },
+    {
+     "author": null,
+     "id": 3,
+     "own": false,
+     "source": "import",
+     "tags": 8,
+     "timestamp": "2026-12-09T11:27:42.620529",
+     "values": 16
+    },
+    {
+     "author": "alice",
+     "id": 4,
+     "own": true,
+     "source": "ui",
+     "tags": 0,
+     "timestamp": "2026-12-09T11:27:42.623814",
+     "values": 1
+    }
+   ]
+  },
+  "all:bob": {
+   "redo": [],
+   "undo": [
+    {
+     "author": null,
+     "id": 1,
+     "own": false,
+     "source": "system",
+     "tags": 0,
+     "timestamp": "2026-12-09T11:27:42.129088",
+     "values": 0
+    },
+    {
+     "author": null,
+     "id": 2,
+     "own": false,
+     "source": "import",
+     "tags": 0,
+     "timestamp": "2026-12-09T11:27:42.618241",
+     "values": 0
+    },
+    {
+     "author": null,
+     "id": 3,
+     "own": false,
+     "source": "import",
+     "tags": 8,
+     "timestamp": "2026-12-09T11:27:42.620529",
+     "values": 16
+    },
+    {
+     "author": "alice",
+     "id": 4,
+     "own": false,
+     "source": "ui",
+     "tags": 0,
+     "timestamp": "2026-12-09T11:27:42.623814",
+     "values": 1
+    }
+   ]
+  },
+  "own:None": {
+   "redo": [],
+   "undo": [
+    {
+     "author": null,
+     "id": 1,
+     "own": true,
+     "source": "system",
+     "tags": 0,
+     "timestamp": "2026-12-09T11:27:42.129088",
+     "values": 0
+    },
+    {
+     "author": null,
+     "id": 2,
+     "own": true,
+     "source": "import",
+     "tags": 0,
+     "timestamp": "2026-12-09T11:27:42.618241",
+     "values": 0
+    },
+    {
+     "author": null,
+     "id": 3,
+     "own": true,
+     "source": "import",
+     "tags": 8,
+     "timestamp": "2026-12-09T11:27:42.620529",
+     "values": 16
+    }
+   ]
+  },
+  "own:alice": {
+   "redo": [],
+   "undo": [
+    {
+     "author": "alice",
+     "id": 4,
+     "own": true,
+     "source": "ui",
+     "tags": 0,
+     "timestamp": "2026-12-09T11:27:42.623814",
+     "values": 1
+    }
+   ]
+  },
+  "own:bob": {
+   "redo": [],
+   "undo": []
+  }
+ },
+ "init_state": {
+  "file_sources": [
+   {
+    "dtype": "local",
+    "id": 1,
+    "metadata": null,
+    "name": "local_filesystem",
+    "root_url": null,
+    "sync_status": {
+     "failed_count": 0,
+     "file_count": 11,
+     "folder_count": 5,
+     "imported_count": 11,
+     "last_synced_at": "2026-12-09T10:27:42.585661Z",
+     "removed_count": 0,
+     "status": "success"
+    }
+   }
+  ],
+  "folders": [
+   {
+    "id": 1,
+    "name": "images",
+    "parent": null,
+    "path": "/private/tmp/claude-501/-Users-david-Panoptic/453ca850-6852-4442-a5e0-1a55a7f1bc3e/scratchpad/step1/fixtures_work/import_images/images",
+    "source_id": 1
+   },
+   {
+    "id": 2,
+    "name": "2-3",
+    "parent": 1,
+    "path": "/private/tmp/claude-501/-Users-david-Panoptic/453ca850-6852-4442-a5e0-1a55a7f1bc3e/scratchpad/step1/fixtures_work/import_images/images/2-3",
+    "source_id": 1
+   },
+   {
+    "id": 3,
+    "name": "4-6",
+    "parent": 1,
+    "path": "/private/tmp/claude-501/-Users-david-Panoptic/453ca850-6852-4442-a5e0-1a55a7f1bc3e/scratchpad/step1/fixtures_work/import_images/images/4-6",
+    "source_id": 1
+   },
+   {
+    "id": 4,
+    "name": "7-10",
+    "parent": 1,
+    "path": "/private/tmp/claude-501/-Users-david-Panoptic/453ca850-6852-4442-a5e0-1a55a7f1bc3e/scratchpad/step1/fixtures_work/import_images/images/7-10",
+    "source_id": 1
+   },
+   {
+    "id": 5,
+    "name": "dup",
+    "parent": 1,
+    "path": "/private/tmp/claude-501/-Users-david-Panoptic/453ca850-6852-4442-a5e0-1a55a7f1bc3e/scratchpad/step1/fixtures_work/import_images/images/dup",
+    "source_id": 1
+   }
+  ],
+  "properties": [
+   {
+    "access": "read",
+    "dtype": "id",
+    "id": 1,
+    "mode": "id",
+    "name": "id",
+    "property_group_id": null,
+    "system_key": "id",
+    "tag_list_id": null
+   },
+   {
+    "access": "read",
+    "dtype": "sha1",
+    "id": 2,
+    "mode": "sha1",
+    "name": "sha1",
+    "property_group_id": null,
+    "system_key": "sha1",
+    "tag_list_id": null
+   },
+   {
+    "access": "read",
+    "dtype": "number",
+    "id": 3,
+    "mode": "id",
+    "name": "file_id",
+    "property_group_id": null,
+    "system_key": "file_id",
+    "tag_list_id": null
+   },
+   {
+    "access": "read",
+    "dtype": "folder",
+    "id": 4,
+    "mode": "sha1",
+    "name": "folder",
+    "property_group_id": null,
+    "system_key": "folder",
+    "tag_list_id": null
+   },
+   {
+    "access": "read",
+    "dtype": "text",
+    "id": 5,
+    "mode": "file",
+    "name": "name",
+    "property_group_id": null,
+    "system_key": "name",
+    "tag_list_id": null
+   },
+   {
+    "access": "read",
+    "dtype": "path",
+    "id": 6,
+    "mode": "file",
+    "name": "path",
+    "property_group_id": null,
+    "system_key": "path",
+    "tag_list_id": null
+   },
+   {
+    "access": "read",
+    "dtype": "text",
+    "id": 7,
+    "mode": "sha1",
+    "name": "format",
+    "property_group_id": null,
+    "system_key": "format",
+    "tag_list_id": null
+   },
+   {
+    "access": "read",
+    "dtype": "number",
+    "id": 8,
+    "mode": "sha1",
+    "name": "width",
+    "property_group_id": null,
+    "system_key": "width",
+    "tag_list_id": null
+   },
+   {
+    "access": "read",
+    "dtype": "number",
+    "id": 9,
+    "mode": "sha1",
+    "name": "height",
+    "property_group_id": null,
+    "system_key": "height",
+    "tag_list_id": null
+   },
+   {
+    "access": "read",
+    "dtype": "date",
+    "id": 10,
+    "mode": "file",
+    "name": "created_at",
+    "property_group_id": null,
+    "system_key": "created_at",
+    "tag_list_id": null
+   },
+   {
+    "access": "write",
+    "dtype": "text",
+    "id": 11,
+    "mode": "id",
+    "name": "inote",
+    "property_group_id": null,
+    "system_key": null,
+    "tag_list_id": 11
+   },
+   {
+    "access": "write",
+    "dtype": "number",
+    "id": 12,
+    "mode": "id",
+    "name": "iscore",
+    "property_group_id": null,
+    "system_key": null,
+    "tag_list_id": 12
+   },
+   {
+    "access": "write",
+    "dtype": "multi_tags",
+    "id": 13,
+    "mode": "id",
+    "name": "itags",
+    "property_group_id": null,
+    "system_key": null,
+    "tag_list_id": 13
+   },
+   {
+    "access": "write",
+    "dtype": "date",
+    "id": 14,
+    "mode": "id",
+    "name": "idate",
+    "property_group_id": null,
+    "system_key": null,
+    "tag_list_id": 14
+   },
+   {
+    "access": "write",
+    "dtype": "checkbox",
+    "id": 15,
+    "mode": "id",
+    "name": "icheck",
+    "property_group_id": null,
+    "system_key": null,
+    "tag_list_id": 15
+   },
+   {
+    "access": "write",
+    "dtype": "text",
+    "id": 16,
+    "mode": "sha1",
+    "name": "shared",
+    "property_group_id": null,
+    "system_key": null,
+    "tag_list_id": 16
+   },
+   {
+    "access": "write",
+    "dtype": "tag",
+    "id": 17,
+    "mode": "sha1",
+    "name": "stag",
+    "property_group_id": null,
+    "system_key": null,
+    "tag_list_id": 17
+   }
+  ],
+  "property_groups": [],
+  "sequence": 9,
+  "tags": [
+   {
+    "color": 3,
+    "id": 1,
+    "list_id": 13,
+    "parents": [],
+    "value": "a"
+   },
+   {
+    "color": 9,
+    "id": 2,
+    "list_id": 13,
+    "parents": [],
+    "value": "b"
+   },
+   {
+    "color": 8,
+    "id": 3,
+    "list_id": 17,
+    "parents": [],
+    "value": "red"
+   },
+   {
+    "color": 2,
+    "id": 4,
+    "list_id": 13,
+    "parents": [],
+    "value": "c"
+   },
+   {
+    "color": 5,
+    "id": 5,
+    "list_id": 17,
+    "parents": [],
+    "value": "green"
+   }
+  ]
+ },
+ "instance_values": {
+  "1": {
+   "1": 1,
+   "10": "2026-05-19T16:57:35.287228",
+   "11": "edited after import",
+   "2": "20ccf93105a221e8d815890f072a0633656e0f17",
+   "3": 1,
+   "4": 4,
+   "5": "number_10.png",
+   "6": "/private/tmp/claude-501/-Users-david-Panoptic/453ca850-6852-4442-a5e0-1a55a7f1bc3e/scratchpad/step1/fixtures_work/import_images/images/7-10/number_10.png",
+   "7": "png",
+   "8": 500,
+   "9": 500
+  },
+  "10": {
+   "1": 10,
+   "10": "2026-05-19T16:57:35.287090",
+   "2": "4ac2ffb90507cc5e09393b0c2e62896ee3f84b02",
+   "3": 10,
+   "4": 3,
+   "5": "number_6.png",
+   "6": "/private/tmp/claude-501/-Users-david-Panoptic/453ca850-6852-4442-a5e0-1a55a7f1bc3e/scratchpad/step1/fixtures_work/import_images/images/4-6/number_6.png",
+   "7": "png",
+   "8": 500,
+   "9": 500
+  },
+  "11": {
+   "1": 11,
+   "10": "2026-05-19T16:57:35.286890",
+   "2": "29feaac468e10514fb9d9746536b1eb34b173b66",
+   "3": 11,
+   "4": 3,
+   "5": "number_4.png",
+   "6": "/private/tmp/claude-501/-Users-david-Panoptic/453ca850-6852-4442-a5e0-1a55a7f1bc3e/scratchpad/step1/fixtures_work/import_images/images/4-6/number_4.png",
+   "7": "png",
+   "8": 500,
+   "9": 500
+  },
+  "12": {
+   "1": 12,
+   "10": "2026-05-19T16:57:35.287584",
+   "11": "second row same image",
+   "12": 2,
+   "13": [
+    2
+   ],
+   "14": "2024-09-02T00:00:00Z",
+   "16": "one",
+   "17": [
+    3
+   ],
+   "2": "40fbacfa76f9678e6d9e8eaed927ecf1e910f6bb",
+   "3": 2,
+   "4": 1,
+   "5": "number_1.png",
+   "6": "/private/tmp/claude-501/-Users-david-Panoptic/453ca850-6852-4442-a5e0-1a55a7f1bc3e/scratchpad/step1/fixtures_work/import_images/images/number_1.png",
+   "7": "png",
+   "8": 500,
+   "9": 500
+  },
+  "2": {
+   "1": 2,
+   "10": "2026-05-19T16:57:35.287584",
+   "11": "first",
+   "12": 1,
+   "13": [
+    1,
+    2
+   ],
+   "14": "2024-09-01T00:00:00Z",
+   "15": true,
+   "16": "one",
+   "17": [
+    3
+   ],
+   "2": "40fbacfa76f9678e6d9e8eaed927ecf1e910f6bb",
+   "3": 2,
+   "4": 1,
+   "5": "number_1.png",
+   "6": "/private/tmp/claude-501/-Users-david-Panoptic/453ca850-6852-4442-a5e0-1a55a7f1bc3e/scratchpad/step1/fixtures_work/import_images/images/number_1.png",
+   "7": "png",
+   "8": 500,
+   "9": 500
+  },
+  "3": {
+   "1": 3,
+   "10": "2026-05-19T16:57:35.287395",
+   "2": "4bfb8b364d5622e75d6ef8900131a9e234b4f903",
+   "3": 3,
+   "4": 4,
+   "5": "number_8.png",
+   "6": "/private/tmp/claude-501/-Users-david-Panoptic/453ca850-6852-4442-a5e0-1a55a7f1bc3e/scratchpad/step1/fixtures_work/import_images/images/7-10/number_8.png",
+   "7": "png",
+   "8": 500,
+   "9": 500
+  },
+  "4": {
+   "1": 4,
+   "10": "2026-05-19T16:57:35.286676",
+   "11": "two",
+   "12": 2.5,
+   "13": [
+    4
+   ],
+   "15": true,
+   "16": "two",
+   "17": [
+    3
+   ],
+   "2": "7e777cca552a1bf8290a780cb2f3c6cf806bb2fd",
+   "3": 4,
+   "4": 2,
+   "5": "number_2.png",
+   "6": "/private/tmp/claude-501/-Users-david-Panoptic/453ca850-6852-4442-a5e0-1a55a7f1bc3e/scratchpad/step1/fixtures_work/import_images/images/2-3/number_2.png",
+   "7": "png",
+   "8": 500,
+   "9": 500
+  },
+  "5": {
+   "1": 5,
+   "10": "2026-05-19T16:57:35.286988",
+   "2": "837e1ff3888afe86d602b4fc5c9b1f8a7310b241",
+   "3": 5,
+   "4": 3,
+   "5": "number_5.png",
+   "6": "/private/tmp/claude-501/-Users-david-Panoptic/453ca850-6852-4442-a5e0-1a55a7f1bc3e/scratchpad/step1/fixtures_work/import_images/images/4-6/number_5.png",
+   "7": "png",
+   "8": 500,
+   "9": 500
+  },
+  "6": {
+   "1": 6,
+   "10": "2026-05-19T16:57:35.286799",
+   "2": "05ad17fc005303ab6285f984de61b97d31d4ded8",
+   "3": 6,
+   "4": 2,
+   "5": "number_3.png",
+   "6": "/private/tmp/claude-501/-Users-david-Panoptic/453ca850-6852-4442-a5e0-1a55a7f1bc3e/scratchpad/step1/fixtures_work/import_images/images/2-3/number_3.png",
+   "7": "png",
+   "8": 500,
+   "9": 500
+  },
+  "7": {
+   "1": 7,
+   "10": "2026-05-19T16:57:35.287541",
+   "16": "nine",
+   "17": [
+    5
+   ],
+   "2": "cc6fb5aefe3065134c56902d1c9196bfc75733ed",
+   "3": 7,
+   "4": 4,
+   "5": "number_9.png",
+   "6": "/private/tmp/claude-501/-Users-david-Panoptic/453ca850-6852-4442-a5e0-1a55a7f1bc3e/scratchpad/step1/fixtures_work/import_images/images/7-10/number_9.png",
+   "7": "png",
+   "8": 500,
+   "9": 500
+  },
+  "8": {
+   "1": 8,
+   "10": "2026-05-19T16:57:35.287294",
+   "2": "d6bc3c268ff68d4b9491d8154bbad5ac273d3ab9",
+   "3": 8,
+   "4": 4,
+   "5": "number_7.png",
+   "6": "/private/tmp/claude-501/-Users-david-Panoptic/453ca850-6852-4442-a5e0-1a55a7f1bc3e/scratchpad/step1/fixtures_work/import_images/images/7-10/number_7.png",
+   "7": "png",
+   "8": 500,
+   "9": 500
+  },
+  "9": {
+   "1": 9,
+   "10": "2026-12-09T11:27:42.122815",
+   "11": "copy",
+   "12": 3,
+   "13": [
+    1
+   ],
+   "14": "2024-09-03T00:00:00Z",
+   "16": "one",
+   "17": [
+    3
+   ],
+   "2": "40fbacfa76f9678e6d9e8eaed927ecf1e910f6bb",
+   "3": 9,
+   "4": 5,
+   "5": "number_1_copy.png",
+   "6": "/private/tmp/claude-501/-Users-david-Panoptic/453ca850-6852-4442-a5e0-1a55a7f1bc3e/scratchpad/step1/fixtures_work/import_images/images/dup/number_1_copy.png",
+   "7": "png",
+   "8": 500,
+   "9": 500
+  }
+ },
+ "instances_base": [
+  {
+   "file_ids": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    2
+   ],
+   "ids": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12
+   ],
+   "sha1s": [
+    "20ccf93105a221e8d815890f072a0633656e0f17",
+    "40fbacfa76f9678e6d9e8eaed927ecf1e910f6bb",
+    "4bfb8b364d5622e75d6ef8900131a9e234b4f903",
+    "7e777cca552a1bf8290a780cb2f3c6cf806bb2fd",
+    "837e1ff3888afe86d602b4fc5c9b1f8a7310b241",
+    "05ad17fc005303ab6285f984de61b97d31d4ded8",
+    "cc6fb5aefe3065134c56902d1c9196bfc75733ed",
+    "d6bc3c268ff68d4b9491d8154bbad5ac273d3ab9",
+    "40fbacfa76f9678e6d9e8eaed927ecf1e910f6bb",
+    "4ac2ffb90507cc5e09393b0c2e62896ee3f84b02",
+    "29feaac468e10514fb9d9746536b1eb34b173b66",
+    "40fbacfa76f9678e6d9e8eaed927ecf1e910f6bb"
+   ],
+   "total": 12
+  }
+ ],
+ "meta": {
+  "git_head": "034bb19e8c7ea9750258466d5170028781261b41",
+  "made_at": "2026-12-09T11:27:42",
+  "made_by": "test/data/layout3/make_v2_fixtures.py",
+  "sqlite_version": "3.50.4"
+ },
+ "property": [
+  [
+   1,
+   "id",
+   "id",
+   "id",
+   "read",
+   null,
+   "id",
+   null,
+   1,
+   1
+  ],
+  [
+   2,
+   "sha1",
+   "sha1",
+   "sha1",
+   "read",
+   null,
+   "sha1",
+   null,
+   1,
+   1
+  ],
+  [
+   3,
+   "number",
+   "id",
+   "file_id",
+   "read",
+   null,
+   "file_id",
+   null,
+   1,
+   1
+  ],
+  [
+   4,
+   "folder",
+   "sha1",
+   "folder",
+   "read",
+   null,
+   "folder",
+   null,
+   1,
+   1
+  ],
+  [
+   5,
+   "text",
+   "file",
+   "name",
+   "read",
+   null,
+   "name",
+   null,
+   1,
+   1
+  ],
+  [
+   6,
+   "path",
+   "file",
+   "path",
+   "read",
+   null,
+   "path",
+   null,
+   1,
+   1
+  ],
+  [
+   7,
+   "text",
+   "sha1",
+   "format",
+   "read",
+   null,
+   "format",
+   null,
+   1,
+   1
+  ],
+  [
+   8,
+   "number",
+   "sha1",
+   "width",
+   "read",
+   null,
+   "width",
+   null,
+   1,
+   1
+  ],
+  [
+   9,
+   "number",
+   "sha1",
+   "height",
+   "read",
+   null,
+   "height",
+   null,
+   1,
+   1
+  ],
+  [
+   10,
+   "date",
+   "file",
+   "created_at",
+   "read",
+   null,
+   "created_at",
+   null,
+   1,
+   1
+  ],
+  [
+   11,
+   "text",
+   "id",
+   "inote",
+   "write",
+   11,
+   null,
+   null,
+   2,
+   1
+  ],
+  [
+   12,
+   "number",
+   "id",
+   "iscore",
+   "write",
+   12,
+   null,
+   null,
+   2,
+   1
+  ],
+  [
+   13,
+   "multi_tags",
+   "id",
+   "itags",
+   "write",
+   13,
+   null,
+   null,
+   2,
+   1
+  ],
+  [
+   14,
+   "date",
+   "id",
+   "idate",
+   "write",
+   14,
+   null,
+   null,
+   2,
+   1
+  ],
+  [
+   15,
+   "checkbox",
+   "id",
+   "icheck",
+   "write",
+   15,
+   null,
+   null,
+   2,
+   1
+  ],
+  [
+   16,
+   "text",
+   "sha1",
+   "shared",
+   "write",
+   16,
+   null,
+   null,
+   2,
+   1
+  ],
+  [
+   17,
+   "tag",
+   "sha1",
+   "stag",
+   "write",
+   17,
+   null,
+   null,
+   2,
+   1
+  ]
+ ],
+ "raw": {
+  "commits": [
+   [
+    1,
+    1,
+    "system",
+    "2026-12-09 11:27:42.129088",
+    1,
+    null,
+    1
+   ],
+   [
+    2,
+    2,
+    "import",
+    "2026-12-09 11:27:42.618241",
+    1,
+    null,
+    1
+   ],
+   [
+    3,
+    3,
+    "import",
+    "2026-12-09 11:27:42.620529",
+    1,
+    null,
+    1
+   ],
+   [
+    4,
+    4,
+    "ui",
+    "2026-12-09 11:27:42.623814",
+    1,
+    "alice",
+    1
+   ]
+  ],
+  "entity_log_by_commit": {
+   "1": 10,
+   "2": 7,
+   "3": 29,
+   "4": 1
+  },
+  "row_counts": {
+   "_version": 1,
+   "commits": 4,
+   "entity_log": 47,
+   "file_sources": 1,
+   "file_values": 0,
+   "files": 11,
+   "folders": 5,
+   "instance_tag_values": 5,
+   "instance_values": 14,
+   "instances": 12,
+   "properties": 17,
+   "property_groups": 0,
+   "sequence": 1,
+   "sha1_tag_values": 3,
+   "sha1_values": 3,
+   "tag_lists": 0,
+   "tags": 5
+  },
+  "sequence": 10,
+  "version": 2
+ },
+ "tag_counts": [
+  {
+   "instance_count": 2,
+   "sha1_count": 0,
+   "tag_id": 1
+  },
+  {
+   "instance_count": 2,
+   "sha1_count": 0,
+   "tag_id": 2
+  },
+  {
+   "instance_count": 0,
+   "sha1_count": 2,
+   "tag_id": 3
+  },
+  {
+   "instance_count": 1,
+   "sha1_count": 0,
+   "tag_id": 4
+  },
+  {
+   "instance_count": 0,
+   "sha1_count": 1,
+   "tag_id": 5
+  }
+ ],
+ "tags": [
+  [
+   1,
+   13,
+   [],
+   "a",
+   3,
+   3,
+   1
+  ],
+  [
+   2,
+   13,
+   [],
+   "b",
+   9,
+   3,
+   1
+  ],
+  [
+   3,
+   17,
+   [],
+   "red",
+   8,
+   3,
+   1
+  ],
+  [
+   4,
+   13,
+   [],
+   "c",
+   2,
+   3,
+   1
+  ],
+  [
+   5,
+   17,
+   [],
+   "green",
+   5,
+   3,
+   1
+  ]
+ ]
+}

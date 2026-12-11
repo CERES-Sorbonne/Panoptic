@@ -22,8 +22,6 @@ ALL_SCHEMAS = [
 tables_config = {}
 for s in ALL_SCHEMAS:
     tables_config[s.table] = s.create_table_sql()
-    if s.trackable:
-        tables_config[f"{s.table}_log"] = s.create_log_table_sql()
 
 datastore_desc = DbDescription(
     version=1,

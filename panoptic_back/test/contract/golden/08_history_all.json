@@ -12,8 +12,35 @@
         "values": 0
       },
       {
-        "author": "default",
+        "author": null,
         "id": 2,
+        "own": false,
+        "source": "import",
+        "tags": 0,
+        "timestamp": "<volatile>",
+        "values": 0
+      },
+      {
+        "author": null,
+        "id": 3,
+        "own": false,
+        "source": "import",
+        "tags": 0,
+        "timestamp": "<volatile>",
+        "values": 0
+      },
+      {
+        "author": null,
+        "id": 4,
+        "own": false,
+        "source": "sync_status",
+        "tags": 0,
+        "timestamp": "<volatile>",
+        "values": 0
+      },
+      {
+        "author": "default",
+        "id": 5,
         "own": true,
         "source": "ui",
         "tags": 0,
@@ -22,7 +49,7 @@
       },
       {
         "author": "default",
-        "id": 3,
+        "id": 6,
         "own": true,
         "source": "ui",
         "tags": 5,

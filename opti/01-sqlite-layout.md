@@ -1,10 +1,10 @@
 # 01: data.db layout
 
-Status 2026-11-16: specification, reviewed. This note defines the `data.db` file. §3 is the
+Status 2026-11-16: specification, reviewed. 2026-12-10: layout 5, subimages, sets and weighted tags replace boxes. 2026-12-11: images become files, files become paths. This note defines the `data.db` file. §3 is the
 full schema and the one source of truth for tables and columns, §4 the encoding of each property
 type, §7 the rules every reader and writer follows. Notes [03-elements.md](03-elements.md)
-(images, files, instances) and [04-moves-and-deletions.md](04-moves-and-deletions.md) (rescans,
-missing files) describe the model and the behaviour, and refer here for tables and columns. The
+(files, paths, instances) and [04-moves-and-deletions.md](04-moves-and-deletions.md) (rescans,
+missing paths) describe the model and the behaviour, and refer here for tables and columns. The
 other database files are in [02-storage.md](02-storage.md). §8 lists the open questions, each
 with its context, the options and a proposed answer. Until a question is closed, the schema
 follows the proposed answer only where §8 says so.
@@ -15,19 +15,21 @@ description or a reason.
 Builds on [06-collection-manager.md](06-collection-manager.md) §5.1. Numbers come from the
 `bench/collection` load bench (`results/load/report-1000000.md`), from a copy of its 1M
 `data.db` rebuilt in the value layout below (timed with the `sqlite3` CLI, warm cache, median
-of 5), and from the real project `~/panoptic-projects/express` (150k images, 457 MB `data.db`).
+of 5), and from the real project `~/panoptic-projects/express` (150k files, 457 MB `data.db`).
 
 Diagrams of §3 for [drawDB](https://github.com/drawdb-io/drawdb) are in [sql/](sql/):
 `data-db-drawdb.json` (laid out, *Import diagram*) and `data-db-drawdb.sql` (plain SQL with
 foreign keys, *Import from SQL*). They are drawings only and leave out `STRICT`,
 `WITHOUT ROWID` and indexes. The SQL file also leaves out the foreign key
-`folders.status_scan_id → scans.id`, a cycle its import cannot take; the JSON has it.
+`folders.status_scan_id → scans.id`, a cycle its import cannot take; the JSON has it. They are
+behind §3: they draw an older subimage design (with namespaces), one image per instance instead
+of an ordered list, the old names `images` / `files`, and no sets nor weights. §3 wins where they differ.
 
 Out of scope: migrating existing projects to this layout.
 
 ## 1. Scope and requirements
 
-`data.db` holds the annotated data of a project: images, files, instances, boxes, their
+`data.db` holds the annotated data of a project: files, paths, instances, subimages, their
 property values, and the history of every change. It is a store, not a query engine. The
 layout must serve four operations, and is chosen for them, not for ad-hoc queries:
 
@@ -42,7 +44,7 @@ layout must serve four operations, and is chosen for them, not for ad-hoc querie
    reloading whole columns. The cost must scale with the number of changes, not with the size
    of the tables. The engine is the only reader of changes: plugins read the data as it is when
    they run (note 09).
-4. **Stay readable from outside.** Plugins read and write the file directly through the Python
+4. **Stay readable from outside.** Plugins read and write `data.db` directly through the Python
    plugin API (note 09). Scripts read it with plain SQL. Every value must be in a typed column
    of a table documented here: no opaque blobs, no state that only the app can decode, no
    derived copy that a direct write would leave stale. The few JSON columns
@@ -52,11 +54,14 @@ layout must serve four operations, and is chosen for them, not for ad-hoc querie
 Platform requirements:
 
 - **SQLite 3.37 or later**, for `STRICT` tables (`RETURNING`, used in §7, needs 3.35). The
-  backend and the plugin API must check `sqlite_version()` when they open the file and refuse
+  backend and the plugin API must check `sqlite_version()` when they open `data.db` and refuse
   an older library with a clear error.
-- **Layout version.** `PRAGMA user_version` holds the layout version, 3 for the layout of this
-  note (the version the drawings in `sql/` name). The backend and the plugin API must refuse a
-  file with another version. A file with version 0 and no tables is new and gets created.
+- **Layout version.** `PRAGMA user_version` holds the layout version, 5 for the layout of this
+  note. Version 3 had one image per instance (`instances.image_id`, `instances.file_id`);
+  version 4 has an ordered list (`instance_images`). Version 5 renames images to files and files
+  to paths (§3 notes, files), replaces version 4's boxes and box sets with subimages, and adds
+  sets and `weighted_multi_tags`. The backend and the plugin API must refuse a
+  `data.db` with another version. A `data.db` with version 0 and no tables is new and gets created.
 
 ## 2. Performance points
 
@@ -78,7 +83,7 @@ cache) costs about twice a warm one: 1.60 s against 782 ms for the 7 bench colum
   0 / 1, text as raw UTF-8. No JSON text to unquote, no ISO date to parse (a parsed date
   column loads in 129 ms against 85 ms for a number column).
 - **Small rows.** The disk read scales with table size, so every row byte counts on a cold
-  open. Images are referred to by an integer `image_id` into `images`, not by the
+  open. Files are referred to by an integer `file_id` into `files`, not by the
   40-character hex sha1 string of today's format. That also removes today's sha1 interning,
   which is most of the identity load (276 ms).
 - **Live rows only.** Deleted values are removed from the value tables (their record goes to
@@ -102,9 +107,11 @@ The cost is one B-tree update per table and per index, plus the `entity_log` ent
 
 ### Changes since a sequence
 
-- Every value table and every large structural table (`images`, `files`, `instances`,
-  `folders`, `boxes`) has an index on `sequence`, so "what changed since S" is a range
-  read. The other tables are small and read whole.
+- Every value table and every large structural table (`files`, `file_paths`, `instances`,
+  `folders`, `subimages`) has an index on `sequence`, so "what changed since S" is a range
+  read. The other tables are small and read whole. `instance_files` is the exception: it is
+  part of its instance, so the instance's sequence covers it, and a reader re-reads the lists
+  of the changed instances by primary key (§3 notes, instances).
 - Deletes are read from `tombstones` (indexed by `sequence`), since a deleted row is gone from
   its table. A reader that syncs after every commit spends 12.7 ms in total over 2000 commits
   with the tombstone table, 49 ms with inline tombstones, and 7.4 s when it reloads the column
@@ -124,12 +131,12 @@ Derived copies that a direct write would leave stale are out, which is why the c
 
 ### File settings
 
-Set once, when the backend creates the file, before the first table:
+Set once, when the backend creates `data.db`, before the first table:
 
 ```sql
 PRAGMA page_size = 8192;      -- only takes effect before the first table (or with VACUUM)
-PRAGMA journal_mode = WAL;    -- stored in the file: every later connection is in WAL mode
-PRAGMA user_version = 3;      -- the layout version (§1)
+PRAGMA journal_mode = WAL;    -- stored in data.db: every later connection is in WAL mode
+PRAGMA user_version = 5;      -- the layout version (§1)
 ```
 
 Set by every connection, the backend's and the plugin API's, since SQLite does not store them:
@@ -142,75 +149,79 @@ PRAGMA temp_store = MEMORY;
 ```
 
 `foreign_keys` stays off: the schema declares no foreign keys. The `→ table.id` comments name
-the references, and the writers keep them true by the rules of §7 (owned rows, permanent
-deletes).
+the references, and the writers keep them true by the rules of §7 (owned rows, deletes).
 
 ### Tables
 
 ```sql
--- Identity: image (content), file (location), instance (sample). Note 03.
+-- Identity: file (content), path (location), instance (sample). Note 03.
 -- AUTOINCREMENT on every table whose ids other rows or the engine refer to: an id is never
 -- reused, so it can be the engine slot (note 05 §2) and an undo can re-insert a row with its
 -- old id.
 
-CREATE TABLE images (
+CREATE TABLE files (
   id   INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind INTEGER NOT NULL,              -- 1 image. Other content types are appended later
   hash BLOB NOT NULL UNIQUE,          -- first byte names the hash algorithm, then the digest
   size INTEGER NOT NULL,              -- bytes
   sequence INTEGER NOT NULL
 ) STRICT;
-CREATE INDEX images_seq ON images(sequence);
+CREATE INDEX files_seq ON files(sequence);
 
-CREATE TABLE files (
+CREATE TABLE file_paths (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   folder_id INTEGER NOT NULL,         -- → folders.id
-  image_id  INTEGER NOT NULL,         -- → images.id
+  file_id  INTEGER NOT NULL,         -- → files.id
   name  TEXT NOT NULL,
   size  INTEGER NOT NULL,             -- size and mtime as of the last hash
   mtime INTEGER NOT NULL,             -- unix ms
   created_at INTEGER NOT NULL,        -- unix ms, when a scan added it
-  status INTEGER NOT NULL,            -- 0 present, 1 missing. The file is also missing when
+  status INTEGER NOT NULL,            -- 0 present, 1 missing. The path is also missing when
                                       -- any parent folder is
   status_scan_id INTEGER,             -- → scans.id, the scan or failed read that set the status
   added_scan_id  INTEGER,             -- → scans.id, the scan that found it as new
   sequence INTEGER NOT NULL
 ) STRICT;
-CREATE UNIQUE INDEX files_location ON files(folder_id, name);   -- the rescan join
-CREATE INDEX files_image   ON files(image_id);
-CREATE INDEX files_added   ON files(added_scan_id);              -- the report's new list
-CREATE INDEX files_missing ON files(folder_id) WHERE status = 1; -- the report's missing list
-CREATE INDEX files_seq     ON files(sequence);
+CREATE UNIQUE INDEX file_paths_location ON file_paths(folder_id, name);   -- the rescan join
+CREATE INDEX file_paths_file ON file_paths(file_id);
+CREATE INDEX file_paths_added   ON file_paths(added_scan_id);              -- the report's new list
+CREATE  INDEX file_paths_missing ON file_paths(folder_id) WHERE status = 1; -- the report's missing list
+CREATE INDEX file_paths_seq     ON file_paths(sequence);
 
 CREATE TABLE instances (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   key TEXT NOT NULL UNIQUE,           -- the user's id, one key space per project
-  image_id INTEGER,                   -- → images.id, the truth. NULL: never resolved to a picture
-  file_id  INTEGER,                   -- → files.id, a location hint. NULL: no file
-  sequence INTEGER NOT NULL
+  sequence INTEGER NOT NULL           -- also stamped when its file list changes
 ) STRICT;
-CREATE INDEX instances_image ON instances(image_id);  -- re-pointing on a content change
-CREATE INDEX instances_file  ON instances(file_id);   -- re-pointing when a file goes
-CREATE INDEX instances_seq   ON instances(sequence);
+CREATE INDEX instances_seq ON instances(sequence);
 
--- Boxes: the rectangles of a box set (a property with dtype 'box'), with what the
--- set says about them. A box is a value of its set: written through commits, logged, undoable.
--- Separate from `images`: a project with no box set has empty box tables.
-CREATE TABLE boxes (
+-- The files of an instance, in the order the UI shows them. Owned by the instance: written
+-- whole with it and synced through its `sequence` (§3 notes), so no sequence of its own.
+-- No rows: the instance was never resolved to a picture.
+CREATE TABLE instance_files (
+  instance_id INTEGER NOT NULL,       -- → instances.id
+  position    INTEGER NOT NULL,       -- 0, 1, 2… with no gap: the official order
+  file_id    INTEGER NOT NULL,       -- → files.id, the truth
+  path_id     INTEGER,                -- → file_paths.id, a location hint for this file. NULL: no path
+  PRIMARY KEY (instance_id, position)
+) STRICT, WITHOUT ROWID;
+CREATE UNIQUE INDEX instance_files_file ON instance_files(file_id, instance_id);
+                                      -- re-pointing on a content change; a file once per instance
+CREATE INDEX instance_files_path ON instance_files(path_id) WHERE path_id IS NOT NULL;
+                                      -- re-pointing when a path goes
+
+-- Subimages: rectangles of an image file, each an entity with its own id (§3 notes). They take the
+-- file properties: their values are in subimage_values / subimage_tag_values. Written through
+-- commits, logged, undoable. A project with no subimage has empty subimage tables.
+CREATE TABLE subimages (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  property_id INTEGER NOT NULL,       -- → properties.id, the box set (dtype 'box')
-  image_id    INTEGER NOT NULL,       -- → images.id, the parent image
+  file_id INTEGER NOT NULL,          -- → files.id, the parent file (kind image). Never changes
   x0 INTEGER NOT NULL, y0 INTEGER NOT NULL, -- 0..10000, 1/10000 of the EXIF-rotated frame (§3 notes)
   x1 INTEGER NOT NULL, y1 INTEGER NOT NULL,
-  region BLOB NOT NULL,               -- region key, 20 bytes (§3 notes): the vector key in media.db
-  label       TEXT,                   -- what is in the zone ('face', 'cat'). NULL: none
-  confidence  REAL,                   -- 0..1, set by a detector. NULL: none (drawn by hand)
-  color       INTEGER,                -- as the color type. NULL: the front picks one per label
   sequence INTEGER NOT NULL
 ) STRICT;
-CREATE INDEX boxes_property ON boxes(property_id, image_id);  -- one box set = one range
-CREATE INDEX boxes_image    ON boxes(image_id);               -- overlays, purge
-CREATE INDEX boxes_region   ON boxes(region);                 -- boxes sharing vectors, vector sweep
-CREATE INDEX boxes_seq      ON boxes(sequence);
+CREATE INDEX subimages_file ON subimages(file_id);         -- a file's subimages: overlays, purge
+CREATE INDEX subimages_seq   ON subimages(sequence);
 
 -- Locations. A folder stores a name and a parent, not a path: a move or relink is one row.
 CREATE TABLE file_sources (
@@ -227,7 +238,7 @@ CREATE TABLE folders (
   source_id INTEGER NOT NULL,         -- → file_sources.id
   parent INTEGER,                     -- → folders.id. NULL: the source's root folder
   name TEXT NOT NULL,                 -- '' for the root. Path = root_url + names down from the root
-  status INTEGER NOT NULL,            -- 0 present, 1 missing. Its subfolders and files are missing too
+  status INTEGER NOT NULL,            -- 0 present, 1 missing. Its subfolders and paths are missing too
   status_scan_id INTEGER,             -- → scans.id
   sequence INTEGER NOT NULL
 ) STRICT;
@@ -248,14 +259,14 @@ CREATE TABLE scans (
   sequence INTEGER NOT NULL
 ) STRICT;
 
--- Changed files (same location, new hash) waiting for a choice. Rebuilt for its scope by each
--- rescan of files, which writes a `scans` row in the same transaction. No AUTOINCREMENT:
+-- Changed paths (same location, new hash) waiting for a choice. Rebuilt for its scope by each
+-- rescan of files (mode 1), which writes a `scans` row in the same transaction. No AUTOINCREMENT:
 -- nothing refers to a pending change by id across rebuilds.
 CREATE TABLE pending_changes (
   id INTEGER PRIMARY KEY,
   scan_id INTEGER NOT NULL,           -- → scans.id
-  file_id INTEGER NOT NULL,           -- → files.id, already pointing to the new image
-  old_image_id INTEGER NOT NULL,      -- → images.id, the image before the change
+  path_id INTEGER NOT NULL,           -- → file_paths.id, already pointing to the new file
+  old_file_id INTEGER NOT NULL,      -- → files.id, the file before the change
   decision INTEGER,                   -- NULL open, 0 values follow, 1 new picture
   sequence INTEGER NOT NULL
 ) STRICT;
@@ -268,11 +279,11 @@ CREATE TABLE property_groups (
 
 CREATE TABLE properties (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  dtype TEXT,                         -- the property type (§4); 'box' for a box set
-  mode TEXT,                          -- 'image', 'instance' or 'box'. Always 'image' for a box set
+  dtype TEXT,                         -- the property type (§4)
+  mode TEXT,                          -- 'file' (files and subimages) or 'instance'
   name TEXT, access TEXT,
-  tag_list_id INTEGER,                -- → tag_lists.id, for tag and multi_tags
-  system_key TEXT,                    -- set for a system property (width, height, EXIF…)
+  tag_list_id INTEGER,                -- → tag_lists.id, for tag, multi_tags, weighted_multi_tags
+  system_key TEXT,                    -- set for a system property (width, height, EXIF, sets…)
   property_group_id INTEGER,          -- → property_groups.id
   sequence INTEGER NOT NULL
 ) STRICT;
@@ -289,14 +300,17 @@ CREATE TABLE tags (
 ) STRICT;
 
 -- History (§7, and §6 for the entity_log options) and the sequence counter.
+-- Row 0 is the baseline (§7 rule 11): inserted when data.db is created, with source
+-- 'baseline', active 1, redoable 0, undoable 0, author NULL. The three set properties and
+-- their tag lists (§3 notes, sets) are created in the same transaction, logged under commit 0.
 CREATE TABLE commits (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   group_id INTEGER,                   -- commits undone and redone as one
-  source TEXT NOT NULL,               -- who wrote it: ui, import, scan, review, relink, or plugin:<name>
+  source TEXT NOT NULL,               -- who wrote it: ui, import, scan, review, relink, plugin:<name>, or baseline
   timestamp INTEGER NOT NULL,         -- unix ms, UTC
   active INTEGER NOT NULL,            -- 0 once undone
   redoable INTEGER NOT NULL,          -- 1 while an undone commit can be redone; a new commit clears it
-  undoable INTEGER NOT NULL,          -- 0 once it named a row deleted for good (§3, deletes)
+  undoable INTEGER NOT NULL,          -- 0 for the baseline and while compaction folds it (§7 rule 11)
   author TEXT                         -- the user
 ) STRICT;
 
@@ -310,6 +324,7 @@ CREATE TABLE entity_log (
   commit_id INTEGER NOT NULL,         -- → commits.id
   op        INTEGER NOT NULL,         -- 1 create, 2 update, 3 delete
   value     ANY,                      -- value tables (1, 2, 6): the value as in *_values.
+                                      -- tag tables (4, 5, 7): the weight, NULL for multi_tags.
                                       -- NULL for a delete and for every other table
   changes   TEXT,                     -- other entities: JSON object of the fields set.
                                       -- NULL for values, tags and deletes
@@ -321,16 +336,23 @@ CREATE INDEX entity_log_tag    ON entity_log(k3) WHERE k3 > 0;        -- a tag's
 CREATE TABLE sequence (id INTEGER NOT NULL) STRICT;   -- one row: the last sequence handed out (§7)
 INSERT INTO sequence (id) VALUES (0);
 
--- User values, live rows only, on images, instances and boxes (no user file values,
+CREATE TABLE baseline (               -- one row: how far commit 0 reaches (§7 rule 11)
+  horizon INTEGER NOT NULL,           -- the last commit folded into commit 0
+  pending INTEGER                     -- the horizon of a compaction under way, else NULL
+) STRICT;
+INSERT INTO baseline (horizon, pending) VALUES (0, NULL);
+
+-- User values, live rows only, on files, instances and subimages (no user path values,
 -- note 03 §6). Property first in the key: one column = one contiguous range of one B-tree.
-CREATE TABLE image_values (
+-- A 'file' property has its file cells in file_* and its subimage cells in subimage_*.
+CREATE TABLE file_values (
   property_id INTEGER NOT NULL,       -- → properties.id
-  image_id    INTEGER NOT NULL,       -- → images.id
+  file_id    INTEGER NOT NULL,       -- → files.id
   value       ANY NOT NULL,           -- native INTEGER | REAL | TEXT (§4)
   sequence    INTEGER NOT NULL,
-  PRIMARY KEY (property_id, image_id)
+  PRIMARY KEY (property_id, file_id)
 ) STRICT, WITHOUT ROWID;
-CREATE INDEX image_values_seq ON image_values(sequence);
+CREATE INDEX file_values_seq ON file_values(sequence);
 
 CREATE TABLE instance_values (
   property_id INTEGER NOT NULL,
@@ -341,45 +363,50 @@ CREATE TABLE instance_values (
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX instance_values_seq ON instance_values(sequence);
 
-CREATE TABLE box_values (
-  property_id INTEGER NOT NULL,
-  box_id      INTEGER NOT NULL,       -- → boxes.id
+CREATE TABLE subimage_values (
+  property_id INTEGER NOT NULL,       -- → properties.id, a 'file' property
+  subimage_id INTEGER NOT NULL,       -- → subimages.id
   value       ANY NOT NULL,
   sequence    INTEGER NOT NULL,
-  PRIMARY KEY (property_id, box_id)
+  PRIMARY KEY (property_id, subimage_id)
 ) STRICT, WITHOUT ROWID;
-CREATE INDEX box_values_seq ON box_values(sequence);
+CREATE INDEX subimage_values_seq ON subimage_values(sequence);
 
--- tag and multi_tags: one row per (entity, tag), property first. See §8 Q5 for `tag`.
-CREATE TABLE image_tag_values (
+-- multi_tags, weighted_multi_tags and sets: one row per (entity, tag), property first. A `tag`
+-- cell holds one tag: it is a plain value (the tag id) in the value tables above (§4).
+-- The `tag_id` index serves tag deletes and set members (§3 notes, sets).
+CREATE TABLE file_tag_values (
   property_id INTEGER NOT NULL,
-  image_id    INTEGER NOT NULL,       -- → images.id
+  file_id    INTEGER NOT NULL,       -- → files.id
   tag_id      INTEGER NOT NULL,       -- → tags.id
   sequence    INTEGER NOT NULL,
-  PRIMARY KEY (property_id, image_id, tag_id)
+  weight      REAL,                   -- 0..1 for weighted_multi_tags, NULL for multi_tags
+  PRIMARY KEY (property_id, file_id, tag_id)
 ) STRICT, WITHOUT ROWID;
-CREATE INDEX image_tag_values_tag ON image_tag_values(tag_id);   -- tag delete only
-CREATE INDEX image_tag_values_seq ON image_tag_values(sequence);
+CREATE INDEX file_tag_values_tag ON file_tag_values(tag_id);
+CREATE INDEX file_tag_values_seq ON file_tag_values(sequence);
 
 CREATE TABLE instance_tag_values (
   property_id INTEGER NOT NULL,
   instance_id INTEGER NOT NULL,
   tag_id      INTEGER NOT NULL,
   sequence    INTEGER NOT NULL,
+  weight      REAL,
   PRIMARY KEY (property_id, instance_id, tag_id)
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX instance_tag_values_tag ON instance_tag_values(tag_id);
 CREATE INDEX instance_tag_values_seq ON instance_tag_values(sequence);
 
-CREATE TABLE box_tag_values (
+CREATE TABLE subimage_tag_values (
   property_id INTEGER NOT NULL,
-  box_id      INTEGER NOT NULL,
+  subimage_id INTEGER NOT NULL,
   tag_id      INTEGER NOT NULL,
   sequence    INTEGER NOT NULL,
-  PRIMARY KEY (property_id, box_id, tag_id)
+  weight      REAL,
+  PRIMARY KEY (property_id, subimage_id, tag_id)
 ) STRICT, WITHOUT ROWID;
-CREATE INDEX box_tag_values_tag ON box_tag_values(tag_id);
-CREATE INDEX box_tag_values_seq ON box_tag_values(sequence);
+CREATE INDEX subimage_tag_values_tag ON subimage_tag_values(tag_id);
+CREATE INDEX subimage_tag_values_seq ON subimage_tag_values(sequence);
 
 -- Deletions, for delta sync only. `table_id` names the source table and k1..k3 hold its key
 -- (ids and key order in §3, table ids). A key can appear more than once (deleted, set again,
@@ -395,80 +422,113 @@ CREATE INDEX tombstones_seq ON tombstones(sequence);
 
 ### Notes on the schema
 
-- **Images.** Width, height, format and EXIF are image system values in `image_values` (with a
-  `system_key` property), not columns of `images` or `files`. `hash` is binary: scripts read
+- **Files.** A file is one content, identified by its hash: the entity that carries values,
+  subimages and vectors. `kind` names the content type: 1 image, the only one for now; a later
+  type (video, audio, document) is appended, never renumbered. Width, height, format and EXIF
+  are system values of image files in `file_values` (with a
+  `system_key` property), not columns of `files` or `file_paths`. `hash` is binary: scripts read
   it with `hex(hash)`.
-- **Files.** A missing file keeps its row: it holds the link to the image, the last path for
-  *Relink…*, and the id that selections and instance hints use. A file is missing when its own
+- **Paths.** A file can sit at several paths (copies), one `file_paths` row each. A missing path keeps its row: it holds the link to the file, the last path for
+  *Relink…*, and the id that selections and instance hints use. A path is missing when its own
   `status` is 1 or when any parent folder's is. A missing folder is one row write, not one per
-  file.
+  path.
 - **Folders.** Each source has exactly one root folder (`parent` NULL, `name` `''`), enforced by
   `folders_root`. `folders_location` cannot enforce it, since SQLite treats NULL parents as
   distinct.
-- **Instances.** `image_id` is what the engine loads as the instance → image map, in one scan
-  of `instances`. `file_id` is only a hint and is not followed to find the image. An instance
-  with no file keeps its image.
-- **Coordinates.** Boxes store coordinates as integers in
+- **Instances.** An instance holds an ordered list of files, one `instance_files` row each.
+  `position` is the official order, the one the UI shows the files in: readers must sort by
+  it, and writers must keep it, from 0 with no gap. The engine loads the instance → files map
+  in one scan of `instance_files` in key order, which yields each instance's files already
+  in order (a CSR, note 05). A file appears at most once in one instance
+  (`instance_files_file`), and in any number of instances.
+  - `path_id` is a hint per file, the path the file was resolved from, and is not followed
+    to find the file. A file whose path is gone stays in the list.
+  - **The list is part of the instance.** It is one logged field of the instance entity
+    (`files`, §3, history), written whole: a write that adds, removes, reorders or re-points
+    any file of an instance deletes the instance's `instance_files` rows and inserts the new
+    list, in the same transaction, and stamps the `instances` row with its sequence. A reader
+    that sees an `instances` row newer than its sequence re-reads that instance's whole list,
+    one range of the primary key. Lists are short, so rewriting one costs little, and no
+    position needs a tombstone of its own.
+  - **Re-pointing** (a content change accepted with *values follow*, note 04): the row of the
+    old file takes the new file at the same position. If the instance already holds the new
+    file, the old row is removed and the positions after it move up by one.
+- **Coordinates.** Subimages store coordinates as integers in
   1/10000 units of the frame shown on screen (after EXIF rotation): 0 is the left or top edge,
   10000 the right or bottom edge. Scripts read `x0 / 10000.0`. A writer that starts from
-  pixels or floats rounds once, to the nearest integer; after that, every value is exact, so
-  equality is exact on every platform and language, with no rounding rule to share. A
-  coordinate outside 0..10000, or a box with `x0 > x1` or `y0 > y1`, is refused. The
-  precision is 1 pixel on a 10,000 px image.
-- **Region key.** A rectangle of an image is named by
-  `sha1("<image sha1>:<x0>,<y0>,<x1>,<y1>")`, the image's hex sha1 and the four integers in
-  decimal, as UTF-8. It is exact and needs no pixel decoding (a hash of decoded pixels would
-  differ between JPEG decoders). Box vectors in `media.db` are keyed by it, so an equal
-  rectangle on the same picture shares vectors, and a rectangle that comes back finds its old
-  ones. A rectangle is stale for a vector space when its key has no vector there: this is
-  computed, never stored as a flag, so it cannot go out of sync. The vector job fills stale
-  keys now or later, and similarity results leave stale rectangles out until then. The key is
-  stored in `boxes.region`, so the vector join and the sweep use an index. The
-  backend and the plugin API compute it on every coordinate write; callers never pass it.
-- **Box sets and boxes.** A box set is a property with `dtype = 'box'` and
-  `mode = 'image'`. It holds boxes, one `boxes` row each: a parent image, coordinates, the
-  region key, and the box info `label`, `confidence` and `color`. Its cell on an image is its
-  boxes on that image, read like a `multi_tags` cell. Each detector run, annotation import or
-  hand-drawn set is its own box set, so results never mix and two runs are compared side
-  by side. A new run writes a new box set: boxes are never matched to each other
-  automatically.
-  - **Box properties** (`mode = 'box'`) hold everything else said about a box: a
-    person name, "false positive", a review status, a detector's extra scores. They are a
-    property system of their own, separate from image properties, and they group and filter
-    boxes the way image properties do images (a box view). Users and plugins create them
-    like any property. A box property is not tied to any box set: it is visible on
-    the boxes of every box set. Its values are keyed by box id (`box_values`,
-    `box_tag_values`) and belong to the box.
-  - Moving or resizing a box, by hand or by a script, updates its row. Its values follow it,
-    and its region key changes, so its vectors are stale until recomputed.
-  - Deleting a box deletes its box values. Deleting a box set deletes its boxes and
-    all their box values. The box properties themselves (the definitions, the
-    columns) stay, since boxes of other box sets use them.
-  - Values are keyed by box id, so two boxes with the same coordinates, in the same or in
-    different box sets, do not share values. Only vectors are shared (below).
-  - **Sharing annotations between runs** is an explicit action, never a coincidence of
-    coordinates: "transfer values from box set A to box set B" pairs boxes by exact
-    region or by overlap (IoU above a threshold) and copies the chosen box properties, in
-    one undoable commit.
-  - **Vectors** are keyed by region key, not by box: boxes with the same region (two runs of
-    one model, copies of a photo) share them and compute them once. A vector whose key no box
-    holds any more is found by a sweep.
-  - Boxes hang off the image, not the file or the instance: copies of a photo share them, and
-    a move does not touch them. Box ids are their own id space. Instances point to images only.
-  - No thumbnails are stored for boxes. The front crops the image's thumbnail, and a large
-    preview crops the original on demand.
-  - Image-side totals over boxes (count, union of their tags per box set) are derived
-    columns in the engine, never copied into image values: a tag set on the image and a tag reached
-    through one of its faces stay distinct.
-  - Boxes are values of their box set. Creating, moving or deleting a box is a commit,
-    logged in `entity_log` (table id 8), and so are box values (6, 7). A detector run, a box
-    edit and a box delete can all be undone. Deleting a box or a box set is an undoable
-    delete (§3, deletes).
-  - A box's `property_id` and `image_id` are set at creation and never change: the first is
-    in its log key, the second names its owner image. Moving a box to another box set is a
-    delete plus a create, so the moved box has a new id and leaves its values behind.
-  - On a content change, boxes stay on the old image (note 04 §5.3). Purging an image
-    deletes its boxes (§3, deletes).
+  pixels or floats rounds once, to the nearest integer; after that, every value is exact on
+  every platform and language, with no rounding rule to share. A coordinate outside 0..10000,
+  or a rectangle with `x0 > x1` or `y0 > y1`, is refused. The precision is 1 pixel on a
+  10,000 px image.
+- **Subimages.** A subimage is a rectangle of an image file that is an entity of its own: it has an
+  id, values, tags, sets and vectors. A detector's faces or objects, an annotation import's
+  regions and a hand-drawn crop are all subimages.
+  - **Identity is the id.** Nothing is unique on coordinates: two runs that find the same
+    rectangle write two subimages, each with its own values and vectors. The runs are told
+    apart by their sets (below) or by the properties they write.
+  - **Not editable for now.** A subimage's `file_id` and coordinates are set at creation and a
+    writer refuses to change them: a new rectangle is a new subimage. Later, adjusting a
+    rectangle (a more precise box) is an update of the same row, `op` 2 with the new
+    coordinates in `changes`, with no format change: its values stay, since they are keyed by
+    id, and its vectors are deleted, since they describe the old pixels.
+  - **Properties.** Subimages take the file properties: every property of mode `file`
+    applies to files and to subimages, with one definition (name, type, tag list, group). Its
+    file cells are in `file_values` / `file_tag_values`, its subimage cells in
+    `subimage_values` / `subimage_tag_values`. The two are separate cells: a value set on a
+    subimage is not a value of its file, and the reverse. File system properties (width,
+    height, format, EXIF) take file cells only.
+  - **Detections** are written as values: a detector creates subimages and sets a
+    `weighted_multi_tags` property on them (class and confidence, below), and puts them in a set
+    of its run.
+  - Subimages hang off the file, not the path or the instance: copies of a photo share them,
+    and a move does not touch them. Subimage ids are their own id space. Instances point to
+    files only; an instance reaches subimages through its files.
+  - No thumbnails are stored for subimages. The front crops the file's thumbnail, and a large
+    preview crops the original on demand. Vectors live in `media.db`, keyed by subimage id
+    (note 02 §2).
+  - File-side totals over subimages (count, union of their tags per property) are derived
+    columns in the engine, never copied into file values: a tag set on the file and a tag
+    reached through one of its faces stay distinct.
+  - Creating or deleting a subimage is a commit, logged in `entity_log` (table id 8, keyed by
+    `file_id` then `id`), and so are subimage values (6, 7). A detector run and a delete can
+    be undone.
+  - On a content change, subimages stay on the old file (note 04 §5.3). Purging a file
+    deletes its subimages (§3, deletes).
+- **Weighted tags.** `weighted_multi_tags` is `multi_tags` with a weight per tag: a cell is a
+  list of (tag, weight), the weight a REAL in 0..1 (a confidence, a score). It is stored in the
+  tag tables, one row per (cell, tag) with `weight` set; `multi_tags` rows have `weight` NULL.
+  A writer refuses a weight outside 0..1, a NaN, or a missing weight on a weighted property,
+  and a weight on a `multi_tags` property. The weight is logged in `entity_log.value`: `op` 1
+  adds the row with its weight, `op` 2 changes the weight, `op` 3 removes the row. Changing a
+  property from `multi_tags` to `weighted_multi_tags` sets weight 1.0 on each of its rows, and
+  the reverse drops the weights, in the commit that changes the dtype.
+- **Sets.** A set is a fixed classification of entities, one family per kind: instance sets,
+  file sets, subimage sets. An entity is in zero to all sets of its kind. Sets split a corpus
+  into parts to work on (a tab opens on some sets only, note 06 §3), keep a saved selection as
+  a collection to study, and act as namespaces for the tools that create subimages (one set
+  per run). A user `multi_tags` property could hold the same rows, but sets exist in every
+  project, cannot be deleted by mistake, need no choice of a "main" property for scoped loads,
+  are indexed, and form a tree.
+  - Each family is one system property of dtype `multi_tags` with its own tag list: a set is a
+    tag of that list, and membership is a tag row (`weight` NULL). `system_key` is
+    `instance_sets` (mode `instance`), `file_sets` (mode `file`, file cells only) or
+    `subimage_sets` (mode `file`, subimage cells only).
+  - The three properties and their tag lists are created with `data.db`, under commit 0, with
+    their `entity_log` rows, at fixed reserved ids (§3 notes, reserved system ids): properties
+    and tag lists 1 (instance sets), 2 (file sets), 3 (subimage sets). A writer refuses to
+    delete or change them. The sets themselves are tags: created, renamed and deleted like any
+    tag, undoably. Deleting a set removes its memberships (tags own their rows, §3, table ids).
+  - **One parent at most.** Sets form a tree: a set's `parents` holds zero or one set of the
+    same list. A writer refuses a second parent, a parent from another list, and a cycle. A
+    set includes the members of its sub-sets wherever a set is selected (tab scope, members
+    read), as a parent tag includes its children in a filter.
+  - **Members of a set** are one covering range of the tag table's `tag_id` index:
+    `WHERE tag_id = ? AND property_id = ?`. A scratch check (Python `sqlite3`, 1M files,
+    2026-12-10) read 10k members in 1.3 ms. Loading a column for the members only (a join from
+    the index into the value table) took 5.5 ms at 1% of the rows, 101 ms at 30% and 295 ms at
+    90%, against 183 ms for the whole column: it pays below about half the rows. This check
+    must be added to `bench/collection` before note 05 relies on it (note 05 §10, views over a
+    set).
 - **History.** `entity_log` is the one record of which commit changed what: one row per entity
   a commit touched, with `op` and the changed fields. Result tables (every table with a
   `sequence` column except the observed state below) are its replay over active commits and
@@ -480,77 +540,100 @@ CREATE INDEX tombstones_seq ON tombstones(sequence);
   | entity | `table_id` | `k1`, `k2`, `k3` | logged in |
   |---|---:|---|---|
   | value | 1, 2, 6 | `property_id`, row id | `value`, native, as stored in the value table |
-  | box | 8 | `property_id` (the box set), `id` | `changes`: `image_id`, the coordinates, `region`, `label`, `confidence`, `color` |
-  | tag value | 4, 5, 7 | `property_id`, row id, `tag_id` | nothing: `op` 1 adds the row, 3 removes it |
-  | instance | 10 | `id` | `changes`: `key`, `image_id`, `file_id` |
-  | file | 11 | `id` | `changes`: `folder_id`, `image_id`, `name` |
+  | subimage | 8 | `file_id`, `id` | `changes`: the coordinates `x0`, `y0`, `x1`, `y1` |
+  | tag row (`multi_tags`, `weighted_multi_tags`, sets) | 4, 5, 7 | `property_id`, row id, `tag_id` | `value`: the weight, NULL for `multi_tags`. `op` 1 adds the row, 2 changes the weight, 3 removes it |
+  | instance | 10 | `id` | `changes`: `key`, and `files`, the whole list in order as `[file_id, path_id]` pairs (`path_id` `null` when none) |
+  | path | 11 | `id` | `changes`: `folder_id`, `file_id`, `name` |
   | folder | 12 | `id` | `changes`: `source_id`, `parent`, `name` |
   | file source | 13 | `id` | `changes`: `dtype`, `name`, `root_url`, `excludes`, `metadata` |
+  | file (purges only) | 14 | `id` | `changes`: `kind`, `hash` (hex), `size`. `op` 3 for a purge, `op` 1 when a scan brings a purged picture back |
   | property, property group, tag, tag list | 20–23 | `id` | `changes`: every column but `sequence` |
 
   Unused key parts are 0, never NULL. A value row stores its value natively in `value`, not
   as JSON: values are 99% of the log, so this keeps the table small and makes an owner range
   read as fast as a column load (§5). `changes` is a JSON object only for the few multi-field
-  entities. History compaction is not specified yet (§8 Q8).
-- **Not logged.** `images` rows are content: created by scans, never changed, deleted only by
-  a purge. Undoing a scan leaves its new image rows, which are orphans until purged.
-  Observed state is not logged either (below).
+  entities. Compaction folds old commits into commit 0, the baseline (§7 rule 11).
+- **Files are logged only when purged.** `files` rows are content: created by scans, never
+  changed, deleted only by a purge. Their creation is not logged, so undoing a scan leaves its
+  new file rows, which are orphans until purged. A purge is logged (table id 14, `op` 3) with
+  the file's `kind`, `hash` and `size`, so its undo can re-insert the row. A file with log rows is
+  dead when its last active row is `op` 3. Observed state is not logged (below).
 - **Ids.** Id 0 is never used, so the engine can use 0 for "none" at every level (note 05 §2).
-  Every id comes from `AUTOINCREMENT`. A writer that needs ids before it inserts (a client
+  The one exception is `commits` row 0, the baseline, inserted once with `data.db`.
+  Every id comes from `AUTOINCREMENT`, except the reserved system ids below. A writer that needs ids before it inserts (a client
   creating tags inside a commit, through the allocation routes of note 08 §2) reserves a range
   by §7 rule 4.
-- **Observed and decided state.** `files.status`, `files.size`, `files.mtime`,
+- **Reserved system ids.** Ids 1–1000 of `properties` and of `tag_lists` are reserved for
+  system rows: the set properties and their tag lists, and the system properties (width,
+  height, format…). Their ids are fixed by one constant table in the code, part of the format:
+  never renumbered or reused. `data.db` is created with `sqlite_sequence` at 1000 for both
+  tables, so user rows get ids from 1001. System rows are written when `data.db` is created, under
+  commit 0; a later version that adds a system row inserts it at project open, also under
+  commit 0. A writer refuses to create, change or delete a row with a reserved id through a
+  commit, so "delete every user property" (a project cleanup) is `id > 1000` and cannot reach
+  a system row. Only the code writes `data.db` (§7); plain SQL is for reading.
+- **Observed and decided state.** `file_paths.status`, `file_paths.size`, `file_paths.mtime`,
   `folders.status`, the `*_scan_id` columns, `scans` and `pending_changes` are written by scans
   and failed reads. They take a `sequence` like any write, so the engine sees them, but they
   have no `entity_log` entry and an undo never restores them (note 04 §6.3). Everything else is
   written through commits.
-- **Deletes.** A deleted row takes the rows it owns with it (§3, table ids). There are two kinds
-  of delete.
-  - **Undoable:** properties (box sets included), property groups, tags, tag lists, boxes,
-    files (*Remove missing*, note 04 §6.2), folders and values. The delete is a commit. It
-    logs the deleted row only, not the rows it owns. Undo re-inserts the row with its old id
-    and re-resolves the rows it owns from `entity_log`, whose rows from the commits that
-    wrote them are still active. Deleting a box set logs one property row, whatever its
-    number of boxes.
-  - **Permanent:** images (purge, note 04 §6.6), instances and file sources. The delete
-    writes no commit and no `entity_log` row. It deletes the row and the rows it owns, drops every
-    `entity_log` row keyed by them, and sets `undoable = 0` on the commits those log rows
-    belonged to and on the other commits of their `group_id`, which are undone as one. Such a
-    commit can no longer be undone or redone, as a whole: there is no partial undo. The
-    history shows it as such. Keeping that acceptable is the writer's job: the backend, and
-    plugin authors, scope commits so that a permanent delete does not lock unrelated work
-    (one import per commit, not an import mixed with other edits). A reference to a
-    permanently deleted row resolves to NULL (an instance's `file_id` after its file source
-    is deleted). Undoing the commit that created a row (an import's instances) is not a
-    permanent delete: it is an undo like any other.
-  - **Dead owners.** While a row is deleted by an undoable delete, or not created because the
-    commit that created it is undone, re-resolution skips the rows it owns. Undoing an older
-    commit that set a value of a deleted property writes nothing. The value comes back with
-    the property, if its deletion is undone. A box has two owners, its box set
-    (`property_id`) and its image (`image_id`), and is skipped while either is dead.
-  - **Purged images and boxes.** A purge finds the image's boxes in `boxes` (`boxes_image`),
-    so it drops their log rows and those of their box values. A box created by a commit
-    that is undone at purge time is not in `boxes`, and its `image_id` is only inside
-    `changes`, so the purge does not find it. Its log rows stay. A later redo of that commit
-    must not bring it back: re-resolution skips a box whose `image_id` is no longer in
-    `images`, and so skips its box values too (dead owner). Those log rows are dead weight
-    until compaction (§8 Q8), and never resolve to anything.
-  - **Finding the owned rows in `entity_log`** (undo of a delete, drop of a permanent one):
+- **Deletes.** A deleted row takes the rows it owns with it (§3, table ids). Every delete is
+  undoable: values, properties, property groups, tags, tag lists, subimages,
+  instances, paths (*Remove missing*, note 04 §6.2), folders, file sources and files (purge,
+  note 04 §6.6). No writer erases data: rows and their history leave `data.db` only through
+  compaction (§7 rule 11).
+  - **A delete is a commit.** It logs the deleted row only, not the rows it owns. Undo
+    re-inserts the row with its old id and re-resolves the rows it owns from `entity_log`,
+    whose rows from the commits that wrote them are still active: an undone instance delete
+    brings back its values, an undone purge the file's values and subimages. Deleting a
+    property logs one property row, whatever its number of values.
+  - **Folders and file sources are deleted per row.** A folder delete logs and tombstones each
+    of its subfolders and paths (§8, deleting a folder); a file source delete does the same for
+    its folders, in the same commit. *Delete folder / files* also deletes, in the same commit,
+    the instances whose every file entry has its `path_id` among those paths, and purges the
+    files left with no path and no instance, so one undo brings everything back. An instance
+    with a file entry elsewhere stays whole: it keeps its files, and the entries of the
+    deleted paths keep a hint to a deleted path.
+  - **Purges.** A purge is refused while a path alive after the commit points to the file, or
+    an instance alive after the commit holds it in its list. Its log row carries the file's `kind`, `hash` and `size` (§3, history). The file's
+    thumbnails and vectors in `media.db` stay until compaction folds the purge (§7 rule 11),
+    so an undone purge finds them. A scan that finds a purged picture again (same hash) brings
+    the purged file back under its old id, with an `op` 1 row carrying its `hash` and `size`,
+    so its values and subimages come back too.
+  - **References.** A path must point to an alive file, and every file in an instance's
+    list must be alive: a commit, undo or redo whose result breaks this is refused. A
+    `path_id` in an instance's list is a hint and may point to a deleted path, or to one that
+    compaction removed.
+    Undoing the commit that created a row (an import's instances) is an undo like any other.
+  - **Dead owners.** While a row is deleted, or not created because the commit that created
+    it is undone, re-resolution skips the rows it owns. Undoing an older commit that set a
+    value of a deleted property writes nothing. The value comes back with the property, if
+    its deletion is undone. A subimage's owner is its file (`file_id`). A subimage value has
+    two owners, its property and its subimage, and is skipped while either is dead. A `tag` cell whose resolved tag is dead
+    is empty: it does not fall back to an older tag.
+  - **Purged files and subimages.** While a file is purged, its subimages and their values
+    are skipped (dead owner), including subimages of a commit that is undone at purge time and
+    redone later. An undone purge finds the file's subimages as one range of the primary key,
+    `table_id = 8 AND k1 = ?` (the file id), then their values as below.
+  - **Finding the owned rows in `entity_log`** (undo of a delete):
     - a property is `k1`: one range of the primary key, `table_id = ? AND k1 = ?`, per value
       table;
-    - an image, instance or box is `k2`: one short range, `table_id = ? AND k1 = ? AND
+    - a file, instance or subimage is `k2`: one short range, `table_id = ? AND k1 = ? AND
       k2 = ?`, per property of its mode;
-    - a tag is `k3`: the partial index `entity_log_tag`. The query must repeat its condition,
-      `WHERE k3 = ? AND k3 > 0`, or SQLite scans the whole table. The condition is `k3 > 0`
-      and not `table_id IN (4, 5, 7)`: they select the same rows, but the `IN` form slows
-      every insert, value rows included, by about 0.8 µs (§5);
+    - a tag in `multi_tags` cells is `k3`: the partial index `entity_log_tag`. The query must
+      repeat its condition, `WHERE k3 = ? AND k3 > 0`, or SQLite scans the whole table. The
+      condition is `k3 > 0` and not `table_id IN (4, 5, 7)`: they select the same rows, but
+      the `IN` form slows every insert, value rows included, by about 0.8 µs (§5);
+    - a tag in `tag` cells is a value: one range `table_id = ? AND k1 = ?` per `tag` property
+      of its tag list, keeping the rows whose `value` is the tag. It is bounded by those
+      properties' sizes, not indexed, and tag deletes are rare;
     - the tags of a tag list are found by reading the `table_id` 22 range and filtering on
       `changes`: the table is small;
-    - the boxes of a box set are one range, `table_id = 8 AND k1 = ?`. It also holds the
-      boxes created by commits that are undone now, which re-resolve to nothing. Their box
-      values are then, per box property, one range `table_id IN (6, 7) AND k1 = ?`, keeping
-      the rows whose `k2` is one of those boxes: one pass per box property, not one lookup
-      per box and per property.
+    - the subimages of a file are one range, `table_id = 8 AND k1 = ?`. It also holds the
+      subimages created by commits that are undone now, which re-resolve to nothing. Their
+      values are, per subimage id, one short range `table_id IN (6, 7) AND k1 = ? AND k2 = ?`
+      per `file` property, as for any owner;
+    - the members of a set are tag rows: a set is found like a tag in `multi_tags` cells.
 
 ### Table ids
 
@@ -563,25 +646,27 @@ pass for a real table.
 | `table_id` | source table | k1 | k2 | k3 |
 |---:|---|---|---|---|
 | 1 | `instance_values` | `property_id` | `instance_id` | |
-| 2 | `image_values` | `property_id` | `image_id` | |
+| 2 | `file_values` | `property_id` | `file_id` | |
 | 4 | `instance_tag_values` | `property_id` | `instance_id` | `tag_id` |
-| 5 | `image_tag_values` | `property_id` | `image_id` | `tag_id` |
-| 6 | `box_values` | `property_id` | `box_id` | |
-| 7 | `box_tag_values` | `property_id` | `box_id` | `tag_id` |
-| 8 | `boxes` | `property_id` | `id` | |
+| 5 | `file_tag_values` | `property_id` | `file_id` | `tag_id` |
+| 6 | `subimage_values` | `property_id` | `subimage_id` | |
+| 7 | `subimage_tag_values` | `property_id` | `subimage_id` | `tag_id` |
+| 8 | `subimages` | `file_id` | `id` | |
 | 10 | `instances` | `id` | | |
-| 11 | `files` | `id` | | |
+| 11 | `file_paths` | `id` | | |
 | 12 | `folders` | `id` | | |
 | 13 | `file_sources` | `id` | | |
-| 14 | `images` | `id` | | |
+| 14 | `files` | `id` | | |
 | 20 | `properties` | `id` | | |
 | 21 | `property_groups` | `id` | | |
 | 22 | `tags` | `id` | | |
 | 23 | `tag_lists` | `id` | | |
 
-Not listed: `scans` and `pending_changes` (observed state, re-read whole), `commits`,
-`entity_log` and `sequence` (not delta-synced). `images` (14) appears in `tombstones`
-only, since image rows are not logged. 15 is retired: never reuse it.
+Not listed: `scans` and `pending_changes` (observed state, re-read whole), `instance_files`
+(part of its instance: logged in the instance's row, synced through `instances.sequence`, gone
+with the instance's tombstone), `commits`, `entity_log` and `sequence` (not delta-synced). `files` (14) appears in `entity_log` only
+for purges (§3, history). 15 is retired: never reuse it. 6, 7 and 8 named box tables in the
+layout 4 draft, which no project holds: layout 5 gives them to subimages.
 
 **One rule for owned rows: a row's tombstone stands for every row it owns.** The writer deletes
 the owned rows in the same transaction, with no tombstone and no `entity_log` row of their own.
@@ -590,17 +675,17 @@ transitive: a row owned by an owned row goes too.
 
 | owner | owns |
 |---|---|
-| `images` (purge only) | its `image_values` and `image_tag_values` rows, its boxes |
-| `instances` | its `instance_values` and `instance_tag_values` rows |
-| `boxes` | its `box_values` and `box_tag_values` rows |
-| `file_sources` | its `folders` and their `files` |
-| `properties` | its value and tag rows. For a box set, also its boxes |
-| `tags` | its rows in the three tag tables |
+| `files` | its `file_values` and `file_tag_values` rows, its subimages |
+| `instances` | its `instance_values` and `instance_tag_values` rows, its `instance_files` rows |
+| `subimages` | its `subimage_values` and `subimage_tag_values` rows |
+| `properties` | its value and tag rows, in the file, instance and subimage tables |
+| `tags` | its rows in the three tag tables, and the `tag` cells holding it (value tables, in the `tag` properties of its tag list) |
 | `tag_lists` | its tags |
 
-A purge of 100k images with 20 properties writes 100k tombstones, not 2M. Deleting a
-box set of 1M boxes writes one. The undo cost of an undoable delete is in `entity_log`
-(§5, history). Whether a delete can be undone is set per owner (§3, deletes).
+A purge of 100k files with 20 properties writes 100k tombstones, not 2M; a purged file's
+subimages and their values need none. Deleting a property of 1M values writes one. Deleting
+1M subimages writes 1M (§8, deleting a run). The undo cost of a delete is in `entity_log` (§5, history).
+Folders and file sources own nothing: their deletes are per row (§3, deletes).
 
 Reading the deletes of one column since a reader's sequence:
 
@@ -631,12 +716,16 @@ what a reader does with a wrong type).
 | `date` | **INTEGER, unix ms** of the wall-clock time read as UTC (note below) | `f64` ms, exact below 2^53 | removes the per-cell ISO parse |
 | `color` | INTEGER | `f64` | |
 | `text`, `url`, `path`, `image_link` | TEXT, raw UTF-8 | `u32` codes into a string dictionary | no JSON unquoting. Interning stays (150–200 ms at 1M distinct, `bench/collection` README, Load) |
-| `tag`, `multi_tags` | `image_tag_values` / `instance_tag_values` / `box_tag_values` rows | CSR | property-first key. `tag` holds at most one row per cell (§8 Q5) |
-| image id (system) | `image_id` INTEGER in `files` / `instances` / `boxes` / value tables | `u32` image id, used as the slot | the id comes from SQLite, so there is nothing to intern. Hex hashes only for the API, built on demand |
-| `folder`, `id`, `size`, `mtime`, `created_at`, `status` | INTEGER in `files` / `instances` / `images` | integer columns | |
-| file `name`, instance `key` | TEXT in `files` / `instances` | string dictionary | |
-| `width`, `height` | INTEGER in `image_values` | `f64` | image system values, as `number` |
-| `box` | `boxes` rows | CSR image → box ids, per box set: four `u16`, `label` as a `u32` code into a string dictionary, `confidence` `f32`, `color` `u32` | one box set is one range of `boxes_property` |
+| `tag` | INTEGER tag id in `file_values` / `instance_values` / `subimage_values` | CSR, one tag per row | one cell is one entity, so it resolves like any value. The tag must be in the property's tag list. Deleting a tag finds its `tag` cells with `WHERE value = ?` inside each `tag` property's range. Changing a property between `tag` and `multi_tags` moves its rows between tables |
+| `multi_tags` | `file_tag_values` / `instance_tag_values` / `subimage_tag_values` rows, `weight` NULL | CSR | property-first key, one row and one entity per (cell, tag). Sets are `multi_tags` (§3 notes) |
+| `weighted_multi_tags` | the same rows, `weight` REAL 0..1 | CSR, plus one `f32` weight per entry | as `multi_tags`. Changing to or from `multi_tags` keeps the rows and sets or drops the weights |
+| file id (system) | `file_id` INTEGER in `file_paths` / `instance_files` / `subimages` / value tables | `u32` file id, used as the slot | the id comes from SQLite, so there is nothing to intern. Hex hashes only for the API, built on demand |
+| instance files (system) | `instance_files` rows, in `position` order | CSR instance → file ids, in order | one scan of the table in key order; the first file is the one shown when the UI shows one |
+| `folder`, `id`, `size`, `mtime`, `created_at`, `status` | INTEGER in `file_paths` / `instances` / `files` | integer columns | |
+| instance path hints | `path_id` INTEGER in `instance_files` | `u32` per entry, beside the file ids | 0 for NULL |
+| path `name`, instance `key` | TEXT in `file_paths` / `instances` | string dictionary | |
+| `width`, `height` | INTEGER in `file_values` | `f64` | system values of image files, as `number` |
+| subimage (system) | `subimages` rows: `file_id` and four INTEGER coordinates | per subimage: `u32` file id and four `u16`; CSR file → subimage ids | one scan of `subimages`. A `file` property's subimage column is read from `subimage_values` / `subimage_tag_values` like its file column |
 
 **Date values are pure data.** The data is expected to be normalized to one time zone before
 import. A `date` stores the wall-clock time as written, encoded as the unix ms of that time read
@@ -649,8 +738,8 @@ a write happened, so it is a true instant in UTC ms.
 ## 5. Measured on the 1M bench db
 
 Same synthetic data as `results/load/1000000/data.db`, rebuilt with the value tables above
-(`page_size=8192`). The rebuild predates the image naming: it used a `sha1s` dictionary and
-`sha1_*` value tables, with the same shape as `images` and `image_*`. The timings are for the
+(`page_size=8192`). The rebuild predates the file naming: it used a `sha1s` dictionary and
+`sha1_*` value tables, with the same shape as `files` and `file_*`. The timings are for the
 scan query alone, through the `sqlite3` CLI (`count`, `max(id)`, `max(value)` over the range),
 so read the ratio rather than the absolute time. The Rust decode savings come on top of these.
 
@@ -669,7 +758,7 @@ so read the ratio rather than the absolute time. The Rust decode savings come on
   rows anyway. With *k* tag properties, the current load reads *k* times more rows than it
   keeps. The proposed layout always reads just its own range.
 - Expected end to end in the engine at 1M: date ≈ number (−45 ms from no parse), `base` down
-  by the sha1 interning that integer image ids remove (≈150–200 ms of 276 ms). These are
+  by the sha1 interning that integer file ids remove (≈150–200 ms of 276 ms). These are
   estimates from the load bench's breakdown. They must be re-measured once
   `bench/collection/load` reads this layout, before note 05 §5.4 uses them as targets.
 
@@ -678,7 +767,7 @@ The bench below was a scratch run on 2026-11-16. It must be added to
 
 ### History
 
-A synthetic history at 1M images: 9.0M log rows in 161k commits. It has four 1M-row value
+A synthetic history at 1M files: 9.0M log rows in 161k commits. It has four 1M-row value
 imports, a 2.5M-row tag import, 1500 plugin commits of 667 rows, a 1M re-import, and 150k UI
 commits of 1–5 rows on a skewed hot set, 5% of them undone. Rust with `rusqlite`, the settings
 of §3, warm cache, median of 5, sizes from `dbstat` after `VACUUM`. *Undo* finds the commit's
@@ -743,13 +832,15 @@ since its sequence.
 1. **One transaction, one sequence.** A write must open `BEGIN IMMEDIATE` (WAL lets readers go
    on), take `UPDATE sequence SET id = id + 1 RETURNING id`, and stamp every row it inserts or
    updates with that value. `sequence.id` is then the last sequence handed out. SQLite has one
-   writer at a time, so sequences are in commit order.
+   writer at a time, so sequences are in commit order. `instance_files` has no `sequence`: a
+   write to an instance's list stamps the `instances` row instead (§3 notes, instances).
 2. **Decisions are commits.** Every write that the user may undo (values, tags, properties,
-   boxes, imports, the decided part of a scan, report options, plugin results) must insert
+   subimages, sets, imports, the decided part of a scan, report options, plugin results) must insert
    one `commits` row and one `entity_log` row per entity it changed, with the logged columns
    of §3. A value written without its log row is lost the next time an undo or redo
-   re-resolves that entity. A large write may split into several commits of one `group_id`,
-   undone as one.
+   re-resolves that entity. A large write of a backend task (an import) may split into
+   several commits of one `group_id`, undone as one. A plugin call is always one commit
+   (rule 10).
 3. **Every delete gets a tombstone** in the same transaction, except the rows its owner's
    tombstone stands for (§3, table ids).
 4. **Ids come from `AUTOINCREMENT`.** A writer never picks an id itself, except an undo that
@@ -758,24 +849,86 @@ since its sequence.
    largest id, or 0, when it is missing), add *n*, and hand out the *n* ids above the old
    value. A reserved id that is never used is a hole, like a deleted id.
 5. **Observed state** (§3 notes) is written without a commit, still with a sequence.
-6. **Short transactions.** A writer holds the write lock only while it writes. A plugin builds
-   its rows first and writes in batches (size: §8 Q4), so the backend's writes wait at most one
-   batch. Every connection sets `busy_timeout` (§3, file settings).
-7. **Undo and redo** belong to the backend: they flip `commits.active`, re-resolve the touched
+6. **Short transactions.** A writer holds the write lock only while it writes, never while it
+   computes. Every connection sets `busy_timeout` (§3, file settings), longer than the largest
+   plugin transaction (rule 10).
+7. **Undo and redo** (and applying a plugin commit, rule 10) belong to the backend: they flip `commits.active`, re-resolve the touched
    entities from `entity_log`, and write the result rows and tombstones under a new sequence.
    A new commit clears `redoable` on the undone ones of its author. A commit with
-   `undoable = 0` is never flipped. Re-resolution skips the rows of a dead owner (§3,
-   deletes).
-8. **Permanent deletes** (§3, deletes) write no commit. In one transaction: the deletes and
-   their tombstones, the drop of the `entity_log` rows keyed by the deleted rows, and
-   `undoable = 0` on the commits those rows belonged to and on their groups.
+   `undoable = 0` (the baseline, and the commits a compaction is folding, rule 11) is never
+   flipped. Re-resolution skips the rows of a dead owner (§3, deletes).
+8. **Deletes are commits** (§3, deletes), including instance, file source and file deletes.
+   No writer drops `entity_log` rows or erases data outside compaction (rule 11), and no
+   delete sets `undoable = 0`.
 9. **Typed values.** A writer must check each value against its property (§4, note 05 §3.2)
    before it writes, so a TEXT never lands in a number column.
+10. **A plugin call is one commit, applied by the backend.** The plugin writes the log, the
+    backend resolves it:
+    - When the call starts, the backend inserts its `commits` row with `active = 0` and
+      `redoable = 0` (neither undo nor redo touches it) and passes its id in the call.
+    - The plugin API buffers the call's writes. Ids for new rows (properties, tags, subimages)
+      come from a range reserved by rule 4. When the function returns, the API inserts all
+      the `entity_log` rows under the call's commit id, in one transaction. It writes no value
+      table and no tombstone, and takes no sequence (no row it writes carries one), so readers
+      see nothing yet. Every row a plugin creates is a logged entity (§3), so the resolver can
+      create it.
+    - The backend then applies the commit like a redo: `active = 1` and re-resolution of its
+      entities, in one transaction with one sequence. The result shows all at once.
+    - The commit id is taken at the start, so a user edit made during the call is newer and
+      wins over the plugin's value for the same cell. Dead owners (a property deleted during
+      the call) and `tag` cells are handled by the one resolver, in the backend.
+    - A call that fails or is cancelled before its flush writes nothing. The backend deletes
+      its empty `commits` row.
+    - At 1M rows each of the two transactions holds the lock for under a second (§5: 0.82 s
+      for a full import from Python, of which the log is most; 0.57 s for re-resolving 1M
+      entities). A UI write waits at most that, and the front's optimistic overlay (note 08
+      §2) hides the wait. To confirm by measurement: the latency of a one-cell UI write while
+      a plugin flushes and the backend applies 1M rows.
+11. **Compaction folds the history up to a horizon into the baseline.** `commits` row 0 is
+    the baseline: always active, never undone, hidden from `/commits` and `/history`. Folding
+    up to a horizon H forgets the history at or below H and keeps only its result: the state
+    at H becomes commit 0, and the commits at or below H are removed from `data.db`, with
+    their `entity_log` rows. Nothing ever needs them again. The commits above H are not
+    touched and keep out-of-order undo and redo per author (rule 7). History is kept by not
+    folding. Compaction is the only erase: a delete or purge folded at H can no longer be
+    undone, and the rows it deleted are gone from `data.db`.
+    - **Horizon.** `/compact` takes H from the commit timeline. The backend lowers H below
+      the first commit of any `group_id` that also has commits above H (no partial undo, §3),
+      and below every open plugin commit (rule 10).
+    - **Freeze**, one transaction: `undoable = 0` and `redoable = 0` on the commits in
+      (`baseline.horizon`, H], and `baseline.pending = H`. This only holds the state at H
+      still while the fold runs in batches: rule 7 never flips these commits, and the end
+      step removes them.
+    - **Fold**, in short transactions of a batch of entities. Each entity with log rows in
+      (`baseline.horizon`, H] is resolved from its rows at or below H: the baseline row and
+      the active commits. Its rows at or below H are replaced by one `op` 1 row under commit
+      0: `value` natively for a value or a weight, `changes` with every logged column for the other
+      entities. An entity dead at H gets no row: deleted, never created (its creating commit
+      undone), or under a dead owner (§3: a deleted property or tag, a subimage whose
+      `file_id` is purged at H). Owners (table ids 8, 10, 14, 20–23) are folded before the
+      rows they own. Rows above H are not touched: a value set at or below H whose owner is
+      deleted above H folds normally, so undoing that delete still finds it in the baseline.
+    - **Files.** A file alive at H keeps no log row at or below H. A file purged at H
+      keeps one commit-0 `op` 3 row when it has log rows above H; otherwise it is erased: it
+      loses its log rows, and the backend deletes its `media.db` rows (thumbnails, vectors,
+      keyed by sha1) after the batch that folded the purge, unless a file row or another
+      log row still holds the same hash. A crash between the two leaves only unused media.
+    - A fold does not change how any entity resolves, so undo, redo, UI writes and plugin
+      flushes run between batches. It writes no value table and no tombstone, and takes no
+      sequence.
+    - **End**, one transaction: delete the `commits` rows in (`baseline.horizon`, H], then
+      `baseline.horizon = H` and `pending = NULL`. The clients get `data.changed` with
+      `history` set (note 08 §4).
+    - After a crash, the backend resumes the fold from `baseline.pending` at project open.
+      Folding an entity twice changes nothing.
+    - The log cannot shrink below one row per live entity: a folded 1M import is still 1M
+      rows. Compaction saves on entities edited several times and on dead ones. To measure on
+      the history bench (§5): the log size after compacting at 90% of the commits.
 
 ### Readers
 
 1. **One snapshot per catch-up.** The engine must read `sequence.id` and the changes in one
-   read transaction. The version it builds then reflects the file exactly at that sequence
+   read transaction. The version it builds then reflects `data.db` exactly at that sequence
    (note 05 §2). Reading them in separate transactions could stamp a version with a sequence
    whose rows it did not read.
 2. **Deletes before sets.** Within one window, a reader applies the tombstones first, then the
@@ -783,100 +936,39 @@ since its sequence.
    same holds for rows: a deleted row that an undo re-inserts with its old id is alive again
    (ids are never reused, so it is the same row).
 3. **Small tables whole.** `scans`, `pending_changes` and the schema tables are re-read whole
-   when one of their rows is newer than the reader's sequence.
+   when one of their rows is newer than the reader's sequence. The same holds per instance for
+   its file list: an `instances` row newer than the reader's sequence means its whole
+   `instance_files` list is re-read, in `position` order, and replaces the old one.
 4. **Tombstone cleanup** belongs to the Project: at project open, and below the store's
    sequence while the backend runs (note 00 §5.2).
 
-After a write, the engine catches up: at once for the backend's own writes, when the plugin
-function returns for a plugin (note 05 §6.1), and through the one-second poll of `sequence.id`
-for anything else. The Project's change follower decides when (note 00 §5.2).
+After a write, the engine catches up: at once for the backend's own writes, a plugin commit
+included, since the backend applies it (rule 10, note 05 §6.1), and through the one-second poll
+of `sequence.id` for anything else. A plugin's flush writes only `entity_log`, so it gives a
+catch-up nothing to read. The Project's change follower decides when (note 00 §5.2).
 
 ## 8. Open questions
 
 Each question gives the context, the options and a proposed answer. A question is closed by
 editing the spec above and removing it here.
 
-### Q4. Batch size for plugin writes
-
-**Context.** SQLite has one writer. While a plugin writes a batch, a user edit from the UI waits
-for the lock (§7, rule 6). Larger batches make a big import faster overall, since each
-transaction costs 80–105 µs on top of its rows (§5, history). Smaller batches keep the UI
-responsive. From Python, a 1M-row import with its log takes 0.82 s (§5), about 0.8 µs per row,
-so 50k rows hold the lock for about 40 ms. Note 00 §10 asks the same question for a `disk` task
-running next to a plugin, and note 09 §6 points here.
-
-**Options.** A fixed row count per batch, or a time budget per batch (the plugin API commits
-when a batch has held the lock for *t* ms).
-
-**Proposed:** a time budget of 50 ms per batch, which the API can keep on any machine, with
-every batch one commit of the call's `group_id` (note 09 §5.3). To be confirmed by a measurement:
-the latency of a one-cell UI write while a plugin imports 1M rows, for a few budgets.
-
-### Q5. A single `tag` cell can end up with two tags
-
-**Context.** A `tag` property holds at most one tag per cell, but it is stored like
-`multi_tags`: one row per (cell, tag), each row its own entity in `entity_log`. Setting a new
-tag logs the removal of the old tag and the addition of the new one. With undo per author, out
-of order (§7, rule 7), the rows can resolve independently into two live tags:
-
-1. A sets X (commit 1: add X).
-2. B sets Y (commit 2: remove X, add Y).
-3. A sets Z (commit 3: remove Y, add Z).
-4. B undoes commit 2. X resolves to commit 1 (alive), Y to commit 3 (removed), Z stays alive.
-   The cell now holds X and Z.
-
-Today's Python backend handles this at resolution time: it resolves each single-tag cell as a
-whole and keeps the tag of the newest active commit (tag id breaks ties). §3 and §7 say nothing
-about it, so a new implementation would get it wrong.
-
-**Options.**
-
-- (a) **Store `tag` as a scalar value:** the `tag_id` INTEGER in `image_values` /
-  `instance_values` / `box_values`, logged as a value (table ids 1, 2, 6). The cell is then
-  one entity and resolves like any value, with no special case. Deleting a tag reads the
-  property ranges of the properties using its tag list (`WHERE value = ?` inside the range), and
-  undeleting it reads their `entity_log` ranges: both are bounded by those properties' sizes,
-  not indexed by tag. The engine still builds a CSR, so its load path is unchanged. Changing a
-  property between `tag` and `multi_tags` moves its rows between tables.
-- (b) **Keep rows, add a cell rule to resolution**, as today: after re-resolving tag rows of a
-  `tag` property, re-resolve the whole cell and keep only the tag of the newest active commit.
-  The resolver and every writer that resolves (backend only, since undo is backend-only) carry
-  the special case.
-
-**Proposed:** (a). It removes a correctness rule that every future resolver must remember, at
-the cost of slower tag deletes on `tag` properties, which are rare.
-
-### Q8. History compaction
-
-**Context.** `entity_log` grows with every commit: 385 MB at 9M rows in the history bench (§5),
-and it is the largest part of the file. Note 00 §5.1 and the `/compact` route (note 08 §2) name
-a compact operation, but no note defines it. Today's Python backend folds every commit up to a
-horizon into a synthetic commit 0 (one snapshot row per live entity), deletes the folded commits,
-and requires the horizon to stay behind every user's oldest undoable commit. In this layout,
-`commit_id` refers to `commits.id`, which starts at 1, and `commits` has no row 0.
-
-**Options.**
-
-- (a) **Today's rule, ported:** a reserved `commit_id` 0 for the baseline (always active, never
-  shown, no `commits` row), one `op` 1 row per live entity at the horizon, the folded commits
-  deleted. Dead entities at the horizon lose their log rows, so their undo history goes.
-- (b) **No compaction**, only the permanent deletes of §3 shrinking the log. The file keeps
-  growing with edits.
-
-**Proposed:** (a), specified here (the horizon rule, the effect on `undoable` and on
-`group_id`, and which owner rules apply) before implementation. It bounds both the file size
-and the length of the undo history, which note 04 §8 already ties to auto-purge.
-
 ### Smaller points
+
+- **Deleting a run.** A detector run is a set of subimages, not an owner: deleting it deletes
+  each subimage, one tombstone and one log row each (1M rows for a 1M-subimage run, about the
+  cost of writing it). Making a set an owner of its subimages would write one row instead, but
+  a subimage can be in several sets, so "owned" would mean "in this set and no other", which
+  the resolver cannot read from one key. Proposed: keep per-row deletes, and measure the
+  delete and its undo at 1M on the history bench (§5).
 
 - **The author's last commit.** Undo looks for the author's newest active, undoable commit.
   Without an index, that is a backward scan of `commits` that grows when the author has been
   inactive for a long time. An index `commits(author, id)` costs a few MB at 1M commits.
   Proposed: add it if the history bench shows the scan above 1 ms.
 - **Deleting a folder.** Folders are an undoable delete (§3, deletes), but the owner table does
-  not list them, so a folder delete must tombstone and log each of its subfolders and files.
+  not list them, so a folder delete must tombstone and log each of its subfolders and paths.
   Making folders owners would write one tombstone instead, but its undo would then need the
-  files of a folder from `entity_log`, where `folder_id` is inside `changes`, so finding them
+  paths of a folder from `entity_log`, where `folder_id` is inside `changes`, so finding them
   means a scan and a JSON parse per log row, on a table that can be large. Proposed: keep per-row deletes for folders, since a user rarely
   deletes a folder from the project (*Remove from project* goes through `excludes`, note 04).
 

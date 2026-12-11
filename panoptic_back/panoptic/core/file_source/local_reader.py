@@ -40,7 +40,10 @@ class LocalFileSourceReader(FileSourceReader):
         ]
 
     def ensure_source(self) -> int:
-        return self.project.ensure_local_file_source()
+        # D21: one local source per import root (an ancestor's source is reused)
+        if self.file_source_id is None:
+            self.file_source_id = self.project.local_source_for(self.root)
+        return self.file_source_id
 
     def scan(self) -> tuple[list[FolderNode], list[ItemRef]]:
         root = self.root

@@ -5,56 +5,56 @@
         {
           "access": "write",
           "dtype": "multi_tags",
-          "id": 13,
+          "id": 1003,
           "mode": "sha1",
           "name": "Keywords",
           "property_group_id": null,
           "system_key": null,
-          "tag_list_id": 13
+          "tag_list_id": 1003
         },
         {
           "access": "write",
           "dtype": "number",
-          "id": 12,
+          "id": 1002,
           "mode": "sha1",
           "name": "Score",
           "property_group_id": null,
           "system_key": null,
-          "tag_list_id": 12
+          "tag_list_id": 1002
         },
         {
           "access": "write",
           "dtype": "tag",
-          "id": 14,
+          "id": 1004,
           "mode": "id",
           "name": "Status",
           "property_group_id": null,
           "system_key": null,
-          "tag_list_id": 14
+          "tag_list_id": 1004
         },
         {
           "access": "write",
           "dtype": "text",
-          "id": 11,
+          "id": 1001,
           "mode": "id",
           "name": "Note",
           "property_group_id": null,
           "system_key": null,
-          "tag_list_id": 11
+          "tag_list_id": 1001
         }
       ],
       "tags": [
         {
           "color": 1,
           "id": 1,
-          "list_id": 13,
+          "list_id": 1003,
           "parents": [],
           "value": "animal"
         },
         {
           "color": 2,
           "id": 2,
-          "list_id": 13,
+          "list_id": 1003,
           "parents": [
             1
           ],
@@ -63,7 +63,7 @@
         {
           "color": 3,
           "id": 3,
-          "list_id": 13,
+          "list_id": 1003,
           "parents": [
             1
           ],
@@ -72,14 +72,14 @@
         {
           "color": 4,
           "id": 4,
-          "list_id": 14,
+          "list_id": 1004,
           "parents": [],
           "value": "todo"
         },
         {
           "color": 5,
           "id": 5,
-          "list_id": 14,
+          "list_id": 1004,
           "parents": [],
           "value": "done"
         }
@@ -88,7 +88,7 @@
     "image_values": [
       {
         "key": "sha1s",
-        "property_id": 13,
+        "property_id": 1003,
         "rows": [
           [
             "<sha1:a/img_a00.png>",
@@ -104,7 +104,7 @@
     "instance_values": [
       {
         "key": "ids",
-        "property_id": 11,
+        "property_id": 1001,
         "rows": [
           [
             "<inst:a/img_a00.png>",
@@ -114,7 +114,7 @@
       },
       {
         "key": "ids",
-        "property_id": 14,
+        "property_id": 1004,
         "rows": [
           [
             "<inst:a/img_a00.png>",
@@ -143,7 +143,7 @@
       "max_image_value": 0,
       "max_instance": 0,
       "max_instance_value": 0,
-      "max_sequence": "<seq:+2>"
+      "max_sequence": "<seq:+4>"
     }
   },
   "content_type": "application/json",

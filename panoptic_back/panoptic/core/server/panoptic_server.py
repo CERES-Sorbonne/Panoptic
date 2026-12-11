@@ -25,7 +25,6 @@ from panoptic.core.databases.panoptic.models import User
 from panoptic.core.databases.panoptic.panoptic_db import DEFAULT_USER_ID
 from panoptic.models.models import TaskState
 from panoptic.core.panoptic.panoptic import Panoptic
-from panoptic.core.databases.data.data_reader import DataReader
 from panoptic.core.watcher.db_watcher import DbWatcher, WATCH_PANOPTIC_DB
 from panoptic.config import get_config
 from panoptic.core.plugin.plugin_watcher import PluginWatcher
@@ -153,7 +152,7 @@ class PanopticServer:
         return on_state
 
     async def shutdown(self) -> None:
-        """Tear down all watchers so every DataReader connection closes before the
+        """Tear down all watchers so every data.db reader connection closes before the
         process exits. Without this, SQLite leaves behind -wal/-shm files."""
         watcher_ids = list(self._watchers.keys())
         for id_ in watcher_ids:
@@ -164,11 +163,14 @@ class PanopticServer:
         await anyio.to_thread.run_sync(self._checkpoint_all_projects)
 
     def _checkpoint_all_projects(self) -> None:
-        from panoptic.core.databases.data.data_writer import DataWriter
+        from panoptic.core.databases.layout3.schema import open_data_db
         for project in self._panoptic._loaded_projects.values():
             try:
-                with DataWriter(str(project.data_db_path)) as w:
-                    w.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                conn = open_data_db(project.data_db_path, create=False)
+                try:
+                    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                finally:
+                    conn.close()
             except Exception:
                 logging.exception("WAL checkpoint failed for %s", project.data_db_path)
 
@@ -227,6 +229,9 @@ class PanopticServer:
             if not sids:
                 self._connection_id_to_sids.pop(connection_id, None)
                 self._connection_states.pop(connection_id, None)
+                # its tombstone floor no longer holds tombstones back (01 §7 readers rule 4)
+                for project in list(self._panoptic._loaded_projects.values()):
+                    project.forget_client(connection_id)
                 logging.info(f"connection {connection_id} fully disconnected")
             else:
                 logging.info(f"disconnect sid={sid}, {len(sids)} sids remain for {connection_id}")
@@ -487,8 +492,7 @@ class PanopticServer:
 
         def on_commit() -> None:
             project = self._panoptic.get_project(id_)
-            with DataReader(str(project.data_db_path)) as r:
-                sequence = r.get_next_sequence()
+            sequence = project.get_next_sequence()
             loop.call_soon_threadsafe(
                 lambda seq=sequence: asyncio.ensure_future(
                     self._broadcast_update(id_, seq)

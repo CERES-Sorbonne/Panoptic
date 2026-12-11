@@ -174,8 +174,8 @@ Today's `legacy_migrations` table (0.x projects) is left out: migration is out o
   engine loads columns on several at once (note 05 §5.2), and the web server reads thumbnails
   and settings on others. Reads and writes run on blocking threads, never on the async runtime.
 - **Plugins** open `data.db`, `media.db` and `project.db` themselves, through the Python plugin
-  API, while the backend runs one of their functions (note 09). They write `data.db` by the
-  rules of note 01 §7, `media.db` rows they compute (vectors, maps), and their own
+  API, while the backend runs one of their functions (note 09). They write `data.db` as one
+  commit per call that the backend applies (note 01 §7, rule 10), `media.db` rows they compute (vectors, maps), and their own
   `plugin_data`. `panoptic.db` is not theirs.
 - **Locks.** SQLite has one writer per file. Every connection sets a `busy_timeout`, and
   every writer keeps its transactions short (note 01 §7, rule 6). A plugin writing vectors for

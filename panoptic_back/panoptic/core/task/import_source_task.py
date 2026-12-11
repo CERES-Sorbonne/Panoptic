@@ -3,6 +3,7 @@ import time
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
 
 from panoptic.core.file_source.base import FileSourceReader, import_folder_tree, write_batch
+from panoptic.core.project.write_group import write_group
 from panoptic.core.task.task import Task
 
 logger = logging.getLogger('ImportSourceTask')
@@ -28,6 +29,13 @@ class ImportSourceTask(Task):
         reader.is_cancelled = self._cancel_event.is_set
 
     def start(self):
+        # D5: every commit of one import (source, folders, file batches, removals, sync
+        # status) is one undoable group; plugins hear about it after the group is closed
+        with write_group():
+            root_folder_id = self._import()
+        self._project._trigger_import_complete(root_folder_id)
+
+    def _import(self) -> int | None:
         t0 = time.monotonic()
         reader = self._reader
 
@@ -36,8 +44,9 @@ class ImportSourceTask(Task):
 
         # Resync support: if this root was already imported, capture its previous
         # folder/file tree before rescanning, so we can reconcile deletions below.
-        # Scoped to reader.root's subtree (not the whole file source) because local
-        # imports share one singleton FileSource across independently-imported roots.
+        # Scoped to reader.root's subtree (not the whole file source): a local import of a
+        # folder inside a source's root reuses that source (D21). Folder paths are computed
+        # from the source's root_url and the folder names.
         pre_existing_folders = self._project.get_folders(source_id=fs_id)
         root_folder = next((f for f in pre_existing_folders if f.path == reader.root), None)
         old_folder_ids: set[int] = set()
@@ -80,7 +89,7 @@ class ImportSourceTask(Task):
                 ])
                 self._project.delete_folders(list(missing_folder_ids))
 
-            seen_now = {(path_to_folder_id[item.folder_path], item.name) for item in items}
+            seen_now = {(path_to_folder_id.get(item.folder_path), item.name) for item in items}
             missing_file_ids = [
                 fid for key, fid in old_files_by_key.items()
                 if key not in seen_now and key[0] not in missing_folder_ids
@@ -139,10 +148,14 @@ class ImportSourceTask(Task):
 
         reader.on_import_complete(fs_id, self.state.done, self.state.failed, self.state.total, removed_files)
 
-        # Notify plugins so they can run their own follow-up compute tasks (e.g.
-        # vector computation) scoped to this import's root folder subtree.
+        # Plugins run their own follow-up compute tasks (e.g. vector computation) scoped to
+        # this import's root folder subtree (the scan's root node; for IIIF its id may not be
+        # the entry URL itself).
         root_folder_id = path_to_folder_id.get(reader.root)
-        self._project._trigger_import_complete(root_folder_id)
+        if root_folder_id is None:
+            scan_root = next((n for n in folder_nodes if not n.parent_path), None)
+            root_folder_id = path_to_folder_id.get(scan_root.path) if scan_root else None
+        return root_folder_id
 
     def on_last(self) -> None:
         from panoptic.core.task.generate_atlas_task import GenerateAtlasTask

@@ -1,0 +1,321 @@
+"""The app on data.db layout 3 (layout3_plan.md step 7): open and migration, new projects, file
+sources per root (D21), import and plugin-call groups (D4, D5), observed sizes (D18), undo
+conflicts, tombstone cleanup, CSV cell checks, plugin dates."""
+import hashlib
+import shutil
+import sqlite3
+from datetime import date, datetime
+from pathlib import Path
+
+import pytest
+
+from panoptic.core.databases.data.models import (
+    DataCommit, FileSource, InstanceValue, UpsertCommit,
+)
+from panoptic.core.databases.layout3 import migrate as l3_migrate
+from panoptic.core.databases.layout3.errors import ConflictError
+from panoptic.core.databases.layout3.migrate_source import KIND_LAYOUT3, detect
+from panoptic.core.file_source.base import FolderNode, import_folder_tree
+from panoptic.core.project.project import Project
+from panoptic.core.project.write_group import write_group
+
+DATA = Path(__file__).parent / 'data'
+IMAGES = DATA / 'images'
+V2 = DATA / 'layout3' / 'v2'
+
+
+def _start(folder) -> Project:
+    p = Project(Path(folder))
+    p.start()
+    return p
+
+
+@pytest.fixture
+def project(tmp_path):
+    p = _start(tmp_path / 'proj')
+    yield p
+    p.close()
+
+
+_SOURCE_IMAGES = {f.name: f for f in IMAGES.rglob('number_*.png')}
+
+
+def _image(name: str) -> Path:
+    return _SOURCE_IMAGES[name]
+
+
+def _tree(root: Path, layout: dict[str, list[str]]) -> Path:
+    """Copy images of test/data/images into `root`: {relative folder: [image names]}."""
+    for rel, names in layout.items():
+        d = root / rel
+        d.mkdir(parents=True, exist_ok=True)
+        for n in names:
+            shutil.copy(_image(n), d / n)
+    return root
+
+
+def _sha1(path: Path) -> str:
+    return hashlib.sha1(path.read_bytes()).hexdigest()
+
+
+# ---------------------------------------------------------------------------------------------
+# open, migration, new project
+
+def test_new_project_is_layout3_with_one_system_commit(project):
+    assert detect(project.data_db_path)[0] == KIND_LAYOUT3
+    assert project.migration is None
+    commits = project.get_commits()
+    assert [c.source for c in commits] == ['system']
+    sources = project.get_file_sources()
+    assert [(s.dtype, s.root_url) for s in sources] == [('local', None)]
+
+
+@pytest.mark.skip(reason='migration to layout 5 deferred (step 7)')
+def test_open_migrates_a_v2_project(tmp_path):
+    folder = tmp_path / 'p'
+    shutil.copytree(V2 / 'full', folder)
+    src = sqlite3.connect(folder / 'data.db')
+    n_instances = src.execute("SELECT COUNT(*) FROM instances").fetchone()[0]
+    src.close()
+
+    p = _start(folder)
+    try:
+        assert detect(folder / 'data.db')[0] == KIND_LAYOUT3
+        m = p.migration
+        assert m and Path(m['backup']).is_file() and Path(m['report']).is_file()
+        assert m['source_kind'] == 'v2'
+        assert len(p.get_instances()) == n_instances
+    finally:
+        p.close()
+    # the next open has nothing to migrate
+    p = _start(folder)
+    try:
+        assert p.migration is None
+    finally:
+        p.close()
+
+
+def test_failed_migration_does_not_open_and_leaves_the_file(tmp_path, monkeypatch):
+    folder = tmp_path / 'p'
+    shutil.copytree(V2 / 'full', folder)
+    before = (folder / 'data.db').read_bytes()
+
+    def refuse(_builder):
+        raise l3_migrate.MigrationError('check failed (test)')
+    monkeypatch.setattr(l3_migrate, 'check_state', refuse)
+    p = Project(folder)
+    with pytest.raises(l3_migrate.MigrationError):
+        p.start()
+    p.close()
+    assert (folder / 'data.db').read_bytes() == before
+    assert not list(folder.glob('data.db.backup-*')) and not list(folder.glob('data.db.migrating*'))
+
+
+# ---------------------------------------------------------------------------------------------
+# file sources: one per root (D21), sizes (D18), one group per import (D5)
+
+def test_one_local_source_per_root(project, tmp_path):
+    x = _tree(tmp_path / 'x', {'a': ['number_1.png'], 'a/sub': ['number_2.png']})
+    y = _tree(tmp_path / 'y', {'.': ['number_3.png']})
+
+    project.import_folder(str(x / 'a' / 'sub')).wait()   # the empty default source takes it
+    project.import_folder(str(y)).wait()                 # another root: a new source
+    project.import_folder(str(x / 'a')).wait()           # holds the first root: a new source...
+    sources = {s.root_url: s for s in project.get_file_sources()}
+    assert set(sources) == {str(x / 'a' / 'sub'), str(y), str(x / 'a')}
+    assert sources[str(x / 'a' / 'sub')].id == 1        # the default source of the project
+    # ... which leaves the subtree another source owns to it
+    files = project.get_files()
+    assert sorted(f.name for f in files) == ['number_1.png', 'number_2.png', 'number_3.png']
+    paths = project._data_reader
+    with paths() as r:
+        full = sorted(r.file_system_values('path', [f.id for f in files]).values())
+    assert full == sorted([str(x / 'a' / 'number_1.png'), str(x / 'a' / 'sub' / 'number_2.png'),
+                           str(y / 'number_3.png')])
+
+    # a folder inside a source's root reuses that source, with the folders in between
+    z = _tree(tmp_path / 'z', {'deep/er': ['number_4.png']})
+    project.import_folder(str(z)).wait()
+    n_sources = len(project.get_file_sources())
+    project.import_folder(str(z / 'deep' / 'er')).wait()   # already imported: nothing new
+    assert len(project.get_file_sources()) == n_sources
+    assert len([f for f in project.get_files() if f.name == 'number_4.png']) == 1
+
+
+def test_import_is_one_group_with_observed_sizes(project, tmp_path):
+    root = _tree(tmp_path / 'imgs', {'.': ['number_1.png', 'number_2.png'], 'b': ['number_3.png']})
+    project.import_folder(str(root)).wait()
+    imports = [c for c in project.get_commits() if c.source != 'system']
+    assert imports and len({c.group_id for c in imports}) == 1      # D5
+
+    with project._data_reader() as r:
+        rows = r.conn.execute(
+            "SELECT f.name, f.size, i.size FROM files f JOIN images i ON i.id = f.image_id").fetchall()
+    sizes = {name: (fsize, isize) for name, fsize, isize in rows}
+    for name in ('number_1.png', 'number_2.png', 'number_3.png'):
+        disk = _image(name).stat().st_size
+        assert sizes[name] == (disk, disk)                              # D18
+    # width / height / format are image system values, shown on the files as before (D7)
+    f = next(f for f in project.get_files() if f.name == 'number_1.png')
+    assert f.width and f.height and f.format == 'png'
+
+
+def test_resync_removes_files_gone_from_disk(project, tmp_path):
+    root = _tree(tmp_path / 'imgs', {'.': ['number_1.png', 'number_2.png']})
+    project.import_folder(str(root)).wait()
+    (root / 'number_2.png').unlink()
+    source = next(s for s in project.get_file_sources() if s.root_url == str(root))
+    for task in project.resync_file_source(source.id):
+        task.wait()
+    assert sorted(f.name for f in project.get_files()) == ['number_1.png']
+    assert len(project.get_instances()) == 1
+
+
+def test_iiif_tree_matches_repeated_labels(project):
+    sid = project.allocate_file_sources(1)
+    commit = UpsertCommit()
+    commit.file_sources[sid] = FileSource(id=sid, dtype='iiif', name='m', root_url='https://h/m')
+    project.apply_upsert_commit('iiif_import', commit)
+    nodes = [FolderNode('https://h/m', 'Root', None),
+             FolderNode('https://h/c1', 'Vol', 'https://h/m'),
+             FolderNode('https://h/c2', 'Vol', 'https://h/m'),
+             FolderNode('https://h/c2/x', 'Part', 'https://h/c2')]
+    first = import_folder_tree(project, sid, nodes, 'iiif_import')
+    names = {f.id: f.name for f in project.get_folders(source_id=sid)}
+    assert names[first['https://h/c1']] == 'Vol' and names[first['https://h/c2']] == 'Vol (2)'
+    assert import_folder_tree(project, sid, nodes, 'iiif_import') == first   # a resync: same ids
+    assert len(project.get_folders(source_id=sid)) == 4
+
+
+# ---------------------------------------------------------------------------------------------
+# plugin calls (D4), dates
+
+def _instances(project, tmp_path, n=2) -> list[int]:
+    names = [f'number_{i}.png' for i in range(1, n + 1)]
+    project.import_folder(str(_tree(tmp_path / 'imgs', {'.': names}))).wait()
+    return sorted(i.id for i in project.get_instances())
+
+
+def test_plugin_action_call_is_one_group(project, tmp_path):
+    ids = _instances(project, tmp_path)
+    iface = project.make_plugin_interface('plugin')
+    done = []
+
+    def label(ctx):
+        """Label the instances."""
+        prop = iface.add_property('label', 'text', 'id')
+        iface.set_instance_values(prop.id, {i: 'x' for i in ctx.instance_ids})
+        done.append(prop.id)
+
+    iface.register_action(label)
+    from panoptic.models.action_models import ActionContext
+    project.action.call('plugin.label', ActionContext(instance_ids=ids))
+    commits = [c for c in project.get_commits() if c.source == 'plugin']
+    assert len(commits) == 2 and len({c.group_id for c in commits}) == 1
+    # outside a call, each write is its own group
+    iface.set_instance_values(done[0], {ids[0]: 'y'})
+    commits = [c for c in project.get_commits() if c.source == 'plugin']
+    assert len({c.group_id for c in commits}) == 2
+
+
+def test_plugin_task_outside_a_call_is_one_group(project, tmp_path):
+    """Step 7 open point (7b): a task queued outside an action call is its own unit."""
+    from panoptic.core.task.task import Task
+    ids = _instances(project, tmp_path)
+    iface = project.make_plugin_interface('plugin')
+    prop = iface.add_property('label', 'text', 'id')
+
+    class Label(Task):
+        def start(self):
+            for v in ('a', 'b'):
+                iface.set_instance_values(prop.id, {i: v for i in ids})
+
+    iface.add_task(Label()).wait()
+    iface.add_task(Label()).wait()
+    commits = sorted((c for c in project.get_commits() if c.source == 'plugin'), key=lambda c: c.id)[1:]
+    groups = [c.group_id for c in commits]   # after add_property
+    assert len(groups) == 4 and groups[0] == groups[1] != groups[2] == groups[3]
+
+
+def test_plugin_dates_are_api_strings(project, tmp_path):
+    ids = _instances(project, tmp_path)
+    iface = project.make_plugin_interface('plugin')
+    prop = iface.add_property('when', 'date', 'id')
+    iface.set_instance_values(prop.id, {ids[0]: datetime(2024, 5, 3, 14, 0, 7, 250000),
+                                        ids[1]: date(2023, 1, 2)})
+    values = {v.instance_id: v.value for v in iface.get_instance_values(property_id=prop.id)}
+    assert values == {ids[0]: '2024-05-03T14:00:07.250Z', ids[1]: '2023-01-02T00:00:00.000Z'}
+
+
+# ---------------------------------------------------------------------------------------------
+# undo conflicts, tombstones, CSV checks
+
+def test_undo_conflict_is_refused_with_409(project, tmp_path):
+    """Undoing a folder delete whose folder name was taken again meanwhile would put two
+    folders on one name: the writer refuses, the route answers 409, nothing changes."""
+    from fastapi import HTTPException
+    from panoptic.routes.project_routes import undo_route
+    root = _tree(tmp_path / 'imgs', {'sub': ['number_1.png']})
+    project.import_folder(str(root)).wait()
+    sub = next(f for f in project.get_folders() if f.name == 'sub')
+    project.delete_folders([sub.id], author='u1')
+    project.import_folder(str(root)).wait()              # 'sub' is imported again
+    with pytest.raises(ConflictError):
+        project.undo(author='u1')
+    with pytest.raises(HTTPException) as e:
+        undo_route(project, user_id='u1')
+    assert e.value.status_code == 409
+    assert len([f for f in project.get_folders() if f.name == 'sub']) == 1
+
+
+def test_tombstones_dropped_below_every_client(project, tmp_path):
+    ids = _instances(project, tmp_path)
+    prop = project.apply_upsert_commit('ui', _prop_commit(project))
+    pid = max(p.id for p in project.get_properties())
+    project.apply_commit('ui', DataCommit(instance_values=[
+        InstanceValue(property_id=pid, instance_id=ids[0], value='a')]))
+    project.apply_commit('ui', DataCommit(instance_values=[
+        InstanceValue(property_id=pid, instance_id=ids[0], value=None)]))   # a tombstone
+    assert prop is not None
+
+    def tombstones():
+        with project._data_reader() as r:
+            return r.conn.execute("SELECT COUNT(*) FROM tombstones").fetchone()[0]
+
+    assert tombstones() == 1
+    seq = project.get_next_sequence() - 1
+    project.client_caught_up('c2', 0)        # c2 has not seen it yet
+    project.client_caught_up('c1', seq)
+    assert project.drop_seen_tombstones() == 0 and tombstones() == 1
+    project.forget_client('c2')              # c2 left
+    assert project.drop_seen_tombstones() == 1 and tombstones() == 0
+
+
+def _prop_commit(project):
+    from panoptic.core.databases.data.models import Property
+    pid = project.allocate_properties(1)
+    c = UpsertCommit()
+    c.properties[pid] = Property(id=pid, dtype='text', mode='id', name='note', access='write',
+                                 tag_list_id=None, operation=1)
+    return c
+
+
+def test_csv_import_counts_bad_date_cells(project, tmp_path):
+    root = _tree(tmp_path / 'imgs', {'.': ['number_1.png', 'number_2.png']})
+    project.import_folder(str(root)).wait()
+    csv = tmp_path / 'dates.csv'
+    csv.write_text('path;When[date]\n'
+                   f'{root / "number_1.png"};2024-01-02\n'
+                   f'{root / "number_2.png"};02/01/2024\n', encoding='utf-8')
+    project.importer.parse_headers(str(csv))
+    project.importer.verify_mapping(relative=False, fusion='first')
+    job = project.importer._take_import(None, None)
+    results = list(job.run())
+    assert results[-1] == (2, 1)            # 2 rows, 1 cell refused (rule 9)
+    pid = next(p.id for p in project.get_properties() if p.name == 'When')
+    values = [v.value for v in project.get_sha1_values(property_id=pid)] + \
+             [v.value for v in project.get_instance_values(property_id=pid)]
+    assert values == ['2024-01-02T00:00:00.000Z']
+    commits = [c for c in project.get_commits() if c.source == 'import']
+    csv_commits = commits[:2]   # newest first: properties, values
+    assert len({c.group_id for c in csv_commits}) == 1

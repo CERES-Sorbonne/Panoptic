@@ -306,10 +306,12 @@ class DataCommit:
 @dataclass
 class CommitResult:
     """What a commit returns: the commit row (None when nothing changed), the placeholder id map
-    ``{'properties': {-1: 12}, 'tags': {...}, 'property_groups': {...}}`` and the sequence."""
+    ``{'properties': {-1: 12}, 'tags': {...}, 'property_groups': {...}}`` and the sequence.
+    ``pending``: written inside a write unit, applied when the unit ends (no commit row yet)."""
     commit: Commit | None
     ids: dict[str, dict[int, int]] = field(default_factory=dict)
     sequence: int | None = None
+    pending: bool = False
 
     def real_id(self, kind: str, placeholder: int) -> int:
         if placeholder >= 0:

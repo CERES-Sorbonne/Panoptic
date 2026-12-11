@@ -1,11 +1,19 @@
 import logging
+import os
 import sqlite3
 import threading
+import time
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Callable, List, Optional, Union
+from typing import Callable, Iterator, List, Optional, Union
 
-from panoptic.core.databases.data.data_reader import DataReader
-from panoptic.core.databases.data.data_writer import DataWriter
+from panoptic.core.databases.layout3 import compaction, migrate
+from panoptic.core.databases.layout3.adapter import Adapter
+from panoptic.core.databases.layout3.adapter_writes import ApiWriter
+from panoptic.core.databases.layout3.errors import WriteError
+from panoptic.core.databases.layout3.reader import TombstoneFloor, drop_tombstones
+from panoptic.core.databases.layout3.migrate_source import KIND_LAYOUT3_V3
+from panoptic.core.databases.layout3.schema import ensure_system_rows, open_data_db
 from panoptic.core.databases.media.create import datastore_desc
 from panoptic.core.databases.media.media_db import MediaDB
 from panoptic.core.databases.media.models import ImageAtlas, ImageType, Image, Map, Vector, VectorType
@@ -16,9 +24,8 @@ from panoptic.core.databases.data.models import (
     Commit, DataCommit, DeleteCommit, File, FileSource, FileValue, Folder, Instance,
     InstanceTagValue, InstanceValue, Property, Sha1TagValue, Sha1Value, Tag, UpsertCommit,
 )
-from panoptic.core.databases.entity_schema import OP_CREATE
 from panoptic.core.file_source.processing import BROWSER_IMAGE_EXTENSIONS
-from panoptic.core.databases.data.system_properties import SYSTEM_PROPERTIES, SYSTEM_PROPERTY_MAP
+from panoptic.core.project.write_group import WriteGroup, current_group, is_group_error
 from panoptic.core.plugin.action_registry import ActionRegistry
 from panoptic.core.task.task import Task
 from panoptic.core.task.task_manager import TaskManager
@@ -29,6 +36,12 @@ logger = logging.getLogger(__name__)
 
 #: 0.x thumbnail sizes by name, used when a migrated type has no size and no stored image
 LEGACY_THUMBNAIL_SIZES = {'small': 128, 'medium': 256, 'large': 1024}
+
+#: name of the empty local file source a new project starts with (as v2)
+DEFAULT_LOCAL_SOURCE = 'local_filesystem'
+
+#: seconds between two tombstone cleanups below the clients' floor while the backend runs
+TOMBSTONE_DROP_INTERVAL = 60.0
 
 
 class Project:
@@ -65,6 +78,14 @@ class Project:
 
         self._local_fs_id: int | None = None
 
+        # Set by start() when it migrated / upgraded data.db to layout 5: {'report', 'backup', 'seconds'}
+        self.migration: dict | None = None
+        # Tombstone cleanup while the backend runs (01 §7 readers rule 4): the lowest sequence
+        # every connected client has caught up to
+        self.tombstone_floor = TombstoneFloor()
+        self._tombstones_dropped_at = 0.0
+        self._tombstone_lock = threading.Lock()
+
     # ------------------------------------------------------------------
     # Lifecycle
     # ------------------------------------------------------------------
@@ -74,14 +95,15 @@ class Project:
         with ProjectDB(self.project_db_path) as db:
             self.config = db.config
             thumbnails_dirty = db.get_flag('thumbnails_dirty')
-        with DataWriter(str(self.data_db_path)) as _:
-            pass  # seeds data.db schema
+        erased = self._open_data_db()
         self._media = MediaDB(str(self.media_db_path), datastore_desc)
         self._media.start()
+        if erased:   # media of images a resumed compaction erased (01 §7 rule 11)
+            self._media.delete_media_for_sha1s(erased)
         self._ensure_default_image_types()
         self._image_types = self._media.get_image_types()
-        self._ensure_system_properties()
-        self.ensure_local_file_source()  # permanent default source, created on first start
+        self._ensure_system_properties()   # with the default local source of a new project
+        self.ensure_local_file_source()
         if self._plugin_keys:
             from panoptic.core.plugin.load_plugin_task import LoadPluginTask
             self.task_manager.add_task(LoadPluginTask(self, self._plugin_keys))
@@ -90,6 +112,46 @@ class Project:
             # from the original files instead of asking for a re-import.
             from panoptic.core.task.generate_thumbnails_task import GenerateThumbnailsTask
             self.task_manager.add_task(GenerateThumbnailsTask(self))
+
+    def _open_data_db(self):
+        """Bring data.db to layout 5 before anything reads it, then the open-time upkeep.
+
+        - A layout 3 data.db is upgraded in place (`upgrade.upgrade_project`); a v2, v1 or
+          older data.db is migrated in place (`migrate.migrate_project`, D12): the
+          original is kept as `data.db.backup-<ts>`, the report written next to it. A
+          `MigrationError` stops the open and leaves the original file untouched.
+        - A missing data.db is created as layout 5.
+        - A compaction a crash left half done is finished (01 §7 rule 11), and every tombstone
+          is dropped: no client has caught up to anything yet (01 §7 readers rule 4).
+        """
+        if migrate.needs_migration(self.folder):
+            from panoptic.core.project.conversion import assert_migration_available
+            assert_migration_available(self.folder)   # step 7: migration deferred
+            report = migrate.migrate_project(self.folder)
+            report_name = f"{report.backup.replace('.backup-', '.migration-')}.json"
+            self.migration = {
+                'backup': str(self.folder / report.backup),
+                'report': str(self.folder / report_name),
+                'seconds': round(report.seconds, 2),
+                'source_kind': report.source_kind,
+            }
+            done = ('upgraded from layout 3' if report.source_kind == KIND_LAYOUT3_V3
+                    else 'migrated to layout 5')
+            logger.info('data.db of %s %s in %.1f s: backup %s, report %s',
+                        self.folder, done, report.seconds, self.migration['backup'],
+                        self.migration['report'])
+        conn = open_data_db(self.data_db_path)
+        erased: list[str] = []
+        try:
+            added = ensure_system_rows(conn)   # system rows a newer version defines
+            if added:
+                logger.info('added system properties %s to %s', added, self.data_db_path)
+            if compaction.resume(conn, on_purged=erased.extend) is not None:
+                logger.info('finished a pending compaction of %s', self.data_db_path)
+            drop_tombstones(conn)
+        finally:
+            conn.close()
+        return erased
 
     def _ensure_default_image_types(self):
         existing = self._media.get_image_types()
@@ -151,42 +213,49 @@ class Project:
             logger.info('Image type %r had no size, set to %dpx', t.name, size)
 
     def _ensure_system_properties(self):
-        existing = {p.system_key: p for p in self.get_properties() if p.system_key}
-
-        # Insert missing system properties
-        needed = [sp for sp in SYSTEM_PROPERTIES if sp.key not in existing]
-        if needed:
-            ids = self.allocate_properties(len(needed))
-            if isinstance(ids, int):
-                ids = range(ids, ids + 1)
+        """Write the empty default local file source of a project that has no source yet, in
+        one `system` commit. The system properties themselves are created with the file at
+        their fixed ids (`schema.create_system_rows`, step 7), never by a commit."""
+        if not self.get_file_sources():
             commit = UpsertCommit()
-            for sp, prop_id in zip(needed, ids):
-                commit.properties[prop_id] = Property(
-                    id=prop_id, dtype=sp.dtype, mode=sp.mode, name=sp.key,
-                    access='read', tag_list_id=None, system_key=sp.key,
-                    commit_id=0, operation=OP_CREATE,
-                )
-            self.apply_upsert_commit('system', commit)
-
-        # Fix stale modes on already-existing system properties
-        stale = [p for p in existing.values() if p.mode != SYSTEM_PROPERTY_MAP[p.system_key].mode]
-        if stale:
-            commit = UpsertCommit()
-            for p in stale:
-                commit.properties[p.id] = Property(
-                    id=p.id, dtype=p.dtype, mode=SYSTEM_PROPERTY_MAP[p.system_key].mode, name=p.name,
-                    access=p.access, tag_list_id=p.tag_list_id, system_key=p.system_key,
-                    commit_id=0, operation=OP_CREATE,
-                )
+            commit.file_sources[-1] = FileSource(
+                id=-1, dtype='local', name=DEFAULT_LOCAL_SOURCE, root_url=None, metadata=None)
             self.apply_upsert_commit('system', commit)
 
     def ensure_local_file_source(self) -> int:
-        if self._local_fs_id is not None:
-            return self._local_fs_id
-        fs_id = self.allocate_file_sources(1)
-        with self._data_writer() as w:
-            self._local_fs_id = w.get_or_create_local_file_source(fs_id)
+        """Id of the project's first local file source, creating the empty default one when
+        there is none. Imports pick their own source per root (D21, `local_source_for`)."""
+        sources = [s for s in self.get_file_sources() if s.dtype == 'local']
+        if not sources:
+            commit = UpsertCommit()
+            commit.file_sources[-1] = FileSource(
+                id=-1, dtype='local', name=DEFAULT_LOCAL_SOURCE, root_url=None, metadata=None)
+            self.apply_upsert_commit('system', commit)
+            sources = [s for s in self.get_file_sources() if s.dtype == 'local']
+        self._local_fs_id = min(s.id for s in sources)
         return self._local_fs_id
+
+    def local_source_for(self, root: str) -> int:
+        """The local file source an import of the folder `root` writes to (D21: one source per
+        root). A source whose root is `root` or one of its ancestors is reused (the import adds
+        the folders in between); else the empty default source takes this root; else a new
+        source is made, with `root` as its root_url."""
+        root = os.path.normpath(root)
+        local = [s for s in self.get_file_sources() if s.dtype == 'local']
+        owners = [s for s in local if s.root_url and _is_under(root, s.root_url)]
+        if owners:
+            return max(owners, key=lambda s: len(s.root_url)).id
+        used = {f.source_id for f in self.get_folders()}
+        empty = [s for s in local if not s.root_url and s.id not in used]
+        if empty:
+            return min(s.id for s in empty)
+        sid = self.allocate_file_sources(1)
+        commit = UpsertCommit()
+        commit.file_sources[sid] = FileSource(id=sid, dtype='local',
+                                              name=os.path.basename(root) or root,
+                                              root_url=root, metadata=None)
+        self.apply_upsert_commit('import', commit)
+        return sid
 
     @property
     def local_fs_id(self) -> int:
@@ -214,11 +283,23 @@ class Project:
     def _project_db(self) -> ProjectDB:
         return ProjectDB(self.project_db_path)
 
-    def _data_reader(self) -> DataReader:
-        return DataReader(str(self.data_db_path))
+    @contextmanager
+    def _data_reader(self) -> Iterator[Adapter]:
+        """The read API of data.db (layout 3 adapter, today's shapes) on a fresh connection."""
+        conn = open_data_db(self.data_db_path, create=False)
+        try:
+            yield Adapter(conn)
+        finally:
+            conn.close()
 
-    def _data_writer(self) -> DataWriter:
-        return DataWriter(str(self.data_db_path))
+    @contextmanager
+    def _data_writer(self) -> Iterator[ApiWriter]:
+        """The write API of data.db (layout 3 writer behind today's payloads)."""
+        conn = open_data_db(self.data_db_path, create=False)
+        try:
+            yield ApiWriter(conn)
+        finally:
+            conn.close()
 
     def _media_db(self) -> MediaDB:
         return MediaDB(str(self.media_db_path), datastore_desc)
@@ -247,36 +328,45 @@ class Project:
             self.config = db.config
 
     # ------------------------------------------------------------------
-    # ID allocation  (ProjectDB open/close per call)
+    # ID allocation. Data ids are reserved in data.db (01 §7 rule 4, D14); maps, vector
+    # types and image types still come from project.db.
     # ------------------------------------------------------------------
 
+    def _allocate_data(self, table: str, val):
+        """v2's allocation shape: one id → an int, n ids → a range, a list of structs → the
+        same list with their `id` set."""
+        items = None if isinstance(val, int) else val
+        n = val if items is None else len(items)
+        if n == 0:
+            return items if items is not None else range(0)
+        with self._data_writer() as w:
+            ids = w.allocate(table, n)
+        if items is not None:
+            for obj, i in zip(items, ids):
+                obj.id = i
+            return items
+        return ids[0] if n == 1 else range(ids[0], ids[-1] + 1)
+
     def allocate_file_sources(self, val: Union[List[FileSource], int] = 1):
-        with self._project_db() as db:
-            return db.allocate_file_sources(val)
+        return self._allocate_data('file_sources', val)
 
     def allocate_folders(self, val: Union[List[Folder], int] = 1):
-        with self._project_db() as db:
-            return db.allocate_folders(val)
+        return self._allocate_data('folders', val)
 
     def allocate_files(self, val: Union[List[File], int] = 1):
-        with self._project_db() as db:
-            return db.allocate_files(val)
+        return self._allocate_data('files', val)
 
     def allocate_instances(self, val: Union[List[Instance], int] = 1):
-        with self._project_db() as db:
-            return db.allocate_instances(val)
+        return self._allocate_data('instances', val)
 
     def allocate_properties(self, val: Union[List[Property], int] = 1):
-        with self._project_db() as db:
-            return db.allocate_properties(val)
+        return self._allocate_data('properties', val)
 
     def allocate_property_groups(self, val: int = 1):
-        with self._project_db() as db:
-            return db.allocate_property_groups(val)
+        return self._allocate_data('property_groups', val)
 
     def allocate_tags(self, val: Union[List[Tag], int] = 1):
-        with self._project_db() as db:
-            return db.allocate_tags(val)
+        return self._allocate_data('tags', val)
 
     def allocate_maps(self, val: Union[List[Map], int] = 1):
         with self._project_db() as db:
@@ -291,7 +381,7 @@ class Project:
             return db.allocate_image_types(val)
 
     # ------------------------------------------------------------------
-    # Reads  (DataReader open/close per call)
+    # Reads  (layout 3 adapter, one connection per call)
     # ------------------------------------------------------------------
 
     def get_commits(self, **filters) -> List[Commit]:
@@ -344,6 +434,7 @@ class Project:
             return r.get_sha1_values(**filters)
 
     def get_file_values(self, **filters) -> List[FileValue]:
+        """Always empty: file values became instance values (D7)."""
         with self._data_reader() as r:
             return r.get_file_values(**filters)
 
@@ -355,6 +446,10 @@ class Project:
         with self._data_reader() as r:
             return r.get_sha1_tag_values(**filters)
 
+    def get_next_sequence(self) -> int:
+        with self._data_reader() as r:
+            return r.get_next_sequence()
+
     def get_tag_counts(self, property_id: int | None = None) -> list[dict]:
         with self._data_reader() as r:
             return r.get_tag_counts(property_id=property_id)
@@ -364,70 +459,97 @@ class Project:
             return r.count_instances_per_folder()
 
     # ------------------------------------------------------------------
-    # Writes  (DataWriter open/close per call)
+    # Writes  (layout 3 writer behind today's payloads)
     # ------------------------------------------------------------------
 
+    def _write(self, fn, group_id: int | None = None, group: WriteGroup | None = None):
+        """Run `fn(writer, group_id)`. With no explicit `group_id`, the write joins the unit of
+        `group` or of the thread (`write_group`, D4 / D5): the first commit of the unit heads
+        the group. A unit whose first commit was undone meanwhile starts a new group."""
+        group = None if group_id is not None else (group or current_group())
+        with self._data_writer() as w:
+            if group is None:
+                return fn(w, group_id)
+            try:
+                result = fn(w, group.id)
+            except WriteError as e:
+                if group.id is None or not is_group_error(e):
+                    raise
+                group.id = None
+                result = fn(w, None)
+        group.take(_commit_id(result))
+        return result
+
     def apply_commit(self, source: str, commit: DataCommit, group_id: int = None,
-                     author: str = None) -> Commit | None:
+                     author: str = None, group: WriteGroup | None = None) -> Commit | None:
         """Unified create/update/delete for the logged (revertable) entities.
 
         ``author`` (optional) tags the commit for per-user, non-sequential selective undo.
-        Returns None when the payload changes nothing (see DataWriter.apply_commit).
+        Returns None when the payload changes nothing (no commit is written).
         """
-        with self._data_writer() as w:
-            result = w.apply_commit(source, commit, group_id=group_id, author=author)
+        result = self._write(lambda w, gid: w.apply_commit(source, commit, group_id=gid, author=author),
+                             group_id, group)
         self._fire_on_commit()
         return result
 
     def apply_upsert_commit(self, source: str, commit: UpsertCommit, group_id: int = None,
-                            author: str = None) -> Commit | None:
-        with self._data_writer() as w:
-            result = w.apply_upsert_commit(source, commit, group_id=group_id, author=author)
+                            author: str = None, group: WriteGroup | None = None,
+                            sizes: dict | None = None) -> Commit | None:
+        """An UpsertCommit: its structural rows (sources, folders, files, instances) and the rest
+        in one commit (D5). `sizes`: bytes of each new file, read from disk (D18)."""
+        result = self._write(
+            lambda w, gid: w.apply_upsert_commit(source, commit, group_id=gid, author=author,
+                                                 sizes=sizes),
+            group_id, group)
         self._fire_on_commit()
         return result
 
     def apply_delete_commit(self, source: str, commit: DeleteCommit, group_id: int = None,
-                            author: str = None) -> Commit | None:
-        # Compat shim. Structural deletes here do not garbage-collect orphaned media (a
-        # leftover blob is only wasted disk); callers that need media GC should use the
-        # dedicated delete_instances/delete_folders/delete_file_sources API.
-        with self._data_writer() as w:
-            result = w.apply_delete_commit(source, commit, group_id=group_id, author=author)
+                            author: str = None, group: WriteGroup | None = None) -> Commit | None:
+        # Structural deletes here do not garbage-collect orphaned media (a leftover blob is
+        # only wasted disk); callers that need media GC use delete_instances / delete_files /
+        # delete_folders / delete_file_sources.
+        result = self._write(
+            lambda w, gid: w.apply_delete_commit(source, commit, group_id=gid, author=author),
+            group_id, group)
         self._fire_on_commit()
         return result
 
     # ------------------------------------------------------------------
-    # Structural deletes (hard delete + media GC + frontend reload signal)
+    # Structural deletes: each one undoable commit (D23, D24), which also purges the images
+    # left with no file and no instance. Their media stays until compaction erases them.
     # ------------------------------------------------------------------
 
-    def delete_instances(self, instance_ids: list[int]) -> dict:
-        return self._structural_delete(lambda w: w.delete_instances(instance_ids))
+    def delete_instances(self, instance_ids: list[int], source: str = 'ui', author: str = None) -> dict:
+        return self._structural_delete(
+            lambda w, gid: w.delete_instances(instance_ids, source=source, author=author, group_id=gid))
 
-    def delete_files(self, file_ids: list[int]) -> dict:
-        return self._structural_delete(lambda w: w.delete_files(file_ids))
+    def delete_files(self, file_ids: list[int], source: str = 'ui', author: str = None) -> dict:
+        return self._structural_delete(
+            lambda w, gid: w.delete_files(file_ids, source=source, author=author, group_id=gid))
 
-    def delete_folders(self, folder_ids: list[int]) -> dict:
-        return self._structural_delete(lambda w: w.delete_folders(folder_ids))
+    def delete_folders(self, folder_ids: list[int], source: str = 'ui', author: str = None) -> dict:
+        return self._structural_delete(
+            lambda w, gid: w.delete_folders(folder_ids, source=source, author=author, group_id=gid))
 
-    def delete_file_sources(self, source_ids: list[int]) -> dict:
-        return self._structural_delete(lambda w: w.delete_file_sources(source_ids))
+    def delete_file_sources(self, source_ids: list[int], source: str = 'ui', author: str = None) -> dict:
+        return self._structural_delete(
+            lambda w, gid: w.delete_file_sources(source_ids, source=source, author=author, group_id=gid))
 
     def _structural_delete(self, fn) -> dict:
-        with self._data_writer() as w:
-            result = fn(w)
-        orphan_sha1s = result.get('orphan_sha1s') if result else None
-        if orphan_sha1s and self._media:
-            self._media.delete_media_for_sha1s(orphan_sha1s)
+        result = self._write(fn)
         self._fire_on_commit()
         return result
 
     def set_commit_active(self, commit_id: int, active: bool):
+        """Raises `ConflictError` when the flip would break the structure (nothing changes)."""
         with self._data_writer() as w:
             w.set_commit_active(commit_id, active)
         self._fire_on_commit()
 
     def undo(self, author: str = None) -> Commit | None:
-        """Undo ``author``'s most recent commit. Returns it, or None when there is nothing."""
+        """Undo ``author``'s most recent commit (with its group). Returns it, or None when there
+        is nothing. Raises `ConflictError` when the undo would break the structure."""
         with self._data_writer() as w:
             commit = w.undo(author)
         if commit is not None:
@@ -442,14 +564,52 @@ class Project:
             self._fire_on_commit()
         return commit
 
-    def compact(self, horizon_commit_id: int):
-        """Fold all commits up to and including ``horizon_commit_id`` into the frozen baseline.
-
-        Irreversible: those commits become non-undoable. See DataWriter.compact.
-        """
+    def compact(self, horizon_commit_id: int) -> int | None:
+        """Fold all commits up to ``horizon_commit_id`` (lowered so no group is split, 01 §7
+        rule 11) into the baseline. Irreversible: those commits leave the history, and the rows
+        their deletes removed are gone for good. The media of the images it erases (purges
+        folded) is deleted after each batch. Returns the horizon folded, None when there was
+        nothing to fold."""
+        def erase_media(sha1s):
+            if self._media:
+                self._media.delete_media_for_sha1s(sha1s)
         with self._data_writer() as w:
-            w.compact(horizon_commit_id)
+            folded = compaction.compact(w.conn, horizon_commit_id, on_purged=erase_media)
         self._fire_on_commit()
+        return folded
+
+    # ------------------------------------------------------------------
+    # Tombstone cleanup while the backend runs (01 §7 readers rule 4)
+    # ------------------------------------------------------------------
+
+    def client_caught_up(self, client: str | None, sequence: int) -> None:
+        """A client has applied everything up to `sequence` (it asked `/init_state`, or
+        `/delta?since=sequence`). At most every TOMBSTONE_DROP_INTERVAL seconds, the
+        tombstones every known client has seen are dropped."""
+        self.tombstone_floor.caught_up(client or '', sequence)
+        now = time.monotonic()
+        if now - self._tombstones_dropped_at < TOMBSTONE_DROP_INTERVAL:
+            return
+        with self._tombstone_lock:
+            if now - self._tombstones_dropped_at < TOMBSTONE_DROP_INTERVAL:
+                return
+            self._tombstones_dropped_at = now
+            self.drop_seen_tombstones()
+
+    def forget_client(self, client: str | None) -> None:
+        """A client left: its floor no longer holds tombstones back."""
+        self.tombstone_floor.forget(client or '')
+
+    def drop_seen_tombstones(self) -> int:
+        """Drop the tombstones every known client has caught up to (none with no client)."""
+        conn = open_data_db(self.data_db_path, create=False)
+        try:
+            return self.tombstone_floor.drop(conn)
+        except sqlite3.OperationalError:
+            logger.exception('tombstone cleanup failed for %s', self.data_db_path)
+            return 0
+        finally:
+            conn.close()
 
     def _fire_on_commit(self) -> None:
         if self._on_commit:
@@ -470,8 +630,7 @@ class Project:
     def get_image_stats(self) -> dict:
         counts = self._media.get_image_stats()
         with self._data_reader() as r:
-            row = r.conn.execute("SELECT COUNT(DISTINCT sha1) FROM instances").fetchone()
-            sha1_count = row[0] if row else 0
+            sha1_count = r.count_instance_images()
         return {'counts': counts, 'sha1_count': sha1_count}
 
     def upsert_image_type(self, image_type: ImageType):
@@ -568,8 +727,7 @@ class Project:
     def get_vector_stats(self) -> dict:
         stats = self._media.get_vector_stats()
         with self._data_reader() as r:
-            row = r.conn.execute("SELECT COUNT(DISTINCT sha1) FROM instances").fetchone()
-            stats['sha1_count'] = row[0] if row else 0
+            stats['sha1_count'] = r.count_instance_images()
         return stats
 
     def get_vectors(self, **filters) -> List[Vector]:
@@ -836,8 +994,23 @@ class Project:
                 logging.exception('on_vector_type_delete callback failed')
 
 
+def _commit_id(result) -> int | None:
+    """The commit a write made: a Commit, or the dict of a D24 delete (`commit_id`)."""
+    if result is None:
+        return None
+    if isinstance(result, dict):
+        return result.get('commit_id')
+    return getattr(result, 'id', None)
+
+
 def _stop_plugin(plugin) -> None:
     try:
         plugin.stop()
     except Exception:
         logging.exception(f'Plugin {plugin.name!r} stop() failed')
+
+
+def _is_under(path: str, root: str) -> bool:
+    """`path` is `root` or inside it (normalized paths)."""
+    root = os.path.normpath(root)
+    return path == root or path.startswith(root.rstrip(os.sep) + os.sep)

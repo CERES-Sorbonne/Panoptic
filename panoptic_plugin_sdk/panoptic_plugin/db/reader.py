@@ -1,28 +1,21 @@
-"""Read helpers over data.db / media.db / project.db — ports of the python reference readers
-(`DataReader`, `MediaDB`, `ProjectDB`) restricted to what plugins need.
+"""Read helpers over data.db / media.db / project.db, restricted to what plugins need.
+
+data.db (layout 3) is read through the backend's own read adapter (`layout3.adapter.Adapter`,
+copied by tools/sync_layout3.py), which serves the v2 shapes plugins know: hex sha1s, modes
+`id` / `sha1`, a tag's `list_id` = its property, `tag` cells as lists, files with width /
+height / format. media.db and project.db are read with plain SQL.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 from typing import Any
 
 from .. import models as m
 from . import schema as s
 from .connection import ConnectionPool
-
-# system_key -> (source table, column), data/system_properties.py
-SYSTEM_PROPERTIES = {
-    'id':         ('instance', 'id'),
-    'sha1':       ('instance', 'sha1'),
-    'file_id':    ('instance', 'file_id'),
-    'folder':     ('file', 'folder_id'),
-    'name':       ('file', 'name'),
-    'path':       ('file', 'path'),
-    'format':     ('file', 'format'),
-    'width':      ('file', 'width'),
-    'height':     ('file', 'height'),
-    'created_at': ('file', 'created_at'),
-}
-
+from .layout3 import plugin_api as l5
+from .layout3.adapter import Adapter
+from .layout3.reader import Reader
 
 def _parse_filters(filters: dict) -> tuple[str | None, list | None, dict, dict]:
     lists, scalars = {}, {}
@@ -114,7 +107,13 @@ def get_by_pk(conn, table: s.Table, pks: list) -> list:
 
 
 class ProjectReader:
-    """Read-only access to a project's databases."""
+    """Read-only access to a project's databases.
+
+    Each data.db read is one snapshot; ``with reader.snapshot():`` makes several reads of one
+    thread share one (01 §7 readers rule 1). Inside a write unit (``ProjectData.write_unit``)
+    ``property`` / ``find_property`` / ``get_tags(id=...)`` also answer from the unit's buffer
+    (09 §5.3); the other reads show the file as it is.
+    """
 
     def __init__(self, pool: ConnectionPool):
         self._pool = pool
@@ -122,51 +121,80 @@ class ProjectReader:
     def _data(self):
         return self._pool.read('data')
 
+    def _adapter(self) -> Adapter:
+        return Adapter(self._pool.read('data'), show_hidden=True)   # plugins see everything
+
     def _media(self):
         return self._pool.read('media')
 
     def _project(self):
         return self._pool.read('project')
 
+    def _unit_overlay(self):
+        """The buffer of the write unit open on this thread (None here, see ProjectData)."""
+        return None
+
+    @contextmanager
+    def snapshot(self):
+        """One read snapshot of data.db for the reads of this thread in the block; yields the
+        sequence it reflects."""
+        with self._adapter().snapshot() as seq:
+            yield seq
+
     # ------------------------------------------------------------------
     # data.db — entities  (old PluginProjectInterface names kept)
     # ------------------------------------------------------------------
 
+    def _get(self, name: str, filters: dict) -> list:
+        # v2 `state`: 1 alive rows (all layout 3 rows are), -1 tombstones (not served), 0 all
+        state = filters.pop('state', 1)
+        if state == -1:
+            return []
+        return getattr(self._adapter(), name)(**filters)
+
     def get_file_sources(self, **filters) -> list[m.FileSource]:
-        return get_entities(self._data(), s.FILE_SOURCES, **filters)
+        return self._get('get_file_sources', filters)
 
     def get_folders(self, **filters) -> list[m.Folder]:
-        return get_entities(self._data(), s.FOLDERS, **filters)
+        return self._get('get_folders', filters)
 
     def get_files(self, **filters) -> list[m.File]:
-        return get_entities(self._data(), s.FILES, **filters)
+        return self._get('get_files', filters)
 
     def get_instances(self, **filters) -> list[m.Instance]:
-        return get_entities(self._data(), s.INSTANCES, **filters)
+        return self._get('get_instances', filters)
 
     def get_properties(self, **filters) -> list[m.Property]:
-        return get_entities(self._data(), s.PROPERTIES, **filters)
+        return self._get('get_properties', filters)
 
     def get_property_groups(self, **filters) -> list[m.PropertyGroup]:
-        return get_entities(self._data(), s.PROPERTY_GROUPS, **filters)
+        return self._get('get_property_groups', filters)
 
     def get_tags(self, **filters) -> list[m.Tag]:
-        return get_entities(self._data(), s.TAGS, **filters)
+        overlay = self._unit_overlay()
+        wanted = filters.get('id')
+        if overlay is not None and wanted is not None and len(filters) == 1:
+            ids = list(wanted) if isinstance(wanted, (list, tuple, set, frozenset)) else [wanted]
+            found = {t.id: t for t in self._get('get_tags', {'id': ids})}
+            found.update({i: overlay.tags[i] for i in ids if i in overlay.tags})
+            return [found[i] for i in ids if found.get(i) is not None]
+        return self._get('get_tags', filters)
 
     def get_instance_values(self, **filters) -> list[m.InstanceValue]:
-        return get_entities(self._data(), s.INSTANCE_VALUES, **filters)
+        return self._get('get_instance_values', filters)
 
     def get_sha1_values(self, **filters) -> list[m.Sha1Value]:
-        return get_entities(self._data(), s.SHA1_VALUES, **filters)
+        return self._get('get_sha1_values', filters)
 
     def get_file_values(self, **filters) -> list[m.FileValue]:
-        return get_entities(self._data(), s.FILE_VALUES, **filters)
+        """Always empty: file-mode properties no longer exist (layout 3, D7)."""
+        return []
 
     def get_instance_tag_values(self, **filters) -> list[m.InstanceTagValue]:
-        return get_entities(self._data(), s.INSTANCE_TAG_VALUES, **filters)
+        return self._get('get_instance_tag_values', filters)
 
     def get_sha1_tag_values(self, **filters) -> list[m.Sha1TagValue]:
-        return get_entities(self._data(), s.SHA1_TAG_VALUES, **filters)
+        return self._get('get_sha1_tag_values', filters)
 
     # Short names
     def instances(self, ids: list[int] | None = None, sha1s: list[str] | None = None,
@@ -181,12 +209,20 @@ class ProjectReader:
         return self.get_instances(**f)
 
     def property(self, property_id: int) -> m.Property | None:
+        overlay = self._unit_overlay()
+        if overlay is not None and property_id in overlay.properties:
+            return overlay.properties[property_id]
         rows = self.get_properties(id=property_id)
         return rows[0] if rows else None
 
     def find_property(self, name: str, dtype: str | None = None, mode: str | None = None) -> m.Property | None:
-        for p in self.get_properties(name=name):
-            if (dtype is None or p.dtype == dtype) and (mode is None or p.mode == mode):
+        overlay = self._unit_overlay()
+        candidates = list(overlay.properties.values()) if overlay is not None else []
+        buffered = {p.id for p in candidates}
+        candidates += [p for p in self.get_properties(name=name) if p.id not in buffered]
+        for p in candidates:
+            if p is not None and p.name == name and (dtype is None or p.dtype == dtype) \
+                    and (mode is None or p.mode == mode):
                 return p
         return None
 
@@ -206,215 +242,89 @@ class ProjectReader:
         """Instances of a folder subtree (folders -> files -> instances); all when None."""
         if root_folder_id is None:
             return self.get_instances()
-        files = self.get_files(folder_id=self.folder_subtree(root_folder_id))
-        if not files:
-            return []
-        return self.get_instances(file_id=[f.id for f in files])
+        with self.snapshot():
+            files = self.get_files(folder_id=self.folder_subtree(root_folder_id))
+            if not files:
+                return []
+            return self.get_instances(file_id=[f.id for f in files])
 
     # ------------------------------------------------------------------
-    # data.db — property values  (DataReader.get_values_for_instances / get_full_column)
+    # data.db — property values
     # ------------------------------------------------------------------
-
-    def _alive_tag_ids(self) -> set[int]:
-        return {r[0] for r in select_rows(self._data(), s.TAGS, ['id'], operation=[s.OP_CREATE, s.OP_UPDATE])}
 
     def values(self, property_id: int, instance_ids: list[int] | None = None) -> dict[int, Any]:
         """{instance_id: value} of a property, for the given instances or all of them.
 
-        Follows the property mode (id / sha1 / file), tag properties (value = list of alive tag
-        ids) and system properties (computed from the instance / file tables).
+        Image (``sha1``) values are given to every instance of their image; a tag property's
+        value is the list of its tag ids; system properties are computed from the files and
+        instances.
         """
         prop = self.property(property_id)
         if prop is None:
             raise KeyError(f"Property {property_id} not found")
+        adapter = self._adapter()
         if instance_ids is not None:
-            return self._values_for_instances(list(instance_ids), prop)
-        ids, vals = self._full_column(prop)
+            return adapter.get_values_for_instances(list(instance_ids), prop.id, prop.mode, prop.system_key)
+        ids, vals = adapter.get_full_column(prop.id, prop.mode, prop.system_key)
         return dict(zip(ids, vals))
 
-    def _values_for_instances(self, instance_ids: list[int], prop: m.Property) -> dict[int, Any]:
-        conn = self._data()
-        if not instance_ids:
-            return {}
-        if prop.system_key:
-            return self._system_values(prop.system_key, instance_ids)
-        is_tag = prop.dtype in s.TAG_DTYPES
-        if prop.mode == 'id':
-            if is_tag:
-                alive = self._alive_tag_ids()
-                out: dict[int, list] = {}
-                for r in get_entities(conn, s.INSTANCE_TAG_VALUES, property_id=prop.id,
-                                      instance_id=instance_ids, operation=s.OP_CREATE):
-                    if r.tag_id in alive:
-                        out.setdefault(r.instance_id, []).append(r.tag_id)
-                return out
-            return {v.instance_id: v.value for v in get_entities(
-                conn, s.INSTANCE_VALUES, property_id=prop.id, instance_id=instance_ids)}
-        if prop.mode == 'sha1':
-            sha1_to_ids: dict[str, list[int]] = {}
-            for iid, sha1 in select_rows(conn, s.INSTANCES, ['id', 'sha1'], id=instance_ids):
-                if sha1:
-                    sha1_to_ids.setdefault(sha1, []).append(iid)
-            if not sha1_to_ids:
-                return {}
-            per_sha1: dict[str, Any] = {}
-            if is_tag:
-                alive = self._alive_tag_ids()
-                for r in get_entities(conn, s.SHA1_TAG_VALUES, property_id=prop.id,
-                                      sha1=list(sha1_to_ids), operation=s.OP_CREATE):
-                    if r.tag_id in alive:
-                        per_sha1.setdefault(r.sha1, []).append(r.tag_id)
-            else:
-                for v in get_entities(conn, s.SHA1_VALUES, property_id=prop.id, sha1=list(sha1_to_ids)):
-                    per_sha1[v.sha1] = v.value
-            return {iid: val for sha1, val in per_sha1.items() for iid in sha1_to_ids[sha1]}
-        if prop.mode == 'file':
-            file_to_ids: dict[int, list[int]] = {}
-            for iid, fid in select_rows(conn, s.INSTANCES, ['id', 'file_id'], id=instance_ids):
-                if fid is not None:
-                    file_to_ids.setdefault(fid, []).append(iid)
-            if not file_to_ids:
-                return {}
-            out = {}
-            for v in get_entities(conn, s.FILE_VALUES, property_id=prop.id, file_id=list(file_to_ids)):
-                for iid in file_to_ids[v.file_id]:
-                    out[iid] = v.value
-            return out
-        return {}
+    # ------------------------------------------------------------------
+    # data.db — layout 5: subimages, cells by row id, sets (09 §5.1, `layout3.plugin_api`)
+    # Rows are named by id; ``level`` is 'instance' | 'image' | 'subimage' (None: the
+    # property's first level); subimage coordinates are fractions 0..1.
+    # ------------------------------------------------------------------
 
-    def _full_column(self, prop: m.Property) -> tuple[list[int], list[Any]]:
-        conn = self._data()
-        if prop.system_key:
-            ids = [r[0] for r in conn.execute("SELECT id FROM instances").fetchall()]
-            vals = self._system_values(prop.system_key, ids)
-            return ids, [vals.get(i) for i in ids]
-        is_tag = prop.dtype in s.TAG_DTYPES
-        if prop.mode == 'id':
-            if is_tag:
-                alive = self._alive_tag_ids()
-                grouped: dict[int, list[int]] = {}
-                for r in get_entities(conn, s.INSTANCE_TAG_VALUES, property_id=prop.id, operation=s.OP_CREATE):
-                    if r.tag_id in alive:
-                        grouped.setdefault(r.instance_id, []).append(r.tag_id)
-                return list(grouped), list(grouped.values())
-            rows = get_entities(conn, s.INSTANCE_VALUES, property_id=prop.id)
-            return [v.instance_id for v in rows], [v.value for v in rows]
-        if prop.mode == 'sha1':
-            per_sha1: dict[str, Any] = {}
-            if is_tag:
-                alive = self._alive_tag_ids()
-                for r in get_entities(conn, s.SHA1_TAG_VALUES, property_id=prop.id, operation=s.OP_CREATE):
-                    if r.tag_id in alive:
-                        per_sha1.setdefault(r.sha1, []).append(r.tag_id)
-            else:
-                per_sha1 = {v.sha1: v.value for v in get_entities(conn, s.SHA1_VALUES, property_id=prop.id)}
-            if not per_sha1:
-                return [], []
-            ids, vals = [], []
-            for iid, sha1 in conn.execute("SELECT id, sha1 FROM instances").fetchall():
-                if sha1 in per_sha1:
-                    ids.append(iid)
-                    vals.append(per_sha1[sha1])
-            return ids, vals
-        if prop.mode == 'file':
-            per_file = {v.file_id: v.value for v in get_entities(conn, s.FILE_VALUES, property_id=prop.id)}
-            if not per_file:
-                return [], []
-            ids, vals = [], []
-            for iid, fid in conn.execute("SELECT id, file_id FROM instances").fetchall():
-                if fid in per_file:
-                    ids.append(iid)
-                    vals.append(per_file[fid])
-            return ids, vals
-        return [], []
+    def _reader(self) -> Reader:
+        return Reader(self._data())
 
-    def _system_values(self, system_key: str, instance_ids: list[int]) -> dict[int, Any]:
-        source, col = SYSTEM_PROPERTIES[system_key]
-        conn = self._data()
-        if source == 'instance':
-            return {r[0]: r[1] for r in select_rows(conn, s.INSTANCES, ['id', col], id=instance_ids)}
-        inst = select_rows(conn, s.INSTANCES, ['id', 'file_id'], id=instance_ids)
-        file_ids = [r[1] for r in inst if r[1] is not None]
-        if not file_ids:
-            return {}
-        if system_key == 'path':
-            per_file = self._file_paths(file_ids)
-        else:
-            per_file = {r[0]: r[1] for r in select_rows(conn, s.FILES, ['id', col], id=file_ids)}
-            if col == 'created_at':
-                per_file = {k: (s.parse_timestamp(v) if isinstance(v, (str, bytes)) else v)
-                            for k, v in per_file.items()}
-        return {iid: per_file[fid] for iid, fid in inst if fid in per_file}
+    def subimages(self, image_ids: list[int] | None = None, ids: list[int] | None = None) -> list[dict]:
+        """Subimage rows {id, image_id, x0, y0, x1, y1} (fractions 0..1), by id."""
+        return l5.read_subimages(self._reader(), None if image_ids is None else list(image_ids),
+                                 None if ids is None else list(ids))
 
-    def _file_paths(self, file_ids: list[int]) -> dict[int, str | None]:
-        conn = self._data()
-        iiif = {r[0] for r in conn.execute("SELECT id, dtype FROM file_sources").fetchall() if r[1] == 'iiif'}
-        prefixes: dict[int, str] = {}
-        for folder_id, path, source_id in conn.execute("SELECT id, path, source_id FROM folders").fetchall():
-            if source_id in iiif:
-                prefixes[folder_id] = ''
-            elif path is not None:
-                prefixes[folder_id] = f"{path}/"
-        out = {}
-        for fid, folder_id, name in select_rows(conn, s.FILES, ['id', 'folder_id', 'name'], id=file_ids):
-            out[fid] = prefixes[folder_id] + name if name is not None and folder_id in prefixes else None
-        return out
+    def cell_values(self, property_id: int, level: str | None = None, ids: list[int] | None = None) -> dict:
+        """{row id: value} of one property at one level. Weighted cells are lists of
+        (tag id, weight), multi_tags cells lists of tag ids."""
+        return l5.read_values(self._reader(), property_id, level, ids)
+
+    def sets(self, kind: str) -> dict[str, int]:
+        """{set name: set id} of a kind ('instance' | 'image' | 'subimage')."""
+        return l5.read_sets(self._reader(), kind)
+
+    def set_members(self, kind: str, set_id: int, direct: bool = False) -> list[int]:
+        """Row ids in a set and its sub-sets, distinct, ascending (`direct=True`: own members only)."""
+        return l5.read_members(self._reader(), kind, set_id, direct)
 
     # ------------------------------------------------------------------
     # data.db — files on disk
     # ------------------------------------------------------------------
 
     def resolve_image_ref(self, sha1: str) -> dict | None:
-        """{'kind': 'local', 'path'} or {'kind': 'iiif', 'url', 'source_id'} (DataReader.resolve_image_ref)."""
-        row = self._data().execute(
-            "SELECT fo.path, f.name, fs.dtype, fs.id FROM files f"
-            " JOIN folders fo ON fo.id = f.folder_id"
-            " JOIN file_sources fs ON fs.id = fo.source_id"
-            " WHERE f.sha1 = ? AND f.name IS NOT NULL LIMIT 1", (sha1,)).fetchone()
-        if not row:
-            return None
-        path, name, dtype, source_id = row
-        if dtype == 'iiif':
-            return {'kind': 'iiif', 'url': name, 'source_id': source_id}
-        if path is None:
-            return None
-        return {'kind': 'local', 'path': f"{path}/{name}"}
+        """{'kind': 'local', 'path'} or {'kind': 'iiif', 'url', 'source_id'}."""
+        return self._adapter().resolve_image_ref(sha1)
 
     def file_path(self, sha1: str) -> str | None:
         """Local filesystem path of the first local file with this sha1 (None for IIIF)."""
-        ref = self.resolve_image_ref(sha1)
-        return ref['path'] if ref and ref['kind'] == 'local' else None
+        return self._adapter().get_file_path_for_sha1(sha1)
 
     def local_paths(self) -> dict[str, str]:
         """{sha1: local path} for every sha1 backed by a local file (first file wins)."""
-        rows = self._data().execute(
-            "SELECT f.sha1, fo.path, f.name FROM files f"
-            " JOIN folders fo ON fo.id = f.folder_id"
-            " JOIN file_sources fs ON fs.id = fo.source_id"
-            " WHERE f.sha1 IS NOT NULL AND f.name IS NOT NULL"
-            "   AND fo.path IS NOT NULL AND fs.dtype != 'iiif'").fetchall()
-        out: dict[str, str] = {}
-        for sha1, path, name in rows:
-            out.setdefault(sha1, f"{path}/{name}")
-        return out
+        return self._adapter().get_local_paths()
 
     # ------------------------------------------------------------------
     # data.db — sync state
     # ------------------------------------------------------------------
 
     def sequence(self) -> int:
-        """Current value of the data.db sequence counter (next sequence to be used)."""
-        row = self._data().execute("SELECT COALESCE(MAX(id), 0) FROM sequence").fetchone()
-        return row[0] if row else 0
+        """One more than the last data.db sequence handed out (the v2 meaning)."""
+        return self._adapter().get_next_sequence()
 
     def max_commit_id(self) -> int:
-        row = self._data().execute("SELECT COALESCE(MAX(id), 0) FROM commits").fetchone()
-        return row[0] if row else 0
+        return self._adapter().get_max_commit_id()
 
     def get_commits(self, source: str | None = None) -> list[m.Commit]:
-        f = {} if source is None else {'source': source}
-        rows = select_rows(self._data(), s.COMMITS, s.COMMITS.model_columns, **f)
-        return sorted((s.COMMITS.decode(r) for r in rows), key=lambda c: c.id)
+        commits = self._adapter().get_commits()
+        return sorted((c for c in commits if source is None or c.source == source), key=lambda c: c.id)
 
     # ------------------------------------------------------------------
     # media.db

@@ -1,36 +1,17 @@
 """
 entity_schema.py
 ~~~~~~~~~~~~~~~~
-Automatic SQL schema management derived from msgspec.Struct definitions.
+Automatic SQL schema management derived from msgspec.Struct definitions, for media.db,
+project.db and panoptic.db (data.db has its own layout: `layout3/schema.py`).
 
 Usage
 -----
-    class Instance(msgspec.Struct, array_like=True):
-        id:        Annotated[int, PrimaryKey]
-        file_id:   Optional[int]
-        sha1:      Optional[str]
-        commit_id: Optional[int] = None
-        operation: Optional[int] = None
+    class VectorType(msgspec.Struct, array_like=True):
+        id:     Annotated[int, PrimaryKey]
+        source: str
 
-    schema = EntitySchema(Instance, table="instances")
-    schema.upsert(tx, objs, commit_id=42, sequence=42)
-
-Trackable detection
--------------------
-A struct is trackable when it declares both:
-    commit_id: Optional[int]
-    operation: Optional[int]
-
-`sequence` is NOT declared on the struct — it is a DB-only column written
-by EntitySchema during upsert and used exclusively for get_since() queries.
-
-Main table column layout (trackable)
--------------------------------------
-    <data cols...>  commit_id  operation  sequence
-
-Log table column layout
------------------------
-    <data cols...>  commit_id  operation
+    schema = EntitySchema(VectorType, table="vector_types")
+    schema.upsert(tx, objs)
 
 Filter API  (get / delete)
 --------------------------
@@ -45,6 +26,7 @@ clause repeated per chunk iteration. Scalar filters are appended once per
 chunk.
 """
 
+
 from __future__ import annotations
 
 import datetime
@@ -58,7 +40,6 @@ import typing as _typing
 import msgspec
 import msgspec.structs
 import msgspec.json as msgjson
-from msgspec.structs import replace
 
 import numpy as np
 
@@ -83,7 +64,7 @@ class Index:
 
 
 # ---------------------------------------------------------------------------
-# Operation constants
+# Operation constants (v2 API shapes: `operation` of the models, `ChangeOp.op`)
 # ---------------------------------------------------------------------------
 
 OP_CREATE = 1
@@ -96,11 +77,6 @@ OP_DELETE = -1
 
 _SQLITE_MAX_VARS = 900
 
-# ---------------------------------------------------------------------------
-# Tracking field names on the struct (sequence is intentionally absent)
-# ---------------------------------------------------------------------------
-
-_TRACKING_FIELDS = frozenset({"commit_id", "operation"})
 
 # ---------------------------------------------------------------------------
 # Type mapping
@@ -171,18 +147,10 @@ class Col:
 # Introspection
 # ---------------------------------------------------------------------------
 
-def _introspect(struct_cls: type) -> tuple[list[Col], bool]:
-    hints   = get_type_hints(struct_cls, include_extras=True)
-    fields_ = msgspec.structs.fields(struct_cls)
-    names   = {f.name for f in fields_}
-
-    is_trackable = _TRACKING_FIELDS.issubset(names)
-
+def _introspect(struct_cls: type) -> list[Col]:
+    hints = get_type_hints(struct_cls, include_extras=True)
     cols: list[Col] = []
-    for f in fields_:
-        if f.name in _TRACKING_FIELDS:
-            continue
-
+    for f in msgspec.structs.fields(struct_cls):
         hint  = hints[f.name]
         is_pk = False
 
@@ -212,7 +180,8 @@ def _introspect(struct_cls: type) -> tuple[list[Col], bool]:
             unique_index = is_unique_index,
         ))
 
-    return cols, is_trackable
+    return cols
+
 
 
 # ---------------------------------------------------------------------------
@@ -245,33 +214,21 @@ def _parse_filters(filters: dict[str, Any]) -> _ParsedFilters:
     return _ParsedFilters(big_col, big_vals, lists, scalars)
 
 
-def _col_ref(col: str, vals: list) -> str:
-    """The column as written in a WHERE clause.
-
-    Live rows (create/update) are nearly the whole table, but without ANALYZE statistics SQLite
-    still prefers the operation index for `operation = 1` over the primary key: a 1-row lookup
-    became a scan of every live row (~17 ms on 100k tag values, per tag property). The unary `+`
-    keeps that filter off the index; tombstone lookups, which it does narrow, still use it.
-    """
-    if col == "operation" and OP_DELETE not in vals:
-        return "+operation"
-    return col
-
-
 def _fixed_clause(small_lists: dict[str, list], scalars: dict[str, Any]) -> tuple[str, list]:
     parts:  list[str] = []
     params: list      = []
 
     for col, vals in small_lists.items():
         ph = ", ".join(["?"] * len(vals))
-        parts.append(f"{_col_ref(col, vals)} IN ({ph})")
+        parts.append(f"{col} IN ({ph})")
         params.extend(vals)
 
     for col, val in scalars.items():
-        parts.append(f"{_col_ref(col, [val])} = ?")
+        parts.append(f"{col} = ?")
         params.append(val)
 
     return " AND ".join(parts), params
+
 
 
 # ---------------------------------------------------------------------------
@@ -288,45 +245,24 @@ class EntitySchema(_typing.Generic[T]):
     struct_cls: type[T]
     table:      str
     chunk_size: int = _SQLITE_MAX_VARS
-    # When True, the table gets a `sequence` column + get_since() support even if it is
-    # not `logged`. `logged` tables are always sequenced. Structural tables (instances,
-    # files, folders, sources) are sequenced-but-not-logged: delta-synced, never undone.
-    sequenced:  bool = False
 
     columns:   list[Col] = field(init=False, repr=False)
-    # `trackable` == logged: has commit_id/operation columns + a <table>_log table and
-    # participates in undo/redo. Kept under this name so media/project create.py — which
-    # build log tables from `s.trackable` — need no change.
-    trackable: bool      = field(init=False, repr=False)
     _pk_names: list[str] = field(init=False, repr=False)
     _json_idx: list[int] = field(init=False, repr=False)
     _array_idx: list[int] = field(init=False, repr=False)
-    _decode_strip: int   = field(init=False, repr=False)
-
-    _log_by_commit_sql: str = field(init=False, repr=False, default='')
 
     def __post_init__(self) -> None:
-        self.columns, self.trackable = _introspect(self.struct_cls)
-        # logged implies sequenced
-        self.sequenced = self.trackable or self.sequenced
-        self._pk_names    = [c.name for c in self.columns if c.primary_key]
-        self._json_idx    = [i for i, c in enumerate(self.columns) if c.sql_type == "JSON"]
+        self.columns    = _introspect(self.struct_cls)
+        self._pk_names  = [c.name for c in self.columns if c.primary_key]
+        self._json_idx  = [i for i, c in enumerate(self.columns) if c.sql_type == "JSON"]
         self._array_idx = [i for i, c in enumerate(self.columns) if c.sql_type == "ARRAY"]
-        # Only the `sequence` column is appended to the main row beyond the struct fields;
-        # commit_id/operation (logged) are real struct fields, so strip is driven by sequenced.
-        self._decode_strip = 1 if self.sequenced else 0
 
         if not self._pk_names:
             raise ValueError(
                 f"Struct {self.struct_cls.__name__!r} has no PrimaryKey-annotated fields"
             )
 
-        if self.trackable:
-            self._log_by_commit_sql = (
-                f"SELECT * FROM {self.table}_log WHERE commit_id = ?"
-            )
-
-        self._build_decoders()
+        self._build_decoder()
 
     # ------------------------------------------------------------------
     # DDL
@@ -341,26 +277,10 @@ class EntitySchema(_typing.Generic[T]):
             pk   = " PRIMARY KEY" if (c.primary_key and not composite_pk) else ""
             definitions.append(f"    {c.name} {c.sql_type}{pk}{null}")
 
-        if self.trackable:
-            definitions.append("    commit_id INTEGER")
-            definitions.append("    operation INTEGER")
-        if self.sequenced:
-            definitions.append("    sequence  INTEGER")
-
         if composite_pk:
             definitions.append(f"    PRIMARY KEY ({', '.join(self._pk_names)})")
 
         extra_indexes: list[str] = []
-        if self.sequenced:
-            extra_indexes.append(
-                f"CREATE INDEX IF NOT EXISTS idx_{self.table}_sequence"
-                f" ON {self.table} (sequence);"
-            )
-        if self.trackable:
-            extra_indexes.append(
-                f"CREATE INDEX IF NOT EXISTS idx_{self.table}_operation"
-                f" ON {self.table} (operation);"
-            )
         for c in self.columns:
             if c.indexed:
                 unique = "UNIQUE " if c.unique_index else ""
@@ -376,38 +296,12 @@ class EntitySchema(_typing.Generic[T]):
             + "\n".join(extra_indexes)
         )
 
-    def create_log_table_sql(self) -> str:
-        if not self.trackable:
-            raise ValueError(f"Table {self.table!r} is not trackable")
-
-        definitions = [f"    {c.name} {c.sql_type}" for c in self.columns]
-        definitions.append("    commit_id  INTEGER NOT NULL")
-        definitions.append("    operation  INTEGER NOT NULL")
-
-        full_pk   = ", ".join(self._pk_names + ["commit_id"])
-        table_sql = (
-            f"CREATE TABLE IF NOT EXISTS {self.table}_log (\n"
-            + ",\n".join(definitions)
-            + f",\n    PRIMARY KEY ({full_pk})\n);"
-        )
-        pk_cols    = ", ".join(self._pk_names)
-        idx_commit = (
-            f"CREATE INDEX IF NOT EXISTS idx_{self.table}_log_commit"
-            f" ON {self.table}_log (commit_id);"
-        )
-        idx_entity = (
-            f"CREATE INDEX IF NOT EXISTS idx_{self.table}_log_entity"
-            f" ON {self.table}_log ({pk_cols}, commit_id);"
-        )
-        return f"{table_sql}\n{idx_commit}\n{idx_entity}"
-
     # ------------------------------------------------------------------
     # Serialization
     # ------------------------------------------------------------------
 
     def _to_row(self, obj: T) -> list:
-        t   = msgspec.structs.astuple(obj)
-        row = list(t[: len(self.columns)])
+        row = list(msgspec.structs.astuple(obj))
         for i in self._json_idx:
             if row[i] is not None:
                 row[i] = json.dumps(row[i])
@@ -416,70 +310,21 @@ class EntitySchema(_typing.Generic[T]):
                 row[i] = row[i].tobytes()
         return row
 
-    def _to_row_sequenced(self, obj: T, sequence: int) -> list:
-        # Include commit_id/operation only for logged structs (they are real fields).
-        n   = len(self.columns) + (2 if self.trackable else 0)
-        t   = msgspec.structs.astuple(obj)
-        row = list(t[:n])
-        for i in self._json_idx:
-            if row[i] is not None:
-                row[i] = json.dumps(row[i])
-        for i in self._array_idx:
-            if row[i] is not None:
-                row[i] = row[i].tobytes()
-        row.append(sequence)
-        return row
+    def _build_decoder(self):
+        json_idx   = self._json_idx
+        array_idx  = self._array_idx
+        struct_cls = self.struct_cls
 
-    def _decode_row(self, row: tuple) -> T:
-        return self._row_decoder(row)
-
-    def _decode_log_row(self, row: tuple) -> T:
-        return self._log_row_decoder(row)
-
-    # ------------------------------------------------------------------
-    # SQL builders
-    # ------------------------------------------------------------------
-
-    def _build_upsert_sql(self, n: int) -> str:
-        col_names = [c.name for c in self.columns]
-        if self.trackable:
-            col_names += ["commit_id", "operation"]
-        if self.sequenced:
-            col_names += ["sequence"]
-        ph = "(" + ", ".join(["?"] * len(col_names)) + ")"
-        return (
-            f"INSERT OR REPLACE INTO {self.table} ({', '.join(col_names)})"
-            f" VALUES {', '.join([ph] * n)}"
-        )
-
-    def _build_log_sql(self, n: int) -> str:
-        col_names = [c.name for c in self.columns] + ["commit_id", "operation"]
-        ph = "(" + ", ".join(["?"] * len(col_names)) + ")"
-        return (
-            f"INSERT INTO {self.table}_log ({', '.join(col_names)})"
-            f" VALUES {', '.join([ph] * n)}"
-        )
-
-    def _build_decoders(self):
-        json_idx  = self._json_idx
-        array_idx = self._array_idx
-        struct_cls  = self.struct_cls
-        strip_count = self._decode_strip
-
-        hints       = get_type_hints(struct_cls, include_extras=True)
-        fields_list = [f for f in msgspec.structs.fields(struct_cls) if f.name not in _TRACKING_FIELDS]
+        hints    = get_type_hints(struct_cls, include_extras=True)
         bool_idx = []
-        for i, f in enumerate(fields_list):
+        for i, f in enumerate(msgspec.structs.fields(struct_cls)):
             hint = hints[f.name]
             if get_origin(hint) is _typing.Annotated:
                 hint = get_args(hint)[0]
             if _unwrap_optional(hint) is bool:
                 bool_idx.append(i)
 
-        def _run_decode(row: tuple, strip: bool) -> T:
-            if strip and strip_count:
-                row = row[:-strip_count]
-
+        def _decode(row: tuple) -> T:
             if not json_idx and not array_idx and not bool_idx:
                 return msgspec.convert(row, struct_cls)
 
@@ -497,8 +342,7 @@ class EntitySchema(_typing.Generic[T]):
                     data[i] = bool(data[i])
             return msgspec.convert(data, struct_cls)
 
-        self._row_decoder = lambda r: _run_decode(r, strip=True)
-        self._log_row_decoder = lambda r: _run_decode(r, strip=False)
+        self._decode_row = _decode
 
     # ------------------------------------------------------------------
     # Core chunked execution engine
@@ -530,7 +374,7 @@ class EntitySchema(_typing.Generic[T]):
         for i in range(0, len(pf.big_vals), vars_for_big):
             chunk = pf.big_vals[i : i + vars_for_big]
             in_ph = ", ".join(["?"] * len(chunk))
-            parts = [f"{_col_ref(pf.big_col, chunk)} IN ({in_ph})"]
+            parts = [f"{pf.big_col} IN ({in_ph})"]
             if fixed_clause:
                 parts.append(fixed_clause)
             sql    = f"{action} FROM {self.table} WHERE {' AND '.join(parts)}"
@@ -539,317 +383,39 @@ class EntitySchema(_typing.Generic[T]):
         return results
 
     # ------------------------------------------------------------------
-    # Log table PK query (private)
-    # ------------------------------------------------------------------
-
-    def _get_log_by_pks(self, tx: Cursor, pk_list: list[Any]) -> list[T]:
-        """Fetch all log rows for the given PKs, ordered by commit_id."""
-        if not pk_list:
-            return []
-
-        log_table      = f"{self.table}_log"
-        pk_cols        = ", ".join(self._pk_names)
-        num_pks        = len(self._pk_names)
-        order_by       = f" ORDER BY {pk_cols}, commit_id"
-        chunk_size     = max(1, self.chunk_size // num_pks)
-
-        results: list[tuple] = []
-
-        if num_pks == 1:
-            col = self._pk_names[0]
-            for i in range(0, len(pk_list), chunk_size):
-                chunk = pk_list[i : i + chunk_size]
-                in_ph = ", ".join(["?"] * len(chunk))
-                sql   = f"SELECT * FROM {log_table} WHERE {col} IN ({in_ph}){order_by}"
-                results.extend(tx.execute(sql, chunk).fetchall())
-        else:
-            placeholders = ", ".join([f"({','.join(['?'] * num_pks)})"] * chunk_size)
-            sql_tpl = (
-                f"SELECT * FROM {log_table}"
-                f" WHERE ({pk_cols}) IN (VALUES {placeholders}){order_by}"
-            )
-            for i in range(0, len(pk_list), chunk_size):
-                chunk = pk_list[i : i + chunk_size]
-                if len(chunk) < chunk_size:
-                    ph  = ", ".join([f"({','.join(['?'] * num_pks)})"] * len(chunk))
-                    sql = (
-                        f"SELECT * FROM {log_table}"
-                        f" WHERE ({pk_cols}) IN (VALUES {ph}){order_by}"
-                    )
-                else:
-                    sql = sql_tpl
-                params = [v for row in chunk for v in (row if isinstance(row, (tuple, list)) else [row])]
-                results.extend(tx.execute(sql, params).fetchall())
-
-        return [self._decode_log_row(r) for r in results]
-
-    # ------------------------------------------------------------------
     # Read
     # ------------------------------------------------------------------
 
-    def select(self, tx: Cursor, columns: list[str], **filters) -> list[tuple]:
-        """Return raw tuples for the given columns with optional chunked filters."""
-        col_clause = ', '.join(columns)
-        pf = _parse_filters(filters)
-        return self._execute_chunked(tx, f'SELECT {col_clause}', pf)
-
-    def get(self, tx: Cursor, state: int = 1, **filters) -> list[T]:
-        if self.trackable and 'operation' not in filters:
-            if state == 1:
-                filters['operation'] = [OP_CREATE, OP_UPDATE]
-            elif state == -1:
-                filters['operation'] = OP_DELETE
+    def get(self, tx: Cursor, **filters) -> list[T]:
         pf   = _parse_filters(filters)
         rows = self._execute_chunked(tx, "SELECT *", pf)
         return [self._decode_row(r) for r in rows]
 
-    def get_by_pk(self, tx: Cursor, pk_list: Iterable[Any]) -> list[T]:
-        pks = list(pk_list)
-        if not pks: return []
-
-        num_pks_per_row = len(self._pk_names)
-        chunk_size = 900 // num_pks_per_row
-
-        results = []
-        pk_cols = ", ".join(self._pk_names)
-        placeholders = ", ".join([f"({','.join(['?'] * num_pks_per_row)})"] * chunk_size)
-        sql = f"SELECT * FROM {self.table} WHERE ({pk_cols}) IN (VALUES {placeholders})"
-
-        for i in range(0, len(pks) - chunk_size + 1, chunk_size):
-            chunk = pks[i: i + chunk_size]
-            params = [item for row in chunk for item in (row if isinstance(row, (tuple, list)) else [row])]
-            results.extend(tx.execute(sql, params).fetchall())
-
-        remainder = pks[(len(pks) // chunk_size) * chunk_size:]
-        if remainder:
-            tail_placeholders = ", ".join([f"({','.join(['?'] * num_pks_per_row)})"] * len(remainder))
-            tail_sql = f"SELECT * FROM {self.table} WHERE ({pk_cols}) IN (VALUES {tail_placeholders})"
-            params = [item for row in remainder for item in (row if isinstance(row, (tuple, list)) else [row])]
-            results.extend(tx.execute(tail_sql, params).fetchall())
-
-        return [self._decode_row(r) for r in results]
-
-    def extract_pks(self, objs: Iterable[T]) -> list[Any]:
-        names   = self._pk_names
-        num_pks = len(names)
-
-        if num_pks == 0:
-            raise ValueError(f"Schema for {self.table} has no primary keys defined.")
-
-        if num_pks == 1:
-            pk = names[0]
-            return [getattr(obj, pk) for obj in objs]
-
-        return [tuple(getattr(obj, name) for name in names) for obj in objs]
-
-    def list_to_index(self, objs: Iterable[T]) -> dict[Any, T]:
-        names   = self._pk_names
-        num_pks = len(names)
-
-        if num_pks == 0:
-            raise ValueError(f"Schema for {self.table} has no primary keys defined.")
-
-        if num_pks == 1:
-            pk = names[0]
-            return {getattr(obj, pk): obj for obj in objs}
-
-        return {
-            tuple(getattr(obj, name) for name in names): obj
-            for obj in objs
-        }
-
-    def get_current(self, tx: Cursor, objs: list[T]):
-        pk_list = self.extract_pks(objs)
-        db_objs = self.get_by_pk_index(tx, pk_list)
-        return db_objs
-
-    def get_index(self, tx: Cursor, state: int = 1, **filters) -> dict[Any, T]:
-        objs = self.get(tx, state=state, **filters)
-        if len(self._pk_names) == 1:
-            pk = self._pk_names[0]
-            return {getattr(obj, pk): obj for obj in objs}
-        return {
-            tuple(getattr(obj, pk) for pk in self._pk_names): obj
-            for obj in objs
-        }
-
-    def get_by_pk_index(self, tx: Cursor, pk_list: Iterable[Any]) -> dict[Any, T]:
-        objs = self.get_by_pk(tx, pk_list)
-        if len(self._pk_names) == 1:
-            pk = self._pk_names[0]
-            return {getattr(obj, pk): obj for obj in objs}
-        return {
-            tuple(getattr(obj, pk) for pk in self._pk_names): obj
-            for obj in objs
-        }
-
-    def get_since(self, tx: Cursor, sequence: int) -> list[T]:
-        if not self.sequenced:
-            raise ValueError(f"Table {self.table!r} is not sequenced")
-        rows = tx.execute(
-            f"SELECT * FROM {self.table} WHERE sequence > ?", (sequence,)
-        ).fetchall()
-        return [self._decode_row(r) for r in rows]
-
-    def get_log(self, tx: Cursor, commit_id: int) -> list[T]:
-        if not self.trackable:
-            raise ValueError(f"Table {self.table!r} is not trackable")
-        rows = tx.execute(self._log_by_commit_sql, (commit_id,)).fetchall()
-        return [self._decode_log_row(r) for r in rows]
-
-    def get_all_pk(self, tx: Cursor, **filters) -> list[Any]:
-        if not self.trackable:
-            raise ValueError(f"Table {self.table!r} is not trackable")
-
-        pk_cols   = ", ".join(self._pk_names)
-        log_table = f"{self.table}_log"
-        select    = f"SELECT DISTINCT {pk_cols}"
-
-        pf                         = _parse_filters(filters)
-        fixed_clause, fixed_params = _fixed_clause(pf.small_lists, pf.scalars)
-
-        if pf.big_col is None:
-            sql  = f"{select} FROM {log_table}"
-            if fixed_clause:
-                sql += f" WHERE {fixed_clause}"
-            rows = tx.execute(sql, fixed_params).fetchall()
-        else:
-            vars_for_big = self.chunk_size - len(fixed_params)
-            if vars_for_big < 1:
-                raise ValueError(
-                    f"Fixed filter variables ({len(fixed_params)}) leave no room for "
-                    f"chunked IN on {pf.big_col!r}."
-                )
-            seen: dict[Any, None] = {}
-            for i in range(0, len(pf.big_vals), vars_for_big):
-                chunk = pf.big_vals[i : i + vars_for_big]
-                in_ph = ", ".join(["?"] * len(chunk))
-                parts = [f"{_col_ref(pf.big_col, chunk)} IN ({in_ph})"]
-                if fixed_clause:
-                    parts.append(fixed_clause)
-                sql    = f"{select} FROM {log_table} WHERE {' AND '.join(parts)}"
-                params = chunk + fixed_params
-                for row in tx.execute(sql, params).fetchall():
-                    seen[row] = None
-            rows = list(seen)
-
-        if len(self._pk_names) == 1:
-            return [row[0] for row in rows]
-        return list(rows)
-
-    def get_latest_logs(self, tx: Cursor, **filters) -> list[T]:
-        if not self.trackable:
-            raise ValueError(f"Table {self.table!r} is not trackable")
-
-        pk_cols   = ", ".join(self._pk_names)
-        log_table = f"{self.table}_log"
-        select    = (
-            f"SELECT l.* FROM {log_table} l "
-            f"INNER JOIN ("
-            f"SELECT {pk_cols}, MAX(commit_id) AS max_commit FROM {log_table}"
-        )
-
-        pf                         = _parse_filters(filters)
-        fixed_clause, fixed_params = _fixed_clause(pf.small_lists, pf.scalars)
-
-        def _build_sql(where: str) -> str:
-            inner = select
-            if where:
-                inner += f" WHERE {where}"
-            inner += f" GROUP BY {pk_cols}) m"
-            pk_join = " AND ".join(f"l.{c} = m.{c}" for c in self._pk_names)
-            return inner + f" ON {pk_join} AND l.commit_id = m.max_commit"
-
-        if pf.big_col is None:
-            sql  = _build_sql(fixed_clause)
-            rows = tx.execute(sql, fixed_params).fetchall()
-        else:
-            vars_for_big = self.chunk_size - len(fixed_params)
-            if vars_for_big < 1:
-                raise ValueError(
-                    f"Fixed filter variables ({len(fixed_params)}) leave no room for "
-                    f"chunked IN on {pf.big_col!r}."
-                )
-            seen: dict[Any, None] = {}
-            for i in range(0, len(pf.big_vals), vars_for_big):
-                chunk  = pf.big_vals[i : i + vars_for_big]
-                in_ph  = ", ".join(["?"] * len(chunk))
-                parts  = [f"{_col_ref(pf.big_col, chunk)} IN ({in_ph})"]
-                if fixed_clause:
-                    parts.append(fixed_clause)
-                where        = " AND ".join(parts)
-                sql          = _build_sql(where)
-                chunk_params = chunk + fixed_params
-                for row in tx.execute(sql, chunk_params).fetchall():
-                    seen[row] = None
-            rows = list(seen)
-
-        return [self._decode_log_row(r) for r in rows]
-
     # ------------------------------------------------------------------
-    # Write — current-state table
+    # Write
     # ------------------------------------------------------------------
 
-    def upsert(
-        self,
-        tx:        Cursor,
-        objs:      Iterable[T] | T,
-        sequence:  int = None,
-    ) -> None:
+    def upsert(self, tx: Cursor, objs: Iterable[T] | T) -> None:
         data = [objs] if isinstance(objs, msgspec.Struct) else list(objs)
         if not data:
             return
 
-        if self.sequenced:
-            extra = (2 if self.trackable else 0) + 1  # commit_id/operation + sequence
-            vars_per_row = len(self.columns) + extra
-            chunk_rows   = max(1, self.chunk_size // vars_per_row)
-            for i in range(0, len(data), chunk_rows):
-                chunk  = data[i : i + chunk_rows]
-                params = []
-                for obj in chunk:
-                    params.extend(self._to_row_sequenced(obj, sequence))
-                tx.execute(self._build_upsert_sql(len(chunk)), params)
-        else:
-            vars_per_row = len(self.columns)
-            chunk_rows   = max(1, self.chunk_size // vars_per_row)
-            for i in range(0, len(data), chunk_rows):
-                chunk  = data[i : i + chunk_rows]
-                params = []
-                for obj in chunk:
-                    params.extend(self._to_row(obj))
-                tx.execute(self._build_upsert_sql(len(chunk)), params)
-
-    # ------------------------------------------------------------------
-    # Write — log table
-    # ------------------------------------------------------------------
-
-    def append_log(self, tx: Cursor, objs: Iterable[T], commit_id: int) -> None:
-        if not self.trackable:
-            raise ValueError(f"Table {self.table!r} is not trackable")
-
-        data = list(objs)
-        if not data:
-            return
-
-        for obj in data:
-            if obj.operation is None:
-                raise ValueError(f"operation must be set before appending to log: {obj!r}")
-
-        vars_per_row = len(self.columns) + 2
-        chunk_rows   = max(1, self.chunk_size // vars_per_row)
-
+        col_names  = [c.name for c in self.columns]
+        chunk_rows = max(1, self.chunk_size // len(col_names))
+        ph = "(" + ", ".join(["?"] * len(col_names)) + ")"
         for i in range(0, len(data), chunk_rows):
             chunk  = data[i : i + chunk_rows]
             params = []
             for obj in chunk:
                 params.extend(self._to_row(obj))
-                params.append(commit_id)
-                params.append(obj.operation)
-            tx.execute(self._build_log_sql(len(chunk)), params)
+            tx.execute(
+                f"INSERT OR REPLACE INTO {self.table} ({', '.join(col_names)})"
+                f" VALUES {', '.join([ph] * len(chunk))}",
+                params,
+            )
 
     # ------------------------------------------------------------------
-    # Delete — current-state table
+    # Delete
     # ------------------------------------------------------------------
 
     def delete(self, tx: Cursor, **filters) -> None:
@@ -857,127 +423,3 @@ class EntitySchema(_typing.Generic[T]):
             raise ValueError("delete() requires at least one filter")
         pf = _parse_filters(filters)
         self._execute_chunked(tx, "DELETE", pf)
-
-    def delete_by_pk(self, tx: Cursor, pk_list: Iterable[Any]) -> None:
-        pks = list(pk_list)
-        if not pks:
-            return
-
-        num_pk = len(self._pk_names)
-
-        if num_pk == 1:
-            col = self._pk_names[0]
-            for i in range(0, len(pks), self.chunk_size):
-                chunk = pks[i : i + self.chunk_size]
-                in_ph = ", ".join(["?"] * len(chunk))
-                tx.execute(f"DELETE FROM {self.table} WHERE {col} IN ({in_ph})", chunk)
-        else:
-            pk_cols    = ", ".join(self._pk_names)
-            tmp        = f"_del_tmp_{self.table}"
-            ph         = ", ".join(["?"] * num_pk)
-            chunk_rows = max(1, self.chunk_size // num_pk)
-
-            tx.execute(f"CREATE TEMP TABLE IF NOT EXISTS {tmp} ({pk_cols})")
-            rows = [p if isinstance(p, tuple) else (p,) for p in pks]
-            for i in range(0, len(rows), chunk_rows):
-                tx.executemany(f"INSERT INTO {tmp} VALUES ({ph})", rows[i : i + chunk_rows])
-
-            where = f"({pk_cols}) IN (SELECT {pk_cols} FROM {tmp})"
-            tx.execute(f"DELETE FROM {self.table} WHERE {where}")
-            tx.execute(f"DELETE FROM {tmp}")
-
-    # ------------------------------------------------------------------
-    # Domain operations
-    # ------------------------------------------------------------------
-
-    def set_to_delete(self, objs: list[T], commit_id: int) -> None:
-        for obj in objs:
-            obj.commit_id = commit_id
-            obj.operation = OP_DELETE
-
-    @staticmethod
-    def merge_logs(objs: list[msgspec.Struct]) -> msgspec.Struct | None:
-        current: msgspec.Struct | None = None
-        for obj in objs:
-            if obj is None:
-                continue
-            op = getattr(obj, "operation", None)
-
-            if current is None:
-                if op == OP_CREATE:
-                    current = replace(obj, operation=OP_CREATE)
-            else:
-                if op == OP_DELETE:
-                    current = replace(obj)
-                else:
-                    current = replace(obj, operation=OP_CREATE)
-        return current
-
-    def re_compute(
-            self,
-            tx: Cursor,
-            pk_list: Any,
-            sequence: int,
-            disabled_commits: set[int]
-    ) -> list[T]:
-        """Replay log entries for the given PKs and upsert the merged state.
-
-        For each PK, all valid log rows are fetched in commit_id order, folded via
-        merge_logs, and the resulting objects are bulk-upserted into the
-        current-state table. Commits present in disabled_commits are ignored.
-        PKs whose log produces None (no CREATE ever seen) are silently skipped.
-
-        Returns the list of upserted objects.
-        """
-        if not self.trackable:
-            raise ValueError(f"Table {self.table!r} is not trackable")
-
-        pks = list(pk_list) if not isinstance(pk_list, list) else pk_list
-        if not pks:
-            return []
-
-        log_rows = self._get_log_by_pks(tx, pks)
-
-        # Group by PK, preserving commit_id order (guaranteed by _get_log_by_pks)
-        # and skipping any disabled commits.
-        grouped: dict[Any, list[T]] = {}
-        if len(self._pk_names) == 1:
-            pk_attr = self._pk_names[0]
-            for obj in log_rows:
-                if obj.commit_id in disabled_commits:
-                    continue
-                key = getattr(obj, pk_attr)
-                grouped.setdefault(key, []).append(obj)
-        else:
-            for obj in log_rows:
-                if obj.commit_id in disabled_commits:
-                    continue
-                key = tuple(getattr(obj, name) for name in self._pk_names)
-                grouped.setdefault(key, []).append(obj)
-
-        merged: list[T] = []
-        for entries in grouped.values():
-            result = self.merge_logs(entries)
-            if result is not None:
-                merged.append(result)
-
-        if merged:
-            self.upsert(tx, merged, sequence=sequence)
-
-        return merged
-
-
-# ---------------------------------------------------------------------------
-# PropertyValueSchema
-# ---------------------------------------------------------------------------
-
-@dataclass
-class PropertyValueSchema(EntitySchema[T]):
-    """EntitySchema specialised for property-value tables."""
-
-    @staticmethod
-    def merge_logs(objs: list[msgspec.Struct]) -> msgspec.Struct | None:
-        filtered = [o for o in objs if o is not None]
-        if not filtered:
-            return None
-        return msgspec.structs.replace(filtered[-1])

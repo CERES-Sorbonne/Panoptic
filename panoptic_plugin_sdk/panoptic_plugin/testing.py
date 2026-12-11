@@ -1,10 +1,10 @@
 """Testing helpers for plugin authors (and the SDK's own tests).
 
-* :func:`create_project` builds an empty project (data.db, media.db, project.db) with the exact
-  schema of the backend, :func:`add_images` adds structural rows (source / folder / file /
-  instance) the way an import would.
+* :func:`create_project` builds an empty project (data.db layout 3, media.db, project.db) as the
+  backend does, :func:`add_images` adds structural rows (source / folder / file / instance) the
+  way an import would (one commit).
 * :class:`MockBackend` is a minimal backend side of the plugin protocol: a WebSocket server that
-  accepts one plugin, answers its requests (commits are applied with the SDK writer) and lets a
+  accepts one plugin, answers its requests (opens and applies the plugin's commits, rule 10) and lets a
   test drive it (execute actions, update params, stop tasks, send events, shut down).
 """
 from __future__ import annotations
@@ -22,6 +22,11 @@ from . import models as m
 from . import protocol as P
 from .db import schema as s
 from .db.ddl import DB_VERSIONS, DDL, VERSION_TABLE_SQL
+from .db.layout3._compat import UpsertCommit
+from .db.layout3.adapter import Adapter
+from .db.layout3.adapter_writes import ApiWriter
+from .db.layout3.schema import open_data_db
+from .db.layout3.writer import Writer
 from .project import ProjectData
 from .rpc import RpcError, RpcPeer
 
@@ -31,17 +36,26 @@ from .rpc import RpcError, RpcPeer
 # ---------------------------------------------------------------------------
 
 def create_project(path: str | Path, name: str | None = None) -> Path:
-    """Create the three databases of an empty project (no system properties, unlike a project
-    created by the backend)."""
+    """Create the three databases of an empty project as the backend does: data.db layout 5
+    (the system properties come with the file, at their fixed ids) with the empty default
+    local file source (one ``system`` commit), media.db and project.db with the backend's
+    schema."""
     path = Path(path)
     path.mkdir(parents=True, exist_ok=True)
-    for db, tables in DDL.items():
+    conn = open_data_db(path / 'data.db', create=True)
+    try:
+        commit = UpsertCommit()
+        commit.file_sources[-1] = m.FileSource(id=-1, dtype='local', name='local_filesystem', root_url=None)
+        ApiWriter(conn).apply_upsert_commit('system', commit)
+    finally:
+        conn.close()
+    for db in ('media', 'project'):
         conn = sqlite3.connect(str(path / f'{db}.db'), isolation_level=None)
         try:
             conn.execute('PRAGMA journal_mode=WAL')
             conn.executescript(VERSION_TABLE_SQL)
             conn.execute("INSERT OR IGNORE INTO _version (key, value) VALUES ('db_version', ?)", (DB_VERSIONS[db],))
-            for sql in tables.values():
+            for sql in DDL[db].values():
                 conn.executescript(sql)
             if db == 'project':
                 for key in s.ID_REGISTRY_KEYS:
@@ -56,48 +70,40 @@ def create_project(path: str | Path, name: str | None = None) -> Path:
 
 
 def add_images(path: str | Path, images: list[tuple[str, str, str]], source_dtype: str = 'local') -> list[m.Instance]:
-    """Add ``(folder_path, file_name, sha1)`` images as an import would (structural rows, one
-    sequence for the batch, ids from the registry). Returns the new instances."""
+    """Add ``(folder_path, file_name, sha1)`` images as an import would: one ``import`` commit
+    of file sources, folders, files and instances, ids reserved in data.db. ``sha1`` is a
+    40-hex digest. Each new folder path is the root of a file source (D21: one root per source;
+    the empty default local source takes the first). Returns the new instances."""
     path = Path(path)
-    conn = sqlite3.connect(str(path / 'data.db'), isolation_level=None)
-    pconn = sqlite3.connect(str(path / 'project.db'), isolation_level=None)
+    conn = open_data_db(path / 'data.db', create=False)
     try:
-        def alloc(kind, n):
-            pconn.execute('BEGIN IMMEDIATE')
-            cur = s.json_load(pconn.execute("SELECT value FROM id_registry WHERE key = ?", (kind,)).fetchone()[0])
-            pconn.execute("UPDATE id_registry SET value = ? WHERE key = ?", (json.dumps(cur + n), kind))
-            pconn.execute('COMMIT')
-            return cur
-
-        conn.execute('BEGIN IMMEDIATE')
-        seq = conn.execute("UPDATE sequence SET id = id + 1 RETURNING id").fetchone()[0] - 1
-        row = conn.execute("SELECT id FROM file_sources WHERE dtype = ?", (source_dtype,)).fetchone()
-        if row:
-            source_id = row[0]
-        else:
-            source_id = alloc('file_sources', 1)
-            conn.execute(s.FILE_SOURCES.upsert_sql(1), s.FILE_SOURCES.encode(
-                m.FileSource(id=source_id, dtype=source_dtype, name=f'{source_dtype}_filesystem', root_url=None), seq))
-        folders = {r[1]: r[0] for r in conn.execute("SELECT id, path FROM folders").fetchall()}
-        out = []
-        for folder_path, name, sha1 in images:
-            if folder_path not in folders:
-                fid = alloc('folders', 1)
-                conn.execute(s.FOLDERS.upsert_sql(1), s.FOLDERS.encode(
-                    m.Folder(id=fid, source_id=source_id, path=folder_path, name=Path(folder_path).name, parent=None), seq))
-                folders[folder_path] = fid
-            file_id = alloc('files', 1)
-            conn.execute(s.FILES.upsert_sql(1), s.FILES.encode(
-                m.File(id=file_id, name=name, folder_id=folders[folder_path], sha1=sha1, width=10, height=10,
-                       format='jpeg'), seq))
-            inst = m.Instance(id=alloc('instances', 1), file_id=file_id, sha1=sha1)
-            conn.execute(s.INSTANCES.upsert_sql(1), s.INSTANCES.encode(inst, seq))
-            out.append(inst)
-        conn.execute('COMMIT')
-        return out
+        w = ApiWriter(conn)
+        adapter = w.adapter
+        folders = {f.path: f.id for f in adapter.get_folders()}
+        free = [x.id for x in adapter.get_file_sources(dtype=source_dtype) if not x.root_url]
+        sources, new_folders, files, instances = [], [], [], []
+        for folder_path, _name, _sha1 in images:
+            if folder_path in folders:
+                continue
+            if free:
+                source_id = free.pop(0)
+            else:
+                source_id = w.allocate('file_sources')[0]
+                sources.append(m.FileSource(id=source_id, dtype=source_dtype, name=Path(folder_path).name,
+                                            root_url=folder_path))
+            folders[folder_path] = w.allocate('folders')[0]
+            new_folders.append(m.Folder(id=folders[folder_path], source_id=source_id, path=folder_path,
+                                        name=Path(folder_path).name, parent=None))
+        file_ids = w.allocate('files', len(images)) if images else []
+        instance_ids = w.allocate('instances', len(images)) if images else []
+        for (folder_path, name, sha1), fid, iid in zip(images, file_ids, instance_ids):
+            files.append(m.File(id=fid, name=name, folder_id=folders[folder_path], sha1=sha1, width=10,
+                                height=10, format='jpeg'))
+            instances.append(m.Instance(id=iid, file_id=fid, sha1=sha1))
+        w.add_structural(file_sources=sources, folders=new_folders, files=files, instances=instances)
+        return instances
     finally:
         conn.close()
-        pconn.close()
 
 
 # ---------------------------------------------------------------------------
@@ -203,11 +209,26 @@ class MockBackend:
             if self.auto_start_tasks or not params.get('queued', True):
                 asyncio.get_running_loop().call_later(0.01, lambda: asyncio.ensure_future(self.start_task(task_id)))
             return {'task_id': task_id}
-        if method == 'commit':
-            commit = m.DataCommit.from_dict(params['commit'])
-            res = await asyncio.to_thread(self._data.commit, commit, params.get('group_id'), params.get('author'))
-            self.commits.append(params)
-            return {'commit': res.commit, 'ids': res.ids, 'sequence': res.sequence}
+        if method == 'commit.open':
+            # 01 §7 rule 10: the backend opens the inactive commit of a write unit ...
+            cid = await asyncio.to_thread(self._writer_call, 'open_plugin_commit', self.plugin_name,
+                                          params.get('author'))
+            self.commits.append({'open': cid, 'author': params.get('author')})
+            return {'commit_id': cid}
+        if method == 'commit.close':
+            # ... and applies it like a redo once the plugin flushed its log (or drops it)
+            cid = int(params['commit_id'])
+            if params.get('drop'):
+                await asyncio.to_thread(self._writer_call, 'drop_plugin_commit', cid)
+                self.commits.append({'dropped': cid})
+                return {'commit': None, 'sequence': None}
+            applied = await asyncio.to_thread(self._writer_call, 'apply_plugin_commit', cid,
+                                              params.get('group_id'))
+            self.commits.append({'applied': cid if applied is not None else None})
+            if applied is None:
+                return {'commit': None, 'sequence': None}
+            commit, seq = await asyncio.to_thread(self._commit_info, applied.id)
+            return {'commit': commit, 'sequence': seq}
         if method == 'ids.allocate':
             if params.get('kind') not in s.PLUGIN_ID_KINDS:
                 raise RpcError(P.FORBIDDEN, f"cannot allocate {params.get('kind')!r}")
@@ -269,6 +290,16 @@ class MockBackend:
         }, timeout=60)
         await asyncio.to_thread(self._store_params, self.open_result['params'])
         self._ready.set()
+
+    def _writer_call(self, name: str, *args):
+        with self._data.pool.data_writer() as conn:
+            return getattr(Writer(conn), name)(*args)
+
+    def _commit_info(self, commit_id: int) -> tuple[dict, int]:
+        with self._data.pool.data_writer() as conn:
+            adapter = Adapter(conn, show_hidden=True)
+            c = adapter.get_commit_by_id(commit_id)
+            return m.to_jsonable(c), adapter.get_next_sequence()
 
     def _store_params(self, params: dict) -> None:
         conn = sqlite3.connect(str(self.project_path / 'project.db'), isolation_level=None)

@@ -7,7 +7,7 @@
     "instance_values": [
       {
         "instance_id": "<inst:b/deep/img_d00.png>",
-        "property_id": 14,
+        "property_id": 1004,
         "value": [
           4
         ]
@@ -17,7 +17,7 @@
       {
         "color": 4,
         "id": 4,
-        "list_id": 14,
+        "list_id": 1004,
         "parents": [],
         "value": "todo"
       }

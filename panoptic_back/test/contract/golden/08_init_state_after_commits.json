@@ -6,7 +6,7 @@
         "id": 1,
         "metadata": null,
         "name": "local_filesystem",
-        "root_url": null,
+        "root_url": "<IMAGES>",
         "sync_status": {
           "failed_count": 0,
           "file_count": 30,
@@ -52,7 +52,7 @@
       {
         "access": "read",
         "dtype": "id",
-        "id": 1,
+        "id": 10,
         "mode": "id",
         "name": "id",
         "property_group_id": null,
@@ -62,7 +62,7 @@
       {
         "access": "read",
         "dtype": "sha1",
-        "id": 2,
+        "id": 11,
         "mode": "sha1",
         "name": "sha1",
         "property_group_id": null,
@@ -72,7 +72,7 @@
       {
         "access": "read",
         "dtype": "number",
-        "id": 3,
+        "id": 12,
         "mode": "id",
         "name": "file_id",
         "property_group_id": null,
@@ -82,7 +82,7 @@
       {
         "access": "read",
         "dtype": "folder",
-        "id": 4,
+        "id": 13,
         "mode": "sha1",
         "name": "folder",
         "property_group_id": null,
@@ -92,7 +92,7 @@
       {
         "access": "read",
         "dtype": "text",
-        "id": 5,
+        "id": 14,
         "mode": "file",
         "name": "name",
         "property_group_id": null,
@@ -102,7 +102,7 @@
       {
         "access": "read",
         "dtype": "path",
-        "id": 6,
+        "id": 15,
         "mode": "file",
         "name": "path",
         "property_group_id": null,
@@ -112,7 +112,7 @@
       {
         "access": "read",
         "dtype": "text",
-        "id": 7,
+        "id": 16,
         "mode": "sha1",
         "name": "format",
         "property_group_id": null,
@@ -122,7 +122,7 @@
       {
         "access": "read",
         "dtype": "number",
-        "id": 8,
+        "id": 17,
         "mode": "sha1",
         "name": "width",
         "property_group_id": null,
@@ -132,7 +132,7 @@
       {
         "access": "read",
         "dtype": "number",
-        "id": 9,
+        "id": 18,
         "mode": "sha1",
         "name": "height",
         "property_group_id": null,
@@ -142,7 +142,7 @@
       {
         "access": "read",
         "dtype": "date",
-        "id": 10,
+        "id": 19,
         "mode": "file",
         "name": "created_at",
         "property_group_id": null,
@@ -152,42 +152,42 @@
       {
         "access": "write",
         "dtype": "text",
-        "id": 11,
+        "id": 1001,
         "mode": "id",
         "name": "Note",
         "property_group_id": 1,
         "system_key": null,
-        "tag_list_id": 11
+        "tag_list_id": 1001
       },
       {
         "access": "write",
         "dtype": "number",
-        "id": 12,
+        "id": 1002,
         "mode": "sha1",
         "name": "Rating",
         "property_group_id": null,
         "system_key": null,
-        "tag_list_id": 12
+        "tag_list_id": 1002
       },
       {
         "access": "write",
         "dtype": "multi_tags",
-        "id": 13,
+        "id": 1003,
         "mode": "sha1",
         "name": "Keywords",
         "property_group_id": null,
         "system_key": null,
-        "tag_list_id": 13
+        "tag_list_id": 1003
       },
       {
         "access": "write",
         "dtype": "tag",
-        "id": 14,
+        "id": 1004,
         "mode": "id",
         "name": "Status",
         "property_group_id": null,
         "system_key": null,
-        "tag_list_id": 14
+        "tag_list_id": 1004
       }
     ],
     "property_groups": [
@@ -196,19 +196,19 @@
         "name": "My group"
       }
     ],
-    "sequence": "<seq:+8>",
+    "sequence": "<seq:+12>",
     "tags": [
       {
         "color": 1,
         "id": 1,
-        "list_id": 13,
+        "list_id": 1003,
         "parents": [],
         "value": "animal"
       },
       {
         "color": 2,
         "id": 2,
-        "list_id": 13,
+        "list_id": 1003,
         "parents": [
           1
         ],
@@ -217,7 +217,7 @@
       {
         "color": 3,
         "id": 3,
-        "list_id": 13,
+        "list_id": 1003,
         "parents": [
           1
         ],
@@ -226,14 +226,14 @@
       {
         "color": 4,
         "id": 4,
-        "list_id": 14,
+        "list_id": 1004,
         "parents": [],
         "value": "todo"
       },
       {
         "color": 5,
         "id": 5,
-        "list_id": 14,
+        "list_id": 1004,
         "parents": [],
         "value": "done"
       }

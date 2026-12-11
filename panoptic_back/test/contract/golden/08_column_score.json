@@ -5,19 +5,19 @@
       "instance_values": [
         {
           "key": "ids",
-          "property_id": 12,
+          "property_id": 1002,
           "rows": [
             [
               "<inst:a/img_a00.png>",
-              4.5
+              "4.5"
             ],
             [
               "<inst:a/img_a01.jpg>",
-              2
+              "2"
             ],
             [
               "<inst:b/copy_of_a00.png>",
-              4.5
+              "4.5"
             ]
           ]
         }
@@ -37,7 +37,7 @@
         "max_file_value": 0,
         "max_image_value": 0,
         "max_instance": 0,
-        "max_instance_value": 2,
+        "max_instance_value": 3,
         "max_sequence": 0
       }
     }

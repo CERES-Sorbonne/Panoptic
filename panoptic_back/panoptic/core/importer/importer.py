@@ -27,6 +27,8 @@ from panoptic.core.databases.data.models import (
     Instance, Property, Tag, InstanceValue, Sha1Value, UpsertCommit,
 )
 from panoptic.core.databases.entity_schema import OP_CREATE, OP_UPDATE
+from panoptic.core.databases.layout3 import codec
+from panoptic.core.project.write_group import WriteGroup
 
 
 # ---------------------------------------------------------------------------
@@ -272,23 +274,19 @@ class Importer:
         key_data = [row[0] if row else '' for row in _iter_rows(self.file_path)]
         print(f"[import] CSV rows: {len(key_data):,}")
 
-        from panoptic.core.databases.data.create import (
-            INSTANCES_SCHEMA, FILES_SCHEMA, FOLDERS_SCHEMA, INSTANCE_VALUES_SCHEMA,
-        )
-
         print("[import] loading instances / files / folders from DB …")
-        with self.project._data_reader() as reader:
-            inst_rows   = INSTANCES_SCHEMA.select(reader.conn, ['id', 'sha1', 'file_id'])
-            file_rows   = FILES_SCHEMA.select(reader.conn, ['id', 'name', 'folder_id'])
-            folder_rows = FOLDERS_SCHEMA.select(reader.conn, ['id', 'path', 'name'])
+        with self.project._data_reader() as reader, reader.snapshot():
+            inst_rows = [row for ids, sha1s, file_ids in reader.iter_instance_base(1 << 30)
+                         for row in zip(ids, sha1s, file_ids)]
+            file_rows   = [(f.id, f.name, f.folder_id) for f in reader.get_files()]
+            folder_rows = [(f.id, f.path, f.name) for f in reader.get_folders()]
             print(f"[import]   instances={len(inst_rows):,}  files={len(file_rows):,}  folders={len(folder_rows):,}")
 
             non_empty_ids: set[int] = set()
             if fusion == 'new':
-                rows = reader.conn.execute(
-                    f"SELECT DISTINCT instance_id FROM {INSTANCE_VALUES_SCHEMA.table}"
-                ).fetchall()
-                non_empty_ids = {r[0] for r in rows}
+                # instances with an instance-mode value (as v2: tag cells included)
+                non_empty_ids = {v.instance_id for v in reader.get_instance_values()}
+                non_empty_ids.update(v.instance_id for v in reader.get_instance_tag_values())
                 print(f"[import]   instances with existing values: {len(non_empty_ids):,}")
 
         instances  = {r[0]: (r[1], r[2]) for r in inst_rows}
@@ -559,6 +557,9 @@ class CsvImport:
     def _run(self) -> Iterator[tuple[int, int]]:
         project = self.project
         props   = self.props
+        # D5: the whole CSV import is one undoable group (explicit, not the thread's unit:
+        # this generator yields between commits)
+        group   = WriteGroup()
         if not props:
             print("[import] no columns to import — aborting")
             return
@@ -571,7 +572,7 @@ class CsvImport:
             inst_commit = UpsertCommit()
             for file_id, inst_id, sha1 in self.new_instances:
                 inst_commit.instances[inst_id] = Instance(id=inst_id, file_id=file_id, sha1=sha1)
-            project.apply_upsert_commit('import', inst_commit)
+            project.apply_upsert_commit('import', inst_commit, group=group)
 
         new_props = [p for p in props.values() if p.id < 0]
         if new_props:
@@ -583,10 +584,8 @@ class CsvImport:
                     name=p.name, access='write', tag_list_id=real_id,
                     commit_id=0, operation=OP_CREATE,
                 )
-            project.apply_upsert_commit('import', prop_commit)
+            project.apply_upsert_commit('import', prop_commit, group=group)
             print(f"[import] properties created: {[p.name for p in new_props]}")
-
-        from panoptic.core.databases.data.create import INSTANCES_SCHEMA
 
         with project._data_reader() as reader:
             # list id -> tag value -> tag id
@@ -599,7 +598,8 @@ class CsvImport:
             row_sha1 = array('q', [-1]) * self.n_rows
             sha1s: list[str] = []
             if any(p.mode == 'sha1' for p in props.values()):
-                inst_sha1 = dict(INSTANCES_SCHEMA.select(reader.conn, ['id', 'sha1']))
+                inst_sha1 = {i: sha1 for ids, hashes, _f in reader.iter_instance_base(1 << 30)
+                             for i, sha1 in zip(ids, hashes)}
                 sha1_index: dict[str, int] = {}
                 for row, inst_id in enumerate(self.row_ids):
                     sha1 = inst_sha1.get(inst_id) if inst_id != _NO_INSTANCE else None
@@ -624,7 +624,7 @@ class CsvImport:
                 commit, n_values, n_failed = self._build_commit(
                     done, batch, columns, tag_cache, row_sha1, sha1s, seen)
                 if n_values:
-                    project.apply_upsert_commit('import', commit)
+                    project.apply_upsert_commit('import', commit, group=group)
                 done    += len(batch)
                 failed  += n_failed
                 written += n_values
@@ -650,6 +650,10 @@ class CsvImport:
             for col, prop, parse in columns:
                 try:
                     value = parse(cells_row[col] if col < len(cells_row) else '')
+                    if value is not None and prop.dtype not in _TAG_TYPES:
+                        # 01 §7 rule 9, checked per cell: one bad cell must not refuse the
+                        # whole commit (e.g. a date the writer cannot read)
+                        codec.check_value(prop.dtype, value)
                 except ValueError:
                     failed += 1
                     continue

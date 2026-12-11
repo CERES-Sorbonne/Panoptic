@@ -5,7 +5,7 @@
       "id": 1,
       "metadata": null,
       "name": "local_filesystem",
-      "root_url": null,
+      "root_url": "<IMAGES>",
       "sync_status": {
         "failed_count": 0,
         "file_count": 30,

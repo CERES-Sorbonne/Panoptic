@@ -164,6 +164,9 @@ class TaskRunner:
         self._local_ids = itertools.count(1)
         self._flush_timers: dict[str, threading.Timer] = {}
         self._closed = False
+        # () -> context manager making a task run one data.db write unit (set by the runtime,
+        # ``ProjectData.write_unit``); None: each commit is its own unit
+        self.unit_scope: Callable | None = None
 
     # -- public ---------------------------------------------------------------------------
     def add(self, task: Task, high_priority: bool = False, queued: bool = True) -> Task:
@@ -255,7 +258,11 @@ class TaskRunner:
                 ran = True
                 task.state.running = True
                 task._notify(force=True)
-                task.run()
+                if self.unit_scope is not None:
+                    with self.unit_scope():
+                        task.run()
+                else:
+                    task.run()
         except TaskCancelled:
             log.info(f'task {task.id} interrupted')
         except Exception as e:

@@ -8,9 +8,9 @@ import threading
 import numpy as np
 import pytest
 
-from panoptic.core.databases.data.data_reader import DataReader
-from panoptic.core.databases.data.data_writer import DataWriter
-from panoptic.core.databases.data.models import DeleteCommit, File, Folder, Instance
+from panoptic.core.databases.data.models import (
+    DeleteCommit, File, FileSource, Folder, Instance, UpsertCommit,
+)
 from panoptic.core.databases.media.models import Image, ImageType, Vector
 from panoptic.core.project.project import Project
 from panoptic.core.task.task import Task
@@ -31,21 +31,40 @@ def iface(project):
     return project.make_plugin_interface('plugin')
 
 
+# images are 40-hex sha1s in layout 3 (rule 9)
+A, B, C = 'a' * 40, 'b' * 40, 'c' * 40
+S = {i: f'{i:x}' * 40 for i in (1, 2, 3, 4)}
+
+
+def _add_images(project, sha1s):
+    """Images known to the project (layout 3 refuses values of an unknown image)."""
+    from panoptic.core.databases.layout3 import codec
+    with project._data_writer() as w:
+        w.writer.add_images([(codec.hash_from_hex(s), 0) for s in sha1s])
+
+
 def _structure(project):
-    """Folders 1 > 2 > 3 and 4; one file per folder; file 2 has two instances."""
-    with DataWriter(str(project.data_db_path)) as w:
-        w.add_structural(
-            folders=[Folder(id=1, source_id=None, path='/a', name='a', parent=None),
-                     Folder(id=2, source_id=None, path='/a/b', name='b', parent=1),
-                     Folder(id=3, source_id=None, path='/a/b/c', name='c', parent=2),
-                     Folder(id=4, source_id=None, path='/d', name='d', parent=None)],
-            files=[File(id=10 + i, name=f'f{i}', folder_id=i, sha1=f's{i}') for i in (1, 2, 3, 4)],
-            instances=[Instance(id=101, file_id=11, sha1='s1'),
-                       Instance(id=102, file_id=12, sha1='s2'),
-                       Instance(id=103, file_id=12, sha1='s2'),
-                       Instance(id=104, file_id=13, sha1='s3'),
-                       Instance(id=105, file_id=14, sha1='s4')],
-        )
+    """Folders 1 > 2 > 3 (source of '/a') and 4 (source of '/d', D21: one root per source);
+    one file per folder; file 2 has two instances. The ids are taken from data.db first (D14:
+    a new row takes an id data.db handed out)."""
+    local = project.ensure_local_file_source()
+    project.allocate_file_sources(50 - local)
+    project.allocate_folders(4)
+    project.allocate_files(14)
+    project.allocate_instances(105)
+    commit = UpsertCommit()
+    commit.file_sources[50] = FileSource(id=50, dtype='local', name='d', root_url='/d')
+    for f in (Folder(id=1, source_id=local, path='/a', name='a', parent=None),
+              Folder(id=2, source_id=local, path='/a/b', name='b', parent=1),
+              Folder(id=3, source_id=local, path='/a/b/c', name='c', parent=2),
+              Folder(id=4, source_id=50, path='/d', name='d', parent=None)):
+        commit.folders[f.id] = f
+    for i in (1, 2, 3, 4):
+        commit.files[10 + i] = File(id=10 + i, name=f'f{i}', folder_id=i, sha1=S[i])
+    for iid, fid, sha1 in ((101, 11, S[1]), (102, 12, S[2]), (103, 12, S[2]),
+                           (104, 13, S[3]), (105, 14, S[4])):
+        commit.instances[iid] = Instance(id=iid, file_id=fid, sha1=sha1)
+    project.apply_upsert_commit('test', commit)
 
 
 def _own(iface):
@@ -54,13 +73,11 @@ def _own(iface):
 
 
 def _commit_count(project) -> int:
-    with DataReader(str(project.data_db_path)) as r:
-        return len(r.get_commits())
+    return len(project.get_commits())
 
 
 def _sha1_tags(project, prop_id) -> dict[str, set[int]]:
-    with DataReader(str(project.data_db_path)) as r:
-        rows = r.get_sha1_tag_values(property_id=prop_id)
+    rows = project.get_sha1_tag_values(property_id=prop_id)
     out: dict[str, set[int]] = {}
     for row in rows:
         out.setdefault(row.sha1, set()).add(row.tag_id)
@@ -75,10 +92,10 @@ def test_instances_and_sha1s_of_context(project, iface):
     _structure(project)
     ctx = ActionContext(instance_ids=[104, 102, 103, 104])
     assert [i.id for i in iface.instances_of(ctx)] == [104, 102, 103]
-    assert iface.sha1s_of(ctx) == ['s3', 's2']
+    assert iface.sha1s_of(ctx) == [S[3], S[2]]
     # No selection means every instance
     assert len(iface.instances_of(ActionContext())) == 5
-    assert sorted(iface.sha1s_of(ActionContext(instance_ids=[]))) == ['s1', 's2', 's3', 's4']
+    assert sorted(iface.sha1s_of(ActionContext(instance_ids=[]))) == [S[1], S[2], S[3], S[4]]
 
 
 def test_instances_under_folder(project, iface):
@@ -284,50 +301,54 @@ def test_ensure_tags_from_threads(iface):
 # ---------------------------------------------------------------------------
 
 def test_set_sha1_values_scalar(project, iface):
+    _add_images(project, [A, B, C])
     prop = iface.ensure_property('score', 'Score', 'number')
-    assert iface.set_sha1_values(prop.id, {'a': 1, 'b': 2}) is not None
+    assert iface.set_sha1_values(prop.id, {A: 1, B: 2}) is not None
     values = {v.sha1: v.value for v in iface.get_sha1_values(property_id=prop.id)}
-    assert values == {'a': 1, 'b': 2}
+    assert values == {A: 1, B: 2}
 
     # Same values again: no commit
-    assert iface.set_sha1_values(prop.id, {'a': 1, 'b': 2}) is None
+    assert iface.set_sha1_values(prop.id, {A: 1, B: 2}) is None
     assert iface.set_sha1_values(prop.id, {}) is None
 
-    # None clears the cell, as the UI does
-    iface.set_sha1_values(prop.id, {'a': None})
+    # None clears the cell, as the UI does (layout 3 keeps no empty row: v2 listed A: None)
+    iface.set_sha1_values(prop.id, {A: None})
     values = {v.sha1: v.value for v in iface.get_sha1_values(property_id=prop.id)}
-    assert values == {'a': None, 'b': 2}
+    assert values == {B: 2}
 
 
 def test_set_sha1_values_tags(project, iface):
+    _add_images(project, [A, B, C])
     prop = iface.ensure_property('persons', 'Persons', 'multi_tags')
     ann = iface.ensure_tags(prop.id, ['Ann'])['Ann']
     before = _commit_count(project)
 
-    iface.set_sha1_values(prop.id, {'a': ['Bob', ann], 'b': 'Cy', 'c': ann}, tag_color=4)
+    iface.set_sha1_values(prop.id, {A: ['Bob', ann], B: 'Cy', C: ann}, tag_color=4)
     assert _commit_count(project) == before + 1   # new tags and values in one commit
     tags = {t.value: t for t in iface.get_tags(list_id=prop.tag_list_id)}
     assert tags['Bob'].color == tags['Cy'].color == 4
     assert _sha1_tags(project, prop.id) == {
-        'a': {tags['Ann'].id, tags['Bob'].id}, 'b': {tags['Cy'].id}, 'c': {ann}}
+        A: {tags['Ann'].id, tags['Bob'].id}, B: {tags['Cy'].id}, C: {ann}}
 
     # [] and None both remove every tag of the cell
-    iface.set_sha1_values(prop.id, {'a': [], 'b': None})
-    assert _sha1_tags(project, prop.id) == {'c': {ann}}
+    iface.set_sha1_values(prop.id, {A: [], B: None})
+    assert _sha1_tags(project, prop.id) == {C: {ann}}
 
 
 def test_set_sha1_values_mono_tag(project, iface):
+    _add_images(project, [A, B, C])
     prop = iface.ensure_property('label', 'Label', 'tag')
-    iface.set_sha1_values(prop.id, {'a': 'cat'})
-    iface.set_sha1_values(prop.id, {'a': 'dog'})
+    iface.set_sha1_values(prop.id, {A: 'cat'})
+    iface.set_sha1_values(prop.id, {A: 'dog'})
     dog = iface.ensure_tags(prop.id, ['dog'])['dog']
-    assert _sha1_tags(project, prop.id) == {'a': {dog}}
+    assert _sha1_tags(project, prop.id) == {A: {dog}}
 
 
 def test_set_sha1_values_many_is_one_commit(project, iface):
     props = [iface.ensure_property(f'p{i}', f'P{i}', 'number') for i in range(5)]
     tags = iface.ensure_property('persons', 'Persons', 'multi_tags')
     sha1s = [f'{i:040x}' for i in range(2000)]
+    _add_images(project, sha1s)
     before = _commit_count(project)
     payload = {p.id: {s: i for i, s in enumerate(sha1s)} for p in props}
     payload[tags.id] = {s: [f'person{i % 7}'] for i, s in enumerate(sha1s)}
@@ -339,33 +360,34 @@ def test_set_sha1_values_many_is_one_commit(project, iface):
 
 
 def test_set_instance_values(project, iface):
+    _structure(project)   # values need alive instances in layout 3
     prop = iface.ensure_property('note', 'Note', 'text', mode='id')
     tags = iface.ensure_property('kind', 'Kind', 'multi_tags', mode='id')
-    iface.set_instance_values_many({prop.id: {1: 'x', 2: 'y'}, tags.id: {1: ['k']}})
+    iface.set_instance_values_many({prop.id: {101: 'x', 102: 'y'}, tags.id: {101: ['k']}})
     assert {v.instance_id: v.value for v in iface.get_instance_values(property_id=prop.id)} == {
-        1: 'x', 2: 'y'}
-    with DataReader(str(project.data_db_path)) as r:
-        assert [(v.instance_id, v.tag_id) for v in r.get_instance_tag_values(property_id=tags.id)] == [
-            (1, iface.ensure_tags(tags.id, ['k'])['k'])]
+        101: 'x', 102: 'y'}
+    assert [(v.instance_id, v.tag_id) for v in project.get_instance_tag_values(property_id=tags.id)] == [
+        (101, iface.ensure_tags(tags.id, ['k'])['k'])]
 
 
 def test_set_values_checks_the_property(iface):
     sha1_prop = iface.ensure_property('s', 'S', 'number')
     id_prop = iface.ensure_property('i', 'I', 'number', mode='id')
     with pytest.raises(ValueError):
-        iface.set_sha1_values(id_prop.id, {'a': 1})
+        iface.set_sha1_values(id_prop.id, {A: 1})
     with pytest.raises(ValueError):
         iface.set_instance_values(sha1_prop.id, {1: 1})
     with pytest.raises(KeyError):
-        iface.set_sha1_values(9999, {'a': 1})
+        iface.set_sha1_values(9999, {A: 1})
 
 
 def test_set_values_fire_on_commit(project, iface):
+    _add_images(project, [A, B, C])
     fired = []
     project._on_commit = lambda: fired.append(1)
     prop = iface.ensure_property('score', 'Score', 'number')
     fired.clear()
-    iface.set_sha1_values(prop.id, {'a': 1})
+    iface.set_sha1_values(prop.id, {A: 1})
     assert fired == [1]
 
 
@@ -465,3 +487,104 @@ def test_deprecated_db_aliases_still_work(iface):
         assert db.get_image_types()
     with iface._project_db() as pdb:
         assert isinstance(pdb.allocate_tags(1), int)
+
+
+# ---------------------------------------------------------------------------
+# Layout 5: subimages, weighted tags, sets (09 §5)
+# ---------------------------------------------------------------------------
+
+def _image_ids(project, sha1s) -> list[int]:
+    from panoptic.core.databases.layout3 import codec
+    with project._data_writer() as w:
+        ids = w.writer.add_images([(codec.hash_from_hex(s), 0) for s in sha1s])
+    return [ids[codec.hash_from_hex(s)] for s in sha1s]
+
+
+def test_subimages_weighted_tags_and_sets(project, iface):
+    img1, img2 = _image_ids(project, [A, B])
+    subs = iface.create_subimages([(img1, 0.1, 0.2, 0.5, 0.6), (img2, 0, 0, 1, 1),
+                                   (img1, 0.00004, 0.00005, 0.33333, 1.0)])
+    assert len(subs) == 3 and subs == sorted(subs)
+    rows = {r['id']: r for r in iface.subimages(image_ids=[img1])}
+    assert set(rows) == {subs[0], subs[2]}
+    assert (rows[subs[0]]['x0'], rows[subs[0]]['y1']) == (0.1, 0.6)
+    assert (rows[subs[2]]['x0'], rows[subs[2]]['y0'], rows[subs[2]]['x1']) == (0.0, 0.0001, 0.3333)
+    with pytest.raises(Exception):
+        iface.create_subimages([(img1, 0.5, 0, 0.4, 1)])       # x0 > x1
+
+    det = iface.ensure_property('det', 'Detections', 'weighted_multi_tags')
+    cat, dog = iface.ensure_tags(det.id, ['cat', 'dog']).values()
+    iface.set_weighted_tags(det.id, {subs[0]: [(cat, 0.9), (dog, 0.25)], subs[1]: [(dog, 1.0)]},
+                            level='subimage')
+    iface.set_weighted_tags(det.id, {img1: [(cat, 0.5)]})            # an image cell
+    assert iface.cell_values(det.id, level='subimage') == {
+        subs[0]: [(cat, 0.9), (dog, 0.25)], subs[1]: [(dog, 1.0)]}
+    assert iface.cell_values(det.id) == {img1: [(cat, 0.5)]}
+    with pytest.raises(ValueError):
+        iface.set_tags(det.id, {img1: [cat]})                        # not a multi_tags property
+    with pytest.raises(ValueError):
+        iface.set_weighted_tags(det.id, {1: [(cat, 1.0)]}, level='instance')
+
+    run = iface.ensure_set('subimage', 'run 1')
+    assert iface.ensure_set('subimage', 'run 1') == run
+    assert iface.sets('subimage') == {'run 1': run}
+    before = _commit_count(project)
+    iface.add_to_set('subimage', run, subs)
+    assert _commit_count(project) == before + 1                      # one call, one commit
+    assert iface.set_members('subimage', run) == subs
+    assert iface.add_to_set('subimage', run, subs[:1]) is None       # already in: nothing written
+    iface.remove_from_set('subimage', run, [subs[1]])
+    assert iface.set_members('subimage', run) == [subs[0], subs[2]]
+    with pytest.raises(ValueError):
+        iface.add_to_set('image', run, [img1])                       # a subimage set
+    # sets and weighted properties stay hidden from the front, visible to plugins
+    assert det.id not in {p.id for p in project.get_properties()}
+    assert det.id in {p.id for p in iface.get_properties()}
+
+    # undo the last call (the remove), then the add, as one each
+    project.undo()
+    assert iface.set_members('subimage', run) == subs
+    project.undo()
+    assert iface.set_members('subimage', run) == []
+    project.redo()
+    assert iface.set_members('subimage', run) == subs
+
+    # deleting a subimage takes its values and memberships; undo brings them back
+    iface.delete_subimages([subs[0]])
+    assert subs[0] not in {r['id'] for r in iface.subimages()}
+    assert subs[0] not in iface.cell_values(det.id, level='subimage')
+    assert iface.set_members('subimage', run) == subs[1:]
+    project.undo()
+    assert iface.cell_values(det.id, level='subimage')[subs[0]] == [(cat, 0.9), (dog, 0.25)]
+    assert iface.set_members('subimage', run) == subs
+
+
+def test_create_subimages_is_one_undoable_commit(project, iface):
+    (img,) = _image_ids(project, [A])
+    prop = iface.ensure_property('n', 'N', 'number', mode='sha1')
+    subs = iface.create_subimages([(img, 0, 0, 0.5, 0.5), (img, 0.5, 0.5, 1, 1)])
+    iface.set_values(prop.id, {subs[0]: 3, subs[1]: 4}, level='subimage')
+    assert iface.cell_values(prop.id, level='subimage') == {subs[0]: 3, subs[1]: 4}
+    project.undo()                                                   # the values
+    assert iface.cell_values(prop.id, level='subimage') == {}
+    project.undo()                                                   # the subimages
+    assert iface.subimages() == []
+    assert iface.get_properties(id=prop.id)                          # its own commit
+
+
+def test_sub_sets_members_and_tree_refusals(project, iface):
+    img1, img2 = _image_ids(project, [A, B])
+    subs = iface.create_subimages([(img1, 0, 0, 0.5, 0.5), (img1, 0.5, 0.5, 1, 1), (img2, 0, 0, 1, 1)])
+    top = iface.ensure_set('subimage', 'detector')
+    run = iface.ensure_set('subimage', 'run 1', parent=top)
+    iface.add_to_set('subimage', top, subs[:1])
+    iface.add_to_set('subimage', run, subs)
+    assert iface.set_members('subimage', top) == subs                 # with its sub-set
+    assert iface.set_members('subimage', top, direct=True) == subs[:1]
+    assert iface.set_members('subimage', run) == subs
+    # a parent of another kind is refused (cycles: the writer tests, ensure_set only creates)
+    with pytest.raises(ValueError, match='same list'):
+        iface.ensure_set('image', 'x', parent=top)
+    # undo the add call: the sub-set's members go, the parent's own stay
+    project.undo()
+    assert iface.set_members('subimage', top) == subs[:1]

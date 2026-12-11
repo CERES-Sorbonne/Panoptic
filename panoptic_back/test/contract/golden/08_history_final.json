@@ -4,33 +4,6 @@
     "undo": [
       {
         "author": "default",
-        "id": 2,
-        "own": true,
-        "source": "ui",
-        "tags": 0,
-        "timestamp": "<volatile>",
-        "values": 0
-      },
-      {
-        "author": "default",
-        "id": 3,
-        "own": true,
-        "source": "ui",
-        "tags": 5,
-        "timestamp": "<volatile>",
-        "values": 4
-      },
-      {
-        "author": "default",
-        "id": 4,
-        "own": true,
-        "source": "ui",
-        "tags": 0,
-        "timestamp": "<volatile>",
-        "values": 0
-      },
-      {
-        "author": "default",
         "id": 5,
         "own": true,
         "source": "ui",
@@ -43,16 +16,16 @@
         "id": 6,
         "own": true,
         "source": "ui",
-        "tags": 0,
+        "tags": 5,
         "timestamp": "<volatile>",
-        "values": 1
+        "values": 4
       },
       {
         "author": "default",
         "id": 7,
         "own": true,
         "source": "ui",
-        "tags": 1,
+        "tags": 0,
         "timestamp": "<volatile>",
         "values": 0
       },
@@ -61,13 +34,40 @@
         "id": 8,
         "own": true,
         "source": "ui",
-        "tags": 2,
+        "tags": 0,
         "timestamp": "<volatile>",
         "values": 0
       },
       {
         "author": "default",
         "id": 9,
+        "own": true,
+        "source": "ui",
+        "tags": 0,
+        "timestamp": "<volatile>",
+        "values": 1
+      },
+      {
+        "author": "default",
+        "id": 10,
+        "own": true,
+        "source": "ui",
+        "tags": 0,
+        "timestamp": "<volatile>",
+        "values": 0
+      },
+      {
+        "author": "default",
+        "id": 11,
+        "own": true,
+        "source": "ui",
+        "tags": 1,
+        "timestamp": "<volatile>",
+        "values": 0
+      },
+      {
+        "author": "default",
+        "id": 12,
         "own": true,
         "source": "ui",
         "tags": 0,

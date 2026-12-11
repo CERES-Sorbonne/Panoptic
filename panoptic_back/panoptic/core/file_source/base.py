@@ -28,7 +28,7 @@ class FileSourceReader(ABC):
 
     Local filesystem, IIIF, etc. each implement this so import tasks and the
     /image/raw serve proxy stay source-agnostic — adding a new source type means
-    writing one reader, not touching tasks/routes/data_reader.
+    writing one reader, not touching tasks/routes/the data layer.
     """
 
     dtype: str
@@ -110,39 +110,136 @@ def update_sync_status(project, fs_id: int, done: int, failed: int, total: int, 
 def import_folder_tree(
     project, fs_id: int, folder_nodes: list[FolderNode], commit_source: str,
 ) -> dict[str, int]:
-    existing = {
-        f.path: f.id
-        for f in project.get_folders(source_id=fs_id)
-        if f.path
-    }
-    path_to_id: dict[str, int] = dict(existing)
+    """Write the scanned folder tree under the file source `fs_id`; returns scan path → folder
+    id for every node it placed.
 
-    seen = set()
-    new_nodes = []
-    for n in folder_nodes:
-        if n.path in path_to_id or n.path in seen:
+    Layout 3 keeps a folder's name and parent only; its path is computed from the source's
+    root_url (01 §3, D21). The scan tree is therefore matched by (parent, name), from the
+    source's root folder down:
+
+    - the scan's root node is the source's root folder (made when the source has none; its
+      path becomes the source's root_url when that is still empty);
+    - a local import of a folder inside the source's root gets the folders in between;
+    - a local import whose tree holds another local source's root leaves that subtree to it;
+    - siblings with the same scanned name (repeated IIIF labels) take `name`, `name (2)` …
+      in scan order, the names the writer gives them (`adapter_writes.unique_name`).
+    """
+    sources = {s.id: s for s in project.get_file_sources()}
+    source = sources.get(fs_id)
+    if source is None or not folder_nodes:
+        return {}
+    nodes = list(folder_nodes)
+    by_path = {n.path: n for n in nodes}
+    roots = [n for n in nodes if not n.parent_path or n.parent_path not in by_path]
+
+    if source.dtype == 'local':
+        nodes = _local_tree(source, sources, nodes, roots)
+        by_path = {n.path: n for n in nodes}
+        roots = [n for n in nodes if not n.parent_path or n.parent_path not in by_path]
+
+    existing = project.get_folders(source_id=fs_id)
+    children: dict[int, dict[str, int]] = {}
+    root_folder = None
+    for f in existing:
+        if f.parent is None:
+            if root_folder is None or f.id < root_folder:
+                root_folder = f.id
+        else:
+            children.setdefault(f.parent, {})[f.name] = f.id
+
+    path_to_id: dict[str, int] = {}
+    new_folders: list[tuple[FolderNode, int | None, str]] = []   # node, parent id, name
+    claimed: dict[object, dict[str, int]] = {}   # parent key -> scanned name -> times seen
+
+    placed: set[str] = set()
+    root_paths = {n.path for n in roots}
+
+    def parent_key(node):
+        return path_to_id.get(node.parent_path, ('new', node.parent_path))
+
+    for node in nodes:
+        if node.path in placed:
+            continue   # a path scanned twice
+        if node.path in root_paths:
+            if node.path != roots[0].path:
+                continue   # one root folder per source (D21): extra roots are not placed
+            if root_folder is not None:
+                path_to_id[node.path] = root_folder
+            else:
+                new_folders.append((node, None, ''))
+            placed.add(node.path)
             continue
-        seen.add(n.path)
-        new_nodes.append(n)
+        if node.parent_path not in placed:
+            continue   # under a node that was left out
+        placed.add(node.path)
+        key = parent_key(node)
+        seen = claimed.setdefault(key, {})
+        k = seen.get(node.name, 0) + 1
+        seen[node.name] = k
+        name = node.name if k == 1 else f"{node.name} ({k})"
+        found = children.get(key, {}).get(name) if isinstance(key, int) else None
+        if found is not None:
+            path_to_id[node.path] = found
+        else:
+            new_folders.append((node, key, node.name))
 
-    if not new_nodes:
+    if not new_folders:
         return path_to_id
 
-    id_range = project.allocate_folders(len(new_nodes))
-    if isinstance(id_range, int):
-        id_range = range(id_range, id_range + 1)
-
+    ids = project.allocate_folders(len(new_folders))
+    ids = [ids] if isinstance(ids, int) else list(ids)
+    pending = {}
+    for (node, _key, _name), fid in zip(new_folders, ids):
+        pending[node.path] = fid
     commit = UpsertCommit()
-    for node, fid in zip(new_nodes, id_range):
-        parent_id = path_to_id.get(node.parent_path) if node.parent_path else None
-        commit.folders[fid] = Folder(
-            id=fid, source_id=fs_id,
-            path=node.path, name=node.name, parent=parent_id,
-        )
+    for (node, key, name), fid in zip(new_folders, ids):
+        if key is None:
+            parent = None
+        elif isinstance(key, int):
+            parent = key
+        else:
+            parent = pending.get(key[1], path_to_id.get(key[1]))
+        commit.folders[fid] = Folder(id=fid, source_id=fs_id, path=node.path,
+                                     name=name, parent=parent)
         path_to_id[node.path] = fid
 
     project.apply_upsert_commit(commit_source, commit)
     return path_to_id
+
+
+def _local_tree(source, sources: dict, nodes: list[FolderNode], roots: list[FolderNode]):
+    """The local scan tree as the source holds it: the folders between the source's root and
+    the scanned root are added, the subtrees other local sources own are left out (D21)."""
+    import os
+    root_url = source.root_url
+    out = list(nodes)
+    if root_url and len(roots) == 1 and roots[0].path != root_url:
+        scan_root = roots[0]
+        chain = []
+        current = os.path.dirname(scan_root.path)
+        while len(current) >= len(root_url):
+            chain.append(current)
+            if current == root_url:
+                break
+            parent = os.path.dirname(current)
+            if parent == current:
+                break
+            current = parent
+        if chain and chain[-1] == root_url:
+            added = [FolderNode(path=p, name=os.path.basename(p),
+                                parent_path=(os.path.dirname(p) if p != root_url else None))
+                     for p in reversed(chain)]
+            scan_root = FolderNode(path=scan_root.path, name=scan_root.name,
+                                   parent_path=os.path.dirname(scan_root.path))
+            out = added + [scan_root] + [n for n in nodes if n is not roots[0]]
+    others = [s.root_url for s in sources.values()
+              if s.dtype == 'local' and s.id != source.id and s.root_url
+              and (not root_url or s.root_url.startswith(root_url.rstrip(os.sep) + os.sep))]
+    if others:
+        def owned(path):
+            return any(path == r or path.startswith(r.rstrip(os.sep) + os.sep) for r in others)
+        out = [n for n in out if not owned(n.path)]
+    return out
 
 
 def write_batch(project, results: list[dict], commit_source: str) -> None:
@@ -161,8 +258,11 @@ def write_batch(project, results: list[dict], commit_source: str) -> None:
 
     commit = UpsertCommit()
     media: list[Image] = []
+    sizes: dict[int, int] = {}
 
     for info, fid, iid in zip(results, file_ids, inst_ids):
+        if info.get('size') is not None:
+            sizes[fid] = info['size']   # D18: observed file size
         commit.files[fid] = File(
             id=fid,
             name=info['name'],
@@ -177,6 +277,6 @@ def write_batch(project, results: list[dict], commit_source: str) -> None:
         for type_id, data in info.get('images', []):
             media.append(Image(type_id=type_id, sha1=info['sha1'], data=data))
 
-    project.apply_upsert_commit(commit_source, commit)
+    project.apply_upsert_commit(commit_source, commit, sizes=sizes)
     if media:
         project.upsert_images(media)

@@ -19,8 +19,9 @@ db files directly, through a Python plugin API. Sources: today's plugin interfac
    the change feed. A function that needs one consistent view reads inside one read
    transaction.
 4. **Same rules as the backend.** Writes to `data.db` go through the plugin API, which follows
-   note 01 §7: one sequence per transaction, commits and `entity_log` rows, tombstones,
-   `AUTOINCREMENT` ids. A plugin write is undoable like a user's.
+   note 01 §7: a call's writes are one commit, written as `entity_log` rows and applied by
+   the backend (rule 10), with reserved `AUTOINCREMENT` ids. A plugin write is undoable like
+   a user's.
 
 ## 2. Process model
 
@@ -31,8 +32,7 @@ db files directly, through a Python plugin API. Sources: today's plugin interfac
   loaded once (CLIP, a detector) serves every call. Stopped on project close, after an idle
   time, or by `/plugin/stop`.
 - **A crash ends the call, not the backend.** The backend reports the error and restarts the
-  process on the next call. Rows already committed by the plugin stay, each batch being its
-  own commit of the call's group (§5.3).
+  process on the next call. A call that crashes writes nothing to `data.db` (§5.3).
 - **Description.** At start the process reports its functions with their parameters
   (`FunctionDescription`, `ParamDescription` as today) and their hooks. The description is
   cached in `panoptic.db` per installed version, so `/actions` and hooks work before the
@@ -45,7 +45,7 @@ The backend and the plugin process exchange JSON messages over the process's std
 
 | message | direction | content |
 |---|---|---|
-| `call` | backend → plugin | call id, function, params, and the context: project folder (the paths of its db files), user, row kind and row ids (note 03 §7), group name, commit group id (§5.3) |
+| `call` | backend → plugin | call id, function, params, and the context: project folder (the paths of its db files), user, row kind and row ids (note 03 §7), group name, commit id (§5.3) |
 | `progress` | plugin → backend | call id, done / total, a message. Shown in the task panel (note 00 §7.3) |
 | `notify` | plugin → backend | call id, a notification (`Notif`) |
 | `cancel` | backend → plugin | call id. The plugin API raises `TaskCancelled` at the next read, write or progress call |
@@ -53,8 +53,8 @@ The backend and the plugin process exchange JSON messages over the process's std
 
 - Today's `ActionContext.instance_ids` becomes the row kind and row ids, and `Group.sha1s`
   goes: groups and scores name rows of the call's row kind.
-- **After `result`** the backend makes the store catch up on whatever the plugin wrote (note 05
-  §6.1), publishes one version, and the clients get one batch of change events (note 08 §4).
+- **After `result`** the backend applies the call's commit (§5.3), the store catches up (note
+  05 §6.1) and publishes one version, and the clients get one batch of change events (note 08 §4).
   Media writes produce a `media.changed` event.
 - One call at a time per plugin process by default. A plugin that declares itself reentrant
   gets concurrent calls.
@@ -79,10 +79,11 @@ that knows the file layout.
 
 - Schema: properties, property groups, tags, tag lists, folders, file sources.
 - Rows: images (id, hash), files (id, image, folder, name, path, status), instances (id, key,
-  image, file), subimages (id, image, namespace, box); the rows of the call's context; the
-  image ids behind a set of rows.
+  image, file), subimages (id, image, coordinates); the rows of the call's context; the
+  image ids behind a set of rows; the members of a set (one indexed range, note 01 §3, sets).
 - Values: one property's values as a dict or numpy arrays keyed by row id, read from one range
-  of its value table (note 01 §3).
+  of its value table (note 01 §3). For an `image` property, the caller names the level: image
+  or subimage cells. `weighted_multi_tags` cells come as lists of (tag id, weight).
 - Media: vectors of a type for a set of images or subimages (numpy, float32), thumbnails, maps.
 - Its own `plugin_data` (note 02 §3).
 
@@ -90,24 +91,29 @@ that knows the file layout.
 
 - `ensure_property(key, name, dtype, mode)`: finds or creates the plugin's property (today's
   `ensure_property` / `adopt_property`, keyed in `plugin_data`).
-- `ensure_tags(property, labels)`, `set_values(property, {row id: value})` for image, instance
-  or subimage mode, `set_tags(property, {row id: [tag ids]})`.
-- Subimages: `write_subimages(namespace, [(image id, box)])` with box rounding done by the API
-  (note 01 §3, subimages), then values on the returned subimage ids.
-- Boxes: `set_boxes(property, {row id: [(x0, y0, x1, y1, name, color)]})` for an image or
-  instance `box` property. Each list replaces the row's cell whole, and an empty list deletes
-  it. The API rounds, checks the shape and writes the JSON (note 01 §3, boxes). Reads return
-  the same tuples. `cut_boxes(box_property, namespace)` turns the boxes into subimages (note
-  01 §3, boxes).
+- `ensure_tags(property, labels)`, `set_values(property, {row id: value})` for an instance or
+  image property (a `tag` property takes one tag id per row here), `set_tags(property,
+  {row id: [tag ids]})` for `multi_tags`, `set_weighted_tags(property, {row id: [(tag id,
+  weight)]})` for `weighted_multi_tags`. On an `image` property, `level='subimage'` writes
+  subimage cells instead of image cells.
+- Subimages: `create_subimages([(image id, x0, y0, x1, y1)])` returns the new ids, with the
+  coordinates given in 0..1 or in pixels and rounded by the API (note 01 §3, coordinates);
+  `delete_subimages(ids)`. Then values on the returned ids, as above.
+- Sets: `ensure_set(kind, name)` returns the set's id (a tag of the kind's set list),
+  `add_to_set(kind, set id, row ids)`, `remove_from_set(kind, set id, row ids)`. A detector
+  puts the subimages of its run in a set named after the run.
 - Media: `upsert_vectors(type, {image or subimage id: array})`, maps and their points.
 - `plugin_data` get / set.
 
 ### 5.3 How writes reach the file
 
-- Each `data.db` write is one transaction by the rules of note 01 §7, with
-  `commits.source = 'plugin:<name>'` and the user of the call as `author`. A large write is cut
-  into batches (note 01 §7, rule 6); every batch is one commit with the call's `group_id`, so
-  the whole call is undone as one.
+- A call's `data.db` writes are one commit (note 01 §7, rule 10), with
+  `commits.source = 'plugin:<name>'` and the user of the call as `author`. The backend creates
+  the commit when the call starts. The API buffers the writes and, when the function returns,
+  inserts their `entity_log` rows in one transaction. The backend then applies the commit, so
+  the result appears all at once and the whole call is undone as one.
+- Within a call, the tables do not show the plugin's own writes. The API answers from its
+  buffer: `ensure_property` called twice in one call returns the same reserved id.
 - There is no partial undo. A permanent delete (an instance, a file source, a purged image,
   note 01 §3, deletes) of any row a call wrote makes the whole call impossible to undo. Keeping
   that acceptable is the plugin author's job: a function writes one coherent result, and
@@ -124,6 +130,5 @@ that knows the file layout.
   reads. Measure.
 - Should a plugin also be callable outside a call (a long-running server plugin, a watcher)? It
   would break principle 1.
-- Batch size for plugin writes, shared with note 01 §8.
 - Plugin dependencies that need a specific Python version: one `uv` interpreter per plugin, or
   one shared interpreter version?

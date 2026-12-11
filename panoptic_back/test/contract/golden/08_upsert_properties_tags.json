@@ -3,25 +3,25 @@
     "properties": [
       {
         "dtype": "text",
-        "id": 11,
+        "id": 1001,
         "mode": "id",
         "name": "Note"
       },
       {
         "dtype": "number",
-        "id": 12,
+        "id": 1002,
         "mode": "sha1",
         "name": "Score"
       },
       {
         "dtype": "multi_tags",
-        "id": 13,
+        "id": 1003,
         "mode": "sha1",
         "name": "Keywords"
       },
       {
         "dtype": "tag",
-        "id": 14,
+        "id": 1004,
         "mode": "id",
         "name": "Status"
       }
@@ -31,14 +31,14 @@
       {
         "color": 1,
         "id": 1,
-        "list_id": 13,
+        "list_id": 1003,
         "parents": [],
         "value": "animal"
       },
       {
         "color": 2,
         "id": 2,
-        "list_id": 13,
+        "list_id": 1003,
         "parents": [
           1
         ],
@@ -47,7 +47,7 @@
       {
         "color": 3,
         "id": 3,
-        "list_id": 13,
+        "list_id": 1003,
         "parents": [
           1
         ],
@@ -56,14 +56,14 @@
       {
         "color": 4,
         "id": 4,
-        "list_id": 14,
+        "list_id": 1004,
         "parents": [],
         "value": "todo"
       },
       {
         "color": 5,
         "id": 5,
-        "list_id": 14,
+        "list_id": 1004,
         "parents": [],
         "value": "done"
       }

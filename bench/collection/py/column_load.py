@@ -6,10 +6,10 @@ code is imported as is, only `Project` is stubbed (the routes use `get_propertie
   (/instances/base), their whole response body iterated as Starlette does it (sync generator
   in the threadpool), so SQLite read + per-row Python lists + msgspec/orjson encode. Not HTTP.
 - `sqlite`: the route's query alone through the same reader, rows fetched in 10k batches.
-- `reader/open`: opening + closing a `DataReader` (connect, pragmas, WAL checkpoint), which every
-  route call and every `sqlite` timing pays once.
+- `reader/open`: opening + closing a reader (layout 3 connection and `Adapter`, as
+  `Project._data_reader`), which every route call and every `sqlite` timing pays once.
 
-    panoptic_back/.venv/bin/python py/column_load.py --create=<data.db>   schema-only data.db
+    panoptic_back/.venv/bin/python py/column_load.py --create=<data.db>   empty layout 3 data.db
     panoptic_back/.venv/bin/python py/column_load.py --db=<data.db> [--dump=<dir>] [--reps=5]
 
 `--dump` writes each route's body to <dir>/stream-<name>.ndjson with a manifest, so
@@ -19,6 +19,7 @@ import asyncio
 import json
 import sys
 import time
+from contextlib import contextmanager
 
 import msgspec
 
@@ -28,13 +29,13 @@ def arg(name, default=None):
     return next((a[len(p):] for a in sys.argv[1:] if a.startswith(p)), default)
 
 
+from panoptic.core.databases.layout3.schema import open_data_db  # noqa: E402
+
 if arg('create'):
-    from panoptic.core.databases.data.data_writer import DataWriter
-    with DataWriter(arg('create')):
-        pass
+    open_data_db(arg('create')).close()
     sys.exit(0)
 
-from panoptic.core.databases.data.data_reader import DataReader  # noqa: E402
+from panoptic.core.databases.layout3.adapter import Adapter  # noqa: E402
 from panoptic.routes.project_routes import get_property_column, stream_instances_base  # noqa: E402
 
 DB = arg('db')
@@ -42,6 +43,16 @@ DUMP = arg('dump')
 ONLY = arg('only')
 # front column kind per dtype, as wire.js / columnStore name them
 KIND = {'text': 'string', 'number': 'numeric', 'date': 'date', 'checkbox': 'bool', 'multi_tags': 'tag', 'tag': 'tag'}
+
+
+@contextmanager
+def DataReader(path):
+    """The read API the routes use (`Project._data_reader`): an `Adapter` on a fresh connection."""
+    conn = open_data_db(path, create=False)
+    try:
+        yield Adapter(conn)
+    finally:
+        conn.close()
 
 
 class StubProject:
@@ -110,16 +121,16 @@ def main():
 
     raw, t = timed(reps, lambda: body(stream_instances_base))
     emit(n, 'base', 'route', t, bytes=len(raw))
-    rows, t = timed(reps, lambda: scan('SELECT id, sha1, file_id FROM instances'))
+    rows, t = timed(reps, lambda: scan('SELECT id, image_id, file_id FROM instances'))
     emit(n, 'base', 'sqlite', t, rows=rows)
 
     props = [p for p in PROJECT.get_properties() if not p.system_key]
     for p in props:
         if ONLY and ONLY not in p.name:
             continue
-        is_tag = p.dtype in ('tag', 'multi_tags')
-        sql = ('SELECT instance_id, tag_id FROM instance_tag_values WHERE property_id = ? AND operation = 1' if is_tag
-               else 'SELECT instance_id, value FROM instance_values WHERE property_id = ?')
+        side = 'image' if p.mode == 'sha1' else 'instance'   # API mode 'sha1' = layout 3 'image'
+        sql = (f'SELECT {side}_id, tag_id FROM {side}_tag_values WHERE property_id = ?' if p.dtype == 'multi_tags'
+               else f'SELECT {side}_id, value FROM {side}_values WHERE property_id = ?')
         rows, t = timed(reps, lambda: scan(sql, (p.id,)))
         emit(n, p.name, 'sqlite', t, rows=rows)
 

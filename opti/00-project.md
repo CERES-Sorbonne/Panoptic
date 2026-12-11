@@ -151,7 +151,7 @@ The operations that change a project, all on the Project:
 | operation | writes | note |
 |---|---|---|
 | commit (upsert, delete), values, tag merge | `data.db`: one commit | 01 §7 |
-| undo, redo, set commit active, compact | `data.db` | 01 §7 rule 7; 04 §6.4 |
+| undo, redo, set commit active, compact | `data.db` | 01 §7 rules 7 and 11; 04 §6.4 |
 | schema: properties, tags, folders, file sources, id allocation | `data.db` | 01 §3 |
 | import of a source, rescan, failed-read check | `data.db`: observed state and commits; then `media.db` (thumbnails) as a task | 04 §3, §6.3 |
 | report options: match, relink, remove, values follow | `data.db`: one commit each | 04 §5.2 |
@@ -249,8 +249,9 @@ normal one (start tasks, hooks), as today.
   If a plugin task does not end within a grace time (3 s), the Project kills the plugin process:
   the task ends as cancelled, and the process restarts on its next call. A Rust task cannot be
   killed, so every Rust task checks its token at least once per batch.
-- Work already committed by a cancelled task stays, as one undoable group of commits (note 01
-  §7 rule 2).
+- Work already committed by a cancelled Rust task stays, as one undoable group of commits
+  (note 01 §7 rule 2). A cancelled plugin call writes nothing to `data.db` (note 01 §7 rule
+  10).
 - **Finished** tasks stay in the list until dismissed (`/task/dismiss`,
   `/tasks/dismiss_finished`, note 08 §2).
 
@@ -305,6 +306,7 @@ writes.
 - Should the poll in §5.2 use SQLite's `data_version` pragma instead of reading
   `sequence.id`? It costs nothing, but it only works on a connection kept open.
 - Can a `disk` task and a plugin call that writes `data.db` heavily run at once without the
-  writers waiting too long on each other? Measure with the batch size of note 09 §5.3.
+  writers waiting too long on each other? Measure with the plugin commit of note 01 §7
+  rule 10.
 - Should a plugin process be shared by several open projects to save memory (one CLIP model
   loaded once)? The call context already carries the project folder (note 09 §3).

@@ -25,11 +25,9 @@ from panoptic.models.stream_models import (
     LoadState, StreamChunk, StreamResult, TagCount,
 )
 from panoptic.core.databases.data.system_properties import is_readonly, is_system
-from panoptic.core.databases.entity_schema import OP_CREATE, OP_DELETE
-from panoptic.core.databases.data.create import (
-    INSTANCES_SCHEMA, INSTANCE_TAG_VALUES_SCHEMA, SHA1_TAG_VALUES_SCHEMA,
-    INSTANCE_VALUES_SCHEMA, SHA1_VALUES_SCHEMA, FILE_VALUES_SCHEMA,
-)
+from panoptic.core.databases.entity_schema import OP_CREATE
+from panoptic.core.databases.layout3.errors import ConflictError, WriteError
+from panoptic.core.project.write_group import write_group
 from panoptic.routes.deps import get_project
 from panoptic.routes.panoptic_routes import require_allowed_path
 
@@ -54,6 +52,25 @@ def _dumps(v) -> str:
 
 def _dep(project_id: str) -> Project:
     return get_project(project_id)
+
+
+class _write_errors:
+    """A refused write becomes an HTTP error the front shows as a notification (its axios
+    interceptor): 409 for a conflict (undo / redo whose result would break the structure,
+    01 §3 deletes, references), 400 for any other refused write (rule 9). Nothing was
+    written in either case."""
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        if exc_type is None:
+            return False
+        if issubclass(exc_type, ConflictError):
+            raise HTTPException(409, f'Refused: {exc}') from exc
+        if issubclass(exc_type, WriteError):
+            raise HTTPException(400, f'Refused: {exc}') from exc
+        return False
 
 
 _TRACKING_FIELDS = frozenset({'commit_id', 'operation'})
@@ -143,15 +160,15 @@ def _structural_chunks(project: Project):
 
 
 @project_router.get('/db_state_slim')
-def stream_db_state_slim(project: Project = Depends(_dep)):
+def stream_db_state_slim(project: Project = Depends(_dep), connection_id: str | None = None):
     """Stream structural project state (properties + instances, no values) as NDJSON.
 
     Used by dataStore2 to build the slot map. Completes in one pass without
     touching value tables, so it finishes much faster on large projects.
     """
     def _generate():
-        with project._data_reader() as _sr:
-            start_sequence = _sr.get_next_sequence() - 1
+        start_sequence = project.get_next_sequence() - 1
+        project.client_caught_up(connection_id, start_sequence)
 
         n_inst = yield from _structural_chunks(project)
 
@@ -171,15 +188,15 @@ def stream_db_state_slim(project: Project = Depends(_dep)):
 
 
 @project_router.get('/db_state_stream')
-def stream_db_state(project: Project = Depends(_dep)):
+def stream_db_state(project: Project = Depends(_dep), connection_id: str | None = None):
     """Stream full project state as newline-delimited JSON LoadResult chunks."""
     import json as _json
 
     def _generate():
         # Capture sequence BEFORE entity reads so any concurrent write during the
         # stream is caught by the first delta call (duplicates are idempotent).
-        with project._data_reader() as _sr:
-            start_sequence = _sr.get_next_sequence() - 1
+        start_sequence = project.get_next_sequence() - 1
+        project.client_caught_up(connection_id, start_sequence)
 
         n_inst = yield from _structural_chunks(project)
 
@@ -283,6 +300,7 @@ def get_delta(
     full_prop_ids: str | None = None,
     point_prop_ids: str | None = None,
     instance_ids: str | None = None,
+    connection_id: str | None = None,
     project: Project = Depends(_dep),
 ):
     """Return all rows changed since `since` as a single StreamResult JSON response.
@@ -291,132 +309,32 @@ def get_delta(
     - full_prop_ids:  return value changes for ALL instances for these property IDs
     - point_prop_ids: return value changes only for the supplied instance_ids
     - instance_ids:   instance IDs used as the filter for point_prop_ids
-    """
-    import json as _json
-    import os as _os
 
+    Asking `since=S` tells that the client applied everything up to S: the tombstones it has
+    seen may be dropped (01 §7 readers rule 4, `Project.client_caught_up`).
+    """
     def _parse(s: str | None) -> list[int] | None:
         return [int(x) for x in s.split(',') if x] if s else None
 
+    project.client_caught_up(connection_id, since)
     with project._data_reader() as reader:
-        raw = reader.get_delta(
+        result = reader.delta_result(
             since,
             full_prop_ids=_parse(full_prop_ids),
             point_prop_ids=_parse(point_prop_ids),
             instance_ids=_parse(instance_ids),
         )
-
-    sequence  = raw['sequence']
-    file_map  = {f.id: f for f in raw['files']}
-
-    # Split entities into upserts vs deletes. Instances are structural (not logged): they
-    # carry no `operation` and are never delta-deleted — a structural delete triggers a
-    # full frontend reload instead — so every streamed instance is an upsert.
-    upsert_instances  = list(raw['instances'])
-    delete_instances  = []
-    upsert_properties = [x for x in raw['properties']        if x.operation != OP_DELETE]
-    delete_properties = [x.id for x in raw['properties']     if x.operation == OP_DELETE]
-    upsert_tags       = [x for x in raw['tags']               if x.operation != OP_DELETE]
-    delete_tags       = [x.id for x in raw['tags']            if x.operation == OP_DELETE]
-    upsert_groups     = [x for x in raw['property_groups']   if x.operation != OP_DELETE]
-    delete_groups     = [x.id for x in raw['property_groups'] if x.operation == OP_DELETE]
-
-    upsert_iv = [x for x in raw['instance_values'] if x.operation != OP_DELETE]
-    delete_iv = [{'property_id': x.property_id, 'instance_id': x.instance_id}
-                 for x in raw['instance_values'] if x.operation == OP_DELETE]
-
-    upsert_sv = [x for x in raw['image_values'] if x.operation != OP_DELETE]
-    delete_sv = [{'property_id': x.property_id, 'sha1': x.sha1}
-                 for x in raw['image_values'] if x.operation == OP_DELETE]
-
-    upsert_fv = [x for x in raw['file_values'] if x.operation != OP_DELETE]
-    delete_fv = [{'property_id': x.property_id, 'file_id': x.file_id}
-                 for x in raw['file_values'] if x.operation == OP_DELETE]
-
-    # Build FullInstances for upserted instances
-    full_instances = []
-    for inst in upsert_instances:
-        f         = file_map.get(inst.file_id)
-        full_name = (f.name or '') if f else ''
-        basename  = _os.path.basename(full_name)
-        extension = _os.path.splitext(basename)[1].lstrip('.')
-        full_instances.append(FullInstance(
-            id=inst.id,
-            sha1=inst.sha1,
-            name=basename,
-            ahash='',
-            width=f.width or 0 if f else 0,
-            height=f.height or 0 if f else 0,
-            url=full_name,
-            folder_id=f.folder_id if f else None,
-            file_id=inst.file_id,
-            extension=extension,
-            properties={},
-        ))
-
-    # Build columnar value structs for upserted values
-    iv_cols: dict[int, InstanceValuesColumn] = {}
-    for iv in upsert_iv:
-        col = iv_cols.setdefault(iv.property_id, InstanceValuesColumn(iv.property_id, [], []))
-        col.ids.append(iv.instance_id)
-        col.values.append(_dumps(iv.value))
-
-    sv_cols: dict[int, ImageValuesColumn] = {}
-    for sv in upsert_sv:
-        col = sv_cols.setdefault(sv.property_id, ImageValuesColumn(sv.property_id, [], []))
-        col.sha1s.append(sv.sha1)
-        col.values.append(_dumps(sv.value))
-
-    fv_cols: dict[int, FileValuesColumn] = {}
-    for fv in upsert_fv:
-        col = fv_cols.setdefault(fv.property_id, FileValuesColumn(fv.property_id, [], []))
-        col.file_ids.append(fv.file_id)
-        col.values.append(_dumps(fv.value))
-
-    all_finished = LoadState(
-        finished_property=True, finished_instance=True, finished_tags=True,
-        finished_instance_values=True, finished_image_values=True,
-        finished_file_values=True, finished_property_groups=True,
-        max_sequence=sequence,
-    )
-    result = StreamResult(
-        state=all_finished,
-        chunk=StreamChunk(
-            instances=full_instances or None,
-            properties=[_db_to_dict(p) for p in upsert_properties] or None,
-            tags=[_db_to_dict(t) for t in upsert_tags] or None,
-            property_groups=[_db_to_dict(g) for g in upsert_groups] or None,
-            empty_instances=delete_instances or None,
-            empty_properties=delete_properties or None,
-            empty_tags=delete_tags or None,
-            empty_property_groups=delete_groups or None,
-            empty_instance_values=delete_iv or None,
-            empty_image_values=delete_sv or None,
-            empty_file_values=delete_fv or None,
-        ) if (full_instances or upsert_properties or upsert_tags or upsert_groups or
-              delete_instances or delete_properties or delete_tags or delete_groups or
-              delete_iv or delete_sv or delete_fv) else None,
-        instance_values=list(iv_cols.values()) or None,
-        image_values=list(sv_cols.values()) or None,
-        file_values=list(fv_cols.values()) or None,
-    )
     return Response(content=msgspec.json.encode(result), media_type='application/json')
 
 
 @project_router.get('/init_state')
-def get_init_state(project: Project = Depends(_dep)):
-    """Lightweight init payload: file sources, folders, tags, properties + current sequence."""
+def get_init_state(project: Project = Depends(_dep), connection_id: str | None = None):
+    """Lightweight init payload: file sources, folders, tags, properties + current sequence,
+    read in one snapshot."""
     with project._data_reader() as reader:
-        sequence = reader.get_next_sequence() - 1
-
-    return _json({
-        'file_sources':    [_db_to_dict(fs) for fs in project.get_file_sources()],
-        'folders':         [_db_to_dict(f)  for f  in project.get_folders()],
-        'properties':      [_db_to_dict(p)  for p  in project.get_properties()],
-        'property_groups': [_db_to_dict(g)  for g  in project.get_property_groups()],
-        'tags':            [_db_to_dict(t)  for t  in project.get_tags()],
-        'sequence':        sequence,
-    })
+        state = reader.init_state()
+    project.client_caught_up(connection_id, state['sequence'])
+    return _json(state)
 
 
 @project_router.get('/db_state')
@@ -639,17 +557,20 @@ def resync_file_source(req: _IdRequest, project: Project = Depends(_dep)):
 
 
 @project_router.delete('/folder')
-def delete_folder(folder_id: int, project: Project = Depends(_dep)):
-    # Hard delete: the data layer resolves the descendant folders/files/instances, cascades
-    # per-instance values + logs, and GCs orphaned sha1/file rows and media. Structural
-    # deletes are not undoable, so the frontend should full-reload.
-    project.delete_folders([folder_id])
+def delete_folder(folder_id: int, project: Project = Depends(_dep), user_id: str = None):
+    # D23 / D24: the folders, their files, the instances of those files and the images left
+    # unused leave in one undoable commit of the user (media kept until compaction). The
+    # frontend full-reloads: it cannot drop instances from a delta.
+    with _write_errors():
+        project.delete_folders([folder_id], author=user_id)
     return {'ok': True, 'reload': True}
 
 
 @project_router.delete('/file_source')
-def delete_file_source(source_id: int, project: Project = Depends(_dep)):
-    project.delete_file_sources([source_id])
+def delete_file_source(source_id: int, project: Project = Depends(_dep), user_id: str = None):
+    # one undoable commit, as a folder delete (D23)
+    with _write_errors():
+        project.delete_file_sources([source_id], author=user_id)
     return {'ok': True, 'reload': True}
 
 
@@ -674,19 +595,8 @@ def get_instance_values_batch(
     if not instance_ids or not pid_list:
         return Response(b'{}', media_type='application/json')
 
-    props = {p.id: p for p in project.get_properties()}
-    result: dict[int, dict[int, Any]] = {}
-
     with project._data_reader() as reader:
-        for pid in pid_list:
-            prop = props.get(pid)
-            if prop is None:
-                continue
-            values = reader.get_values_for_instances(
-                instance_ids, pid, prop.mode or 'id', prop.system_key
-            )
-            for inst_id, val in values.items():
-                result.setdefault(inst_id, {})[pid] = val
+        result = reader.instance_values(instance_ids, pid_list)
 
     return Response(content=orjson.dumps(result, option=orjson.OPT_NON_STR_KEYS), media_type='application/json')
 
@@ -700,205 +610,21 @@ def get_property_column(
 
     Each line: {"ids": [...], "values": [...], "state": {counter_instance_value, max_instance_value}}
     """
-    import json as _json
-
-    props = {p.id: p for p in project.get_properties()}
-    prop  = props.get(prop_id)
-    if prop is None:
+    if not any(p.id == prop_id for p in project.get_properties()):
         raise HTTPException(404, f'Property {prop_id} not found')
-
-    from panoptic.core.databases.data.system_properties import SYSTEM_PROPERTY_MAP
 
     def _generate():
         with project._data_reader() as reader:
-            mode = prop.mode or 'id'
-
-            # System properties — stream from instances table directly
-            if prop.system_key and prop.system_key in SYSTEM_PROPERTY_MAP:
-                system_def = SYSTEM_PROPERTY_MAP[prop.system_key]
-                if system_def.source == 'instance':
-                    n = reader.conn.execute(
-                        f"SELECT COUNT(*) FROM {INSTANCES_SCHEMA.table}"
-                    ).fetchone()[0]
-
-                    cursor = reader.conn.execute(
-                        f"SELECT id, {system_def.col} FROM {INSTANCES_SCHEMA.table}"
-                    )
-
-                    counter = 0
-                    while rows := cursor.fetchmany(_STREAM_BATCH):
-                        ids = [r[0] for r in rows]
-                        values = [_dumps(r[1]) for r in rows]
-                        counter += len(rows)
-                        yield msgspec.json.encode(StreamResult(
-                            instance_values=[InstanceValuesColumn(prop_id, ids, values)],
-                            state=LoadState(
-                                counter_instance_value=counter,
-                                max_instance_value=n,
-                            ),
-                        )) + b'\n'
-
-                else:
-                    # file-sourced system property (name, format, width, height, etc.)
-                    inst_cursor = reader.conn.execute(
-                        f"SELECT id, file_id FROM {INSTANCES_SCHEMA.table}"
-                    )
-                    inst_rows = []
-                    while rows := inst_cursor.fetchmany(_STREAM_BATCH):
-                        for r in rows:
-                            if r[1] is not None:
-                                inst_rows.append((r[0], r[1]))
-
-                    file_ids = [r[1] for r in inst_rows]
-                    file_to_val: dict[int, Any] = {}
-                    if file_ids:
-                        file_to_val = reader._file_system_values(system_def, file_ids)
-
-                    n = len(inst_rows)
-                    counter = 0
-                    batch: dict[int, Any] = {}
-                    for inst_id, file_id in inst_rows:
-                        batch[inst_id] = file_to_val.get(file_id)
-                        counter += 1
-                        if len(batch) >= _STREAM_BATCH:
-                            ids = list(batch.keys())
-                            values = [_dumps(batch[i]) for i in ids]
-                            yield msgspec.json.encode(StreamResult(
-                                instance_values=[InstanceValuesColumn(prop_id, ids, values)],
-                                state=LoadState(
-                                    counter_instance_value=counter,
-                                    max_instance_value=n,
-                                ),
-                            )) + b'\n'
-                            batch = {}
-
-                    if batch:
-                        ids = list(batch.keys())
-                        values = [_dumps(batch[i]) for i in ids]
-                        yield msgspec.json.encode(StreamResult(
-                            instance_values=[InstanceValuesColumn(prop_id, ids, values)],
-                            state=LoadState(
-                                counter_instance_value=n,
-                                max_instance_value=n,
-                            ),
-                        )) + b'\n'
-
-                return
-
-            # Tag properties — use iter_column_values with 'tag' mode
-            if reader._is_tag_property(prop_id):
-                # Tags are stored per-instance (instance_tag_values) for id-mode
-                # properties, or per-sha1 (sha1_tag_values) for sha1-mode ones.
-                # This branch used to read instance_tag_values only, so sha1-mode
-                # tag/multi_tags columns streamed empty and could not be grouped or
-                # sorted. Detect which table actually holds the rows — mirroring the
-                # display path's mode routing — and stream from it.
-                n = reader.conn.execute(
-                    f"SELECT COUNT(*) FROM {INSTANCE_TAG_VALUES_SCHEMA.table} "
-                    f"WHERE property_id = ? AND operation = ?",
-                    (prop_id, OP_CREATE),
-                ).fetchone()[0]
-
-                grouped: dict[int, list[int]] = {}
-                if n > 0:
-                    cursor = reader.conn.execute(
-                        f"SELECT instance_id, tag_id FROM {INSTANCE_TAG_VALUES_SCHEMA.table} "
-                        f"WHERE property_id = ? AND operation = ?",
-                        (prop_id, OP_CREATE),
-                    )
-                else:
-                    cursor = reader.conn.execute(
-                        f"SELECT i.id, stv.tag_id FROM {SHA1_TAG_VALUES_SCHEMA.table} stv "
-                        f"JOIN {INSTANCES_SCHEMA.table} i ON i.sha1 = stv.sha1 "
-                        f"WHERE stv.property_id = ? AND stv.operation = ?",
-                        (prop_id, OP_CREATE),
-                    )
-                    n = reader.conn.execute(
-                        f"SELECT COUNT(DISTINCT i.id) FROM {SHA1_TAG_VALUES_SCHEMA.table} stv "
-                        f"JOIN {INSTANCES_SCHEMA.table} i ON i.sha1 = stv.sha1 "
-                        f"WHERE stv.property_id = ? AND stv.operation = ?",
-                        (prop_id, OP_CREATE),
-                    ).fetchone()[0]
-
-                counter = 0
-                for row in cursor:
-                    grouped.setdefault(row[0], []).append(row[1])
-                    if len(grouped) >= _STREAM_BATCH:
-                        ids = list(grouped.keys())
-                        values = [_dumps(v) for v in grouped.values()]
-                        counter += len(ids)
-                        yield msgspec.json.encode(StreamResult(
-                            instance_values=[InstanceValuesColumn(prop_id, ids, values)],
-                            state=LoadState(
-                                counter_instance_value=counter,
-                                max_instance_value=n,
-                            ),
-                        )) + b'\n'
-                        grouped = {}
-
-                if grouped:
-                    ids = list(grouped.keys())
-                    values = [_dumps(v) for v in grouped.values()]
-                    counter += len(ids)
-                    yield msgspec.json.encode(StreamResult(
-                        instance_values=[InstanceValuesColumn(prop_id, ids, values)],
-                        state=LoadState(
-                            counter_instance_value=counter,
-                            max_instance_value=n,
-                        ),
-                    )) + b'\n'
-
-                return
-
-            # Regular properties — detect mode and stream
-            n, mode = reader.count_column_values(prop_id)
-
-            if mode == 'id':
-                cursor = reader.conn.execute(
-                    f"SELECT instance_id, value FROM {INSTANCE_VALUES_SCHEMA.table} WHERE property_id = ?",
-                    (prop_id,),
-                )
-            elif mode == 'sha1':
-                cursor = reader.conn.execute(
-                    f"SELECT i.id, sv.value FROM {SHA1_VALUES_SCHEMA.table} sv "
-                    f"JOIN {INSTANCES_SCHEMA.table} i ON i.sha1 = sv.sha1 "
-                    f"WHERE sv.property_id = ?",
-                    (prop_id,),
-                )
-            elif mode == 'file':
-                cursor = reader.conn.execute(
-                    f"SELECT i.id, fv.value FROM {FILE_VALUES_SCHEMA.table} fv "
-                    f"JOIN {INSTANCES_SCHEMA.table} i ON i.file_id = fv.file_id "
-                    f"WHERE fv.property_id = ?",
-                    (prop_id,),
-                )
-            else:
-                # No data for this property
-                yield msgspec.json.encode(StreamResult(
-                    instance_values=[InstanceValuesColumn(prop_id, [], [])],
-                    state=LoadState(
-                        counter_instance_value=0,
-                        max_instance_value=0,
-                    ),
-                )) + b'\n'
-                return
-
-            counter = 0
-            while rows := cursor.fetchmany(_STREAM_BATCH):
-                ids = [r[0] for r in rows]
-                # The `value` column is a JSON column: the raw SQL read above bypasses the
-                # schema decoder, so r[1] is ALREADY JSON text. Re-encoding it here would
-                # double-encode (a string value arriving front-side as "\"test\"" — visible
-                # as quotes in the property inputs), so pass it through untouched.
-                values = ['null' if r[1] is None else r[1] for r in rows]
-                counter += len(rows)
-                yield msgspec.json.encode(StreamResult(
-                    instance_values=[InstanceValuesColumn(prop_id, ids, values)],
-                    state=LoadState(
-                        counter_instance_value=counter,
-                        max_instance_value=n,
-                    ),
-                )) + b'\n'
+            sent = False
+            for line in reader.column_lines(prop_id, _STREAM_BATCH):
+                sent = True
+                yield msgspec.json.encode(line) + b'\n'
+        if not sent:
+            # no data for this property: one empty line, as before
+            yield msgspec.json.encode(StreamResult(
+                instance_values=[InstanceValuesColumn(prop_id, [], [])],
+                state=LoadState(counter_instance_value=0, max_instance_value=0),
+            )) + b'\n'
 
     return StreamingResponse(_generate(), media_type='application/x-ndjson')
 
@@ -913,16 +639,8 @@ def stream_instances_base(project: Project = Depends(_dep)):
     """
     def _generate():
         with project._data_reader() as reader:
-            total = reader.conn.execute(
-                f"SELECT COUNT(*) FROM {INSTANCES_SCHEMA.table}"
-            ).fetchone()[0]
-            first = True
-            for ids, sha1s, file_ids in reader.iter_instance_base(_STREAM_BATCH):
-                batch: dict = {'ids': ids, 'sha1s': sha1s, 'file_ids': file_ids}
-                if first:
-                    batch['total'] = total
-                    first = False
-                yield msgspec.json.encode(batch) + b'\n'
+            for line in reader.instances_base_lines(_STREAM_BATCH):
+                yield msgspec.json.encode(line) + b'\n'
 
     return StreamingResponse(_generate(), media_type='application/x-ndjson')
 
@@ -1132,7 +850,8 @@ def upsert_commit_route(req: UpsertRequest, project: Project = Depends(_dep), us
 
     if (upsert.properties or upsert.tags or upsert.instance_values
             or upsert.sha1_values or upsert.file_values or upsert.property_groups):
-        project.apply_upsert_commit('ui', upsert, author=user_id)
+        with _write_errors():
+            project.apply_upsert_commit('ui', upsert, author=user_id)
 
     return {
         'properties': [
@@ -1167,9 +886,11 @@ def delete_commit_route(req: DeleteRequest, project: Project = Depends(_dep), us
     _readonly_guard(project, (i for i in touched if i is not None), existing)
 
     reload = False
-    # Structural (instances): hard delete + GC, not undoable → frontend full-reload.
+    # Structural (instances): their own undoable commit (D23); the frontend full-reloads, it
+    # cannot drop instances from a delta.
     if req.empty_instances:
-        project.delete_instances(list(req.empty_instances))
+        with _write_errors():
+            project.delete_instances(list(req.empty_instances), author=user_id)
         reload = True
 
     # Logged (properties / tags / property_groups): unified revertable commit.
@@ -1179,7 +900,8 @@ def delete_commit_route(req: DeleteRequest, project: Project = Depends(_dep), us
         property_groups=[PropertyGroup(id=i, operation=OP_DELETE) for i in req.empty_property_groups],
     )
     if commit.properties or commit.tags or commit.property_groups:
-        project.apply_commit('ui', commit, author=user_id)
+        with _write_errors():
+            project.apply_commit('ui', commit, author=user_id)
 
     return {'ok': True, 'reload': reload}
 
@@ -1194,8 +916,10 @@ def _commit_info(c) -> dict:
 @project_router.post('/undo')
 def undo_route(project: Project = Depends(_dep), user_id: str = None):
     """Undo the caller's own most recent still-active commit. Commits authored by other users
-    are never touched: selective undo is per-author (see DataWriter.undo)."""
-    commit = project.undo(author=user_id)
+    are never touched: selective undo is per-author (01 §7 rule 6). An undo whose result
+    would break the structure is refused with 409 (ConflictError), nothing written."""
+    with _write_errors():
+        commit = project.undo(author=user_id)
     if commit is None:
         raise HTTPException(400, 'Nothing to undo')
     return _json(_commit_info(commit))
@@ -1206,8 +930,10 @@ def redo_route(project: Project = Depends(_dep), user_id: str = None):
     """Redo the caller's own oldest undone commit (LIFO against undo). Per-author, as above.
 
     A commit the caller superseded with a later edit is no longer on the redo stack — that
-    branch ended when they edited again (see DataWriter._discard_redo)."""
-    commit = project.redo(author=user_id)
+    branch ended when they edited again (01 §7 rule 6). A conflicting redo is refused with
+    409, as undo."""
+    with _write_errors():
+        commit = project.redo(author=user_id)
     if commit is None:
         raise HTTPException(400, 'Nothing to redo')
     return _json(_commit_info(commit))
@@ -1263,8 +989,10 @@ def get_commits_route(project: Project = Depends(_dep), limit: int = 500):
 
 @project_router.post('/set_commit_active')
 def set_commit_active_route(req: _CommitActiveRequest, project: Project = Depends(_dep)):
-    """Toggle a single commit on/off (non-sequential undo). Grid refreshes via db_update."""
-    project.set_commit_active(req.id, req.active)
+    """Toggle a single commit on/off (non-sequential undo). Grid refreshes via db_update.
+    A conflicting toggle is refused with 409, as undo."""
+    with _write_errors():
+        project.set_commit_active(req.id, req.active)
     return {'ok': True}
 
 
@@ -1776,10 +1504,12 @@ def merge_tags_route(req: _TagMergeRequest, project: Project = Depends(_dep), us
                                   value=sorted(new_tag_set), commit_id=0, operation=OP_UPDATE)
                 )
 
-    if upsert.tags or upsert.instance_values or upsert.sha1_values:
-        project.apply_upsert_commit('ui', upsert, author=user_id)
-
-    project.apply_delete_commit('ui', DeleteCommit(tags=removed_ids), author=user_id)
+    # one undo unit: both commits share one group_id (D4-style grouping)
+    with _write_errors(), write_group() as group:
+        if upsert.tags or upsert.instance_values or upsert.sha1_values:
+            project.apply_upsert_commit('ui', upsert, author=user_id, group=group)
+        project.apply_delete_commit('ui', DeleteCommit(tags=removed_ids), author=user_id,
+                                    group=group)
 
     return {
         'empty_tags': list(removed_ids),
@@ -1856,7 +1586,8 @@ def delete_empty_clones_route(project: Project = Depends(_dep)):
             to_delete.update(sorted(ids)[1:])
 
     if to_delete:
-        project.delete_instances(list(to_delete))
+        with _write_errors():
+            project.delete_instances(list(to_delete))
 
     return {'deleted': len(to_delete), 'reload': bool(to_delete)}
 

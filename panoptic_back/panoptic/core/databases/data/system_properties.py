@@ -8,9 +8,10 @@ class SystemProperty(NamedTuple):
     dtype: str   # property dtype ('id', 'sha1', 'text', 'number', 'date', 'folder')
     mode: str    # property mode: 'id' | 'sha1' | 'file'
     source: str  # DB lookup source: 'instance' | 'file'
-    col: str     # column name in that source table ('path' is built, see DataReader._file_system_values)
+    col: str     # column name in that source table ('path' is built from the folder path and name)
 
 
+# Their data.db rows have fixed ids: layout3/table_ids.py SYSTEM_PROPERTY_ROWS (keep in step).
 SYSTEM_PROPERTIES: list[SystemProperty] = [
     SystemProperty('id',         'id',     'id',   'instance', 'id'),
     SystemProperty('sha1',       'sha1',   'sha1', 'instance', 'sha1'),
@@ -42,6 +43,6 @@ def is_readonly(prop: Property) -> bool:
     (a plugin, an import) declared it non-editable via access='read'.
 
     Only the route layer enforces this: plugins and the importer commit straight
-    through DataWriter and must stay able to write their own read-only properties.
+    through the project writer and must stay able to write their own read-only properties.
     """
     return bool(prop.system_key) or prop.access == 'read'

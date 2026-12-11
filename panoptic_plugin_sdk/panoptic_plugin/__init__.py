@@ -11,7 +11,7 @@ from .models import (
     Sha1Value, Tag, Vector, VectorType,
 )
 from .plugin import Plugin, action
-from .project import ProjectData
+from .project import ProjectData, ProjectVersionError, WriteUnit
 from .protocol import OP_CREATE, OP_DELETE, OP_UPDATE, PROTOCOL_VERSION, SDK_VERSION
 from .rpc import RpcError
 from .tasks import FunctionTask, Task, TaskCancelled
@@ -19,7 +19,7 @@ from .tasks import FunctionTask, Task, TaskCancelled
 __version__ = SDK_VERSION
 
 __all__ = [
-    'Plugin', 'action', 'ProjectData', 'Task', 'FunctionTask', 'TaskCancelled', 'RpcError',
+    'Plugin', 'action', 'ProjectData', 'ProjectVersionError', 'WriteUnit', 'Task', 'FunctionTask', 'TaskCancelled', 'RpcError',
     'ActionContext', 'ActionResult', 'Group', 'Score', 'ScoreList', 'Notif', 'NotifType', 'NotifFunction',
     'PropertyId', 'OwnVectorType', 'InputFile', 'FolderPath', 'FilePath',
     'Instance', 'File', 'Folder', 'FileSource', 'Property', 'PropertyGroup', 'Tag',

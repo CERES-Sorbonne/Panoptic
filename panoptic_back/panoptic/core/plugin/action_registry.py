@@ -169,7 +169,11 @@ class ActionRegistry:
     def call(self, function_id: str, ctx: ActionContext) -> ActionResult:
         if function_id not in self.actions:
             raise KeyError(f'Action {function_id!r} not found')
-        return self.actions[function_id].call(ctx)
+        # D4: every data.db write of one action call (and of the tasks it queues, see
+        # PluginProjectInterface.add_task) is one undoable group
+        from panoptic.core.project.write_group import write_group
+        with write_group():
+            return self.actions[function_id].call(ctx)
 
     def get_all(self) -> dict[str, FunctionDescription]:
         return {action_id: a.description for action_id, a in self.actions.items()}

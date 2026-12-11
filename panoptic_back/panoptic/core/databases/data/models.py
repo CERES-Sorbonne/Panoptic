@@ -13,7 +13,7 @@ class Commit(msgspec.Struct, array_like=True):
     source: str
     timestamp: datetime
     # `active` is the *enabled* bit of the versioning model: a commit contributes to the
-    # resolved state iff active == 1. Undo/redo simply flip it (see DataWriter.set_commit_active).
+    # resolved state iff active == 1. Undo/redo flip it (layout3 `Writer.set_commit_active`).
     active: int
     # Who authored the commit. Enables per-user, non-sequential selective undo: a user undoes
     # their own most-recent enabled commit regardless of its position in the global log.
