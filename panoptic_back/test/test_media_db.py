@@ -209,6 +209,12 @@ def test_upsert_map_updates_existing():
     assert result[0].count == 20
 
 
+def test_list_maps_leaves_out_data():
+    db = _setup()
+    db.upsert_map(Map(id=4, source='umap', name='A', key='sha1', count=2, data=['s1', 0.0, 1.0, 's2', 2.0, 3.0]))
+    assert db.list_maps() == [{'id': 4, 'source': 'umap', 'name': 'A', 'key': 'sha1', 'count': 2}]
+
+
 # ------------------------------------------------------------------
 # Picking a rendition for a size (/image/by_size)
 # ------------------------------------------------------------------

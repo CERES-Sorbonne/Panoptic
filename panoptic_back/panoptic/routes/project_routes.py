@@ -1539,7 +1539,8 @@ def delete_tab(tab_id: str, project: Project = Depends(_dep)):
 
 @project_router.get('/list_maps')
 def list_maps(project: Project = Depends(_dep)):
-    return [_db_to_dict(m) for m in project.get_maps()]
+    # Metadata only: the client fetches a map's points with /map/{id} when it shows it
+    return project.list_maps()
 
 
 @project_router.get('/map/{map_id}')

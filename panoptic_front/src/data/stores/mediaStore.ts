@@ -142,7 +142,13 @@ export const useMediaStore = defineStore('mediaStore', () => {
         let idx = { ...maps.value }
         if (!mapList) {
             mapList = await apiListMaps()
+            const loaded = idx
             idx = {}
+            // The list carries no point data: keep the points already loaded for an unchanged map.
+            for (const m of mapList ?? []) {
+                const old = loaded[m.id]
+                if (old?.data && old.key === m.key && old.count === m.count) m.data = old.data
+            }
         }
         if (!mapList) return
         for (const m of mapList) {
