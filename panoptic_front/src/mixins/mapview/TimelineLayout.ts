@@ -189,18 +189,28 @@ export interface MapTimeline extends MapGrid {
     axis: TimelineAxis
 }
 
-// Timeline over every point of a map ([sha1, x, y, ...]); `times` is index-aligned with the
-// points, NaN for an image without a value.
-export function mapTimeline(data: any[], times: ArrayLike<number>, density = 1.5): MapTimeline {
-    const n = Math.floor(data.length / 3)
+// Cell key of an image at one of its dates, when each date gets its own cell. Undated: the sha1.
+export function dateKey(sha1: string, time: number) {
+    return Number.isFinite(time) ? `${sha1}@${time}` : sha1
+}
+
+// Timeline over the points of a map ([sha1, x, y, ...]); `times` holds one value per entry, NaN
+// for none. Without `point`, entry i is map point i and its cell is keyed by sha1. With it, entry
+// j is map point point[j] and its cell is keyed by dateKey: an image can take several cells.
+export function mapTimeline(data: any[], times: ArrayLike<number>, density = 1.5, point?: ArrayLike<number>): MapTimeline {
+    const n = times.length
+    const at = (j: number) => point ? point[j] : j
     const xs = new Float64Array(n), ys = new Float64Array(n)
-    for (let i = 0; i < n; i++) {
-        xs[i] = data[i * 3 + 1]
-        ys[i] = data[i * 3 + 2]
+    for (let j = 0; j < n; j++) {
+        xs[j] = data[at(j) * 3 + 1]
+        ys[j] = data[at(j) * 3 + 2]
     }
     const a = computeTimeline(times, xs, ys, density)
     const cells = new Map<string, number>()
-    for (let i = 0; i < n; i++) cells.set(data[i * 3], a.row[i] * a.cols + a.col[i])
+    for (let j = 0; j < n; j++) {
+        const sha1 = data[at(j) * 3]
+        cells.set(point ? dateKey(sha1, times[j]) : sha1, a.row[j] * a.cols + a.col[j])
+    }
     return { cols: a.cols, rows: a.rows, cells, axis: a.axis }
 }
 

@@ -55,6 +55,90 @@ export interface AtlasLoadProgress {
     total: number
 }
 
+/**
+ * Loaded sheet textures, keyed by atlas id, version and sheet index. They belong to one WebGL
+ * context: their pixels are freed once uploaded, so another context could not upload them again.
+ */
+export class SheetTextureCache {
+    private textureCache = new Map<string, THREE.Texture>()
+    // Sheets still downloading, under the same keys. A newer loadLayers() call (map switch,
+    // regrouping) reuses them instead of starting a second download.
+    private pendingTextures = new Map<string, Promise<THREE.Texture>>()
+    private currentAtlasId: number | null = null
+    private currentAtlasVersion: number | undefined = undefined
+
+    private getCacheKey(atlas: ImageAtlas, sheetIndex: number): string {
+        return `${atlas.id}_${atlas.version ?? 0}_${sheetIndex}`
+    }
+
+    /**
+     * Re-importing a source rewrites atlas id 0's sheets on disk, so the previous version's
+     * textures are now garbage: free them instead of letting them leak. Different ids stay
+     * cached to support quick switching between multiple atlases.
+     */
+    public useAtlas(atlas: ImageAtlas) {
+        if (this.currentAtlasId === atlas.id && this.currentAtlasVersion !== atlas.version) {
+            this.clearAtlasFromCache(atlas.id, this.currentAtlasVersion)
+        }
+        this.currentAtlasId = atlas.id
+        this.currentAtlasVersion = atlas.version
+    }
+
+    /**
+     * The texture of one sheet: from the cache, from a download already running, or downloaded.
+     */
+    public get(atlas: ImageAtlas, sheetIndex: number, baseUrl: string): Promise<THREE.Texture> {
+        const key = this.getCacheKey(atlas, sheetIndex)
+        const cached = this.textureCache.get(key)
+        if (cached) return Promise.resolve(cached)
+        const running = this.pendingTextures.get(key)
+        if (running) return running
+
+        // The version query param busts the browser's HTTP cache: the sheet path is
+        // identical across rebuilds, so without it we can be served the old PNG.
+        const url = `${baseUrl}atlas_sheet/${atlas.id}/${sheetIndex}`
+            + (atlas.version !== undefined ? `?v=${atlas.version}` : '')
+        const promise: Promise<THREE.Texture> = loadSheet(url).then(texture => {
+            // Dropped while downloading (rebuilt atlas, disposed context): nothing will use it.
+            if (this.pendingTextures.get(key) !== promise) {
+                freeTexture(texture)
+                throw new Error(`atlas sheet ${key} dropped`)
+            }
+            this.pendingTextures.delete(key)
+            this.textureCache.set(key, texture)
+            return texture
+        }, error => {
+            if (this.pendingTextures.get(key) === promise) this.pendingTextures.delete(key)
+            throw error
+        })
+        this.pendingTextures.set(key, promise)
+        return promise
+    }
+
+    /**
+     * Clears textures for a specific atlas from the cache. Pass a version to only drop that
+     * one generation's sheets, or omit it to drop every generation of the atlas.
+     */
+    private clearAtlasFromCache(atlasId: number, version?: number) {
+        const prefix = version !== undefined ? `${atlasId}_${version}_` : `${atlasId}_`
+        for (const [key, texture] of [...this.textureCache]) {
+            if (!key.startsWith(prefix)) continue
+            freeTexture(texture)
+            this.textureCache.delete(key)
+        }
+        for (const key of [...this.pendingTextures.keys()]) {
+            if (key.startsWith(prefix)) this.pendingTextures.delete(key)
+        }
+    }
+
+    public dispose() {
+        this.textureCache.forEach(freeTexture)
+        this.textureCache.clear()
+        // running downloads free their texture when they land
+        this.pendingTextures.clear()
+    }
+}
+
 export class AtlasLayerManager {
     private scene: THREE.Scene
     private layers: AtlasLayer[] = []
@@ -67,17 +151,10 @@ export class AtlasLayerManager {
     private _fill = false
     private _pointSize = 1
     
-    // Loaded sheet textures, keyed by atlas id, version and sheet index. They belong to this
-    // manager's renderer: their pixels are freed once uploaded, so another WebGL context could
-    // not upload them again.
-    private textureCache = new Map<string, THREE.Texture>()
-    // Sheets still downloading, under the same keys. A newer loadLayers() call (map switch,
-    // regrouping) reuses them instead of starting a second download.
-    private pendingTextures = new Map<string, Promise<THREE.Texture>>()
+    // Sheets already on the GPU of this manager's renderer, shared with the next map view.
+    private sheets: SheetTextureCache
     // Atlas versions fully loaded at least once this session (see wasAtlasLoaded).
     private static loadedAtlases = new Set<string>()
-    private currentAtlasId: number | null = null
-    private currentAtlasVersion: number | undefined = undefined
     // Guards against a second loadLayers() call starting before a first one's per-sheet texture
     // loads finish: disposeLayers() only clears whatever is in `this.layers` at the moment it
     // runs, it can't stop an older, already-in-flight call from later pushing its own (stale)
@@ -91,15 +168,9 @@ export class AtlasLayerManager {
     // every sheet. A superseded call stops reporting, so the numbers always describe the newest load.
     public onProgress: ((progress: AtlasLoadProgress) => void) | null = null
 
-    constructor(scene: THREE.Scene) {
+    constructor(scene: THREE.Scene, sheets: SheetTextureCache) {
         this.scene = scene
-    }
-
-    /**
-     * Generates a cache key for a specific atlas sheet
-     */
-    private getCacheKey(atlas: ImageAtlas, sheetIndex: number): string {
-        return `${atlas.id}_${atlas.version ?? 0}_${sheetIndex}`
+        this.sheets = sheets
     }
 
     /**
@@ -119,16 +190,7 @@ export class AtlasLayerManager {
         // Only dispose layers, not textures (they're cached)
         this.disposeLayers()
 
-        // Textures are cached per (atlas id, version, sheet). Re-importing a source rewrites
-        // atlas id 0's sheets on disk, so the previous version's textures are now garbage —
-        // free them instead of letting them leak. Different ids stay cached to support quick
-        // switching between multiple atlases.
-        if (this.currentAtlasId === atlas.id && this.currentAtlasVersion !== atlas.version) {
-            this.clearAtlasFromCache(atlas.id, this.currentAtlasVersion)
-        }
-
-        this.currentAtlasId = atlas.id
-        this.currentAtlasVersion = atlas.version
+        this.sheets.useAtlas(atlas)
 
         // Group points by sheet index
         const sheetPointsMap: PointData[][] = Array.from({ length: atlas.atlasNb }, () => [])
@@ -160,7 +222,7 @@ export class AtlasLayerManager {
                 if (token !== this.loadToken) return
                 const s = sheets[next++]
                 try {
-                    const texture = await this.sheetTexture(atlas, s, baseUrl)
+                    const texture = await this.sheets.get(atlas, s, baseUrl)
                     // Re-check right after the await too: this is the actual window where a newer
                     // call is most likely to have started and finished its own disposeLayers().
                     if (token !== this.loadToken) return
@@ -179,37 +241,6 @@ export class AtlasLayerManager {
         if (token === this.loadToken && progress.failed === 0) {
             AtlasLayerManager.loadedAtlases.add(`${atlas.id}_${atlas.version ?? 0}`)
         }
-    }
-
-    /**
-     * The texture of one sheet: from the cache, from a download already running, or downloaded.
-     */
-    private sheetTexture(atlas: ImageAtlas, sheetIndex: number, baseUrl: string): Promise<THREE.Texture> {
-        const key = this.getCacheKey(atlas, sheetIndex)
-        const cached = this.textureCache.get(key)
-        if (cached) return Promise.resolve(cached)
-        const running = this.pendingTextures.get(key)
-        if (running) return running
-
-        // The version query param busts the browser's HTTP cache: the sheet path is
-        // identical across rebuilds, so without it we can be served the old PNG.
-        const url = `${baseUrl}atlas_sheet/${atlas.id}/${sheetIndex}`
-            + (atlas.version !== undefined ? `?v=${atlas.version}` : '')
-        const promise: Promise<THREE.Texture> = loadSheet(url).then(texture => {
-            // Dropped while downloading (rebuilt atlas, unmounted view): nothing will use it.
-            if (this.pendingTextures.get(key) !== promise) {
-                freeTexture(texture)
-                throw new Error(`atlas sheet ${key} dropped`)
-            }
-            this.pendingTextures.delete(key)
-            this.textureCache.set(key, texture)
-            return texture
-        }, error => {
-            if (this.pendingTextures.get(key) === promise) this.pendingTextures.delete(key)
-            throw error
-        })
-        this.pendingTextures.set(key, promise)
-        return promise
     }
 
     private addLayer(atlas: ImageAtlas, texture: THREE.Texture, points: PointData[], sheetIndex: number, zoomUniform: { value: number }) {
@@ -249,16 +280,12 @@ export class AtlasLayerManager {
     }
 
     /**
-     * Full cleanup including textures - call this when the component unmounts
+     * Disposes the layers and stops any running loadLayers() call. The sheet textures stay in
+     * their cache, which outlives this manager.
      */
     public dispose() {
-        // stops any running loadLayers() call
         this.loadToken++
         this.disposeLayers()
-        this.textureCache.forEach(freeTexture)
-        this.textureCache.clear()
-        // running downloads free their texture when they land
-        this.pendingTextures.clear()
     }
 
     /**
@@ -267,22 +294,6 @@ export class AtlasLayerManager {
      */
     public static wasAtlasLoaded(atlas: ImageAtlas): boolean {
         return AtlasLayerManager.loadedAtlases.has(`${atlas.id}_${atlas.version ?? 0}`)
-    }
-
-    /**
-     * Clears textures for a specific atlas from the cache. Pass a version to only drop that
-     * one generation's sheets, or omit it to drop every generation of the atlas.
-     */
-    private clearAtlasFromCache(atlasId: number, version?: number) {
-        const prefix = version !== undefined ? `${atlasId}_${version}_` : `${atlasId}_`
-        for (const [key, texture] of [...this.textureCache]) {
-            if (!key.startsWith(prefix)) continue
-            freeTexture(texture)
-            this.textureCache.delete(key)
-        }
-        for (const key of [...this.pendingTextures.keys()]) {
-            if (key.startsWith(prefix)) this.pendingTextures.delete(key)
-        }
     }
 
     public setZoomParams(params: ZoomParams) {

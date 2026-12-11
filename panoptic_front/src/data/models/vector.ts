@@ -108,6 +108,8 @@ export interface PointData {
     ratio: number,
     // One instance of the sha1 pile the point draws
     id?: number,
+    // Layout cell key when it is not the sha1: the timeline with one point per date (dateKey).
+    key?: string,
     border?: number
     borderColor?: string
     order: number

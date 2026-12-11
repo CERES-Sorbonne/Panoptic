@@ -850,6 +850,8 @@
         "grid_layout": "Disposition en grille",
         "timeline_layout": "Disposition chronologique",
         "time_property": "Propriété de temps de la chronologie",
+        "timeline_per_date": "Une image par date",
+        "timeline_per_date_tooltip": "Une image dont les instances ont plusieurs dates apparaît à chacune d'elles",
         "undated": "sans date",
         "no_time_property_title": "Aucune propriété de temps",
         "no_time_property": "La chronologie a besoin d'une propriété de type date ou nombre.",

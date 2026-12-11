@@ -8,6 +8,7 @@ import { HDLayer } from './HDLayer'
 import { DetailLayer, MAX_DETAIL_TILES } from './DetailLayer'
 import { HoverPointLayer } from './HoverPointLayer'
 import { AtlasLayerManager } from './AtlasLayerManager'
+import { acquireGLContext, releaseGLContext, type GLContext } from './GLContextPool'
 import { LassoLayer } from './LassoLayer'
 import { SnakeLayer } from './SnakeLayer'
 import { GridBrushLayer, type BrushGrid } from './GridBrushLayer'
@@ -26,6 +27,7 @@ export class MapRenderer {
     private container: HTMLElement
     private scene: THREE.Scene
     private camera!: THREE.OrthographicCamera
+    private gl!: GLContext
     private renderer!: THREE.WebGLRenderer
     private controls!: MapControls
     private requestID: number | null = null
@@ -86,7 +88,7 @@ export class MapRenderer {
         this.initCamera()
         this.initRenderer()
 
-        this.atlasLayers = new AtlasLayerManager(this.scene)
+        this.atlasLayers = new AtlasLayerManager(this.scene, this.gl.sheets)
         this.atlasLayers.setZoomParams(this.activeZoomParams())
 
         this.hdLayer = new HDLayer(this.scene, baseImgUrl)
@@ -141,11 +143,8 @@ export class MapRenderer {
     }
 
     private initRenderer() {
-        this.renderer = new THREE.WebGLRenderer({
-            antialias: true,
-            alpha: false,
-            powerPreference: "high-performance",
-        })
+        this.gl = acquireGLContext(useDataStore().baseUrl)
+        this.renderer = this.gl.renderer
         this.renderer.setPixelRatio(this.targetPixelRatio())
         this.renderer.setSize(this.container.clientWidth, this.container.clientHeight)
         this.renderer.outputColorSpace = THREE.SRGBColorSpace
@@ -271,7 +270,7 @@ export class MapRenderer {
         this.hoveredPoint = foundPoint
 
         if (foundPoint) {
-            const instanceId = useColumnStore().getInstancesBySha1(foundPoint.sha1)[0]
+            const instanceId = foundPoint.id ?? useColumnStore().getInstancesBySha1(foundPoint.sha1)[0]
             if (!this.hoverPreview) {
                 this.hdLayer.unhover()
                 this.hoverPointLayer.unhover()
@@ -493,8 +492,8 @@ export class MapRenderer {
         if (this.requestID) cancelAnimationFrame(this.requestID)
         this.resizeObserver.disconnect()
         this.controls.dispose()
-        this.renderer.dispose()
         this.atlasLayers.dispose()
+        this.lassoLayer.dispose()
         this.hdLayer?.dispose()
         this.detailLayer.dispose()
         this.hoverPointLayer?.dispose()
@@ -503,5 +502,6 @@ export class MapRenderer {
         this.regions.dispose()
         this.timeAxis.dispose()
         this.scene.clear()
+        releaseGLContext(this.gl)
     }
 }

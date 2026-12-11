@@ -19,21 +19,21 @@ function sameTags(a: number[], b: number[]) {
 }
 
 /**
- * Adds `tagId` to (or removes it from) every instance of the given images, in a single commit so
- * one brush stroke is one undo step. Images whose value would not change are left out.
+ * Adds `tagId` to (or removes it from) the given instances of each image, in a single commit so
+ * one brush stroke is one undo step. A property shared by all instances of an image (sha1 mode)
+ * is written on the whole image. Values that would not change are left out.
  *
  * Current values come from the full column, which commits and undos keep up to date (the map's
  * highlight reads it too). The instance store would miss them: it keeps no entry for an instance
  * fetched while it had no value.
  */
-export async function paintTag(propertyId: number, tagId: number, sha1s: string[], remove: boolean) {
+export async function paintTag(propertyId: number, tagId: number, images: { sha1: string, ids: number[] }[], remove: boolean) {
     const data = useDataStore()
     const columnStore = useColumnStore()
     const property = data.properties[propertyId]
     if (!property || !paintableProperty(property)) return
 
     await columnStore.requireFullColumn(propertyId)
-    const idsBySha1 = sha1s.map(sha1 => columnStore.getInstancesBySha1(sha1))
     const current = (id: number): number[] => {
         const slot = columnStore.slotMap.get(id)
         const value = slot === undefined ? null : columnStore.readSlot(propertyId, slot)
@@ -42,8 +42,7 @@ export async function paintTag(propertyId: number, tagId: number, sha1s: string[
 
     const instanceValues: InstancePropertyValue[] = []
     const imageValues: ImagePropertyValue[] = []
-    sha1s.forEach((sha1, i) => {
-        const ids = idsBySha1[i]
+    images.forEach(({ sha1, ids }) => {
         if (property.mode === PropertyMode.sha1) {
             if (!ids.length) return
             const old = current(ids[0])

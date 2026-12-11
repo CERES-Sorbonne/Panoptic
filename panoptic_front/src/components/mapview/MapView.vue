@@ -15,7 +15,7 @@ import { imageWorldSize } from '@/mixins/mapview/MapRenderer'
 import { imageTypeSizes } from '@/mixins/mapview/DetailLayer'
 import { apiGetImageTypes } from '@/data/api/projectApi'
 import { cellCenter, DEFAULT_GRID_DENSITY, mapGrid, type MapGrid } from '@/mixins/mapview/GridLayout'
-import { mapTimeline, timePosition, timeTicks, type MapTimeline, type TimeKind } from '@/mixins/mapview/TimelineLayout'
+import { dateKey, mapTimeline, timePosition, timeTicks, type MapTimeline, type TimeKind } from '@/mixins/mapview/TimelineLayout'
 import { konamiMatcher, SnakeGame, type Cell, type SnakeDir, type SnakeState } from '@/mixins/mapview/GridSnake'
 import { isCellTool, nextBrushSize } from '@/mixins/mapview/GridBrush'
 import { paintableProperty, paintTag } from './paintTag'
@@ -128,6 +128,13 @@ watch([layout, timeProperties], ([l, list]) => {
     if (l === 'timeline' && !timeProperty.value) props.mapOptions.timePropertyId = list[0]?.id ?? null
 }, { immediate: true })
 const timeColumnLoaded = (propId: number) => columnStore.fullColumnStatus[propId] === 'loaded'
+// The time property splitting the points by date (one point per image and distinct date of its
+// instances), or null for one point per image.
+function wantedPerDate(): number | null {
+    const propId = timeProperty.value?.id
+    return layout.value === 'timeline' && props.mapOptions.timelinePerDate && propId != null && timeColumnLoaded(propId)
+        ? propId : null
+}
 
 // The groups selected in the group-list island — their points render at full strength while every
 // other point on the map dims out, giving a "solo these groups" effect. A plain click solos one
@@ -204,8 +211,6 @@ onUnmounted(() => zoomModal.hide(zoomOwner))
 // hovered image (and not at all during the find game).
 const zoomedId = computed(() => zoomModal.open && zoomModal.owner === zoomOwner ? zoomModal.image?.id : null)
 
-// The map is keyed by sha1 (one point per sha1); the tree by slot.
-let sha1ToPoint: { [sha1: string]: PointData } = {}
 // Display leaves of the current tree, with the colour they paint their points with. A ref (not a
 // plain let) since the group-list island reads it directly in the template.
 const leaves = shallowRef<{ id: number, name: string, value?: Group['meta']['propertyValues'][number], color: string, points: PointData[], clusterParentId?: number }[]>([])
@@ -228,8 +233,8 @@ let gridCells: { cols: number, rows: number, cellPoint: Int32Array } | null = nu
 let timeline: MapTimeline | null = null
 // The time axis is drawn along the bottom of the map (the HUDs move up to clear it).
 const hasTimeAxis = ref(false)
-// Index in `points` of each sha1's point.
-let pointIndex = new Map<string, number>()
+// Index in `points` of each point.
+let pointIndex = new Map<PointData, number>()
 // For each point, the index in `leaves` of the group whose colour it takes (-1: none).
 let pointLeaf = new Int32Array(0)
 
@@ -347,6 +352,8 @@ let builtSlots: number[] | null = null
 // Length too: an incremental add pushes into the SAME root.slots array (GroupManager
 // addUpdatedToGroups), so array identity alone would miss new images.
 let builtSlotCount = -1
+// The time property the points are split by (wantedPerDate when they were built).
+let builtPerDate: number | null = null
 
 const selectNamespace = computed(() => props.collection.selectionNamespace)
 
@@ -413,7 +420,7 @@ const hasClusters = computed(() => leaves.value.some(l => l.clusterParentId != n
 
 function buildLeaves() {
     const groups = displayLeaves()
-    const sha1s = columnStore.sha1s()
+    const pts = points.value
     const colors = generateColors(groups.length)
 
     const res: { id: number, name: string, value?: Group['meta']['propertyValues'][number], color: string, points: PointData[], clusterParentId?: number }[] = []
@@ -421,8 +428,8 @@ function buildLeaves() {
         const color = leafColor(g, colors[index])
         const seen = new Set<PointData>()
         for (const slot of g.slots ?? []) {
-            const point = sha1ToPoint[sha1s[slot]]
-            if (point) seen.add(point)
+            const i = pointOfSlot[slot]
+            if (i >= 0) seen.add(pts[i])
         }
         if (seen.size) res.push({ id: g.id, name: leafName(g, index), value: g.name ? undefined : g.meta?.propertyValues?.[0], color, points: Array.from(seen), clusterParentId: clusterParentOf(g) })
     })
@@ -463,7 +470,7 @@ function updateColors() {
         for (const point of ls[li].points) {
             point.border = borderWidth.value
             point.borderColor = ls[li].color
-            const i = pointIndex.get(point.sha1)
+            const i = pointIndex.get(point)
             if (i !== undefined) pointLeaf[i] = li
         }
     }
@@ -656,14 +663,14 @@ function applyLayout(pts: PointData[], mapId: number) {
     const mapData = media.maps[mapId]?.data
     const grid = !mapData ? null
         : layout.value === 'grid' ? mapGrid(toRaw(mapData), gridDensity.value)
-        : layout.value === 'timeline' ? currentTimeline(toRaw(mapData))
+        : layout.value === 'timeline' ? currentTimeline(toRaw(mapData), builtPerDate != null)?.timeline ?? null
         : null
     timeline = grid && 'axis' in grid ? grid as MapTimeline : null
     if (grid) {
         const size = imageWorldSize(props.imageSize)
         const cellPoint = new Int32Array(grid.cols * grid.rows).fill(-1)
         pts.forEach((p, i) => {
-            const cell = grid.cells.get(p.sha1)!
+            const cell = grid.cells.get(p.key ?? p.sha1)!
             cellPoint[cell] = i
             ;[p.x, p.y] = cellCenter(grid, cell, size)
         })
@@ -677,43 +684,78 @@ function applyLayout(pts: PointData[], mapId: number) {
     }
 }
 
-// Value of the time property for each point of the map ([sha1, x, y, ...]), NaN when it has none.
-// Several instances of one sha1 take the first value found.
-function mapTimes(mapData: any[], propId: number): Float64Array {
+interface TimeEntries {
+    times: Float64Array
+    // Map point of each entry; null when entry i is map point i.
+    point: Int32Array | null
+}
+
+// Timeline entries of a map ([sha1, x, y, ...]): one per point, with the first value found among
+// its instances (NaN without one). With perDate, one per distinct value of its instances instead,
+// or a single undated entry when none has a value.
+function mapTimeEntries(mapData: any[], propId: number, perDate: boolean): TimeEntries {
     const raw = columnStore.getRawBuffer(propId) as Float64Array | undefined
     const sha1s = columnStore.sha1s()
     const deleted = columnStore.deletedMask()
-    const bySha1 = new Map<string, number>()
+    const n = Math.floor(mapData.length / 3)
+    if (!perDate) {
+        const bySha1 = new Map<string, number>()
+        if (raw) {
+            for (let s = 0; s < sha1s.length; s++) {
+                const sha1 = sha1s[s], v = raw[s]
+                if (sha1 && Number.isFinite(v) && !deleted[s] && !bySha1.has(sha1)) bySha1.set(sha1, v)
+            }
+        }
+        const times = new Float64Array(n)
+        for (let i = 0; i < n; i++) times[i] = bySha1.get(mapData[i * 3]) ?? NaN
+        return { times, point: null }
+    }
+    const bySha1 = new Map<string, Set<number>>()
     if (raw) {
         for (let s = 0; s < sha1s.length; s++) {
             const sha1 = sha1s[s], v = raw[s]
-            if (sha1 && Number.isFinite(v) && !deleted[s] && !bySha1.has(sha1)) bySha1.set(sha1, v)
+            if (!sha1 || !Number.isFinite(v) || deleted[s]) continue
+            let values = bySha1.get(sha1)
+            if (!values) bySha1.set(sha1, values = new Set())
+            values.add(v)
         }
     }
-    const n = Math.floor(mapData.length / 3)
-    const times = new Float64Array(n)
-    for (let i = 0; i < n; i++) times[i] = bySha1.get(mapData[i * 3]) ?? NaN
-    return times
+    const times: number[] = [], point: number[] = []
+    for (let i = 0; i < n; i++) {
+        const values = bySha1.get(mapData[i * 3])
+        if (!values) {
+            times.push(NaN)
+            point.push(i)
+            continue
+        }
+        for (const v of [...values].sort((a, b) => a - b)) {
+            times.push(v)
+            point.push(i)
+        }
+    }
+    return { times: Float64Array.from(times), point: Int32Array.from(point) }
 }
 
-function sameTimes(a: Float64Array, b: Float64Array) {
-    if (a.length !== b.length) return false
-    for (let i = 0; i < a.length; i++) if (a[i] !== b[i] && !(isNaN(a[i]) && isNaN(b[i]))) return false
+function sameEntries(a: TimeEntries, b: TimeEntries) {
+    if (a.times.length !== b.times.length || !a.point !== !b.point) return false
+    for (let i = 0; i < a.times.length; i++) if (a.times[i] !== b.times[i] && !(isNaN(a.times[i]) && isNaN(b.times[i]))) return false
+    if (a.point && b.point) for (let i = 0; i < a.point.length; i++) if (a.point[i] !== b.point[i]) return false
     return true
 }
 
 // Like the grid, the timeline spans the whole map, so a filter only empties cells. Rebuilt when
-// the map, the property, the density or a value changes.
-let timelineCache: { data: any[], propId: number, density: number, times: Float64Array, timeline: MapTimeline } | null = null
-function currentTimeline(mapData: any[]): MapTimeline | null {
+// the map, the property, the density, the per-date split or a value changes.
+let timelineCache: { data: any[], propId: number, perDate: boolean, density: number, entries: TimeEntries, timeline: MapTimeline } | null = null
+function currentTimeline(mapData: any[], perDate: boolean) {
     const propId = timeProperty.value?.id
     if (propId == null || !timeColumnLoaded(propId)) return null
-    const times = mapTimes(mapData, propId)
+    const entries = mapTimeEntries(mapData, propId, perDate)
     const c = timelineCache
-    if (c && c.data === mapData && c.propId === propId && c.density === gridDensity.value && sameTimes(c.times, times)) return c.timeline
-    const result = mapTimeline(mapData, times, gridDensity.value)
-    timelineCache = { data: mapData, propId, density: gridDensity.value, times, timeline: result }
-    return result
+    if (c && c.data === mapData && c.propId === propId && c.perDate === perDate && c.density === gridDensity.value
+        && sameEntries(c.entries, entries)) return c
+    const result = mapTimeline(mapData, entries.times, gridDensity.value, entries.point ?? undefined)
+    timelineCache = { data: mapData, propId, perDate, density: gridDensity.value, entries, timeline: result }
+    return timelineCache
 }
 
 function syncTimeAxis() {
@@ -775,7 +817,12 @@ function syncBrushGrid() {
 
 // Re-places the points after a layout or density change, framing the images that were on screen.
 function relayout() {
-    if (builtMapId == null || !points.value.length) return
+    if (builtMapId == null) return
+    if (wantedPerDate() !== builtPerDate) {
+        showMap(builtMapId, true)
+        return
+    }
+    if (!points.value.length) return
     const inView = renderer.value?.getPointsInView() ?? []
     applyLayout(points.value, builtMapId)
     syncBrushGrid()
@@ -788,7 +835,7 @@ function relayout() {
 }
 
 function rescaleGrid(imageSize: number, previous: number) {
-    if (!cellLayout.value || builtMapId == null || !points.value.length) return
+    if (!cellLayout.value || builtMapId == null || !points.value.length || wantedPerDate() !== builtPerDate) return
     applyLayout(points.value, builtMapId)
     syncBrushGrid()
     syncTimeAxis()
@@ -816,7 +863,7 @@ async function showMap(mapId: number, force = false) {
     const root = props.collection.result?.root
     const slots = root?.slots ?? null
     const fastPath = !force && mapId === builtMapId && root === builtRoot && slots === builtSlots
-        && (slots?.length ?? -1) === builtSlotCount
+        && (slots?.length ?? -1) === builtSlotCount && wantedPerDate() === builtPerDate
     // Nothing that can move a point changed → recolour only (no GPU re-upload).
     if (fastPath) {
         buildLeaves()
@@ -868,29 +915,42 @@ async function showMap(mapId: number, force = false) {
     const allSha1s = columnStore.sha1s()
     const allIds = columnStore.instanceIds()
 
-    // The map draws exactly what the tree holds: the root's slots, mapped to sha1 (one point per
-    // sha1, first slot wins). No second membership source — this is the same set the scrollers
-    // iterate. A filter matching nothing draws nothing.
-    const sha1ToId: { [sha1: string]: number } = {}
-    if (slots) {
-        for (let i = 0; i < slots.length; i++) {
-            const sha1 = allSha1s[slots[i]]
-            if (sha1 && !(sha1 in sha1ToId)) sha1ToId[sha1] = allIds[slots[i]]
-        }
-    } else {
-        for (let s = 0; s < columnStore.slotCount(); s++) {
-            const sha1 = allSha1s[s]
-            if (sha1 && !(sha1 in sha1ToId)) sha1ToId[sha1] = allIds[s]
-        }
+    // With perDate, one point per image and date: the entries of the timeline, keyed by dateKey.
+    let perDate = wantedPerDate()
+    const dated = perDate != null ? currentTimeline(toRaw(values), true) : null
+    if (!dated) perDate = null
+    const times = perDate != null ? columnStore.getRawBuffer(perDate) as Float64Array : null
+    // A slot's point key. With perDate, an undated instance of a dated image has no cell: not drawn.
+    const keyOf = (slot: number): string | null => {
+        const sha1 = allSha1s[slot]
+        if (!sha1 || !dated) return sha1 || null
+        const key = dateKey(sha1, times![slot])
+        return dated.timeline.cells.has(key) ? key : null
     }
 
-    const newSha1ToPoint: { [sha1: string]: PointData } = {}
-    const sha1ToIndex = new Map<string, number>()
+    // The map draws exactly what the tree holds: the root's slots, mapped to their point (one per
+    // sha1, or per sha1 and date; first slot wins). No second membership source — this is the
+    // same set the scrollers iterate. A filter matching nothing draws nothing.
+    const drawnSlots: ArrayLike<number> = slots ?? Int32Array.from({ length: columnStore.slotCount() }, (_, s) => s)
+    const drawnKeys: (string | null)[] = new Array(drawnSlots.length)
+    const keyToId = new Map<string, number>()
+    for (let k = 0; k < drawnSlots.length; k++) {
+        const key = keyOf(drawnSlots[k])
+        drawnKeys[k] = key
+        if (key != null && !keyToId.has(key)) keyToId.set(key, allIds[drawnSlots[k]])
+    }
+
+    const keyToIndex = new Map<string, number>()
+    const newPointIndex = new Map<PointData, number>()
     const res: PointData[] = []
-    for (let i = 0; i < values.length; i += 3) {
-        const sha1 = values[i]
-        const instanceId = sha1ToId[sha1]
-        if (instanceId === undefined || sha1 in newSha1ToPoint) continue
+    const entries = dated?.entries
+    const count = entries ? entries.times.length : Math.floor(values.length / 3)
+    for (let j = 0; j < count; j++) {
+        const i = entries ? entries.point![j] : j
+        const sha1 = values[i * 3]
+        const key = entries ? dateKey(sha1, entries.times[j]) : sha1
+        const instanceId = keyToId.get(key)
+        if (instanceId === undefined || keyToIndex.has(key)) continue
 
         // `Instance` (data.instances) carries no width/height — those are system columns,
         // read through the column store keyed by instance id.
@@ -900,13 +960,14 @@ async function showMap(mapId: number, force = false) {
 
         const p: PointData = {
             id: instanceId,
-            x: values[i + 1] * mapSpread.value,
-            y: values[i + 2] * mapSpread.value,
-            sx: values[i + 1],
-            sy: values[i + 2],
+            x: values[i * 3 + 1] * mapSpread.value,
+            y: values[i * 3 + 2] * mapSpread.value,
+            sx: values[i * 3 + 1],
+            sy: values[i * 3 + 2],
             z: BASE_Z,
             color: defaultColor,
             sha1: sha1,
+            key: entries ? key : undefined,
             ratio,
             order: 1,
             border: 0.0,
@@ -915,22 +976,21 @@ async function showMap(mapId: number, force = false) {
             opacity: 1.0,
             borderColor: defaultColor
         }
-        sha1ToIndex.set(sha1, res.length)
+        keyToIndex.set(key, res.length)
+        newPointIndex.set(p, res.length)
         res.push(p)
-        newSha1ToPoint[sha1] = p
     }
 
     const newPointOfSlot = new Int32Array(columnStore.slotCount()).fill(-1)
-    const drawnSlots = slots ?? newPointOfSlot.keys()
-    for (const slot of drawnSlots) {
-        const sha1 = allSha1s[slot]
-        const i = sha1 ? sha1ToIndex.get(sha1) : undefined
-        if (i !== undefined) newPointOfSlot[slot] = i
+    for (let k = 0; k < drawnSlots.length; k++) {
+        const key = drawnKeys[k]
+        const i = key != null ? keyToIndex.get(key) : undefined
+        if (i !== undefined) newPointOfSlot[drawnSlots[k]] = i
     }
 
+    builtPerDate = perDate
     applyLayout(res, mapId)
-    sha1ToPoint = newSha1ToPoint
-    pointIndex = sha1ToIndex
+    pointIndex = newPointIndex
     pointOfSlot = newPointOfSlot
     points.value = res
     syncBrushGrid()
@@ -965,13 +1025,27 @@ async function showMap(mapId: number, force = false) {
 
 // ── Actions ───────────────────────────────────────────────────────────────────
 
-// A point stands for its sha1, so this takes every instance sharing it (sha1-pile rule).
-function selectPoints(selectedPoints: PointData[], remove: boolean) {
-    const ids: number[] = []
-    for (const point of selectedPoints) {
-        const instanceIds = columnStore.getInstancesBySha1(point.sha1)
-        if (instanceIds.length) ids.push(...instanceIds)
+// The instances each point stands for: every instance of its sha1 (sha1-pile rule), or with one
+// point per date, those of its date.
+function pointInstances(selectedPoints: PointData[]): number[][] {
+    if (builtPerDate == null) return selectedPoints.map(p => columnStore.getInstancesBySha1(p.sha1))
+    const times = columnStore.getRawBuffer(builtPerDate) as Float64Array
+    const sha1s = columnStore.sha1s()
+    const ids = columnStore.instanceIds()
+    const deleted = columnStore.deletedMask()
+    const wanted = new Set(selectedPoints.map(p => p.sha1))
+    const byKey = new Map<string, number[]>()
+    for (const p of selectedPoints) byKey.set(p.key ?? p.sha1, [])
+    for (let s = 0; s < sha1s.length; s++) {
+        const sha1 = sha1s[s]
+        if (!sha1 || deleted[s] || !wanted.has(sha1)) continue
+        byKey.get(dateKey(sha1, times[s]))?.push(ids[s])
     }
+    return selectedPoints.map(p => byKey.get(p.key ?? p.sha1)!)
+}
+
+function selectPoints(selectedPoints: PointData[], remove: boolean) {
+    const ids = pointInstances(selectedPoints).flat()
     if (remove) props.collection.unselectImages(ids)
     else props.collection.selectImages(ids)
 }
@@ -1006,7 +1080,8 @@ async function paintPoints(selectedPoints: PointData[], remove: boolean) {
     for (const p of selectedPoints) paintPending.set(p, !remove)
     refreshPaint()
     try {
-        await paintTag(property.id, tag.id, selectedPoints.map(p => p.sha1), remove)
+        const ids = pointInstances(selectedPoints)
+        await paintTag(property.id, tag.id, selectedPoints.map((p, i) => ({ sha1: p.sha1, ids: ids[i] })), remove)
     } catch (e) {
         console.error('tag brush: commit failed', e)
     } finally {
@@ -1319,7 +1394,10 @@ function scheduleTimelineRefresh() {
         const c = timelineCache
         const mapData = builtMapId != null ? media.maps[builtMapId]?.data : null
         if (!c || !mapData || layout.value !== 'timeline') return
-        if (!sameTimes(c.times, mapTimes(toRaw(mapData), c.propId))) relayout()
+        if (sameEntries(c.entries, mapTimeEntries(toRaw(mapData), c.propId, c.perDate))) return
+        // Split by date, a new date can add or drop points.
+        if (builtPerDate != null) showMap(builtMapId!, true)
+        else relayout()
     })
 }
 data.onChange.addListener(scheduleTimelineRefresh)
@@ -1347,6 +1425,7 @@ watch(layout, (val) => {
 watch(gridDensity, () => { if (cellLayout.value) relayout() })
 watch(mapSpread, () => { if (layout.value === 'scatter') relayout() })
 watch(() => timeProperty.value?.id, () => { if (layout.value === 'timeline') relayoutWhenReady() })
+watch(() => props.mapOptions.timelinePerDate, () => { if (layout.value === 'timeline') relayoutWhenReady() })
 watch(fillCells, (val) => renderer.value?.setFillCells(val))
 watch(groupOutlines, () => syncGroupRegions())
 watch(borderWidth, () => updateColors())
@@ -1425,6 +1504,8 @@ onMounted(async () => {
             @update:map-spread="props.mapOptions.mapSpread = $event" @delete:map="deleteMap"
             :time-properties="layout == 'timeline' ? timeProperties : null" :time-property-id="timeProperty?.id ?? null"
             @update:time-property-id="props.mapOptions.timePropertyId = $event"
+            :timeline-per-date="!!props.mapOptions.timelinePerDate"
+            @update:timeline-per-date="props.mapOptions.timelinePerDate = $event"
             :atlas-load="atlasLoad" :map-missing="mapMissingCount" :score-filter="scoreFilter"
             @update:score-threshold="props.mapOptions.scoreThreshold = $event" />
 

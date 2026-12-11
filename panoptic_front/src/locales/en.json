@@ -844,6 +844,8 @@
         "grid_layout": "Grid layout",
         "timeline_layout": "Timeline layout",
         "time_property": "Time property of the timeline",
+        "timeline_per_date": "One image per date",
+        "timeline_per_date_tooltip": "An image whose instances have several dates shows at each of them",
         "undated": "undated",
         "no_time_property_title": "No time property",
         "no_time_property": "The timeline needs a date or number property.",
