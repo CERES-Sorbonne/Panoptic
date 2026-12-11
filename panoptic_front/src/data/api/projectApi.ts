@@ -246,8 +246,9 @@ export async function apiConfirmImport(params) {
     return keysToCamel(res.data) as { taskId: string }
 }
 
-export const apiExportProperties = async (name?: string, images?: number[], key?: string, properties?: number[], exportImages = false) => {
-    let res = await projectApi.post('/export', { name, images, properties, exportImages, key })
+export const apiExportProperties = async (name?: string, images?: number[], key?: string, properties?: number[], exportImages = false,
+    groups?: { name: string, images: number[] }[]) => {
+    await projectApi.post('/export', { name, images, properties, export_images: exportImages, key, groups })
 }
 
 export async function apiReImportFolder(folderId: number) {

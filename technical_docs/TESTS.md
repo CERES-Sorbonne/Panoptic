@@ -15,7 +15,8 @@ cd panoptic_back && python -m pytest test panoptic/core/task/tests
   jour des params d'un plugin (validation, `Enum` enregistrés en JSON puis rechargés).
 - Les bases (`*_db.py`), le modèle undo / redo (`test_undo_redo.py`), la migration des anciens
   projets (`test_legacy_migration.py`, `test_conversion.py`), l'import de dossier et l'import / export
-  CSV (`test_import_export.py`, sur les images et CSV de `test/data`).
+  CSV, dont l'export découpé par groupe avec ou sans images (`test_import_export.py`, sur les images et
+  CSV de `test/data`).
 - Les actions de plugin (`test_action_registry.py`) : conditions d'affichage des paramètres
   (`visible_if`), un paramètre caché garde sa valeur par défaut même si l'UI l'envoie. Un nombre ou un
   booléen reçu en texte (champ vidé, saisie en cours) est converti, ou garde sa valeur par défaut.

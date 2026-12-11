@@ -233,3 +233,25 @@ def test_export_import_round_trip(project, tmp_path, csv_name):
         assert _export(other, tmp_path, 'second') == first
     finally:
         other.close()
+
+
+@pytest.mark.parametrize('copy_images', [False, True])
+def test_export_split_by_groups(project, tmp_path, copy_images):
+    """One csv per group (one folder holding data.csv + images/ when images are copied);
+    unsafe or duplicate group names are made usable as file names, empty groups skipped."""
+    _import_csv(project, DATA / 'import.csv')
+    ids = sorted(i.id for i in project.get_instances())
+    props = [p.id for p in project.get_properties() if not p.system_key]
+    groups = [('a/b', ids[:3]), ('A/B', ids[3:5]), ('empty', []), ('rest', ids[5:])]
+    out = Path(project.exporter.export_data(path=str(tmp_path), name='split', properties=props,
+                                            copy_images=copy_images, groups=groups))
+
+    names = ['a_b', 'A_B (2)', 'rest']
+    if copy_images:
+        assert sorted(p.name for p in out.iterdir()) == sorted(names)
+        csvs = [out / n / 'data.csv' for n in names]
+        assert [len(list((out / n / 'images').iterdir())) for n in names] == [3, 2, 5]
+    else:
+        assert sorted(p.name for p in out.iterdir()) == sorted(f'{n}.csv' for n in names)
+        csvs = [out / f'{n}.csv' for n in names]
+    assert [len(c.read_text().splitlines()) - 1 for c in csvs] == [3, 2, 5]
