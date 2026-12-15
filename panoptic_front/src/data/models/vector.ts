@@ -102,6 +102,9 @@ export interface PointData {
     // 1 = visible, 0 = hidden by the similarity search's score threshold.
     opacity?: number
     sha1: string
+    // The point's entry in the map data: its sha1 in a sha1 map (one point per image), its
+    // instance id in an instance map (one point per instance, an image can show several times).
+    key: string | number
     // Position in the projection; x/y are where the current layout draws the point.
     sx: number
     sy: number

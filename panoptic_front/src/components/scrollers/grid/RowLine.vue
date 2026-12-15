@@ -1,22 +1,24 @@
 <script setup lang="ts">
+import { useRowColumnStore, useRowEntryStore } from '@/data/composables/useRows'
 import Zoomable from '@/components/Zoomable.vue';
 import CenteredImage from '@/components/images/CenteredImage.vue';
+import MosaicImage from '@/components/images/MosaicImage.vue';
 import SelectCircle from '@/components/inputs/SelectCircle.vue';
 import type { GroupInspector } from '@/core/group/inspector'
 import { ModalId, Property, PropertyType } from '@/data/models';
 import { PileRowLine, RowLine } from '@/components/scrollers/types';
 import { usePanopticStore } from '@/data/stores/panopticStore';
-import { useColumnStore } from '@/data/stores/columnStore';
-import { emptyInstanceEntry, useInstanceStore } from '@/data/stores/instanceStore';
+import { emptyInstanceEntry } from '@/data/stores/instanceStore';
 import { computed, inject } from 'vue';
 import GridPropInput from './GridPropInput.vue';
 import GridCellView from './GridCellView.vue';
 import { TabManager } from '@/core/TabManager';
 import { isTag } from '@/utils/utils';
 import { CellKey, cellEditingKey, openPropertiesOf, useCellEditing } from '../cellEditing';
+const rowEntries = useRowEntryStore()
 
 const panoptic = usePanopticStore()
-const columnStore = useColumnStore()
+const columnStore = useRowColumnStore()
 
 const props = defineProps<{
     tab: TabManager,
@@ -48,7 +50,7 @@ const instanceId = computed(() => {
 // Use the reactive instance from the store so property values populated by
 // InstanceData (via register) are reflected here without an extra fetch.
 const image = computed(() =>
-    useInstanceStore().instanceData[instanceId.value] ?? emptyInstanceEntry(instanceId.value)
+    rowEntries.instanceData[instanceId.value] ?? emptyInstanceEntry(instanceId.value)
 )
 
 // The group the row is drawn in: part of a cell's identity, the same image can be in several.
@@ -92,6 +94,9 @@ function openCell(key: CellKey, property: Property) {
 // The row is measured whole by its scroller (VirtualScroller's `measure`): the slot holding it is
 // observed, and measured again when it is given another row. Outside a GridScroller nothing
 // measures it; it still fits its content.
+
+// How the piles of the card level show their images.
+const cardView = computed(() => props.manager.cardLevel?.view ?? 'single')
 
 const pile = computed(() => {
     if (props.item.type == 'pile') {
@@ -159,7 +164,9 @@ function showModal() {
                 <!-- rowHeight - 4: the cell's 3px top padding and 1px bottom border (GridScroller's
                      imageSize + 4). Any taller and every image row would measure taller than the
                      size it is laid out at, and be corrected on each mount. -->
-                <CenteredImage :instance-id="image.id" :width="props.imageSize - 1" :height="props.rowHeight - 4" />
+                <MosaicImage v-if="cardView !== 'single' && pile?.slots.length > 1" :slots="pile.slots" :mode="cardView"
+                    :width="props.imageSize - 1" :height="props.rowHeight - 4" />
+                <CenteredImage v-else :instance-id="image.id" :width="props.imageSize - 1" :height="props.rowHeight - 4" />
                 <!-- Shown on CSS :hover rather than a mouseenter flag, which goes stale when the
                      scroller recycles this row (see tree/Image.vue). -->
                 <div class="h-100 box-shadow" :class="{ 'hover-only': !props.selected }" :style="{ width: props.imageSize + 'px' }"

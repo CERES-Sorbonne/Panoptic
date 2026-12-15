@@ -8,7 +8,7 @@ import { keyState } from '@/data/composables/keyState';
 import { Property, ModalId } from '@/data/models';
 import { ClusterLine, GroupViewMode, mosaicSlotCount } from '@/components/scrollers/types';
 import { usePanopticStore } from '@/data/stores/panopticStore';
-import { useColumnStore } from '@/data/stores/columnStore';
+import { useRowColumnStore } from '@/data/composables/useRows';
 import InstanceData from '@/components/data/InstanceData.vue';
 import VirtualScroller from '@/components/scrollers/virtual/VirtualScroller.vue';
 import { ScrollLayout, lineKey } from '@/components/scrollers/virtual/scrollLayout';
@@ -16,7 +16,7 @@ import type { LayoutSource, LineRef } from '@/components/scrollers/virtual/scrol
 import type { ViewRange } from '@/components/scrollers/virtual/virtualView';
 
 const panoptic = usePanopticStore()
-const columnStore = useColumnStore()
+const columnStore = useRowColumnStore()
 
 const props = defineProps<{
     imageSize: number,

@@ -2,14 +2,15 @@
 import { usePanopticStore } from '@/data/stores/panopticStore';
 import PropertyIcon from '../properties/PropertyIcon.vue';
 import CsvDropZone from './CsvDropZone.vue';
+import NumText from '@/components/utils/NumText.vue';
+import WithToolTip from '@/components/tooltips/withToolTip.vue';
 import { computed, Ref, ref, watch } from 'vue';
-import { ModalId, PropertyMode, UploadConfirm } from '@/data/models';
+import { ImportPreview, ModalId, PropertyMode, UploadConfirm } from '@/data/models';
 import { objValues } from '@/utils/utils';
 import { apiParseImport, apiConfirmImport, apiUploadPropertyCsv } from '@/data/api/projectApi';
 
 const panoptic = usePanopticStore()
 
-const fusionModes = ['first', 'last', 'all', 'new']
 const helpTypes = ['multi_tags', 'tag', 'number', 'text', 'checkbox', 'color', 'date', 'url']
 const helpExample = 'path;categories[multi_tags];score[number]\nimages/cat.jpg;animal,cute;12\nimages/car.jpg;vehicle;7'
 // Unmatched rows can number in the thousands; the list only needs to show the first ones.
@@ -20,11 +21,17 @@ const uploading = ref(false)
 const uploadConfirm: Ref<UploadConfirm> = ref(null)
 const take = ref({})
 const loading = ref(false)
-const fusion = ref('first')
 const relative = ref(true)
 const proposeReparse = ref(false)
 
+const ignoreEmpty = ref(false)
+
 const missing = ref(null)
+// key id: what the import changes, shown before confirming
+const preview = ref<ImportPreview | null>(null)
+const ignoredNames = computed(() => Object.values(uploadConfirm.value?.ignored ?? {}).join(', '))
+const previewEmpty = computed(() => preview.value && !preview.value.created && !preview.value.written && !preview.value.cleared)
+const awaitingConfirm = computed(() => missing.value?.length || preview.value != null)
 
 const uploadHasError = computed(() => {
     if (uploadConfirm.value == null) return false
@@ -52,10 +59,10 @@ const params = computed(() => {
     const properties = uploadConfirm.value.colToProperty
     const exclude = Object.keys(properties).filter(i => !take.value[i]).map(Number)
     const params = {
-        fusion: fusion.value,
         properties: properties,
         exclude: exclude,
-        relative: relative.value
+        relative: relative.value,
+        ignore_empty: ignoreEmpty.value
     }
     return params
 })
@@ -70,11 +77,12 @@ async function importFile() {
     try {
         const res = await apiParseImport(params.value)
         missing.value = res.missingRows
+        preview.value = res.preview ?? null
     } finally {
         loading.value = false
     }
     proposeReparse.value = false
-    if (!missing.value.length) {
+    if (!missing.value.length && !preview.value) {
         await confirmImport()
     }
 }
@@ -90,7 +98,7 @@ async function confirmImport() {
 }
 
 function onPrimary() {
-    if (missing.value?.length) confirmImport()
+    if (awaitingConfirm.value) confirmImport()
     else importFile()
 }
 
@@ -112,13 +120,16 @@ function clear() {
     uploadConfirm.value = null
     take.value = {}
     relative.value = true
-    fusion.value = 'first'
     loading.value = false
     missing.value = null
+    preview.value = null
+    ignoreEmpty.value = false
     proposeReparse.value = false
 }
 
 watch(relative, () => proposeReparse.value = true)
+watch(ignoreEmpty, () => proposeReparse.value = true)
+watch(take, () => proposeReparse.value = true, { deep: true })
 </script>
 
 <template>
@@ -148,6 +159,7 @@ watch(relative, () => proposeReparse.value = true)
                             <ul>
                                 <li>{{ $t('modals.import.help.3') }}</li>
                                 <li>{{ $t('modals.import.help.4') }}</li>
+                                <li>{{ $t('modals.import.help.11') }}</li>
                             </ul>
                         </li>
                         <li>{{ $t('modals.import.help.5') }} <code>name[type]</code></li>
@@ -220,7 +232,8 @@ watch(relative, () => proposeReparse.value = true)
                                     </span>
                                 </td>
                                 <td>
-                                    <div v-if="prop.id < 0" class="segmented mini"
+                                    <!-- keys path / file_id: file properties only -->
+                                    <div v-if="prop.id < 0 && uploadConfirm?.key == 'id'" class="segmented mini"
                                         :class="{ disabled: !take[col] }">
                                         <div class="segment" :class="{ selected: prop.mode == PropertyMode.sha1 }"
                                             @click="prop.mode = PropertyMode.sha1">
@@ -242,25 +255,68 @@ watch(relative, () => proposeReparse.value = true)
             </div>
 
             <template v-if="uploadConfirm?.key == 'path' && !uploadHasKeyError">
-                <div class="field">
-                    <div class="field-label">{{ $t('modals.import.fusion.title') }}</div>
-                    <div class="segmented">
-                        <div v-for="mode in fusionModes" :key="mode" class="segment"
-                            :class="{ selected: fusion == mode }" @click="fusion = mode">
-                            {{ $t('modals.import.fusion.' + mode) }}
-                        </div>
-                    </div>
-                    <div class="field-hint">{{ $t('modals.import.fusion.' + fusion + '_tooltip') }}</div>
-                </div>
-
                 <label class="switch-row">
                     <div>
-                        <div>{{ $t('modals.import.fusion.path') }}</div>
-                        <div class="field-hint">{{ $t('modals.import.fusion.path_tooltip') }}</div>
+                        <div>{{ $t('modals.import.relative_path') }}</div>
+                        <div class="field-hint">{{ $t('modals.import.relative_path_tooltip') }}</div>
                     </div>
                     <input type="checkbox" class="switch" v-model="relative" />
                 </label>
             </template>
+
+            <template v-if="(uploadConfirm?.key == 'id' || uploadConfirm?.key == 'file_id') && !uploadHasKeyError">
+                <label class="switch-row">
+                    <div>
+                        <div>{{ $t('modals.import.ignore_empty') }}</div>
+                        <div class="field-hint">{{ $t('modals.import.ignore_empty_tooltip') }}</div>
+                    </div>
+                    <input type="checkbox" class="switch" v-model="ignoreEmpty" />
+                </label>
+            </template>
+
+            <div v-if="ignoredNames" class="field-hint">
+                {{ $t('modals.import.ignored', { names: ignoredNames }) }}
+            </div>
+
+            <div v-if="preview" class="callout">
+                <i class="bi bi-info-circle callout-icon" />
+                <div class="callout-body">
+                    <div class="callout-title">{{ $t('modals.import.preview_title') }}</div>
+                    <div v-if="previewEmpty" class="callout-line">{{ $t('modals.import.preview_nothing') }}</div>
+                    <div v-if="preview.updated" class="callout-line">
+                        <NumText :keypath="uploadConfirm?.key == 'file_id' ? 'modals.import.preview_updated_files' : 'modals.import.preview_updated'" :values="{ count: preview.updated }" />
+                    </div>
+                    <div v-if="preview.created" class="callout-line">
+                        <NumText keypath="modals.import.preview_created" :values="{ count: preview.created }" />
+                    </div>
+                    <div v-if="preview.attached" class="callout-line">
+                        <NumText keypath="modals.import.preview_attached" :values="{ count: preview.attached }" />
+                    </div>
+                    <div v-if="preview.written" class="callout-line">
+                        <NumText keypath="modals.import.preview_written" :values="{ count: preview.written }" />
+                    </div>
+                    <div v-if="preview.cleared" class="callout-line">
+                        <NumText keypath="modals.import.preview_cleared" :values="{ count: preview.cleared }" />
+                    </div>
+                    <div v-if="preview.failed" class="callout-line">
+                        <NumText keypath="modals.import.preview_failed" :values="{ count: preview.failed }" />
+                    </div>
+                    <div v-if="preview.conflicts.length" class="callout-line">
+                        <WithToolTip message="modals.import.preview_conflicts_tooltip">
+                            <NumText keypath="modals.import.preview_conflicts" :values="{ count: preview.conflicts.length }" />
+                        </WithToolTip>
+                        <div class="missing-list">
+                            <div v-for="[row, column], k in preview.conflicts.slice(0, MISSING_SHOWN)" :key="k" class="missing-row">
+                                <span class="missing-line num">{{ $t('modals.import.row') }} {{ row + 1 }}</span>
+                                <span class="missing-key">{{ column }}</span>
+                            </div>
+                            <div v-if="preview.conflicts.length > MISSING_SHOWN" class="missing-row count num">
+                                … +{{ preview.conflicts.length - MISSING_SHOWN }}
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
 
             <div v-if="missing?.length" class="callout warn">
                 <i class="bi bi-exclamation-triangle callout-icon" />
@@ -272,6 +328,7 @@ watch(relative, () => proposeReparse.value = true)
                         <div v-for="line in missing.slice(0, MISSING_SHOWN)" :key="line[0]" class="missing-row">
                             <span class="missing-line num">{{ $t('modals.import.row') }} {{ line[0] + 1 }}</span>
                             <span class="missing-key">{{ line[1] }}</span>
+                            <span v-if="line[2]" class="missing-reason">{{ $t('modals.import.reason.' + line[2]) }}</span>
                         </div>
                         <div v-if="missing.length > MISSING_SHOWN" class="missing-row count num">
                             … +{{ missing.length - MISSING_SHOWN }}
@@ -283,15 +340,15 @@ watch(relative, () => proposeReparse.value = true)
         </div>
 
         <div class="import-footer">
-            <div v-if="missing?.length && proposeReparse" class="btn-action" :class="{ disabled: loading }"
+            <div v-if="awaitingConfirm && proposeReparse" class="btn-action" :class="{ disabled: loading }"
                 @click="importFile">
                 <i class="bi bi-arrow-repeat" />
                 {{ $t('modals.import.reparse') }}
             </div>
             <div class="btn-action primary" :class="{ disabled: !canImport }" @click="onPrimary">
                 <span v-if="loading" class="spinner-border spinner-border-sm" role="status" />
-                <i v-else class="bi" :class="missing?.length ? 'bi-check2' : 'bi-box-arrow-in-down'" />
-                {{ missing?.length ? $t('confirm') : $t('modals.import.import') }}
+                <i v-else class="bi" :class="awaitingConfirm ? 'bi-check2' : 'bi-box-arrow-in-down'" />
+                {{ awaitingConfirm ? $t('confirm') : $t('modals.import.import') }}
             </div>
         </div>
     </div>
@@ -456,6 +513,11 @@ tr.dimmed td:not(.cell-check) {
     flex: none;
     min-width: 64px;
     color: var(--text-tertiary);
+}
+
+.missing-reason {
+    color: var(--text-secondary);
+    white-space: nowrap;
 }
 
 .missing-key {

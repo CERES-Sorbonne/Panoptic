@@ -30,11 +30,11 @@ from datetime import datetime, timezone
 from itertools import groupby
 from pathlib import Path
 
-from panoptic.core.databases.layout3.schema import LAYOUT_VERSION
+from panoptic.core.databases.layout3.schema import LAYOUT_VERSION, PREVIOUS_LAYOUT_VERSION
 
 V2_OP_CREATE, V2_OP_UPDATE, V2_OP_DELETE = 1, 0, -1
 
-KIND_LAYOUT3 = 'layout3'  # the current layout (schema.LAYOUT_VERSION, 5); name kept
+KIND_LAYOUT3 = 'layout3'  # the current layout (schema.LAYOUT_VERSION, 6, or 5 before its rename); name kept
 KIND_LAYOUT3_V3 = 'layout3_v3'   # layout 3 (user_version 3): upgraded in place (`upgrade.py`)
 KIND_V2 = 'v2'
 KIND_V1 = 'v1'
@@ -157,7 +157,8 @@ def detect(path) -> tuple[str, int | None]:
 def _detect(conn) -> tuple[str, int | None]:
     user_version = conn.execute("PRAGMA user_version").fetchone()[0]
     tables = _tables(conn)
-    if user_version == LAYOUT_VERSION:
+    if user_version in (LAYOUT_VERSION, PREVIOUS_LAYOUT_VERSION):
+        # 5 is the current layout under its old names: `open_data_db` renames it in place
         return KIND_LAYOUT3, None
     if user_version == 3:
         return KIND_LAYOUT3_V3, None

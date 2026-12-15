@@ -221,14 +221,15 @@ async function updateTagToInstance() {
     const prop = property.value
     await columnStore.requireFullColumn(prop.id)
 
-    const col = columnStore.columnData[prop.id]
-    if (!col || col.kind !== 'tag') return
+    // A file property on instance rows reads through the cover index (no column of its own).
+    const { buf, index } = columnStore.rawColumn(prop.id)
+    if (!Array.isArray(buf)) return
 
     const idArray = columnStore.instanceIds()
     const slotCount = columnStore.slotCount()
 
     for (let s = 0; s < slotCount; s++) {
-        const tagIds = col.sparse[s]
+        const tagIds = buf[index ? index[s] : s] as number[] | null
         if (!tagIds) continue
 
         const instanceId = idArray[s]

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useRowEntryStore } from '@/data/composables/useRows'
 
 /**
  * Input for Tags connected directly to an image property
@@ -11,6 +12,7 @@ import { arrayEqual } from '@/utils/utils';
 import { Instance, Property } from '@/data/models';
 import { useDataStore } from '@/data/stores/dataStore';
 import { Exception } from 'sass';
+const rowEntries = useRowEntryStore()
 
 const data = useDataStore()
 
@@ -34,7 +36,7 @@ const localValue = ref([])
 
 const refProps = toRefs(props)
 // const propValue = computed(() => computedPropValue(props.property, props.image))
-const propValue = computed(() => data.instances[props.image.id]?.properties[props.property.id])
+const propValue = computed(() => rowEntries.instanceData[props.image.id]?.properties[props.property.id])
 
 function updateLocal() {
     localValue.value.length = 0

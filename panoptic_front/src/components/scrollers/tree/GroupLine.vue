@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useRowColumnStore } from '@/data/composables/useRows'
 import { ComputedRef, computed, inject, ref, watch } from 'vue'
 import StampDropdown from '@/components/inputs/StampDropdown.vue'
 import PropertyValue from '@/components/properties/PropertyValue.vue'
@@ -9,7 +10,6 @@ import type { GroupInspector } from '@/core/group/inspector'
 import { ImagePropertyValue, InstancePropertyValue, Property, PropertyMode, PropertyType, Tag, buildTag } from '@/data/models'
 import { GroupLine } from '@/components/scrollers/types'
 import { useDataStore } from '@/data/stores/dataStore'
-import { useColumnStore } from '@/data/stores/columnStore' // <-- Imported columnStore
 import { allChildrenSha1Groups } from '@/utils/utils'
 import ActionButton2 from '@/components/actions/ActionButton2.vue'
 import Dropdown from '@/components/dropdowns/Dropdown.vue'
@@ -19,7 +19,7 @@ import { clusterErrorText } from '@/core/group/ClusterManager'
 import { useI18n } from 'vue-i18n'
 
 const data = useDataStore()
-const columnStore = useColumnStore() // <-- Initialized column store
+const columnStore = useRowColumnStore() // <-- Initialized column store
 const selectNamespace = inject<ComputedRef<string>>('selectNamespace', computed(() => 'global'))
 const { t } = useI18n()
 
@@ -163,7 +163,8 @@ async function saveClusters(saveMode: SaveMode) {
     saving.value = true
 
     const children = group().children
-    const mode = allChildrenSha1Groups(group()) ? PropertyMode.sha1 : PropertyMode.id
+    // File and subimage rows can only carry a file (sha1) property.
+    const mode = columnStore.rowKind !== 'instance' || allChildrenSha1Groups(group()) ? PropertyMode.sha1 : PropertyMode.id
 
     const property: Property = { id: -1, name: 'Clustering', type: PropertyType.multi_tags, mode: mode }
     const [realTagIds, realPropId] = await Promise.all([
@@ -182,7 +183,9 @@ async function saveClusters(saveMode: SaveMode) {
         if (mode == PropertyMode.id) {
             instanceValues.push({ propertyId: realPropId, instanceId: img.id, value: img.tags })
         } else {
-            imageValues.push({ propertyId: realPropId, sha1: data.getSysField(img.id, 'sha1'), value: img.tags })
+            const slot = columnStore.slotMap.get(img.id)
+            const sha1 = slot === undefined ? null : columnStore.sha1s()[slot]
+            if (sha1) imageValues.push({ propertyId: realPropId, sha1, value: img.tags })
         }
     }
 

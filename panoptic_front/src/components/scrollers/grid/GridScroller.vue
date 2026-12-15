@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useRowColumnStore } from '@/data/composables/useRows'
 import { computed, onMounted, onUnmounted, provide, reactive, ref, shallowRef, watch } from 'vue';
 import TableHeader from './TableHeader.vue';
 import { keyState } from '@/data/composables/keyState';
@@ -8,7 +9,6 @@ import { Property, ModalId, PropertyMode } from '@/data/models';
 import { GroupLine, PileRowLine, RowLine } from '@/components/scrollers/types';
 import GridScrollerLine from './GridScrollerLine.vue';
 import { usePanopticStore } from '@/data/stores/panopticStore';
-import { useColumnStore } from '@/data/stores/columnStore';
 import { TabManager } from '@/core/TabManager';
 import InstanceData from '@/components/data/InstanceData.vue';
 import VirtualScroller from '@/components/scrollers/virtual/VirtualScroller.vue';
@@ -20,7 +20,7 @@ import { adjacentCellIn, revealOffset } from '@/components/scrollers/cellNavigat
 import { gridCellWalk, gridGroupLine, gridRow, gridSource } from './gridLines';
 
 const panoptic = usePanopticStore()
-const columnStore = useColumnStore()
+const columnStore = useRowColumnStore()
 
 // Type-based props: `manager` is the GroupInspector contract (a CollectionManager in the
 // main/view panes, a standalone GroupManager elsewhere), which has no runtime constructor.
@@ -49,7 +49,7 @@ const hearderHeight = ref(30)
 const scrollbarWidth = ref(0)
 const currentGroup = reactive({} as Group)
 const visibleProperties = computed(() => props.selectedProperties.filter(p => {
-    return p.mode == PropertyMode.sha1 || props.manager.groupState.sha1Mode == false
+    return p.mode == PropertyMode.sha1 || !props.manager.sha1Mode
 }))
 
 const tabState = computed(() => props.tab.state)

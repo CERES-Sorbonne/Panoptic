@@ -178,6 +178,10 @@ class UpsertCommit(msgspec.Struct):
     instance_values: dict[int, list[InstanceValue]] = msgspec.field(default_factory=dict)
     sha1_values: dict[int, list[Sha1Value]] = msgspec.field(default_factory=dict)
     file_values: dict[int, list[FileValue]] = msgspec.field(default_factory=dict)
+    # Instances with several images (layout 5): instance id -> its images in order, each a
+    # (sha1, path id or None). It replaces the one image of that id's entry in `instances`,
+    # whose own sha1 / file_id stay its first image (what the API shows).
+    instance_images: dict[int, list[tuple[str, Optional[int]]]] = msgspec.field(default_factory=dict)
 
 
 class DataCommit(msgspec.Struct):

@@ -1,15 +1,16 @@
 <script setup lang="ts">
+import { useRowColumnStore } from '@/data/composables/useRows'
 import { Property, Sha1Scores } from '@/data/models';
 import { ScrollerPileLine } from '@/components/scrollers/types';
 import ImageVue from './Image.vue';
 import { ImageIterator, SelectedImages } from '@/core/GroupManager';
-import { useColumnStore } from '@/data/stores/columnStore';
 import { ComputedRef, computed, inject } from 'vue';
-import { LineHost, lineIterators, treeLinesBuiltKey } from './treeLines';
+import { LineHost, cardViewKey, lineIterators, treeLinesBuiltKey } from './treeLines';
 
-const col = useColumnStore()
+const col = useRowColumnStore()
 const selectNamespace = inject<ComputedRef<string>>('selectNamespace', computed(() => 'global'))
 const linesBuilt = inject(treeLinesBuiltKey, undefined)
+const cardView = inject(cardViewKey, computed(() => 'single' as const))
 
 const props = defineProps<{
     imageSize: number
@@ -71,7 +72,7 @@ const previews = computed(() => {
         </div>
         <ImageVue :image="imageIt" :groupId="item.groupId" :size="props.imageSize"
             :width="cellWidth(i)"
-            :properties="props.properties" :selected="selected[col.instanceIds()[imageIt.slot]]" :selectedPreview="previews[col.instanceIds()[imageIt.slot]]"
+            :properties="props.properties" :mosaic="cardView" :selected="selected[col.instanceIds()[imageIt.slot]]" :selectedPreview="previews[col.instanceIds()[imageIt.slot]]"
             @update:selected="v => emits('update:selected-image', { id: col.instanceIds()[imageIt.slot], value: v })"
             v-for="imageIt, i in images" class="me-2 mb-2" />
 

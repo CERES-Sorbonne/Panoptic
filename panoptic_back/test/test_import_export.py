@@ -7,6 +7,8 @@ from pathlib import Path
 
 import pytest
 
+from instance_helpers import add_instance_per_path
+
 from panoptic.core.project.project import Project
 
 DATA = Path(__file__).parent / 'data'
@@ -18,13 +20,14 @@ def project(tmp_path):
     p = Project(tmp_path / 'proj')
     p.start()
     p.import_folder(str(IMAGES)).wait()
+    add_instance_per_path(p)   # a scan creates no instance
     yield p
     p.close()
 
 
 def _import_csv(project: Project, csv_path: Path) -> dict:
     project.importer.parse_headers(str(csv_path))
-    mapping = project.importer.verify_mapping(relative=True, fusion='new')
+    mapping = project.importer.verify_mapping(relative=True)
     project.importer.import_data_and_commit()
     return mapping
 
@@ -60,6 +63,17 @@ def _export(project: Project, folder: Path, name: str) -> list[list[str]]:
 # ---------------------------------------------------------------------------
 # Folder import
 # ---------------------------------------------------------------------------
+
+def test_import_folder_creates_no_instance(tmp_path):
+    p = Project(tmp_path / 'bare')
+    p.start()
+    try:
+        p.import_folder(str(IMAGES)).wait()
+        assert p.get_instances() == []
+        assert len(p.get_files()) == 10
+    finally:
+        p.close()
+
 
 def test_import_folder(project):
     assert len(project.get_instances()) == 10
@@ -113,7 +127,7 @@ def test_import_csv_with_empty_cells(project):
 
 def test_import_csv_reports_missing_rows(project):
     project.importer.parse_headers(str(DATA / 'import_with_missing.csv'))
-    mapping = project.importer.verify_mapping(relative=True, fusion='new')
+    mapping = project.importer.verify_mapping(relative=True)
     # number_200.png and number_300.png are not in the project
     assert len(mapping['missing_rows']) == 2
 
@@ -122,7 +136,7 @@ def test_import_csv_with_absolute_paths(project, tmp_path):
     csv_path = tmp_path / 'absolute.csv'
     csv_path.write_text(f'path;artiste[tag]\n{IMAGES / "number_1.png"};Monet\n', encoding='utf-8')
     project.importer.parse_headers(str(csv_path))
-    mapping = project.importer.verify_mapping(relative=False, fusion='new')
+    mapping = project.importer.verify_mapping(relative=False)
     project.importer.import_data_and_commit()
     assert mapping['missing_rows'] == []
     assert _values_by_file(project)['number_1.png'] == {'artiste': ['Monet']}
@@ -131,7 +145,7 @@ def test_import_csv_with_absolute_paths(project, tmp_path):
 def test_import_csv_as_task(project):
     """start_import writes the same values as a direct import, in a background task."""
     project.importer.parse_headers(str(DATA / 'import.csv'))
-    project.importer.verify_mapping(relative=True, fusion='new')
+    project.importer.verify_mapping(relative=True)
     task = project.importer.start_import()
     task.wait()
     assert task.state.finished and not task.state.cancelled
@@ -154,7 +168,7 @@ def test_import_csv_upload_is_deleted(project):
     second = Path(project.importer.file_path)
     assert not first.exists() and second.exists()
 
-    project.importer.verify_mapping(relative=True, fusion='new')
+    project.importer.verify_mapping(relative=True)
     project.importer.start_import().wait()
     assert not second.exists()
     assert _values_by_file(project)['number_7.png']['string'] == 'seven'
@@ -166,7 +180,7 @@ def test_import_csv_stopped_keeps_written_rows(project, monkeypatch):
     # One CSV row per commit
     monkeypatch.setattr(importer, '_COMMIT_VALUES', 1)
     project.importer.parse_headers(str(DATA / 'import.csv'))
-    project.importer.verify_mapping(relative=True, fusion='new')
+    project.importer.verify_mapping(relative=True)
     job = project.importer._take_import(None, None)
     progress = job.run()
     assert next(progress) == (1, 0)
@@ -183,7 +197,7 @@ def test_import_csv_counts_unparsable_cells(project, tmp_path):
                         'images/number_1.png;one;not a number\n'
                         'images/7-10/number_7.png;seven;7\n')
     project.importer.parse_headers(str(csv_path))
-    project.importer.verify_mapping(relative=True, fusion='new')
+    project.importer.verify_mapping(relative=True)
     task = project.importer.start_import()
     task.wait()
     assert task.state.failed == 1
@@ -193,23 +207,31 @@ def test_import_csv_counts_unparsable_cells(project, tmp_path):
     assert values['number_7.png']['number'] == 7
 
 
-def test_import_csv_fusion_new_copies_instance(project, tmp_path):
-    """With fusion 'new', a second row for an image whose instance is taken gets a new
-    instance of that image."""
-    csv_path = tmp_path / 'twice.csv'
-    csv_path.write_text('path;note[text]\n'
-                        'images/number_1.png;first\n'
-                        'images/number_1.png;second\n')
-    project.importer.parse_headers(str(csv_path))
-    mapping = project.importer.verify_mapping(relative=True, fusion='new')
-    assert mapping['new_instances_count'] == 1
-    project.importer.import_data_and_commit(properties={'1': {'mode': 'id'}})
+def test_import_csv_path_refuses_instance_property(project, tmp_path):
+    """A path row is an image: an instance-mode column is refused, image columns are written
+    once per image (first row wins), and no instance is created."""
+    from panoptic.core.databases.data.models import Property, UpsertCommit
+    pid = project.allocate_properties(1)
+    pid = pid.start if isinstance(pid, range) else pid
+    project.apply_upsert_commit('test', UpsertCommit(properties={pid: Property(
+        id=pid, dtype='text', mode='id', name='inote', access='write', tag_list_id=None, operation=1)}))
+    n_instances = len(project.get_instances())
 
-    one = next(f for f in project.get_files() if f.name == 'number_1.png')
-    instances = [i.id for i in project.get_instances() if i.file_id == one.id]
-    assert len(instances) == 2
-    notes = {v.value for v in project.get_instance_values() if v.instance_id in instances}
-    assert notes == {'first', 'second'}
+    csv_path = tmp_path / 'twice.csv'
+    csv_path.write_text('path;inote[text];note[text]\n'
+                        'images/number_1.png;a;first\n'
+                        'images/number_1.png;b;second\n')
+    confirm = project.importer.parse_headers(str(csv_path))
+    assert 1 in confirm['errors'] and 2 not in confirm['errors']
+    assert confirm['col_to_property']['2']['mode'] == 'sha1'
+    mapping = project.importer.verify_mapping(relative=True)
+    assert mapping == {'missing_rows': []}
+    # even forced to instance mode, a path import writes image values only
+    project.importer.import_data_and_commit(properties={'2': {'mode': 'id'}})
+
+    assert len(project.get_instances()) == n_instances
+    assert project.get_instance_values() == []
+    assert _values_by_file(project)['number_1.png'] == {'note': 'first'}
 
 
 # ---------------------------------------------------------------------------
@@ -228,8 +250,243 @@ def test_export_import_round_trip(project, tmp_path, csv_name):
     other.start()
     try:
         other.import_folder(str(IMAGES)).wait()
+        add_instance_per_path(other)
         _import_csv(other, tmp_path / 'exports' / 'first' / 'data.csv')
         assert _values_by_file(other) == _values_by_file(project)
         assert _export(other, tmp_path, 'second') == first
     finally:
         other.close()
+
+
+# ---------------------------------------------------------------------------
+# Key id: re-importing an edited export updates the DB exactly
+# ---------------------------------------------------------------------------
+
+def _export_by_id(project: Project, folder: Path, name: str) -> Path:
+    props = [p.id for p in project.get_properties() if not p.system_key]
+    out = project.exporter.export_data(path=str(folder), name=name, properties=props, key='id')
+    return Path(out) / 'data.csv'
+
+
+def _edit_cell(csv_path: Path, inst_id: int, column: str, value: str):
+    lines = csv_path.read_text().splitlines()
+    header = lines[0].split(';')
+    col = next(i for i, h in enumerate(header) if h.startswith(column + '['))
+    for k, line in enumerate(lines[1:], 1):
+        cells = line.split(';')
+        if cells[0] == str(inst_id):
+            cells[col] = value
+            lines[k] = ';'.join(cells)
+    csv_path.write_text('\n'.join(lines) + '\n')
+
+
+def _import_by_id(project: Project, csv_path: Path, **kw):
+    project.importer.parse_headers(str(csv_path))
+    mapping = project.importer.verify_mapping(relative=True, ignore_empty=kw.get('ignore_empty', False))
+    job = project.importer._take_import(None, None, kw.get('ignore_empty', False))
+    for _ in job.run():
+        pass
+    return mapping, job
+
+
+def _instance_of(project: Project, file_name: str) -> int:
+    files = {f.id: f.name for f in project.get_files()}
+    return next(i.id for i in project.get_instances() if files.get(i.file_id) == file_name)
+
+
+@pytest.fixture
+def filled(project, tmp_path):
+    _import_csv(project, DATA / 'import.csv')
+    return project, _export_by_id(project, tmp_path, 'by_id')
+
+
+def test_id_reimport_unchanged_writes_nothing(filled):
+    project, csv_path = filled
+    before = _values_by_file(project)
+    n_commits = len(project.get_commits())
+    mapping, job = _import_by_id(project, csv_path)
+    assert mapping['missing_rows'] == []
+    assert mapping['preview']['written'] == 0 and mapping['preview']['cleared'] == 0
+    assert mapping['preview']['updated'] == 0
+    assert sum(len(w) for w in job.plan.writes.values()) == 0
+    assert _values_by_file(project) == before
+    assert len(project.get_commits()) == n_commits
+
+
+def test_id_reimport_one_edit_writes_one_value(filled):
+    project, csv_path = filled
+    before = _values_by_file(project)
+    seven = _instance_of(project, 'number_7.png')
+    _edit_cell(csv_path, seven, 'string', 'SEVEN')
+    mapping, job = _import_by_id(project, csv_path)
+    assert mapping['preview']['written'] == 1 and mapping['preview']['updated'] == 1
+    assert sum(len(w) for w in job.plan.writes.values()) == 1
+    before['number_7.png']['string'] = 'SEVEN'
+    assert _values_by_file(project) == before
+
+
+def test_id_reimport_empty_cell_clears(filled):
+    project, csv_path = filled
+    seven = _instance_of(project, 'number_7.png')
+    _edit_cell(csv_path, seven, 'string', '')
+    _edit_cell(csv_path, seven, 'multi_tags', '')
+    mapping, _job = _import_by_id(project, csv_path)
+    assert mapping['preview']['cleared'] == 2 and mapping['preview']['written'] == 0
+    values = _values_by_file(project)['number_7.png']
+    assert 'string' not in values and 'multi_tags' not in values
+    assert values['tag'] == ['7']
+
+
+def test_id_reimport_ignore_empty_keeps(filled):
+    project, csv_path = filled
+    before = _values_by_file(project)
+    seven = _instance_of(project, 'number_7.png')
+    _edit_cell(csv_path, seven, 'string', '')
+    mapping, _job = _import_by_id(project, csv_path, ignore_empty=True)
+    assert mapping['preview']['cleared'] == 0
+    assert _values_by_file(project) == before
+
+
+def test_id_reimport_tags_compared_as_sets(filled):
+    project, csv_path = filled
+    seven = _instance_of(project, 'number_7.png')
+    _edit_cell(csv_path, seven, 'multi_tags', 'odd,7')   # same set, other order
+    mapping, _job = _import_by_id(project, csv_path)
+    assert mapping['preview']['written'] == 0
+    _edit_cell(csv_path, seven, 'multi_tags', 'odd,7,prime')   # new tag name
+    mapping, _job = _import_by_id(project, csv_path)
+    assert mapping['preview']['written'] == 1
+    assert _values_by_file(project)['number_7.png']['multi_tags'] == ['7', 'odd', 'prime']
+
+
+def test_id_reimport_is_one_undo(filled):
+    project, csv_path = filled
+    before = _values_by_file(project)
+    seven = _instance_of(project, 'number_7.png')
+    _edit_cell(csv_path, seven, 'string', 'SEVEN')
+    _edit_cell(csv_path, seven, 'multi_tags', 'new')
+    _import_by_id(project, csv_path)
+    project.undo()
+    assert _values_by_file(project) == before
+
+
+def test_id_reimport_creates_instance(project, tmp_path):
+    csv_path = tmp_path / 'create.csv'
+    csv_path.write_text('id;path;note[text]\n5000;images/7-10/number_7.png;created\n')
+    mapping, _job = _import_by_id(project, csv_path)
+    assert mapping['missing_rows'] == []
+    assert mapping['preview']['created'] == 1
+    inst = {i.id: i for i in project.get_instances()}
+    assert 5000 in inst
+    files = {f.id: f.name for f in project.get_files()}
+    assert files[inst[5000].file_id] == 'number_7.png'
+    assert _values_by_file(project)['number_7.png'] == {'note': 'created'}
+    nxt = project.allocate_instances(1)
+    assert (nxt.start if isinstance(nxt, range) else nxt) > 5000
+
+
+def _instance_paths(project, inst_id: int) -> list[str]:
+    """File names of an instance's images, in their order (layout 5 instance_files)."""
+    names = {f.id: f.name for f in project.get_files()}
+    with project._data_reader() as reader:
+        rows = reader.conn.execute("SELECT path_id FROM instance_files WHERE instance_id = ? "
+                                   "ORDER BY position", (inst_id,)).fetchall()
+    return [names.get(r[0]) for r in rows]
+
+
+def test_id_import_repeated_new_id_gives_several_images(project, tmp_path):
+    """Rows repeating a new id: one instance, one image per row in CSV order, the first is
+    the cover; each row's image values go to its own file."""
+    csv_path = tmp_path / 'multi.csv'
+    csv_path.write_text('id;path;note[text]\n'
+                        '9000;images/7-10/number_7.png;a\n'
+                        '9000;images/7-10/number_8.png;b\n'
+                        '9001;images/4-6/number_4.png;solo\n'
+                        '9000;images/7-10/number_9.png;c\n')
+    mapping, _job = _import_by_id(project, csv_path)
+    assert mapping['missing_rows'] == []
+    assert mapping['preview']['created'] == 2
+    assert mapping['preview']['attached'] == 2
+    assert _instance_paths(project, 9000) == ['number_7.png', 'number_8.png', 'number_9.png']
+    assert _instance_paths(project, 9001) == ['number_4.png']
+    # the API still shows one image per instance: the first
+    inst = {i.id: i for i in project.get_instances()}
+    files = {f.id: f.name for f in project.get_files()}
+    assert files[inst[9000].file_id] == 'number_7.png'
+    values = _values_by_file(project)
+    assert [values[n]['note'] for n in ('number_7.png', 'number_8.png', 'number_9.png')] == ['a', 'b', 'c']
+
+
+def test_id_import_repeated_new_id_refused_rows(project, tmp_path):
+    csv_path = tmp_path / 'multi.csv'
+    csv_path.write_text('id;path;note[text]\n'
+                        '9100;images/7-10/number_7.png;a\n'
+                        '9100;;nofile\n'
+                        '9100;images/7-10/number_7.png;again\n'
+                        '9100;images/nothere.png;bad\n'
+                        '9100;images/7-10/number_8.png;b\n')
+    mapping, _job = _import_by_id(project, csv_path)
+    reasons = {row: reason for row, _key, reason in mapping['missing_rows']}
+    assert reasons == {1: 'duplicate', 2: 'file_twice', 3: 'path_not_found'}
+    assert mapping['preview']['attached'] == 1
+    assert _instance_paths(project, 9100) == ['number_7.png', 'number_8.png']
+
+
+def test_id_import_several_images_is_one_undo(project, tmp_path):
+    csv_path = tmp_path / 'multi.csv'
+    csv_path.write_text('id;path\n9200;images/7-10/number_7.png\n9200;images/7-10/number_8.png\n')
+    _import_by_id(project, csv_path)
+    assert _instance_paths(project, 9200) == ['number_7.png', 'number_8.png']
+    project.undo()
+    assert 9200 not in {i.id for i in project.get_instances()}
+
+
+def test_id_reimport_refuses_deleted_and_pathless_ids(project, tmp_path):
+    gone = project.get_instances()[0].id
+    project.delete_instances([gone])
+    csv_path = tmp_path / 'create.csv'
+    csv_path.write_text(f'id;path;note[text]\n'
+                        f'{gone};images/number_1.png;back\n'
+                        f'6000;;nopath\n'
+                        f'6001;images/nothere.png;bad\n'
+                        f'abc;images/number_1.png;bad\n')
+    mapping, _job = _import_by_id(project, csv_path)
+    reasons = {row: reason for row, _key, reason in mapping['missing_rows']}
+    assert reasons == {0: 'deleted', 1: 'no_path', 2: 'path_not_found', 3: 'invalid_id'}
+    ids = {i.id for i in project.get_instances()}
+    assert gone not in ids and 6000 not in ids and 6001 not in ids
+
+
+def test_id_reimport_sha1_conflict(project, tmp_path):
+    """Two instances of one image giving different values: the one differing from the DB
+    is written and the conflict reported."""
+    seven = _instance_of(project, 'number_7.png')
+    csv_path = tmp_path / 'conflict.csv'
+    csv_path.write_text(f'id;path;note[text]\n{seven};;a\n7000;images/7-10/number_7.png;b\n')
+    project.importer.parse_headers(str(csv_path))
+    mapping = project.importer.verify_mapping(relative=True)
+    assert mapping['preview']['conflicts'] == [[1, 'note']]
+    project.importer.import_data_and_commit()
+    assert _values_by_file(project)['number_7.png'] == {'note': 'a'}
+
+    # now the DB holds "a": the row giving "b" is the change
+    csv_path.write_text(f'id;note[text]\n{seven};a\n7000;b\n')
+    project.importer.parse_headers(str(csv_path))
+    mapping = project.importer.verify_mapping()
+    assert mapping['preview']['conflicts'] == [[1, 'note']]
+    assert mapping['preview']['written'] == 1
+    project.importer.import_data_and_commit()
+    assert _values_by_file(project)['number_7.png'] == {'note': 'b'}
+
+
+def test_id_import_ignores_system_columns(filled, tmp_path):
+    project, _csv = filled
+    system = [p for p in project.get_properties() if p.system_key]
+    assert system
+    p = system[0]
+    seven = _instance_of(project, 'number_7.png')
+    csv_path = tmp_path / 'sys.csv'
+    csv_path.write_text(f'id;{p.name}[{p.dtype}]\n{seven};whatever\n')
+    headers = project.importer.parse_headers(str(csv_path))
+    assert headers['errors'] == {} and headers['col_to_property'] == {}
+    assert headers['ignored'] == {1: p.name}

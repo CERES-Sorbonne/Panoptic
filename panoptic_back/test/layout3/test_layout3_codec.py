@@ -223,9 +223,9 @@ def test_hash_codec():
 def test_hash_in_sqlite(tmp_path):
     conn = open_data_db(tmp_path / 'data.db')
     with write_transaction(conn) as (cur, seq):
-        cur.execute("INSERT INTO images (hash, size, sequence) VALUES (?, 0, ?)",
+        cur.execute("INSERT INTO files (kind, hash, size, sequence) VALUES (1, ?, 0, ?)",
                     (codec.hash_from_hex(SHA1_EMPTY), seq))
-    stored, hexed = conn.execute("SELECT hash, hex(hash) FROM images").fetchone()
+    stored, hexed = conn.execute("SELECT hash, hex(hash) FROM files").fetchone()
     assert hexed == '01' + SHA1_EMPTY.upper()
     assert codec.hex_from_hash(stored) == SHA1_EMPTY
     conn.close()

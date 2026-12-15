@@ -1,10 +1,10 @@
 <script setup lang="ts">
+import { useRowColumnStore } from '@/data/composables/useRows'
 import { Property } from '@/data/models';
 import { ImageLine } from '@/components/scrollers/types';
 import Image from './Image.vue';
 import { ImageIterator, SelectedImages } from '@/core/GroupManager';
 import { ComputedRef, Ref, computed, inject } from 'vue';
-import { useColumnStore } from '@/data/stores/columnStore';
 import { LineHost, lineIterators, treeLinesBuiltKey } from './treeLines';
 
 const props = defineProps<{
@@ -20,7 +20,7 @@ const props = defineProps<{
 
 const emits = defineEmits(['hover', 'unhover', 'scroll', 'update:selected-image'])
 
-const columnStore = useColumnStore()
+const columnStore = useRowColumnStore()
 const selectNamespace = inject<ComputedRef<string>>('selectNamespace', computed(() => 'global'))
 const linesBuilt = inject(treeLinesBuiltKey, undefined)
 

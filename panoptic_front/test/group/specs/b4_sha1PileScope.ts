@@ -1,5 +1,5 @@
 /**
- * B4 — the scoped applySha1Piles(only) agrees with a full rebuild.
+ * B4 — the scoped applyPiles(only) agrees with a full rebuild.
  *
  * Every structural cluster op recomputes the pile overlay for the leaves it touched instead of
  * sweeping the whole index. The scoped result must be byte-for-byte the full one, and a group
@@ -17,14 +17,14 @@ const snapshot = (m: GroupManager) => JSON.stringify(
 /** The scoped overlay the op just produced, against a full sweep of the same tree. */
 function assertScopedEqualsFull(m: GroupManager, label: string) {
     const scoped = snapshot(m)
-    m.applySha1Piles()                       // full sweep over result.index
+    m.applyPiles()                       // full sweep over result.index
     assert.equal(scoped, snapshot(m), `${label}: scoped overlay differs from the full rebuild`)
 }
 
 function sha1Tree() {
     const t = handTree()
-    t.m.state.sha1Mode = true
-    t.m.applySha1Piles()
+    t.m.setSha1Mode(true)
+    t.m.applyPiles()
     return t
 }
 

@@ -3,16 +3,16 @@
     {
       "active": 0,
       "author": "default",
-      "group_id": 6,
-      "id": 6,
+      "group_id": 7,
+      "id": 7,
       "source": "ui",
       "timestamp": "<volatile>"
     },
     {
       "active": 1,
       "author": "default",
-      "group_id": 5,
-      "id": 5,
+      "group_id": 6,
+      "id": 6,
       "source": "ui",
       "timestamp": "<volatile>"
     }

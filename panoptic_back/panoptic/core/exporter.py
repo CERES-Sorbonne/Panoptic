@@ -33,7 +33,21 @@ class Exporter:
                     instance_ids: list[int] | None = None,
                     properties: list[int] | None = None,
                     copy_images: bool = False,
-                    key: str = 'id') -> str:
+                    key: str = 'id',
+                    level: str = 'instance',
+                    file_ids: list[int] | None = None,
+                    file_id_column: bool = False) -> str:
+        """Export a CSV (``data.csv``) and/or the image files.
+
+        ``level='instance'``: one row per instance (``instance_ids``, None = all), keyed by
+        ``key`` (id, path, local_path, global_path); ``file_id_column`` adds a ``file_id``
+        column after the key: the instance's cover file (storage file id, as /files/base).
+        ``level='file'``: one row per file (``file_ids``, None = all, files without instance
+        included), key ``file_id``, file properties only (instance ones are left out); it
+        re-imports with key ``file_id``.
+        """
+        if level not in ('instance', 'file'):
+            raise ValueError(f"unknown export level {level!r}")
         if not name:
             name = datetime.datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
 
@@ -43,14 +57,21 @@ class Exporter:
         os.makedirs(export_dir, exist_ok=True)
 
         with self.project._data_reader() as reader:
-            if properties:
+            if level == 'file':
+                if properties is not None:
+                    self._write_file_csv(reader, os.path.join(export_dir, 'data.csv'),
+                                         file_ids, properties)
+            elif properties:
                 csv_path = os.path.join(export_dir, 'data.csv')
-                self._write_csv(reader, csv_path, instance_ids, properties, key)
+                self._write_csv(reader, csv_path, instance_ids, properties, key, file_id_column)
 
             if copy_images:
                 img_dir = os.path.join(export_dir, 'images')
                 os.makedirs(img_dir, exist_ok=True)
-                self._copy_images(reader, instance_ids, img_dir)
+                if level == 'file':
+                    self._copy_file_images(reader, file_ids, img_dir)
+                else:
+                    self._copy_images(reader, instance_ids, img_dir)
 
         return export_dir
 
@@ -61,7 +82,7 @@ class Exporter:
     def _write_csv(self, reader: 'Adapter', csv_path: str,
                    instance_ids: list[int] | None,
                    property_ids: list[int],
-                   key: str) -> None:
+                   key: str, file_id_column: bool = False) -> None:
         # --- metadata (small, always fits in memory) ---
         prop_map = {p.id: p for p in reader.get_properties()}
         tag_map  = {t.id: t.value for t in reader.get_tags()}
@@ -90,6 +111,12 @@ class Exporter:
         ]
 
         base = pl.DataFrame({key: key_col})
+        # the cover file of each instance (storage file id), by its sha1
+        cover_ids = None
+        if file_id_column:
+            by_hash = reader.reader.file_ids([h for h in set(all_sha1s) if h])
+            cover_ids = [by_hash.get(h) if h else None for h in all_sha1s]
+            base = base.with_columns(pl.Series('file_id', cover_ids, dtype=pl.Int64))
 
         # Choose strategy based on dataset size
         if len(all_ids) <= _ROW_CHUNK:
@@ -101,7 +128,7 @@ class Exporter:
         else:
             self._write_chunked(
                 reader, csv_path, key, all_ids, all_sha1s, all_file_ids,
-                valid_prop_ids, col_names, prop_map, tag_map,
+                valid_prop_ids, col_names, prop_map, tag_map, cover_ids,
             )
 
     # ------------------------------------------------------------------
@@ -180,7 +207,7 @@ class Exporter:
     def _write_chunked(self, reader, csv_path: str, key: str,
                        all_ids, all_sha1s, all_file_ids,
                        valid_prop_ids, col_names,
-                       prop_map, tag_map) -> None:
+                       prop_map, tag_map, cover_ids=None) -> None:
         """Row-chunked path for very large instance counts.
 
         Loads values for one chunk of instances at a time to keep memory
@@ -195,6 +222,9 @@ class Exporter:
 
             key_col = self._build_key_column(reader, key, chunk_ids, chunk_file_ids)
             chunk_df = pl.DataFrame({key: key_col})
+            if cover_ids is not None:
+                chunk_df = chunk_df.with_columns(pl.Series(
+                    'file_id', cover_ids[chunk_start: chunk_start + _ROW_CHUNK], dtype=pl.Int64))
             id_series = pl.Series('__id__', chunk_ids)
 
             for prop_id, col_name in zip(valid_prop_ids, col_names):
@@ -249,3 +279,53 @@ class Exporter:
                     shutil.copy(path, dest)
                 except Exception:
                     pass
+
+    # ------------------------------------------------------------------
+    # File level
+    # ------------------------------------------------------------------
+
+    def _write_file_csv(self, reader: 'Adapter', csv_path: str,
+                        file_ids: list[int] | None, property_ids: list[int]) -> None:
+        """One row per file, key ``file_id``, the file properties of ``property_ids``."""
+        from panoptic.core.databases.layout3 import file_reads
+
+        prop_map = {p.id: p for p in reader.get_properties()}
+        tag_map = {t.id: t.value for t in reader.get_tags()}
+        ids = file_reads.file_rows(reader, file_ids)['ids']
+        if not ids:
+            return
+        position = {fid: k for k, fid in enumerate(ids)}
+        columns: dict[str, Any] = {'file_id': pl.Series('file_id', ids, dtype=pl.Int64)}
+        for pid in property_ids:
+            prop = prop_map.get(pid)
+            if prop is None:
+                continue
+            try:
+                found_ids, values = file_reads.file_column(reader, pid, ids)
+            except (KeyError, file_reads.FileLevelError):
+                continue   # an instance property: no value at the file level
+            cells: list[str | None] = [None] * len(ids)
+            is_tag = prop.dtype in _TAG_DTYPES
+            for fid, v in zip(found_ids, values):
+                if v is None or fid not in position:
+                    continue
+                if is_tag:
+                    v = ','.join(tag_map[t] for t in (v if isinstance(v, list) else [v]) if t in tag_map)
+                cells[position[fid]] = str(v)
+            name = f"{prop.name}[{prop.dtype}]"
+            columns[name] = pl.Series(name, cells, dtype=pl.String)
+        pl.DataFrame(list(columns.values())).write_csv(csv_path, separator=';')
+
+    def _copy_file_images(self, reader: 'Adapter', file_ids: list[int] | None, dest: str) -> None:
+        """Copy the first present local path of each file."""
+        from panoptic.core.databases.layout3 import file_reads
+
+        rows = file_reads.file_rows(reader, file_ids)
+        for paths in rows['paths']:
+            for path in paths:
+                if path and os.path.exists(path):
+                    try:
+                        shutil.copy(path, dest)
+                    except Exception:
+                        pass
+                    break

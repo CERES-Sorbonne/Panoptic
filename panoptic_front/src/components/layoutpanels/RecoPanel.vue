@@ -7,7 +7,7 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import IslandPanel from '@/layouts/IslandPanel.vue'
 import ImageScroller from '@/components/scrollers/image/ImageScroller.vue'
 import { Instance } from '@/data/models'
-import { useColumnStore } from '@/data/stores/columnStore'
+import { useRowColumnStore } from '@/data/composables/useRows'
 import wTT from '@/components/tooltips/withToolTip.vue'
 import SelectCircle from '@/components/inputs/SelectCircle.vue'
 import NumText from '@/components/utils/NumText.vue'
@@ -25,7 +25,7 @@ const props = defineProps<{
 
 const emit = defineEmits(['toggle'])
 
-const col = useColumnStore()
+const col = useRowColumnStore()
 const ns = computed(() => props.selectNamespace)
 const count = computed(() => props.instances.length)
 const selectedCount = computed(() => {

@@ -17,16 +17,18 @@ import { Ref, reactive } from "vue";
 import { PropertyType } from "@/data/models";
 import { EventEmitter, isTag, objValues } from "@/utils/utils";
 import { useDataStore } from "@/data/stores/dataStore";
-import { useColumnStore } from "@/data/stores/columnStore";
-import { computeSha1Piles } from "./sha1Piles";
+import { RowKind, RowStore } from "@/data/stores/columnStore";
+import { propertyApplies } from "@/data/lib/rowIndex";
+import { computePiles, computeSha1Piles, pileKey } from "./piles";
 
 // ── group/* modules (extracted concerns) ────────────────────────────────────
 import {
-    GroupType, GroupState, Group, GroupTree, GroupOption,
+    GroupType, GroupSortType, GroupState, Group, GroupTree, GroupOption, CardLevel,
     ClusterOpsHost,
 } from "./group/types";
-import { buildGroup, buildRoot, buildGroupOption, createGroupState } from "./group/builders";
+import { buildGroup, buildRoot, buildGroupOption, createGroupState, normalizeGroupState, sha1CardOption } from "./group/builders";
 import { sortGroup, setOrder } from "./group/sort";
+import { SortDirection } from "./SortManager";
 import { valueParser } from "./group/valueParser";
 import { dateBucketKey, dateBucketRange } from "./group/dateBuckets";
 import { GroupIterator, ImageIterator, GroupIteratorOptions } from "./group/GroupIterator";
@@ -92,6 +94,53 @@ export class GroupManager implements ClusterOpsHost, GroupInspector {
     // already owns `state` for its CollectionState, so the shared surface says `groupState`).
     get groupState(): GroupState { return this.state }
 
+    // Which rows the slots name (columnStore RowKind); held by the result so the navigator and
+    // the cluster overlay read the same store. Set by the CollectionManager.
+    get rowKind(): RowKind { return this.result.rowKind }
+    set rowKind(kind: RowKind) { this.result.rowKind = kind }
+    get col(): RowStore { return this.result.col }
+
+    // The grouped properties these rows have. A saved group on a property they lack (an instance
+    // property on file rows) stays in the state but is skipped, not grouped as all-empty.
+    // These are the levels built as Group objects (headers): the card level, if any, is not one.
+    get groupBy(): number[] {
+        const levels = this.appliedLevels()
+        if (levels.length && this.state.options[levels[levels.length - 1]]?.cards) levels.pop()
+        return levels
+    }
+
+    // Every grouped property these rows have, the card level included.
+    private appliedLevels(): number[] {
+        const props = useDataStore().properties
+        return this.state.groupBy.filter(id => propertyApplies(this.rowKind, props[id]?.mode, props[id]?.systemKey))
+    }
+
+    // The last applied level when it is drawn as cards, or null.
+    get cardLevel(): CardLevel | null {
+        const levels = this.appliedLevels()
+        const propertyId = levels[levels.length - 1]
+        const option = propertyId === undefined ? undefined : this.state.options[propertyId]
+        if (!option?.cards) return null
+        return {
+            propertyId,
+            sort: option.type === GroupSortType.Size ? 'size' : 'first',
+            direction: option.direction ?? SortDirection.Descending,
+            view: option.cardView ?? 'single',
+        }
+    }
+
+    // Cards by sha1: the old sha1 mode, kept as a shortcut for the toggles.
+    get sha1Mode(): boolean {
+        const sha1 = this.col.systemProps?.SHA1
+        return sha1 != null && this.cardLevel?.propertyId === sha1
+    }
+
+    // The property of the card level in the state, whether or not these rows have it.
+    private cardEntry(): number | undefined {
+        const last = this.state.groupBy[this.state.groupBy.length - 1]
+        return last !== undefined && this.state.options[last]?.cards ? last : undefined
+    }
+
     constructor(state?: GroupState) {
         if (state) {
             this.state = reactive(state)
@@ -99,6 +148,7 @@ export class GroupManager implements ClusterOpsHost, GroupInspector {
             this.state = reactive(createGroupState())
         }
         this.result = new GroupResult()
+        normalizeGroupState(this.state, this.col.systemProps?.SHA1 ?? null)
         this.clusters = new ClusterManager(this)
         this.nav = new GroupNavigator(this.result)
         this._posArr = new Int32Array(0)
@@ -116,17 +166,22 @@ export class GroupManager implements ClusterOpsHost, GroupInspector {
     // ── Column requirements ────────────────────────────────────────────────
 
     getRequiredColumns(): number[] {
-        return [...this.state.groupBy]
+        const cols = [...this.groupBy]
+        // sha1 is part of the slot table, not a column to load.
+        const cards = this.cardLevel
+        if (cards && cards.propertyId !== this.col.systemProps?.SHA1) cols.push(cards.propertyId)
+        return cols
     }
 
     private async _ensureColumns(): Promise<void> {
-        const col = useColumnStore()
+        const col = this.col
         await Promise.all(this.getRequiredColumns().map(id => col.requireFullColumn(id)))
     }
 
     // ── Public API ─────────────────────────────────────────────────────────
 
     async group(slots: Int32Array, emit?: boolean): Promise<GroupTree> {
+        normalizeGroupState(this.state, this.col.systemProps?.SHA1 ?? null)
         await this._ensureColumns()
         const data = useDataStore()
 
@@ -151,16 +206,16 @@ export class GroupManager implements ClusterOpsHost, GroupInspector {
 
         // Suppress saveImagesToGroup during tree construction — we do one clean sweep below.
         this._rebuildingTree = true
-        if (this.state.groupBy.length > 0) {
-            this.computePropertySubGroup(this.result.root, this.state.groupBy, data.properties, data.tags)
+        if (this.groupBy.length > 0) {
+            this.computePropertySubGroup(this.result.root, this.groupBy, data.properties, data.tags)
         }
         this._rebuildingTree = false
 
         // Single imageToGroups sweep using tracked leaf groups (avoids Object.values allocation).
         // These are the leaves of the PROPERTY tree; a bucket that turns out to be clustered
         // stops being a leaf in the resync below, which drops the entries written here for it.
-        const ids = useColumnStore().instanceIds()
-        const leafGroups = this.state.groupBy.length > 0 ? this._leafGroups : [this.result.root]
+        const ids = this.col.instanceIds()
+        const leafGroups = this.groupBy.length > 0 ? this._leafGroups : [this.result.root]
         for (const g of leafGroups) {
             for (const s of g.slots) {
                 const id = ids[s]
@@ -175,7 +230,7 @@ export class GroupManager implements ClusterOpsHost, GroupInspector {
         grpLog('6e \u00b7 full rebuild \u2192 cluster.resyncAll')
         this.clusters.resyncAll()
 
-        this.applySha1Piles()
+        this.applyPiles()
 
         for (const id of Object.keys(this.result.index)) {
             const group = this.result.index[id]
@@ -208,10 +263,10 @@ export class GroupManager implements ClusterOpsHost, GroupInspector {
 
         const data = useDataStore()
 
-        if (this.state.groupBy.length > 0) {
+        if (this.groupBy.length > 0) {
             // Hoist tagWithParents out of the per-slot loop: build once per grouped tag property.
             const tagParentsByProp: { [propId: number]: { [id: number]: Set<number> } } = {}
-            for (const propId of this.state.groupBy) {
+            for (const propId of this.groupBy) {
                 const property = data.properties[propId]
                 if (!isTag(property?.type) || !property.tags) continue
                 const map: { [id: number]: Set<number> } = {}
@@ -266,13 +321,13 @@ export class GroupManager implements ClusterOpsHost, GroupInspector {
     }
 
     addInstanceToGroups(slot: number, properties: PropertyIndex, tags: TagIndex, tagParentsByProp: { [propId: number]: { [id: number]: Set<number> } }, joined?: Set<number>, appendedFrom?: Map<number, number>) {
-        const col = useColumnStore()
+        const col = this.col
         // The running set of value-keys for this slot, one per level descended so far. (There
         // used to be a parallel `keys` accumulator collecting every level's keys; nothing read
         // it, and its `push(...spread)` risked blowing the stack on a wide tag fan-out.)
         let previousKeys: any[][] = []
 
-        for (const propId of this.state.groupBy) {
+        for (const propId of this.groupBy) {
             const property = properties[propId]
             const option = this.state.options[property.id]
             let value = col.readSlot(propId, slot)
@@ -382,6 +437,8 @@ export class GroupManager implements ClusterOpsHost, GroupInspector {
             if (group.children.length == 0) continue
             sortGroup(group, this.state.options[group.children[0].meta.propertyValues[0].propertyId])
         }
+        // The card level's order (size, direction) is an option too.
+        this.applyPiles()
         // Re-ordering children IS a display-order change: `order` is what the iterators compare
         // to decide which of two groups comes first, and orderedIds / start / end describe the
         // layout the scrollers draw. Every other path that moves a node does these two; without
@@ -399,7 +456,7 @@ export class GroupManager implements ClusterOpsHost, GroupInspector {
 
     private saveImagesToGroup(group: Group) {
         if (this._rebuildingTree) return
-        const ids = useColumnStore().instanceIds()
+        const ids = this.col.instanceIds()
         for (const s of group.slots) {
             const id = ids[s]
             let set = this.result.imageToGroups.get(id)
@@ -408,21 +465,25 @@ export class GroupManager implements ClusterOpsHost, GroupInspector {
         }
     }
 
-    // Apply (or clear) the sha1 display overlay over the current tree. Non-destructive:
-    // computes a PileData per final leaf that has duplicate sha1s and stores it in
-    // result.pileIndex, leaving group.slots/children untouched. Called as the final step
-    // of group()/custom-group mutations so it composes over property + cluster groups.
+    // Apply (or clear) the card level overlay (GroupState.cards) over the current tree.
+    // Non-destructive: computes a PileData per final leaf and stores it in result.pileIndex,
+    // leaving group.slots/children untouched. Called as the final step of group()/custom-group
+    // mutations so it composes over property + cluster groups.
     // `only` restricts the recompute to the leaves an edit actually touched — a drag between
     // two groups changed two leaves, not the whole tree, and the full sweep is O(all slots).
     // Omit it for a full rebuild (after group() / a structural op that moved many nodes).
-    applySha1Piles(only?: Iterable<Group>) {
-        if (!this.state.sha1Mode) {
+    applyPiles(only?: Iterable<Group>) {
+        const cards = this.cardLevel
+        if (!cards) {
             if (this.result.pileIndex.size) this.result.pileIndex = new Map()
             return
         }
-        const col = useColumnStore()
-        const sha1s = col.sha1s()
+        const col = this.col
         const ids = col.instanceIds()
+        const opts = { sort: cards.sort, direction: cards.direction }
+        const piles = cards.propertyId === col.systemProps?.SHA1
+            ? (slots: number[]) => computeSha1Piles(slots, col.sha1s(), ids, opts)
+            : (slots: number[]) => computePiles(slots, s => pileKey(col.readSlot(cards.propertyId, s)), opts)
         const recompute = (group: Group) => {
             // Detached (no longer the node registered under its id) or no longer a leaf:
             // it must not keep a pile entry.
@@ -430,7 +491,7 @@ export class GroupManager implements ClusterOpsHost, GroupInspector {
                 if (group) this.result.pileIndex.delete(group.id)
                 return
             }
-            const pile = computeSha1Piles(group.slots, sha1s, ids)
+            const pile = piles(group.slots)
             if (pile) this.result.pileIndex.set(group.id, pile)
             else this.result.pileIndex.delete(group.id)
         }
@@ -461,6 +522,7 @@ export class GroupManager implements ClusterOpsHost, GroupInspector {
     }
 
     verifyState(properties: PropertyIndex) {
+        normalizeGroupState(this.state, this.col.systemProps?.SHA1 ?? null)
         const filtered = this.state.groupBy.filter(id => properties[id] && properties[id].id != deletedID)
         this.state.groupBy.length = 0
         filtered.forEach(id => this.state.groupBy.push(id))
@@ -477,7 +539,7 @@ export class GroupManager implements ClusterOpsHost, GroupInspector {
 
     // Detach a group's children — the WHOLE subtree, not just the direct children: a
     // grandchild left registered in `result.index` is an orphan no longer reachable from the
-    // tree, yet still walked by every objValues(index) sweep (updateSelection, applySha1Piles)
+    // tree, yet still walked by every objValues(index) sweep (updateSelection, applyPiles)
     // and still resolvable by getGroupIterator(id).
     removeChildren(group: Group) {
         const detach = (c: Group) => {
@@ -498,19 +560,19 @@ export class GroupManager implements ClusterOpsHost, GroupInspector {
     }
 
     updateSelection(updated: Set<number>, removed: Set<number>) {
-        const col = useColumnStore()
+        const col = this.col
 
         // ── grouping diagnostics ─────────────────────────────────────────────
         if (grpDebugOn()) {
             const props = useDataStore().properties
             grpLog('4 \u00b7 group.updateSelection in', {
-                updated: updated.size, removed: removed.size, groupBy: [...this.state.groupBy],
+                updated: updated.size, removed: removed.size, groupBy: [...this.groupBy],
                 probe: few(updated, 5).map(id => {
                     const slot = col.slotMap.get(id)
                     return {
                         id, slot,
                         groupsBefore: [...(this.result.imageToGroups.get(id) ?? [])],
-                        values: this.state.groupBy.map(propId => {
+                        values: this.groupBy.map(propId => {
                             const raw = slot !== undefined ? col.readSlot(propId, slot) : undefined
                             const parsed = valueParser[props[propId]?.type]?.(raw)
                             return {
@@ -582,7 +644,7 @@ export class GroupManager implements ClusterOpsHost, GroupInspector {
             // doesn't remove the image (it just moves between leaves), so root must KEEP updated
             // slots — only drop removed ones. Otherwise root drains to 0 and the whole tree is
             // deleted.
-            const isGroupedRoot = group.id === 0 && this.state.groupBy.length > 0
+            const isGroupedRoot = group.id === 0 && this.groupBy.length > 0
             // With nothing removed the grouped root keeps every slot, so the filter is a copy of
             // the whole collection — skip it and leave the array alone.
             if (isGroupedRoot && removed.size == 0) continue
@@ -695,7 +757,7 @@ export class GroupManager implements ClusterOpsHost, GroupInspector {
         const clusterChanged = this.clusters.resyncDirty(dirtyGroupIds)
 
         setOrder(this.result.root)
-        this.applySha1Piles()
+        this.applyPiles()
         this.buildOrdinalRanges()
 
         // Any instance dropped from the tree counts, however few: `removed` and `updated` are
@@ -741,7 +803,10 @@ export class GroupManager implements ClusterOpsHost, GroupInspector {
         }
         if (option) Object.assign(this.state.options[propertyId], option)
         if (!this.state.groupBy.includes(propertyId)) {
-            this.state.groupBy.push(propertyId)
+            // The card level stays the last one: a new header level goes in above it.
+            const card = this.cardEntry()
+            if (card !== undefined && !option?.cards) this.state.groupBy.splice(this.state.groupBy.length - 1, 0, propertyId)
+            else this.state.groupBy.push(propertyId)
             // Appended, so it is the new leaf: the clusters move down into each bucket's "no
             // value" child on the rebuild instead of being cleared (cluster_view_goals.md).
             this.clusters.deferDescent()
@@ -749,11 +814,17 @@ export class GroupManager implements ClusterOpsHost, GroupInspector {
         this.onStateChange.emit()
     }
 
-    delGroupOption(propertyId: number) {
+    delGroupOption(propertyId: number, emit?: boolean) {
         const index = this.state.groupBy.indexOf(propertyId)
         if (index < 0) return
+        const headers = this.groupBy.join()
         this.state.groupBy.splice(index, 1)
-        this.clusters.clear()
+        if (this.groupBy.join() === headers) {
+            // The card level went: the tree stays, only its piles go.
+            this.refreshPiles(emit)
+        } else {
+            this.clusters.clear()
+        }
         this.onStateChange.emit()
     }
 
@@ -806,13 +877,67 @@ export class GroupManager implements ClusterOpsHost, GroupInspector {
         this.clusters.deletePile(groupId, emit)
     }
 
-    setSha1Mode(value: boolean, emit?: boolean) {
-        if (this.state.sha1Mode == value) return
-        this.state.sha1Mode = value
-        this.applySha1Piles()
+    // Recompute the piles over the current tree and publish them.
+    private refreshPiles(emit?: boolean) {
+        if (!this.result.root) return
+        this.applyPiles()
         this.buildOrdinalRanges()
-        this.onStateChange.emit()
         if (emit) this.emitResult()
+    }
+
+    /**
+     * Draw a grouped level as cards (one packed image per group) or as headers again. Only the
+     * last level can be cards, so turning one on moves it to the end of groupBy and turns any
+     * other card level off. Returns true when the header levels changed, so the tree must be
+     * built again (a CollectionManager does it on its own: it watches the header levels).
+     */
+    setCards(propertyId: number, cards: boolean, emit?: boolean): boolean {
+        const headers = this.groupBy.join()
+        if (!this.state.options[propertyId]) {
+            this.state.options[propertyId] = buildGroupOption(propertyId, useDataStore().properties)
+        }
+        if (cards) {
+            for (const id of this.state.groupBy) if (id !== propertyId && this.state.options[id]?.cards) delete this.state.options[id].cards
+            const i = this.state.groupBy.indexOf(propertyId)
+            if (i >= 0) this.state.groupBy.splice(i, 1)
+            this.state.groupBy.push(propertyId)
+            this.state.options[propertyId].cards = true
+        } else {
+            delete this.state.options[propertyId].cards
+        }
+        const rebuild = this.groupBy.join() !== headers
+        if (!rebuild) this.refreshPiles(emit)
+        // Same cluster handling as removing a level (cards on) or appending one (cards off).
+        else if (cards) this.clusters.clear()
+        else this.clusters.deferDescent()
+        this.onStateChange.emit()
+        return rebuild
+    }
+
+    // Cards by sha1 on or off: a sha1 level drawn as cards, under the other levels. The tree
+    // above it does not change, unless sha1 was a header level or another level was cards.
+    setSha1Mode(value: boolean, emit?: boolean) {
+        if (this.sha1Mode == value) return
+        const sha1 = this.col.systemProps?.SHA1
+        if (sha1 == null) return
+        if (value) {
+            if (this.state.groupBy.includes(sha1)) {
+                // Already a header level: drawing it as cards changes the tree.
+                this.setCards(sha1, true, emit)
+                return
+            }
+            const headers = this.groupBy.join()
+            for (const id of this.state.groupBy) if (this.state.options[id]?.cards) delete this.state.options[id].cards
+            this.state.options[sha1] = { ...(this.state.options[sha1] ?? {}), ...sha1CardOption() }
+            this.state.groupBy.push(sha1)
+            // Another card level, turned off here, is a header level again: the tree is built
+            // again (by the CollectionManager's watch), with the clusters moving down into it.
+            if (this.groupBy.join() !== headers) this.clusters.deferDescent()
+            else this.refreshPiles(emit)
+            this.onStateChange.emit()
+        } else {
+            this.delGroupOption(sha1, emit)
+        }
     }
 
     // ── Open/close — thin facades delegating to GroupNavigator ───────────────
@@ -879,14 +1004,15 @@ export class GroupManager implements ClusterOpsHost, GroupInspector {
     }
 
     private computePropertySubGroup(group: Group, groupBy: number[], properties: PropertyIndex, tags: TagIndex) {
-        const col = useColumnStore()
+        const col = this.col
         const property = properties[groupBy[0]]
         const option = this.state.options[property.id]
         const isDateType = property.type === PropertyType.date
         const isTagType = isTag(property.type)
 
         // Direct buffer access: avoids readSlot() function call + switch dispatch per slot.
-        const rawBuf = col.getRawBuffer(property.id)
+        // A view (file column on instance rows) reads through its cover index.
+        const { buf: rawBuf, index: rawIdx } = col.rawColumn(property.id)
         // Cache parser outside the loop — avoids per-slot hash lookup on valueParser object
         const parser = !isDateType && !isTagType ? valueParser[property.type] : null
 
@@ -909,7 +1035,7 @@ export class GroupManager implements ClusterOpsHost, GroupInspector {
 
         for (const s of group.slots) {
             if (isDateType) {
-                const raw = rawBuf?.[s] as Date | number | null
+                const raw = rawBuf?.[rawIdx ? rawIdx[s] : s] as Date | number | null
                 const bk = raw ? dateBucketKey(raw instanceof Date ? raw : new Date(raw as number), option.stepSize, option.stepUnit) : undefined
                 if (bk !== undefined && !bucketMeta.has(bk)) {
                     const range = dateBucketRange(bk, option.stepSize, option.stepUnit)
@@ -917,7 +1043,7 @@ export class GroupManager implements ClusterOpsHost, GroupInspector {
                 }
                 let arr = buckets.get(bk); if (!arr) { arr = []; buckets.set(bk, arr) }; arr.push(s)
             } else if (isTagType) {
-                const tagIds = rawBuf?.[s] as number[] | null
+                const tagIds = rawBuf?.[rawIdx ? rawIdx[s] : s] as number[] | null
                 if (!Array.isArray(tagIds) || !tagIds.length) {
                     let arr = buckets.get(undefined); if (!arr) { arr = []; buckets.set(undefined, arr) }; arr.push(s)
                     continue
@@ -952,7 +1078,7 @@ export class GroupManager implements ClusterOpsHost, GroupInspector {
             } else {
                 // Direct buffer read avoids readSlot switch dispatch; cached parser handles type normalization.
                 // Bool columns use 255 as null marker in the Uint8Array — normalize before parser.
-                let raw = rawBuf?.[s]
+                let raw = rawBuf?.[rawIdx ? rawIdx[s] : s]
                 if (property.type === PropertyType.checkbox && raw === 255) raw = null
                 const kv = parser!(raw)
                 let arr = buckets.get(kv); if (!arr) { arr = []; buckets.set(kv, arr) }; arr.push(s)
@@ -991,7 +1117,7 @@ export class GroupManager implements ClusterOpsHost, GroupInspector {
     }
 
     private removeImageToGroups(group: Group) {
-        const ids = useColumnStore().instanceIds()
+        const ids = this.col.instanceIds()
         for (const s of group.slots) {
             const id = ids[s]
             const set = this.result.imageToGroups.get(id)

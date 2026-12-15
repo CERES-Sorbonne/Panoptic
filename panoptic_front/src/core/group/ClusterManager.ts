@@ -26,7 +26,7 @@ import * as groupOps from "./groupOps";
 import { ClusterOverlay } from "./ClusterOverlay";
 import { setOrder } from "./sort";
 import { EventEmitter } from "@/utils/utils";
-import { useColumnStore } from "@/data/stores/columnStore";
+import { levelContext } from './convertGroupResult'
 import { useActionStore } from "@/data/stores/actionStore";
 import { ActionContext, ParamDescription } from "@/data/models";
 import { reactive } from "vue";
@@ -125,9 +125,10 @@ export class ClusterManager implements GroupOpsHost {
             // The group IS the set: its visible images, read here, never passed in. A pile that
             // was itself sub-clustered carries no slots of its own, so the union of its leaves
             // is what gets clustered.
-            const ids = useColumnStore().instanceIds()
+            const ids = this.host.result.col.instanceIds()
             const instanceIds = this.overlay.visibleSlots(target).map(slot => ids[slot])
-            const ctx: ActionContext = { instanceIds }
+            // ids of the level of the collection: instance, file or subimage ids
+            const ctx: ActionContext = levelContext(this.host.result.col.rowKind, instanceIds)
             const { groups } = await useActionStore().executeAction(req.funcId, req.hook ?? 'group', ctx, req.inputs)
 
             // Superseded by a later run on the same group → its result is the current one.
@@ -209,7 +210,7 @@ export class ClusterManager implements GroupOpsHost {
     removeChildren(group: Group) { this.host.removeChildren(group) }
     regsiterGroup(group: Group) { this.host.regsiterGroup(group) }
     buildOrdinalRanges() { this.host.buildOrdinalRanges() }
-    applySha1Piles(only?: Iterable<Group>) { this.host.applySha1Piles(only) }
+    applyPiles(only?: Iterable<Group>) { this.host.applyPiles(only) }
     emitResult() { this.host.emitResult() }
     openGroup(groupId: number, emit?: boolean) { this.host.openGroup(groupId, emit) }
 
@@ -327,7 +328,7 @@ export class ClusterManager implements GroupOpsHost {
         const target = this.overlay.targetOf(groupId)
         if (!target) return
 
-        const col = useColumnStore()
+        const col = this.host.result.col
         const slots: number[] = []
         for (const id of instanceIds) {
             const s = col.slotMap.get(id)
@@ -350,7 +351,7 @@ export class ClusterManager implements GroupOpsHost {
         this.overlay.resync(target.c)
 
         // Only this bucket's piles were refilled, so only its groups can have a stale pile.
-        this.host.applySha1Piles(this.overlay.containerGroups(target.c))
+        this.host.applyPiles(this.overlay.containerGroups(target.c))
         setOrder(this.host.result.root)
         this.host.buildOrdinalRanges()
         if (emit) this.host.emitResult()

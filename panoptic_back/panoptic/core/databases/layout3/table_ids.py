@@ -9,17 +9,17 @@ from enum import Enum
 from typing import NamedTuple
 
 INSTANCE_VALUES = 1
-IMAGE_VALUES = 2
+FILE_VALUES = 2
 INSTANCE_TAG_VALUES = 4
-IMAGE_TAG_VALUES = 5
+FILE_TAG_VALUES = 5
 SUBIMAGE_VALUES = 6
 SUBIMAGE_TAG_VALUES = 7
 SUBIMAGES = 8
 INSTANCES = 10
-FILES = 11
+FILE_PATHS = 11
 FOLDERS = 12
 FILE_SOURCES = 13
-IMAGES = 14
+FILES = 14
 PROPERTIES = 20
 PROPERTY_GROUPS = 21
 TAGS = 22
@@ -42,7 +42,7 @@ class LogKind(Enum):
     # `multi_tags` (and sets). See `TableInfo.weighted`.
     TAG_ROW = 'tag_row'
     PRESENCE = 'tag_row'   # alias of TAG_ROW (its layout 3 name), kept for existing callers
-    PURGE = 'purge'        # images: only a purge is logged, op 3 with `hash` (hex) and `size`
+    PURGE = 'purge'        # files: only a purge is logged, op 3 with `kind`, `hash` (hex) and `size`
 
 
 @dataclass(frozen=True)
@@ -67,30 +67,30 @@ class TableInfo:
 # The logged fields of `changes`. The key columns are not repeated: they are k1..k3.
 # 01 §3 says "every column but `sequence`" for the schema entities 20-23; `id` is left out
 # too, since it is k1 (confirmed by the step 3 writer).
-# A subimage's image_id is k1 of its key, so only the coordinates are logged (01 §3, history).
+# A subimage's file_id is k1 of its key, so only the coordinates are logged (01 §3, history).
 _SUBIMAGE_FIELDS = ('x0', 'y0', 'x1', 'y1')
 
 TABLES: dict[int, TableInfo] = {t.id: t for t in (
     TableInfo(INSTANCE_VALUES, 'instance_values', ('property_id', 'instance_id'), LogKind.VALUE),
-    TableInfo(IMAGE_VALUES, 'image_values', ('property_id', 'image_id'), LogKind.VALUE),
+    TableInfo(FILE_VALUES, 'file_values', ('property_id', 'file_id'), LogKind.VALUE),
     TableInfo(INSTANCE_TAG_VALUES, 'instance_tag_values', ('property_id', 'instance_id', 'tag_id'),
               LogKind.TAG_ROW),
-    TableInfo(IMAGE_TAG_VALUES, 'image_tag_values', ('property_id', 'image_id', 'tag_id'),
+    TableInfo(FILE_TAG_VALUES, 'file_tag_values', ('property_id', 'file_id', 'tag_id'),
               LogKind.TAG_ROW),
     TableInfo(SUBIMAGE_VALUES, 'subimage_values', ('property_id', 'subimage_id'), LogKind.VALUE),
     TableInfo(SUBIMAGE_TAG_VALUES, 'subimage_tag_values', ('property_id', 'subimage_id', 'tag_id'),
               LogKind.TAG_ROW),
-    TableInfo(SUBIMAGES, 'subimages', ('image_id', 'id'), LogKind.CHANGES, _SUBIMAGE_FIELDS),
-    # `images`: the whole ordered list as [image_id, file_id] pairs (01 §3, history); the rows
-    # are in `instance_images`, written whole with the instance
-    TableInfo(INSTANCES, 'instances', ('id',), LogKind.CHANGES, ('key', 'images')),
-    # `created_at` is logged too (01 lists folder_id, image_id, name): it is set once, when the
+    TableInfo(SUBIMAGES, 'subimages', ('file_id', 'id'), LogKind.CHANGES, _SUBIMAGE_FIELDS),
+    # `files`: the whole ordered list as [file_id, path_id] pairs (01 §3, history); the rows
+    # are in `instance_files`, written whole with the instance
+    TableInfo(INSTANCES, 'instances', ('id',), LogKind.CHANGES, ('key', 'files')),
+    # `created_at` is logged too (01 lists folder_id, file_id, name): it is set once, when the
     # file is added, and an undone then redone delete must restore it (layout3_plan.md step 4)
-    TableInfo(FILES, 'files', ('id',), LogKind.CHANGES, ('folder_id', 'image_id', 'name', 'created_at')),
+    TableInfo(FILE_PATHS, 'file_paths', ('id',), LogKind.CHANGES, ('folder_id', 'file_id', 'name', 'created_at')),
     TableInfo(FOLDERS, 'folders', ('id',), LogKind.CHANGES, ('source_id', 'parent', 'name')),
     TableInfo(FILE_SOURCES, 'file_sources', ('id',), LogKind.CHANGES,
               ('dtype', 'name', 'root_url', 'excludes', 'metadata')),
-    TableInfo(IMAGES, 'images', ('id',), LogKind.PURGE, ('hash', 'size')),
+    TableInfo(FILES, 'files', ('id',), LogKind.PURGE, ('kind', 'hash', 'size')),
     TableInfo(PROPERTIES, 'properties', ('id',), LogKind.CHANGES,
               ('dtype', 'mode', 'name', 'access', 'tag_list_id', 'system_key', 'property_group_id')),
     TableInfo(PROPERTY_GROUPS, 'property_groups', ('id',), LogKind.CHANGES, ('name',)),
@@ -103,13 +103,13 @@ TABLE_IDS: dict[str, int] = {t.table: t.id for t in TABLES.values()}
 # Observed state of the structural tables (01 §3 notes): sequenced, never logged, never
 # restored by an undo. A row the resolver (re)inserts gets these "unknown" values.
 OBSERVED_DEFAULTS: dict[int, dict] = {
-    FILES: {'size': 0, 'mtime': 0, 'status': 0, 'status_scan_id': None, 'added_scan_id': None},
+    FILE_PATHS: {'size': 0, 'mtime': 0, 'status': 0, 'status_scan_id': None, 'added_scan_id': None},
     FOLDERS: {'status': 0, 'status_scan_id': None},
 }
 
-VALUE_TABLE_IDS = frozenset({INSTANCE_VALUES, IMAGE_VALUES, SUBIMAGE_VALUES})
-TAG_TABLE_IDS = frozenset({INSTANCE_TAG_VALUES, IMAGE_TAG_VALUES, SUBIMAGE_TAG_VALUES})
-LOGGED_TABLE_IDS = frozenset(TABLES)   # every table, images for their purges only
+VALUE_TABLE_IDS = frozenset({INSTANCE_VALUES, FILE_VALUES, SUBIMAGE_VALUES})
+TAG_TABLE_IDS = frozenset({INSTANCE_TAG_VALUES, FILE_TAG_VALUES, SUBIMAGE_TAG_VALUES})
+LOGGED_TABLE_IDS = frozenset(TABLES)   # every table, files for their purges only
 
 
 @dataclass(frozen=True)
@@ -122,17 +122,17 @@ class Owned:
 
 
 # 01 §3, "One rule for owned rows": a row's tombstone stands for every row it owns. Ownership
-# is transitive (a subimage owned by an image owns its subimage values).
+# is transitive (a subimage owned by a file owns its subimage values).
 OWNS: dict[int, tuple[Owned, ...]] = {
-    IMAGES: (
-        Owned(IMAGE_VALUES, 'image_id'),
-        Owned(IMAGE_TAG_VALUES, 'image_id'),
-        Owned(SUBIMAGES, 'image_id'),
+    FILES: (
+        Owned(FILE_VALUES, 'file_id'),
+        Owned(FILE_TAG_VALUES, 'file_id'),
+        Owned(SUBIMAGES, 'file_id'),
     ),
     INSTANCES: (
         Owned(INSTANCE_VALUES, 'instance_id'),
         Owned(INSTANCE_TAG_VALUES, 'instance_id'),
-        # `instance_images` has no table id: it is part of its instance (01 §3, table ids)
+        # `instance_files` has no table id: it is part of its instance (01 §3, table ids)
     ),
     SUBIMAGES: (
         Owned(SUBIMAGE_VALUES, 'subimage_id'),
@@ -140,19 +140,19 @@ OWNS: dict[int, tuple[Owned, ...]] = {
     ),
     PROPERTIES: (
         Owned(INSTANCE_VALUES, 'property_id'),
-        Owned(IMAGE_VALUES, 'property_id'),
+        Owned(FILE_VALUES, 'property_id'),
         Owned(SUBIMAGE_VALUES, 'property_id'),
         Owned(INSTANCE_TAG_VALUES, 'property_id'),
-        Owned(IMAGE_TAG_VALUES, 'property_id'),
+        Owned(FILE_TAG_VALUES, 'property_id'),
         Owned(SUBIMAGE_TAG_VALUES, 'property_id'),
     ),
     TAGS: (
         Owned(INSTANCE_TAG_VALUES, 'tag_id'),
-        Owned(IMAGE_TAG_VALUES, 'tag_id'),
+        Owned(FILE_TAG_VALUES, 'tag_id'),
         Owned(SUBIMAGE_TAG_VALUES, 'tag_id'),
         # the `tag` cells holding it: `value` = the tag id, in the `tag` properties of its list
         Owned(INSTANCE_VALUES, 'value', only='tag cell'),
-        Owned(IMAGE_VALUES, 'value', only='tag cell'),
+        Owned(FILE_VALUES, 'value', only='tag cell'),
         Owned(SUBIMAGE_VALUES, 'value', only='tag cell'),
     ),
     TAG_LISTS: (
@@ -160,25 +160,30 @@ OWNS: dict[int, tuple[Owned, ...]] = {
     ),
 }
 
-# Property modes (01 §3, `properties.mode`). An 'image' property applies to images and to
+# Property modes (01 §3, `properties.mode`). A 'file' property applies to files and to
 # subimages: one definition, two value tables per kind (01 §3 notes, subimages).
-MODE_IMAGE = 'image'
+MODE_FILE = 'file'
+MODE_IMAGE_V5 = 'image'   # the 'file' mode before the user_version 6 rename (schema.upgrade_5_to_6)
 MODE_INSTANCE = 'instance'
-MODES = frozenset({MODE_IMAGE, MODE_INSTANCE})
+MODES = frozenset({MODE_FILE, MODE_INSTANCE})
 
-# Row levels: the kind of row a cell hangs off. Not a property mode: an 'image' property has
-# an image level and a subimage level.
+# files.kind (01 §3): 1 image. Appended, never renumbered.
+KIND_IMAGE = 1
+
+# Row levels: the kind of row a cell hangs off. Not a property mode: a 'file' property has
+# a file level and a subimage level.
 LEVEL_INSTANCE = 'instance'
-LEVEL_IMAGE = 'image'
+LEVEL_FILE = 'file'
+LEVEL_IMAGE_ALIAS = 'image'   # accepted by the plugin API for LEVEL_FILE (its name before user_version 6)
 LEVEL_SUBIMAGE = 'subimage'
 
 # The row table of each level, and the levels of each mode.
-LEVEL_ROW_TABLE = {LEVEL_INSTANCE: INSTANCES, LEVEL_IMAGE: IMAGES, LEVEL_SUBIMAGE: SUBIMAGES}
-MODE_LEVELS = {MODE_INSTANCE: (LEVEL_INSTANCE,), MODE_IMAGE: (LEVEL_IMAGE, LEVEL_SUBIMAGE)}
+LEVEL_ROW_TABLE = {LEVEL_INSTANCE: INSTANCES, LEVEL_FILE: FILES, LEVEL_SUBIMAGE: SUBIMAGES}
+MODE_LEVELS = {MODE_INSTANCE: (LEVEL_INSTANCE,), MODE_FILE: (LEVEL_FILE, LEVEL_SUBIMAGE)}
 
-_VALUE_TABLE = {LEVEL_INSTANCE: INSTANCE_VALUES, LEVEL_IMAGE: IMAGE_VALUES,
+_VALUE_TABLE = {LEVEL_INSTANCE: INSTANCE_VALUES, LEVEL_FILE: FILE_VALUES,
                 LEVEL_SUBIMAGE: SUBIMAGE_VALUES}
-_TAG_TABLE = {LEVEL_INSTANCE: INSTANCE_TAG_VALUES, LEVEL_IMAGE: IMAGE_TAG_VALUES,
+_TAG_TABLE = {LEVEL_INSTANCE: INSTANCE_TAG_VALUES, LEVEL_FILE: FILE_TAG_VALUES,
               LEVEL_SUBIMAGE: SUBIMAGE_TAG_VALUES}
 
 # The level of each value / tag table, and the row table that owns its k2.
@@ -193,13 +198,14 @@ TAG_ROW_DTYPES = frozenset({DTYPE_MULTI_TAGS, DTYPE_WEIGHTED_MULTI_TAGS})
 # Sets (01 §3 notes, sets): one system property of dtype 'multi_tags' per kind, each with its
 # own tag list, created with the file under commit 0 (schema.create_set_properties).
 SYSTEM_KEY_INSTANCE_SETS = 'instance_sets'
-SYSTEM_KEY_IMAGE_SETS = 'image_sets'
+SYSTEM_KEY_FILE_SETS = 'file_sets'
+SYSTEM_KEY_IMAGE_SETS_V5 = 'image_sets'   # its name before user_version 6
 SYSTEM_KEY_SUBIMAGE_SETS = 'subimage_sets'
 # system_key -> (mode, the one level it takes cells on)
 SET_SYSTEM_KEYS = {
     SYSTEM_KEY_INSTANCE_SETS: (MODE_INSTANCE, LEVEL_INSTANCE),
-    SYSTEM_KEY_IMAGE_SETS: (MODE_IMAGE, LEVEL_IMAGE),
-    SYSTEM_KEY_SUBIMAGE_SETS: (MODE_IMAGE, LEVEL_SUBIMAGE),
+    SYSTEM_KEY_FILE_SETS: (MODE_FILE, LEVEL_FILE),
+    SYSTEM_KEY_SUBIMAGE_SETS: (MODE_FILE, LEVEL_SUBIMAGE),
 }
 
 
@@ -224,8 +230,8 @@ class SystemProperty(NamedTuple):
 SYSTEM_TAG_LISTS = {1: 'Instance sets', 2: 'Image sets', 3: 'Subimage sets'}
 SYSTEM_PROPERTY_ROWS = (
     SystemProperty(1, SYSTEM_KEY_INSTANCE_SETS, DTYPE_MULTI_TAGS, MODE_INSTANCE, 'Instance sets', 'write', 1),
-    SystemProperty(2, SYSTEM_KEY_IMAGE_SETS, DTYPE_MULTI_TAGS, MODE_IMAGE, 'Image sets', 'write', 2),
-    SystemProperty(3, SYSTEM_KEY_SUBIMAGE_SETS, DTYPE_MULTI_TAGS, MODE_IMAGE, 'Subimage sets', 'write', 3),
+    SystemProperty(2, SYSTEM_KEY_FILE_SETS, DTYPE_MULTI_TAGS, MODE_FILE, 'Image sets', 'write', 2),
+    SystemProperty(3, SYSTEM_KEY_SUBIMAGE_SETS, DTYPE_MULTI_TAGS, MODE_FILE, 'Subimage sets', 'write', 3),
     # computed or importer-written properties (data/system_properties.py), names = keys
     SystemProperty(10, 'id', 'id', MODE_INSTANCE, 'id', 'read', None),
     SystemProperty(11, 'sha1', 'sha1', MODE_INSTANCE, 'sha1', 'read', None),
@@ -233,9 +239,9 @@ SYSTEM_PROPERTY_ROWS = (
     SystemProperty(13, 'folder', 'folder', MODE_INSTANCE, 'folder', 'read', None),
     SystemProperty(14, 'name', 'text', MODE_INSTANCE, 'name', 'read', None),
     SystemProperty(15, 'path', 'path', MODE_INSTANCE, 'path', 'read', None),
-    SystemProperty(16, 'format', 'text', MODE_IMAGE, 'format', 'read', None),
-    SystemProperty(17, 'width', 'number', MODE_IMAGE, 'width', 'read', None),
-    SystemProperty(18, 'height', 'number', MODE_IMAGE, 'height', 'read', None),
+    SystemProperty(16, 'format', 'text', MODE_FILE, 'format', 'read', None),
+    SystemProperty(17, 'width', 'number', MODE_FILE, 'width', 'read', None),
+    SystemProperty(18, 'height', 'number', MODE_FILE, 'height', 'read', None),
     SystemProperty(19, 'created_at', 'date', MODE_INSTANCE, 'created_at', 'read', None),
 )
 SYSTEM_PROPERTY_IDS = {p.system_key: p.id for p in SYSTEM_PROPERTY_ROWS}
@@ -252,7 +258,7 @@ def is_reserved(table_id: int, row_id) -> bool:
 def value_table_id(mode: str, dtype: str, level: str | None = None) -> int:
     """The table that holds the cells of a property at one level (01 §4): `*_tag_values` for
     `multi_tags` and `weighted_multi_tags`, `*_values` for every other dtype (a `tag` cell is a
-    plain value). `level` defaults to the mode's first level (images for an 'image' property);
+    plain value). `level` defaults to the mode's first level (files for a 'file' property);
     pass `LEVEL_SUBIMAGE` for its subimage cells."""
     levels = MODE_LEVELS.get(mode)
     if levels is None:

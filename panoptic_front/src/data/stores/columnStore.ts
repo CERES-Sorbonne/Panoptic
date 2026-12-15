@@ -1,11 +1,23 @@
 import { defineStore } from 'pinia'
 import { computed, markRaw, nextTick, reactive, ref } from 'vue'
-import { LoadResult, PropertyType } from '../models'
-import { apiStreamColumn, apiStreamInstanceBase, projectApi } from '../api/projectApi'
+import { LoadResult, PropertyMode, PropertyType } from '../models'
+import { RowBaseBatch, apiStreamRowsBase, apiStreamRowsColumn, projectApi } from '../api/projectApi'
 import { EventEmitter } from '@/utils/utils'
 import { ColumnData, DerivedColumn, buildCSR, growColumn, makeColumn, propertyKind, slotsWithTagIds, stripTagIds } from '../lib/columns'
+import { RowKind, SlotChains, buildChains, buildCoverIndex, chainSlots, moveSelection, propertyApplies, readsThroughCover, selectionPath } from '../lib/rowIndex'
 
-export const useColumnStore = defineStore('columnStore', () => {
+/**
+ * What the rows of a store are. 'instance': one row per instance (`/rows/instance/*`). 'file':
+ * one row per storage file (`/rows/file/*`), with or without an instance. 'subimage': one row
+ * per rectangle of a file (`/rows/subimage/*`, made by plugins). Ids of the kinds all start at
+ * 1, so they never share a store, a map or a selection mask.
+ */
+export type { RowKind }
+
+// A file row: `instanceIds()` holds file ids, `sha1s()` the file hashes and `fileIds()` the
+// file ids again. Only file properties have values there: an instance property is a loaded
+// column of nulls (03 §7: a file view does not read instance columns).
+function createRowStore(rowKind: RowKind) {
 
     let _instanceIdPropId: number | null = null
     let _sha1PropId: number | null = null
@@ -28,6 +40,13 @@ export const useColumnStore = defineStore('columnStore', () => {
     let instanceIds = new Int32Array(0)
     let sha1s: (string | null)[] = []
     let fileIds = new Int32Array(0)
+    // Instance rows: the cover's storage file id (`/rows/instance/base` `parents`), -1 unknown.
+    // Subimage rows: their file's id. File rows: unused (-1).
+    let parents = new Int32Array(0)
+    // Subimage rows: the rectangle of slot s at [4s .. 4s+3] = x0, y0, x1, y1, fractions of the
+    // EXIF-rotated frame of the file. Other rows: empty.
+    let crops = new Float32Array(0)
+    let parentChains: SlotChains<number> | null = null
 
     // sha1 -> slots index behind getInstancesBySha1: the first slot holding each sha1, then for
     // every slot the next slot with the same sha1 (-1 ends the chain). Built on first lookup and
@@ -35,10 +54,37 @@ export const useColumnStore = defineStore('columnStore', () => {
     // every slot (a 500-point lasso on 500k images took seconds).
     let sha1Head: Map<string, number> | null = null
     let sha1Next = new Int32Array(0)
+    // fileIds value -> slots, same chain layout. On instance rows `fileIds` are path ids (the
+    // instance routes' file_id), on file rows storage file ids. Dropped when slots are added or
+    // a file id is written.
+    let fileChains: SlotChains<number> | null = null
+
+    // Instance rows: a file property (mode sha1) has no column of its own here. It is read in
+    // the file rows through the cover index (instance slot -> file slot, opti/sql-changes.md
+    // §7): a view, not a copy, so one write to a file shows on all its instances. The cover
+    // file is the parent index (`parents`, storage file ids); a row whose parent is not known
+    // yet (an instance added by the old delta before its level delta) falls back to its hash.
+    const isView = (propId: number) => readsThroughCover(rowKind, _propModes[propId])
+    let cover = new Int32Array(0)
+    let coverRows = -1, coverFiles = -1
+    function coverIndex(): Int32Array {
+        const files = useFileColumnStore()
+        if (coverRows !== slotCount || coverFiles !== files.slotCount()) {
+            cover = buildCoverIndex(parents, slotCount, (f: number) => f > 0 ? files.slotMap.get(f) : undefined)
+            for (let s = 0; s < slotCount; s++) {
+                if (cover[s] === -1 && parents[s] <= 0 && sha1s[s]) cover[s] = files.firstSlotOfSha1(sha1s[s] as string) ?? -1
+            }
+            coverRows = slotCount
+            coverFiles = files.slotCount()
+        }
+        return cover
+    }
 
     const columnData: Record<number, ColumnData> = markRaw({})
     const columnFetched: Record<number, Uint8Array> = markRaw({})
     const _propTypes: Record<number, PropertyType> = markRaw({})
+    const _propModes: Record<number, PropertyMode> = markRaw({})
+    const _propSystem: Record<number, string> = markRaw({})
     // Columns filled locally from their dependencies rather than streamed from the backend.
     const derivedColumns: Record<number, DerivedColumn> = markRaw({})
 
@@ -85,7 +131,20 @@ export const useColumnStore = defineStore('columnStore', () => {
         baseProgress.counter = 0
         baseProgress.max = 0
 
-        await apiStreamInstanceBase((batch) => {
+        // instance rows keep the cover's path id in `fileIds` (paths, folders, the old delta's
+        // file values) and its storage file id in `parents`; file rows hold their own id;
+        // subimage rows hold their file's id in both
+        const toBatch = (b: RowBaseBatch) => ({
+            ids: b.ids ?? [], sha1s: b.hashes ?? [],
+            fileIds: rowKind === 'file' ? (b.ids ?? [])
+                : rowKind === 'subimage' ? (b.parents ?? [])
+                : ((b.pathIds ?? []) as (number | null)[]),
+            parents: rowKind === 'file' ? null : (b.parents ?? []),
+            crops: rowKind === 'subimage' ? b : null,
+            total: b.total,
+        })
+        await apiStreamRowsBase(rowKind, (raw) => {
+            const batch = toBatch(raw)
             if (batch.total !== undefined) baseProgress.max = batch.total
             baseProgress.counter += batch.ids.length
             const oldSize = slotCount
@@ -109,6 +168,16 @@ export const useColumnStore = defineStore('columnStore', () => {
             newFileIds.set(fileIds)
             fileIds = newFileIds
 
+            const newParents = new Int32Array(newSize).fill(-1)
+            newParents.set(parents)
+            parents = newParents
+
+            if (batch.crops) {
+                const grown = new Float32Array(newSize * 4)
+                grown.set(crops)
+                crops = grown
+            }
+
             const newSha1s: (string | null)[] = new Array(newSize).fill(null)
             for (let i = 0; i < oldSize; i++) newSha1s[i] = sha1s[i]
             sha1s = newSha1s
@@ -126,9 +195,13 @@ export const useColumnStore = defineStore('columnStore', () => {
                 instanceIds[s] = batch.ids[i]
                 sha1s[s] = batch.sha1s[i]
                 fileIds[s] = batch.fileIds[i] ?? 0
+                parents[s] = batch.parents?.[i] ?? -1
+                if (batch.crops) writeCrop(s, batch.crops, i)
             }
             slotCount = newSize
             sha1Head = null
+            fileChains = null
+            parentChains = null
         })
 
         fullColumnStatus[instanceIdPropId] = 'loaded'
@@ -146,8 +219,11 @@ export const useColumnStore = defineStore('columnStore', () => {
         isReady.value = true
     }
 
+    // The slot-indexed buffer of a column. A view (file property on instance rows) has none:
+    // use rawColumn.
     function getRawBuffer(propId: number | null): any {
         if (propId === null) return undefined
+        if (isView(propId)) return undefined
         if (propId === _instanceIdPropId) return instanceIds
         if (propId === _sha1PropId) return sha1s
         if (propId === _fileIdPropId) return fileIds
@@ -157,7 +233,21 @@ export const useColumnStore = defineStore('columnStore', () => {
         return col.kind === 'tag' ? col.sparse : col.data
     }
 
+    /**
+     * The buffer of a column and the index to read it with: value of slot s is
+     * `buf[index ? index[s] : s]`. `index` is the cover index for a view; a slot whose cover file
+     * has no row reads `buf[-1]`, undefined, the same as an empty cell.
+     */
+    function rawColumn(propId: number): { buf: any, index: Int32Array | null } {
+        if (isView(propId)) return { buf: useFileColumnStore().getRawBuffer(propId), index: coverIndex() }
+        return { buf: getRawBuffer(propId), index: null }
+    }
+
     function readSlot(propId: number, slot: number): any {
+        if (isView(propId)) {
+            const f = coverIndex()[slot]
+            return f === undefined || f < 0 ? null : useFileColumnStore().readSlot(propId, f)
+        }
         if (propId === _instanceIdPropId) return isNaN(instanceIds[slot]) ? null : instanceIds[slot]
         if (propId === _sha1PropId) return sha1s[slot]
         if (propId === _fileIdPropId) return isNaN(fileIds[slot]) ? null : fileIds[slot]
@@ -179,6 +269,10 @@ export const useColumnStore = defineStore('columnStore', () => {
 
     function isFetched(propId: number, slot: number): boolean {
         if (propId === _instanceIdPropId || propId === _sha1PropId || propId === _fileIdPropId) return true
+        if (isView(propId)) {
+            const f = coverIndex()[slot]
+            return f !== undefined && f >= 0 && useFileColumnStore().isFetched(propId, f)
+        }
         return columnFetched[propId]?.[slot] === 1
     }
 
@@ -196,8 +290,10 @@ export const useColumnStore = defineStore('columnStore', () => {
 
     function writeSlot(propId: number, slot: number, value: any) {
         if (propId === _instanceIdPropId) { instanceIds[slot] = value == null ? NaN : Number(value); return }
-        if (propId === _sha1PropId) { sha1s[slot] = value ?? null; sha1Head = null; return }
-        if (propId === _fileIdPropId) { fileIds[slot] = value == null ? NaN : Number(value); return }
+        if (propId === _sha1PropId) { sha1s[slot] = value ?? null; sha1Head = null; coverRows = -1; return }
+        if (propId === _fileIdPropId) { fileIds[slot] = value == null ? NaN : Number(value); fileChains = null; return }
+        // A view has no cells here: its value is written to the file rows.
+        if (isView(propId)) return
 
         const col = ensureColumn(propId)
         switch (col.kind) {
@@ -222,8 +318,10 @@ export const useColumnStore = defineStore('columnStore', () => {
         columnFetched[propId][slot] = 1
     }
 
-    function registerProperty(propId: number, type: PropertyType) {
+    function registerProperty(propId: number, type: PropertyType, mode?: PropertyMode, systemKey?: string) {
         _propTypes[propId] = type
+        if (mode !== undefined) _propModes[propId] = mode
+        if (systemKey) _propSystem[propId] = systemKey
         if (fullColumnStatus[propId] === undefined) {
             fullColumnStatus[propId] = (propId === _instanceIdPropId || propId === _sha1PropId || propId === _fileIdPropId)
                 ? 'loaded'
@@ -251,16 +349,46 @@ export const useColumnStore = defineStore('columnStore', () => {
         }
     }
 
-    function addInstances(newIds: number[], newSha1s: string[], newFileIds: number[]) {
+    // Subimage rows: copy the rectangle `i` of a base batch or level delta into slot `s`.
+    function writeCrop(s: number, b: { x0?: number[], y0?: number[], x1?: number[], y1?: number[] }, i: number) {
+        crops[4 * s] = b.x0?.[i] ?? 0
+        crops[4 * s + 1] = b.y0?.[i] ?? 0
+        crops[4 * s + 2] = b.x1?.[i] ?? 1
+        crops[4 * s + 3] = b.y1?.[i] ?? 1
+    }
+
+    /** Subimage rows: the rectangle of a slot (fractions of the rotated frame), or null. */
+    function cropOf(slot: number): { x0: number, y0: number, x1: number, y1: number } | null {
+        if (rowKind !== 'subimage' || slot < 0 || slot >= slotCount) return null
+        return { x0: crops[4 * slot], y0: crops[4 * slot + 1], x1: crops[4 * slot + 2], y1: crops[4 * slot + 3] }
+    }
+
+    /** Subimage rows: set the file and rectangle of rows already there (a level delta). */
+    function setCrops(ids: number[], b: { x0?: number[], y0?: number[], x1?: number[], y1?: number[] }) {
+        if (rowKind !== 'subimage') return
+        for (let i = 0; i < ids.length; i++) {
+            const s = slotMap.get(ids[i])
+            if (s !== undefined) writeCrop(s, b, i)
+        }
+    }
+
+    function addInstances(newIds: number[], newSha1s: string[], newFileIds: number[], newParents?: (number | null)[],
+                          newCrops?: { x0?: number[], y0?: number[], x1?: number[], y1?: number[] }) {
         if (_instanceIdPropId === null || _sha1PropId === null || _fileIdPropId === null) return
 
         // Skip instances already registered (deltas can re-deliver the same rows).
         if (newIds.some(id => slotMap.has(id))) {
-            const fIds: number[] = [], fSha: string[] = [], fFile: number[] = []
+            const fIds: number[] = [], fSha: string[] = [], fFile: number[] = [], fPar: (number | null)[] = []
+            const fCrop = { x0: [] as number[], y0: [] as number[], x1: [] as number[], y1: [] as number[] }
             for (let i = 0; i < newIds.length; i++) {
-                if (!slotMap.has(newIds[i])) { fIds.push(newIds[i]); fSha.push(newSha1s[i]); fFile.push(newFileIds[i]) }
+                if (!slotMap.has(newIds[i])) {
+                    fIds.push(newIds[i]); fSha.push(newSha1s[i]); fFile.push(newFileIds[i]); fPar.push(newParents?.[i] ?? null)
+                    fCrop.x0.push(newCrops?.x0?.[i] ?? 0); fCrop.y0.push(newCrops?.y0?.[i] ?? 0)
+                    fCrop.x1.push(newCrops?.x1?.[i] ?? 1); fCrop.y1.push(newCrops?.y1?.[i] ?? 1)
+                }
             }
-            newIds = fIds; newSha1s = fSha; newFileIds = fFile
+            newIds = fIds; newSha1s = fSha; newFileIds = fFile; newParents = fPar
+            if (newCrops) newCrops = fCrop
         }
         if (newIds.length === 0) return
 
@@ -285,6 +413,16 @@ export const useColumnStore = defineStore('columnStore', () => {
         newFileIdArray.set(fileIds)
         fileIds = newFileIdArray
 
+        const newParentArray = new Int32Array(newSize).fill(-1)
+        newParentArray.set(parents)
+        parents = newParentArray
+
+        if (rowKind === 'subimage') {
+            const grown = new Float32Array(newSize * 4)
+            grown.set(crops)
+            crops = grown
+        }
+
         const newSha1Array = new Array(newSize).fill(null)
         for (let i = 0; i < oldSize; i++) newSha1Array[i] = sha1s[i]
         sha1s = newSha1Array
@@ -304,10 +442,27 @@ export const useColumnStore = defineStore('columnStore', () => {
             instanceIds[s] = instanceId
             sha1s[s] = newSha1s[i]
             fileIds[s] = newFileIds[i]
+            parents[s] = newParents?.[i] ?? -1
+            if (rowKind === 'subimage') writeCrop(s, newCrops ?? {}, i)
         }
         slotCount = newSize
         sha1Head = null
+        fileChains = null
+        parentChains = null
         instanceCount.value = newSize
+    }
+
+    /** Instance rows: set the cover file (storage id) of rows, from a level delta. */
+    function setParents(ids: number[], newParents: (number | null | undefined)[]) {
+        let changed = false
+        for (let i = 0; i < ids.length; i++) {
+            const s = slotMap.get(ids[i])
+            const p = newParents[i] ?? -1
+            if (s === undefined || parents[s] === p) continue
+            parents[s] = p
+            changed = true
+        }
+        if (changed) { parentChains = null; coverRows = -1 }
     }
 
     function markSlotDeleted(instanceId: number) {
@@ -325,6 +480,7 @@ export const useColumnStore = defineStore('columnStore', () => {
             propId, instanceId, columnStatus: status, slot,
             hasSlot: slot !== undefined, columnKind: columnData[propId]?.kind,
         })
+        if (isView(propId)) return
         if (status !== 'loaded') { console.warn('[delta] clearCell skipped: column not loaded', { propId, status }); return }
         if (slot === undefined) { console.warn('[delta] clearCell skipped: instance not in slotMap', { propId, instanceId }); return }
         writeSlot(propId, slot, null)
@@ -345,6 +501,15 @@ export const useColumnStore = defineStore('columnStore', () => {
         
         _fullColumnPromise[propId] = (async () => {
             try {
+                if (isView(propId)) {
+                    const files = useFileColumnStore()
+                    // The file rows stream their base apart from the instance rows.
+                    while (!files.isReady) await new Promise(r => setTimeout(r, 50))
+                    await files.requireFullColumn(propId)
+                    columnProgress[propId] = { counter: slotCount, max: slotCount }
+                    fullColumnStatus[propId] = 'loaded'
+                    return
+                }
                 const derived = derivedColumns[propId]
                 if (derived) {
                     await Promise.all(derived.deps.map(id => requireFullColumn(id)))
@@ -354,43 +519,7 @@ export const useColumnStore = defineStore('columnStore', () => {
                     return
                 }
 
-                let csrBuilt = false
-
-                await apiStreamColumn(propId, async (data: LoadResult) => {
-                    // Update progress from state info in each batch
-                    if (data.state?.maxInstanceValue) {
-                        columnProgress[propId].max = data.state.maxInstanceValue
-                    }
-                    if (data.state?.counterInstanceValue !== undefined) {
-                        columnProgress[propId].counter = data.state.counterInstanceValue
-                    }
-
-                    // Process instance values from the batch. Each value arrives JSON-encoded
-                    // (the backend re-encodes every cell), so parse it before writing — matches
-                    // updateFromLoadResult. Without this, dates/strings/tags become NaN/garbage.
-                    if (data.instanceValues) {
-                        const parseValue = (v: any) => typeof v === 'string' ? JSON.parse(v) : v
-                        for (const chunk of data.instanceValues) {
-                            if (chunk.propertyId !== propId) continue
-
-                            const ids = chunk.ids || []
-                            for (let i = 0; i < ids.length; i++) {
-                                const slot = slotMap.get(ids[i])
-                                if (slot !== undefined) writeSlot(propId, slot, parseValue(chunk.values[i]))
-                            }
-                        }
-                    }
-
-                    // Build CSR index for tag columns after last batch
-                    if (!csrBuilt && data.instanceValues?.length) {
-                        const col = columnData[propId]
-                        if (col?.kind === 'tag') {
-                            col.csr = buildCSR(col.sparse, slotCount)
-                            csrBuilt = true
-                        }
-                    }
-                })
-
+                await _loadLevelColumn(propId)
                 fullColumnStatus[propId] = 'loaded'
             } catch (e) {
                 fullColumnStatus[propId] = 'empty'
@@ -400,6 +529,72 @@ export const useColumnStore = defineStore('columnStore', () => {
             }
         })()
         return _fullColumnPromise[propId]
+    }
+
+    // An instance property has no value on a file row (03 §7); a subimage row has the user
+    // file properties only.
+    function propertyHasRows(propId: number): boolean {
+        return propertyApplies(rowKind, _propModes[propId], _propSystem[propId])
+    }
+
+    // One column from `/rows/{level}/column`: values keyed by row id, as JSON strings. An
+    // instance property on file rows stays a loaded column of nulls (no request).
+    async function _loadLevelColumn(propId: number) {
+        ensureColumn(propId)
+        if (!propertyHasRows(propId)) {
+            columnProgress[propId] = { counter: slotCount, max: slotCount }
+            return
+        }
+        const parseValue = (v: any) => typeof v === 'string' ? JSON.parse(v) : v
+        let counter = 0
+        await apiStreamRowsColumn(rowKind, propId, (chunk) => {
+            if (chunk.total !== undefined) columnProgress[propId].max = chunk.total
+            const ids = chunk.ids || []
+            counter += ids.length
+            columnProgress[propId].counter = counter
+            for (let i = 0; i < ids.length; i++) {
+                const slot = slotMap.get(ids[i])
+                if (slot !== undefined) writeSlot(propId, slot, parseValue(chunk.values[i]))
+            }
+        })
+        const col = columnData[propId]
+        if (col?.kind === 'tag') col.csr = buildCSR(col.sparse, slotCount)
+    }
+
+    /**
+     * File rows only: write the values of a file delta (`values` by file id, JSON strings) and
+     * its clears. Columns not loaded are skipped: they load the right state when asked. Returns
+     * the file ids touched.
+     */
+    function applyRowValues(chunks: { propertyId: number, ids: number[], values: any[] }[] | undefined,
+                            empties: { propertyId: number, fileId: number }[] | undefined): number[] {
+        const touched: number[] = []
+        const changed = new Set<number>()
+        const parseValue = (v: any) => typeof v === 'string' ? JSON.parse(v) : v
+        for (const chunk of chunks ?? []) {
+            if (fullColumnStatus[chunk.propertyId] !== 'loaded') continue
+            changed.add(chunk.propertyId)
+            for (let i = 0; i < chunk.ids.length; i++) {
+                const slot = slotMap.get(chunk.ids[i])
+                if (slot === undefined) continue
+                writeSlot(chunk.propertyId, slot, parseValue(chunk.values[i]))
+                touched.push(chunk.ids[i])
+            }
+        }
+        for (const e of empties ?? []) {
+            if (fullColumnStatus[e.propertyId] !== 'loaded') continue
+            const slot = slotMap.get(e.fileId)
+            if (slot === undefined) continue
+            changed.add(e.propertyId)
+            writeSlot(e.propertyId, slot, null)
+            touched.push(e.fileId)
+        }
+        for (const propId of changed) {
+            const col = columnData[propId]
+            if (col?.kind === 'tag') col.csr = buildCSR(col.sparse, slotCount)
+        }
+        if (changed.size) refreshDerived(changed)
+        return touched
     }
 
     async function requireTagInverted(propId: number): Promise<void> {
@@ -491,15 +686,34 @@ export const useColumnStore = defineStore('columnStore', () => {
         return ids
     }
 
+    // Ids of the live rows whose `fileIds` value is `fileId` (instance rows: a path id).
     function getInstancesByFileId(fileId: number): number[] {
-        const ids: number[] = []
-        const count = slotCount
+        if (!fileChains) fileChains = buildChains<number>(fileIds, slotCount)
+        return chainSlots(fileChains, fileId, deletedMask).map(s => instanceIds[s])
+    }
 
-        for (let i = 0; i < count; i++) {
-            if (fileIds[i] === fileId && !deletedMask[i]) {
-                ids.push(instanceIds[i])
-            }
+    function firstSlotOfSha1(sha1: string): number | undefined {
+        return sha1Index().get(sha1)
+    }
+
+    /** Instance rows: the live slots covered by a storage file (file rows' id). */
+    function slotsOfFile(fileId: number): number[] {
+        if (!parentChains) parentChains = buildChains<number>(parents, slotCount)
+        const slots = chainSlots(parentChains, fileId, deletedMask)
+        // rows whose parent is not known yet: by hash
+        const files = useFileColumnStore()
+        const fslot = files.slotMap.get(fileId)
+        const sha1 = fslot === undefined ? null : files.sha1s()[fslot]
+        if (sha1) for (let s = sha1Index().get(sha1) ?? -1; s !== -1; s = sha1Next[s]) {
+            if (!deletedMask[s] && parents[s] <= 0) slots.push(s)
         }
+        return slots
+    }
+
+    /** Instance rows: ids of the instances covered by storage files. */
+    function instancesOfFiles(fileIds: Iterable<number>): number[] {
+        const ids: number[] = []
+        for (const f of fileIds) for (const s of slotsOfFile(f)) ids.push(instanceIds[s])
         return ids
     }
 
@@ -510,6 +724,9 @@ export const useColumnStore = defineStore('columnStore', () => {
     }
 
     async function updateFromLoadResult(result: LoadResult): Promise<void> {
+        // Its ids are instance ids: file and subimage rows are updated from their level delta
+        // (applyRowValues).
+        if (rowKind !== 'instance') return
         const tasks: Promise<void>[] = []
         
         // Collect all distinct property IDs targeted by this payload
@@ -525,6 +742,8 @@ export const useColumnStore = defineStore('columnStore', () => {
         })
 
         for (const propId of targetPropIds) {
+            // A view reads the file rows, which the file delta updates.
+            if (isView(propId)) continue
             const status = fullColumnStatus[propId]
 
             // DISMISS IF NOT REQUESTED: Ignore updates if column is empty or uninitialized
@@ -699,6 +918,13 @@ export const useColumnStore = defineStore('columnStore', () => {
         sha1Head = null
         sha1Next = new Int32Array(0)
         fileIds = new Int32Array(0)
+        fileChains = null
+        parents = new Int32Array(0)
+        crops = new Float32Array(0)
+        parentChains = null
+        cover = new Int32Array(0)
+        coverRows = -1
+        coverFiles = -1
 
         _instanceIdPropId = null
         _sha1PropId = null
@@ -706,6 +932,8 @@ export const useColumnStore = defineStore('columnStore', () => {
         for (const k of Object.keys(columnData)) delete columnData[Number(k)]
         for (const k of Object.keys(columnFetched)) delete columnFetched[Number(k)]
         for (const k of Object.keys(_propTypes)) delete _propTypes[Number(k)]
+        for (const k of Object.keys(_propModes)) delete _propModes[Number(k)]
+        for (const k of Object.keys(_propSystem)) delete _propSystem[Number(k)]
         for (const k of Object.keys(derivedColumns)) delete derivedColumns[Number(k)]
         for (const k of Object.keys(fullColumnStatus)) delete fullColumnStatus[Number(k)]
         for (const k of Object.keys(columnProgress)) delete columnProgress[Number(k)]
@@ -728,6 +956,7 @@ export const useColumnStore = defineStore('columnStore', () => {
         instanceIds() { return instanceIds },
         sha1s() { return sha1s },
         fileIds() { return fileIds },
+        parents() { return parents },
 
         columnData, columnFetched, tagInverted,
         fullColumnStatus,
@@ -737,14 +966,112 @@ export const useColumnStore = defineStore('columnStore', () => {
         selectionVersion,
         systemProps,
 
-        init, getRawBuffer, readSlot, writeSlot, isFetched, ensureColumn,
-        addInstances, markSlotDeleted, clearCell, registerProperty,
+        init, getRawBuffer, rawColumn, coverIndex, slotsOfFile, instancesOfFiles, firstSlotOfSha1, readSlot, writeSlot, isFetched, ensureColumn,
+        addInstances, setParents, setCrops, cropOf, markSlotDeleted, clearCell, registerProperty,
         registerDerived, refreshDerived,
         requireFullColumn, requireTagInverted, getFullyLoadedPropIds, removeTagIds, instancesWithTagIds,
         isSelected, isSelectedId, select, deselect, selectIds, deselectIds,
         clearSelection, getSelectedIds, selectedCount,
         ensureNamespace, disposeNamespace, selectionTick,
-        getInstancesBySha1, getInstancesByFileId, updateFromLoadResult,
+        getInstancesBySha1, getInstancesByFileId, updateFromLoadResult, applyRowValues,
         clear,
+        rowKind,
+        propertyHasRows,
     }
-})
+}
+
+export const useColumnStore = defineStore('columnStore', () => createRowStore('instance'))
+export const useFileColumnStore = defineStore('fileColumnStore', () => createRowStore('file'))
+export const useSubimageColumnStore = defineStore('subimageColumnStore', () => createRowStore('subimage'))
+export type RowStore = ReturnType<typeof useColumnStore>
+
+/** The store holding the rows of a kind. */
+export function rowStore(kind: RowKind | undefined): RowStore {
+    if (kind === 'file') return useFileColumnStore() as unknown as RowStore
+    if (kind === 'subimage') return useSubimageColumnStore() as unknown as RowStore
+    return useColumnStore() as unknown as RowStore
+}
+
+/**
+ * The rows of one level, as the engine and the components see them (opti/sql-changes.md §7).
+ * The slots `0..n-1`, the columns and the selection live in `rows`; `parent` links a level to
+ * the level above it (instance → file, through the cover index). Each source keeps its own id
+ * space. A collection resolves its source once, from its row kind (CollectionManager.source;
+ * components: useRowSource).
+ */
+export interface RowSource {
+    kind: RowKind
+    rows: RowStore
+    /** Instance and subimage rows: the file rows and the parent index (slot → file slot). */
+    parent: { source: RowSource, index(): Int32Array } | null
+    /** Does this property have values on these rows? False: not offered, saved uses skipped. */
+    applies(prop: { mode?: PropertyMode, systemKey?: string } | undefined): boolean
+    /** The ids of the rows, slot order, once the base (`/rows/{level}/base`) is loaded. */
+    load(): Promise<{ ids: Int32Array }>
+    /**
+     * What a slot shows: the hash of its image (an instance: its cover file's; a subimage: its
+     * file's, with `crop` the rectangle, fractions of the EXIF-rotated frame).
+     */
+    media(slot: number): { sha1: string | null, crop?: { x0: number, y0: number, x1: number, y1: number } }
+    /** Called with the row ids a delta touched on this level (rows or values). */
+    onDelta(cb: (ids: number[]) => void): () => void
+}
+
+const deltaListeners: Record<RowKind, Set<(ids: number[]) => void>> = { instance: new Set(), file: new Set(), subimage: new Set() }
+
+/** dataStore: tell the listeners of a level which of its rows a delta touched. */
+export function emitRowDelta(kind: RowKind, ids: number[]) {
+    if (!ids.length) return
+    for (const cb of deltaListeners[kind]) cb(ids)
+}
+
+function makeSource(kind: RowKind): RowSource {
+    const source: RowSource = {
+        kind,
+        get rows() { return rowStore(kind) },
+        parent: kind !== 'file'
+            ? { get source() { return rowSource('file') }, index: () => rowStore(kind).coverIndex() }
+            : null,
+        applies: prop => !!prop && propertyApplies(kind, prop.mode, prop.systemKey),
+        async load() {
+            const rows = rowStore(kind)
+            while (!rows.isReady) await new Promise(r => setTimeout(r, 50))
+            return { ids: rows.instanceIds().slice(0, rows.slotCount()) }
+        },
+        media(slot: number) {
+            const rows = rowStore(kind)
+            const crop = rows.cropOf(slot)
+            return crop ? { sha1: rows.sha1s()[slot] ?? null, crop } : { sha1: rows.sha1s()[slot] ?? null }
+        },
+        onDelta(cb) {
+            deltaListeners[kind].add(cb)
+            return () => { deltaListeners[kind].delete(cb) }
+        },
+    }
+    return source
+}
+
+const sources: Record<RowKind, RowSource> = {
+    instance: makeSource('instance'), file: makeSource('file'), subimage: makeSource('subimage'),
+}
+
+export function rowSource(kind: RowKind | undefined): RowSource {
+    return sources[kind ?? 'instance']
+}
+
+/**
+ * Carry a selection from one level to the other through the parent index: instances → their
+ * cover files, subimages → their files, files → all their instances or subimages; instance ↔
+ * subimage through the files. The target selection is replaced. Returns the number of rows
+ * selected on the target.
+ */
+export function convertSelection(from: RowKind, to: RowKind, ns = 'global'): number {
+    if (from === to) return rowStore(to).selectedCount(ns)
+    let n = 0
+    for (const step of selectionPath(from, to)) {
+        const child = rowStore(step.from === 'file' ? step.to : step.from)
+        n = moveSelection(rowStore(step.from), rowStore(step.to), step.from !== 'file',
+            () => child.coverIndex(), id => child.slotsOfFile(id), ns)
+    }
+    return n
+}

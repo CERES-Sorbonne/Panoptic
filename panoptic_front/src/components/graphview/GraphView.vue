@@ -8,10 +8,10 @@
   handling, and chartModel.ts the translation from group tree to chart data.
 -->
 <script setup lang="ts">
+import { useRowColumnStore } from '@/data/composables/useRows'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { CollectionManager } from '@/core/CollectionManager'
-import { useColumnStore } from '@/data/stores/columnStore'
 import { useDataStore } from '@/data/stores/dataStore'
 import { GraphOptions, ViewState } from '@/data/models'
 import { createGraphOptions } from '@/data/lib/builders'
@@ -30,7 +30,7 @@ const TOOLBAR_HEIGHT = 28
 const FOOTER_HEIGHT = 18
 
 const { t } = useI18n()
-const columnStore = useColumnStore()
+const columnStore = useRowColumnStore()
 const dataStore = useDataStore()
 
 const props = defineProps<{

@@ -8,7 +8,7 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { computeSha1Piles, pileCount, pileSlots, pileIndexOfSlot, PileData } from '@/core/sha1Piles'
+import { computePiles, computeSha1Piles, pileKey, pileCount, pileSlots, pileIndexOfSlot, PileData } from '@/core/piles'
 import { capturedWarnings } from '../harness/console'
 
 /** The shape contract every PileData must satisfy, whatever the input. */
@@ -106,4 +106,32 @@ test('A8: an empty leaf yields no layout and no warn', () => {
 test('A8: pileIndexOfSlot returns -1 for a slot outside the layout', () => {
     const p = computeSha1Piles([0, 1], ['A', null])
     assert.equal(pileIndexOfSlot(p, 9), -1)
+})
+
+// ── generic keys and ordering (card levels on any property) ──────────────────
+
+test('A8: computePiles groups by any key, a null key stays alone', () => {
+    const keys = ['x', 'y', null, 'x', null, 'y', 'x']
+    const slots = [0, 1, 2, 3, 4, 5, 6]
+    const p = computePiles(slots, s => keys[s])!
+    assertWellFormed(slots, p, 'generic')
+    assert.deepEqual([0, 1, 2, 3].map(k => pileSlots(p, k)), [[0, 3, 6], [1, 5], [2], [4]])
+})
+
+test('A8: size sort puts the biggest piles first, ties keep the first-slot order', () => {
+    const keys = ['a', 'b', 'c', 'b', 'c', 'c', 'd']
+    const slots = [0, 1, 2, 3, 4, 5, 6]
+    const desc = computePiles(slots, s => keys[s], { sort: 'size', direction: -1 })!
+    assertWellFormed(slots, desc, 'size desc')
+    assert.deepEqual([0, 1, 2, 3].map(k => pileSlots(desc, k)), [[2, 4, 5], [1, 3], [0], [6]])
+    const asc = computePiles(slots, s => keys[s], { sort: 'size', direction: 1 })!
+    assert.deepEqual([0, 1, 2, 3].map(k => pileSlots(asc, k)), [[0], [6], [1, 3], [2, 4, 5]])
+})
+
+test('A8: pileKey puts every empty value together and keys a list by its members', () => {
+    assert.equal(pileKey(null), pileKey(undefined))
+    assert.equal(pileKey(NaN), pileKey([]))
+    assert.equal(pileKey([3, 1]), pileKey([1, 3]))
+    assert.notEqual(pileKey(1), pileKey('1'))
+    assert.equal(pileKey(new Date(5)), pileKey(new Date(5)))
 })

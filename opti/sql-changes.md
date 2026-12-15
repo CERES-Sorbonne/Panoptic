@@ -991,3 +991,1010 @@ properties get fixed ids from one code constant; user rows start at 1001. The wr
 any commit that creates, changes or deletes a reserved row. **Migration is out of scope for
 now**: v2 and layout 3 files are refused at open with a clear message until the migration is
 redone. Tests run on a new project, `montagnes-new`, built from the mountains images and CSV.
+
+## 6. Files and instances apart (added 2026-12-14)
+
+Decided with the user. Analysis of the problems: `opti/instances-vs-images.md`.
+
+**Goal.** Files (content) and instances (samples) are separate things in the backend, the API
+and the front. Importing images no longer creates instances.
+
+**Decisions**
+- Names of 01 version 5: `images` → `files` (with `kind`), `files` → `file_paths`,
+  `instance_images` → `instance_files`, `image_values` / `image_tag_values` → `file_values` /
+  `file_tag_values`, `subimages.image_id` → `file_id`. The `files` table is the sha1 → integer id
+  table: the API and the front address a file by `file_id`, not by its sha1 string.
+- A path gives exactly one file (`file_paths.file_id`). A file can have several paths.
+- A scan writes `files` and `file_paths` only, no instance. Instances come from a CSV import, a
+  plugin, or an explicit action.
+- Cover file of an instance: the first one (`instance_files` position 0). A file property read on
+  an instance reads its cover file.
+- Deletes (D24: deleting a file's instances, purge, rescan): **out of scope**, a separate project.
+  The current rules stay as they are.
+- CSV keys, the first column chooses:
+
+  | Key | Target | Properties written | Creation |
+  |---|---|---|---|
+  | `id` | an instance | instance, and file through the cover file | yes, with the CSV id, plus `path` or `file_id` |
+  | `path` | a file (one path = one file) | file only | no |
+  | `file_id` | a file | file only | no |
+
+  Instance ids stay integers (no `instances.key` for now). Known limit: an id once used is never
+  created again, so after an undo the re-import of a created row is refused (`deleted`).
+
+**Steps** (one agent each, in order, checked in between; results appended below)
+1. **Storage rename.** Schema, table ids, codecs, writer, resolver, reader, adapter, compaction,
+   upgrade of existing layout 5 files (rename in place, `user_version` stays 5 or goes to 6:
+   to decide in the step, say which), SDK re-sync. No behaviour change; the HTTP contract unchanged.
+2. **API by file id.** New routes: file list (`file_id`, hash, paths, size), file column values,
+   file values write, file delta in the stream, counts per level. `/instances/*` routes stay for
+   the current front. Exporter: a `file_id` column and a file-level export. Importer: the
+   `file_id` key; key `id` accepts `file_id` as well as `path` to attach a created instance.
+3. **No default instance.** The scan stops creating instances (`file_source/base.py` write_batch).
+   Contract goldens re-recorded. Existing projects keep their instances.
+4. **Plugins and tasks on files.** Plugin API and SDK: list files, values by `file_id`, file ids in
+   the action context; atlas, vectors, clustering read files, not `get_instances()`.
+5. **Front.** A file row space next to the instances: data model, column store (no copy of file
+   values into instance slots), collection engine, grid, property inputs, import UI. Largest step
+   (8–12 days in the analysis); can be split.
+
+### Results
+
+#### Step 1: Storage rename (2026-12-14)
+
+**Done.** data.db uses the names in 01 §3. The HTTP and socket contract is unchanged.
+
+- **Schema** (`layout3/schema.py`): `DDL` is now a word-for-word copy of the 01 §3 block. Tables are
+  `files` (with `kind`, 1 = image), `file_paths`, `instance_files` (`file_id`, `path_id`),
+  `file_values`, `file_tag_values`, `subimages.file_id`, `pending_changes.path_id` /
+  `old_file_id`. Indexes follow 01. Property mode `'image'` → `'file'`. Set key `image_sets` →
+  `file_sets` (01 renames it). The display names ("Image sets") are unchanged.
+- **user_version goes to 6.** Code from before the rename refuses the new file. 01 §1 and the
+  §3 pragma are updated. A version 5 file is renamed in place when `open_data_db` opens it,
+  in one transaction (`upgrade_5_to_6`):
+  - Tables and columns are renamed with `ALTER TABLE RENAME`.
+  - Indexes are dropped and made again under their new names.
+  - `images` is rebuilt as `files` with `kind = 1`. A STRICT NOT NULL column cannot be added
+    without a default, and a fresh file has no default. Ids and the AUTOINCREMENT counter are
+    kept.
+  - Stored values: `properties.mode` and `system_key` are rewritten.
+  - A read-only open of a version 5 file is refused (`LayoutVersionError`, found=5).
+  - `migrate_source.detect` treats 5 as current. The layout 3 upgrade (`upgrade.py`) builds
+    layout 5 with a frozen `LAYOUT5_DDL`, then runs the same rename.
+- **Log fields: rewritten during the upgrade, no read alias.** Instance `images` → `files`.
+  Path `image_id` → `file_id`. File purge rows get `kind` first (`kind`, `hash`, `size`, as in
+  01). Property rows get the new mode and system key. Table ids are unchanged.
+- **Python names:**
+  - Constants: `IMAGES`→`FILES` (14), `FILES`→`FILE_PATHS` (11), `IMAGE_VALUES`/`IMAGE_TAG_VALUES`→`FILE_*`,
+    `MODE_IMAGE`/`LEVEL_IMAGE`→`MODE_FILE`/`LEVEL_FILE` ('file'), `SYSTEM_KEY_FILE_SETS`, new
+    `KIND_IMAGE`.
+  - Writer `Row` fields and reader dict keys follow the columns.
+  - Renamed: `Reader.instance_files` / `InstanceFiles` (`file_ids`, `path_ids`),
+    `Reader.file_ids(hexes)`, `Reader.instances(path_ids=)`, `Writer.remove_files(path_ids=)`.
+- **Where the old meanings stay:**
+  - The adapter maps back to the old API. API `image_id`/`sha1` is the storage file, and API
+    `file_id` / `File` / `get_instances(file_id=)` / allocation table `files` is
+    `file_paths` (`ALLOCATABLE['files'] = 'file_paths'`).
+  - The plugin API accepts `'image'` as an alias of level/set kind `'file'`. `read_subimages`
+    still returns `image_id`, and plugin_interface keeps `subimages(image_ids=)`. Both wait for
+    step 4.
+- **Files:**
+  - Layout3 code: `schema.py`, `table_ids.py`, `writer.py`, `resolver.py`, `replay.py`,
+    `reader.py`, `compaction.py`, `plugin_api.py`, `adapter.py`, `adapter_writes.py`,
+    `upgrade.py`, `migrate.py`, `migrate_build.py`, `migrate_check.py`, `migrate_source.py`.
+  - Tests: layout3 tests and harness, `test_layout3_app.py` (one SQL line).
+  - New fixture `test/data/layout3/v5/data.db`, made with the code from before the rename
+    (script next to it), plus 2 new schema tests.
+  - SDK: re-synced, and `tools/sync_layout3.py --check` is clean. The re-sync also carries the
+    uncommitted backend changes that were already in writer / adapter_writes. SDK tests
+    updated.
+- **Tests:**
+  - `test/layout3`: 542 passed, 143 skipped (the migration and upgrade tests, deferred since
+    step 7).
+  - Import/export, layout3 app, plugin API, plugin interface, conversion and related files:
+    103 passed.
+  - Full suite: 927 tests, 10 failures, all contract socket/golden tests. The 2 schema-spec
+    tests now pass.
+  - SDK: 23 passed. 1 fails because `websockets` is missing from the venv, not because of this
+    step.
+- **Open points:**
+  - The layout 3 upgrade and v2 migration code was edited for the new names but none of its
+    tests run, because those tests are skipped.
+  - Some method names keep their old wording (`add_images`, `purge_images`, `image_hashes`,
+    `Changes.images` / `.files`) and some comments still say image. Rename them when steps 2
+    and 4 touch them.
+  - The set display names are unchanged.
+
+#### Step 2: API by file id (2026-12-14)
+
+**Done.** New routes are additive only. Existing routes, their shapes and the goldens are
+unchanged. In the new routes `file_id` is the storage file (`files.id`, one per hash). In the
+old routes it is still a path (`file_paths.id`). A "file property" is a property with storage
+mode `'file'`, which is API mode `'sha1'`. Every file is listed, including files with no
+instance or no path.
+
+- **Routes** (`routes/project_routes.py`, reads in the new `layout3/file_reads.py`):
+
+  | route | shape |
+  |---|---|
+  | `GET /files/base` | NDJSON lines `{ids, hashes, sizes, kinds, path_ids, paths}`, batches of 10 000, `total` on the first line. `hashes` are hex sha1. `path_ids[i]` / `paths[i]` are lists (full paths, present paths first). One empty line when the project has no file. |
+  | `GET /files/column/{prop_id}` | NDJSON `StreamResult` lines `{file_columns: [{property_id, ids, values}], state: {counter_file_value, max_file_value}}`. `ids` are file ids, `values` JSON strings (as `/instances/column`). System columns: `sha1` and the path ones (`path`, `name`, `folder`, `created_at`, from the first path) are computed; `width` / `height` / `format` are plain file values. 404 unknown property, 400 instance property (including system `id` / `file_id`). |
+  | `POST /files/values` | `{ids, prop_ids}` → `{file_id: {prop_id: value}}`. Instance and unknown properties are skipped. |
+  | `POST /commit/file_values` | `{values: [{property_id, file_id, value}]}` → `{ok, written}`. One commit through `apply_upsert_commit('ui', …)` (file ids are mapped to sha1 `Sha1Value`s), so it is undoable by `/undo` like the other value writes. `null` clears a cell; a tag value is a list of tag ids. 400 for an unknown file or an instance property, 403 read-only, 404 unknown property. |
+  | `GET /delta?files=true` | The same delta, plus `file_delta` (`stream_models.FileDelta`): `{ids, hashes, sizes, kinds, path_ids, paths}` for files created or changed since (a file whose `files` row or any path changed comes whole), `empty_files` (purged), `empty_paths` (deleted paths), `values` (`[{property_id, ids, values}]` by file id), `empty_values` (`[{property_id, file_id}]`). Without `files` the answer is byte-identical to before. |
+  | `GET /counts` | `{instances, files, paths, files_with_instance}` |
+
+  `StreamResult` gains `file_columns` and `file_delta`; both are omitted when empty.
+- **Exporter** (`core/exporter.py`, `POST /export` request gains `level`, `file_ids`,
+  `file_id_column`):
+  - `file_id_column=True` (instance level) adds a `file_id` column after the key: the
+    instance's cover file.
+  - `level='file'` writes one row per file (all files, or `file_ids`), key `file_id`,
+    file properties only. Instance properties are left out silently. `export_images` copies
+    each file's first present path. The output re-imports with key `file_id`.
+- **Importer** (`core/importer/importer.py`):
+  - New key `file_id`. It targets files and never creates anything. An instance property is
+    refused at `parse_headers`, as with key `path`. A new property is forced to file mode.
+  - Key `file_id` uses the key-`id` machinery: the diff plan (`_plan_id_import`), empty-cell
+    clears (unless `ignore_empty`), conflicts and the `preview`. Its `preview.updated`
+    counts files.
+  - Key `path` keeps its old behaviour (first non-empty value per file, no diff, no clears).
+  - New missing reason `file_not_found`. A non-integer key gives `invalid_id`.
+  - Key `id`: a `file_id` column (no type bracket) can attach a created instance, as a
+    `path` column can. If a row has both, `file_id` wins. The instance gets the file and its
+    first path (present first; the path is None when the file has none).
+- **Front:**
+  - `DataImport.vue`: accepts the new key. The `ignore_empty` switch is shown for keys `id`
+    and `file_id`. `preview.updated` reads "file(s) updated" for `file_id`. The instance /
+    image mode switch of new columns is shown only for key `id`. There is a help line for
+    the new key.
+  - Locales en/fr: `help.11`, `preview_updated_files`, `reason.file_not_found`, and the
+    `ignore_empty_tooltip` text.
+  - `data/api/projectApi.ts`: typed `apiStreamFileBase`, `apiStreamFileColumn`,
+    `apiGetFileValues`, `apiSetFileValues`, `apiGetDeltaWithFiles`, `apiGetLevelCounts`.
+    No UI uses them yet.
+  - `vue-tsc`: only the known baseline error (`test/group/sim/ops.ts`).
+- **Choices:**
+  - The new code lives in `layout3/file_reads.py`, not in `adapter.py`, so the SDK copy
+    (`sync_layout3.py --check`) stays clean and the SDK is untouched.
+  - The file delta is opt-in (`files=true`) so the existing delta and the contract goldens
+    don't change.
+  - Its values come from the adapter's sha1-keyed `image_values`, mapped to file ids in the
+    same snapshot. The route computes `get_delta` a second time for this, which costs one
+    more pass over the changes, only with `files=true`.
+  - File writes go through the existing sha1 upsert path, so the undo, conflict and
+    read-only rules are the same as `/commit/upsert`.
+  - Route names use `/files/...` (01 v5 vocabulary), not the `/images/...` of
+    `instances-vs-images.md` §6.
+  - Old names (`add_images`, `purge_images`, `image_hashes`) are not renamed. They live in
+    SDK-synced modules (reader / writer), so renaming them would force an SDK re-sync.
+    Step 4 touches them.
+- **Files:**
+  - New: `panoptic/core/databases/layout3/file_reads.py`, `test/test_files_api.py`.
+  - Changed: `routes/project_routes.py`, `models/stream_models.py`, `core/exporter.py`,
+    `core/importer/importer.py`, `panoptic_front/src/components/import/DataImport.vue`,
+    `panoptic_front/src/locales/{en,fr}.json`, `panoptic_front/src/data/api/projectApi.ts`.
+- **Tests** (`test/test_files_api.py`, 8): file list with a file that has no instance; file
+  column, system columns and instance property refused; file write with tags, undo, null
+  clear and refusals; delta (plain unchanged, values, clears, deleted folder); counts; export
+  at file level and with the `file_id` column; import key `file_id` (diff, clears, reasons,
+  instance property refused); key `id` creating an instance from `file_id`.
+- **Counts:**
+  - Full suite: 935 tests (927 + 8 new), 10 failures, 148 skipped. The 10 failures are the
+    same contract socket/golden tests as the baseline.
+  - `sync_layout3.py --check` is clean.
+- **Open points:**
+  - The file delta reports a file that lost a path only through `empty_paths`: the file's
+    row is not re-sent unless one of its own rows changed.
+  - Values of a file purged in the window are not listed; the file is in `empty_files`.
+  - `/delta?files=true` reads `get_delta` twice. Fold it into the adapter when step 4/5
+    re-syncs the SDK anyway.
+  - The tag counts and `/folders/counts` are still per instance. `/counts` gives only
+    totals.
+  - The export route has no UI for `level` / `file_id_column` yet (step 5).
+  - Key `path` has no diff, clears or preview. Moving it onto the plan machinery is
+    straightforward if wanted.
+  - Reasons are not yet split for a `file_id` cell that is not a number (`file_not_found`
+    on key-`id` creation, `invalid_id` on key `file_id`).
+
+#### Step 3: No default instance (2026-12-14)
+
+**Done.** A scan writes `files` and `file_paths` only. Existing projects keep their
+instances: nothing changes at open. Deletes (D24) are unchanged.
+
+- **Scan** (`core/file_source/base.py` `write_batch`): no instance allocation, no
+  `Instance` row. It was the only place in the backend that made one instance per new file.
+  The import task, rescan / resync, reimport folder and the IIIF reader all go through it.
+  Conversion / migration copies existing instances, and the CSV importer creates them only
+  on purpose. Neither changed.
+- **Callers changed:**
+  - `GenerateAtlasTask` used to read the sha1s from `get_instances()`. It now reads every file
+    hash through `file_reads.file_rows`, so files with no instance get an atlas cell.
+  - `GenerateThumbnailsTask` already walked the local paths by sha1. No change.
+  - Image serving (`/image/{small,medium,large,raw,by_size}/{sha1}`, `resolve_image_ref`)
+    works by sha1 and path and never used instances. Contract 07 runs after 05 has created
+    instances. The case with no instance is covered by the atlas: 05 builds it before any
+    instance exists, and 07 checks that every sha1 is mapped.
+  - Importer (`core/importer/importer.py` `_take_import`): a key-`id` CSV with only `id` +
+    `path` (or `file_id`) columns and no property column used to fail with "Call
+    parse_headers and verify_mapping first". It is now accepted when it creates rows. This is
+    the explicit way to create instances for scanned files.
+- **Tests:**
+  - New helper `test/instance_helpers.py` `add_instance_per_path(project)`: one instance per
+    path, as the scan did before. It is used by the fixtures of `test_import_export.py` and
+    `test_files_api.py`, and by `test_layout3_app.py` (`_instances`, and the resync test, which
+    still checks that D24 drops the instance of a file gone from disk).
+  - New `test_import_folder_creates_no_instance`.
+- **Contract** (`test/contract/test_contract.py` test 05):
+  - After the scan it checks that `/instances/base` is empty and records
+    `05_counts_after_scan` (27 files, 30 paths, 0 instances).
+  - It builds the path map (`file_by_path`, the old routes' `file_id` = path id) from
+    `/files/base`.
+  - It then creates one instance per path with a CSV import (key `id`, ids 1..30 in sorted
+    path order). Tests 06–13 are unchanged.
+- **Contract environment:** the socket failures came from `websocket-client` missing in the
+  scratch pytest target. The client uses `transports=['websocket']`, and without that package
+  python-socketio cannot connect, so the namespace connect fails. Fix: `uv pip install
+  --target /private/tmp/claude-501/scratch-pytest websocket-client`. No repo dependency
+  change. With it, the suite runs.
+  - Before step 3, the contract run had 2 failures that were already there: `11_import_upload`
+    (the `ignored: {}` field added earlier) and `13_init_state_reloaded`. The 13 failure did
+    not come back after the re-record and the 13 golden is unchanged.
+- **Golden diffs** (re-recorded from a run where all 14 contract tests run, then a clean
+  re-run of 14 passed):
+  - New `05_counts_after_scan.json`.
+  - `08_commits`, `08_commits_after_toggle`, `08_history*`, `08_undo`, `08_redo`: commit ids
+    +1. The instance-creating CSV import is one more commit (source `import`). In
+    `08_commits` the order of the `import` / `sync_status` rows changes, and
+    `08_history_all` lists the extra import commit.
+  - `08_tags_arrays`, `08_property_arrays`, `11_import_tags`: the commit id stored on
+    tags / properties is +1, for the same reason.
+  - `11_import_confirm`, `11_import_tasks`: `ImportCsvTask#2` (the 05 import is #1).
+  - `11_import_upload` (`ignored: {}`) and `11_import_parse` (missing reason
+    `path_not_found`, no `new_instances_count`): importer changes from before this step,
+    never recorded because the run used to stop at the socket. They are not caused by
+    step 3.
+  - Everything else (06 instances / folders / counts, 07, 12, 13) is byte-identical,
+    because 05 rebuilds the same 30 instances.
+- **Counts:**
+  - Full suite (`test panoptic/core/task/tests`): 949 tests, 0 failures, 148 skipped. That
+    is 948 collected with the contract tests now running, plus 1 new test. The 10 contract
+    failures are gone.
+- **Open points:**
+  - Plugins (step 4): PanopticML vectors / clustering and any `on_import_complete` callback
+    that lists `get_instances()` find nothing in a new project. They must read files. The
+    plugin SDK reader (`panoptic_plugin_sdk/.../reader.py`) is the same.
+  - `/folders/counts`, tag counts and `delete_empty_clones` are still per instance.
+  - Front (step 5): a new project shows the folders, an empty grid and zero counts after
+    the import (the front reads `/instances/base`). Images appear only after a CSV import
+    with key `id`, or once a plugin creates instances. Until step 5 there is no UI action
+    to "create one instance per file". A stopgap button could call the importer, or a small
+    route doing what `add_instance_per_path` does.
+  - No front file changed, so no vue-tsc run was needed.
+
+#### Step 4: Plugins and tasks on files (2026-12-14)
+
+**Done** for the plugin API, the SDK and the backend. No plugin lives in this repo, so the
+external plugins are not edited: their call sites are listed below.
+
+- **Shared code** (`layout3/plugin_api.py`, copied to the SDK): `read_files(reader, ids,
+  folder_id)`, `folder_subtree`, `cover_files(reader, instance_ids)`, `max_file_id`,
+  `files_after`. `read_subimages` returns `file_id`, plus `image_id` with the same value as an
+  alias.
+- **Plugin API** (same names in the backend `PluginProjectInterface` and the SDK
+  `ProjectData`):
+  - `list_files(ids=None, folder_id=None)` returns `[{file_id, sha1, kind, size, path_ids,
+    paths}]` by id. `sha1` is hex, `paths` are full paths, present paths first. With
+    `folder_id`, it lists the files with a path in that folder or below. Files with no
+    instance are listed.
+  - `file_sha1s(file_ids=None)` and `file_ids_of(sha1s)`.
+  - `files_of(ctx)` returns `ctx.file_ids`, else the cover files of `ctx.instance_ids`
+    (distinct, in selection order), else every file. The SDK also has `sha1s_of(ctx)` built
+    on it.
+  - `file_values(property_id, file_ids=None)` is the same as `cell_values(pid, 'file', ids)`.
+  - Backend `set_file_values(pid, {file_id: v})` and `set_file_values_many(...)`: file ids
+    are mapped to sha1, then written by `set_sha1_values_many`. The write is one commit that
+    joins the action call's unit. Tag labels are accepted. An unknown file id raises
+    KeyError. An instance property raises ValueError.
+  - SDK `set_file_values(pid, {file_id: v})` writes in the current write unit and follows the
+    same rules, except that tag cells take tag ids only, as in the SDK's `set_values`.
+  - `subimages(file_ids=None, ids=None, *, image_ids=None)`: the old `image_ids=` keyword
+    still works.
+  - The docstrings say `'file'` for levels and set kinds. `'image'` is still accepted.
+  - Backend `sha1s_of(ctx)` with no selection now gives every file's sha1, not only those
+    of files with an instance. With `ctx.file_ids` set, it gives those files' sha1s.
+- **Action context:** `ActionContext` (backend `models/action_models.py` and SDK
+  `models.py`) gains `file_ids` and `sha1s`.
+  - `POST /action_execute` accepts `context.file_ids`.
+  - When the front sends `file_ids`, they are used. Otherwise `_fill_context_files` fills
+    them from the cover files of `instance_ids`, and fills `sha1s` in the same order.
+  - With no selection, both stay None.
+  - The SDK runtime reads `file_ids` and `sha1s` from the request.
+- **New-files hook:**
+  - Backend: `iface.on_new_files(cb)`. `ImportSourceTask.start` records
+    `Project.max_file_id()` before the import. After `on_import_complete`, it calls
+    `_trigger_new_files`, which passes the ids of the files above that id in ascending order.
+    There is no call when the import made no new file (for example, a rescan).
+  - `unload_plugin` drops the plugin's callbacks.
+  - SDK: a `Plugin.on_new_files(file_ids)` hook, run by the runtime on notification
+    `event.new_files {file_ids}`. Nothing in this repo sends that notification yet: only
+    the in-process interface fires the hook.
+- **Renames:**
+  - `Writer.add_images` → `add_files` and `Writer.purge_images` → `purge_files`.
+  - `Reader.image_hashes` → `file_hashes`, and the private attribute `_image_hashes` →
+    `_file_hashes`.
+  - No aliases are kept. Every caller in the backend and the tests was updated.
+  - The SDK is re-synced and `sync_layout3.py --check` is clean.
+  - Not renamed: `RemoveResult.orphan_images`, the `remove(images=)` keyword, the adapter's
+    `image_values`, and the SDK test helper `testing.add_images`. The helper gains
+    `instances=False` to build a project with files only, as a scan does now.
+- **Backend tasks:** the only one that listed images through `get_instances()` was the atlas,
+  and step 3 already moved it to files. There is no vector, similarity, clustering or
+  detector code in the backend. The remaining `get_instances()` callers (exporter, instance
+  routes, `delete_empty_clones`) are meant to work on instances.
+- **External plugins** (not edited). Each needs the change shown:
+  - `~/PanopticML/panopticml/panoptic_ml.py`:
+    - `_get_instances` (`:694-697`) and its callers `compute_vectors` `:263`, `:339`,
+      `:370`, `:423`, `:475`, `:546`, `:594`, `:608`, `:622`. These only need sha1s:
+      use `project.sha1s_of(ctx)` / `files_of(ctx)`, or `list_files(ids=...)`.
+      `ComputeVectorsTask(…, instances)` must take sha1s or files.
+    - `_on_import` `:283` → `_instances_under_folder` (`:294-323`, `get_instances()` `:305`,
+      `get_instances(file_id=…)` `:323`): use `list_files(folder_id=root_folder_id)`, or
+      `on_new_files`.
+  - `~/PanopticFaces/faces_plugin/plugin.py` and its copy `~/panoptic_faces/faces_plugin/plugin.py`:
+    - `:192` and `:272` (`{i.sha1 for i in get_instances()}`): use `file_sha1s().values()`.
+    - `:307-308` (instances of the context, else all): use `sha1s_of(context)` /
+      `files_of(context)`.
+  - `~/faces/faces_plugin/plugin.py` (newer version):
+    - `:184` (`get_instances()` sha1s): use `file_sha1s().values()`.
+    - `:265` (`get_instances_under_folder(root_folder_id)`): use
+      `list_files(folder_id=root_folder_id)`.
+    - The `sha1s_of(context)` calls (`:116`, `:133`, `:190`, `:211`, `:242`) already work
+      with no instance.
+  - `~/deepfaune-panoptic-plugin/deepfaune_plugin/plugin.py`:
+    - `:181-182` and `:207-208` (instances of the context, else all): use `files_of` /
+      `sha1s_of`.
+    - `:226` (`get_instances()` sha1s): use `file_sha1s().values()`.
+  - None of these plugins call `subimages`, so the `image_id` alias is not needed by them.
+- **Tests:**
+  - New `test/test_plugin_files.py` (5 tests):
+    - File listing on an imported folder with no instance (by ids, by folder, sha1 maps,
+      `sha1s_of` / `files_of` with no selection).
+    - File values: a write with tag labels in one commit, a clear, undo, and refusals.
+    - Action context through `/action_execute` (cover files, sent `file_ids`, sha1s, undo
+      of the call's unit, no selection).
+    - New-files hook: called after `on_import_complete`, not on rescan, dropped on unload.
+    - Subimages `file_id` / `image_id`.
+  - New SDK `tests/test_files.py` (4 tests): listing, file values in a unit plus undo,
+    subimages, and through `MockBackend` the action context with `file_ids` / `sha1s` and
+    the `event.new_files` hook.
+- **Counts:**
+  - Full suite (`test panoptic/core/task/tests`): 954 tests (949 + 5), 0 failures,
+    148 skipped.
+  - SDK: 28 passed, including the 2 runtime tests that need `websockets`, now installed in
+    the scratch target.
+  - `sync_layout3.py --check` is clean.
+- **Open points:**
+  - The socket backend does not yet send `event.new_files` or `file_ids` to out-of-process
+    plugins. The SDK side is ready for it.
+  - The front sends only `instance_ids`: file selection is for step 5.
+  - The `remove(images=)`, `orphan_images` and adapter `image_values` names are left as
+    they are.
+
+#### Step 5: Front file rows (2026-12-14)
+
+**Done, first version.** A new project (files, no instance) shows its images. A collection is
+either over instances or over files. The grid and tree views, filters, sorts, groups, property
+columns, editing, selection and counts work on file rows. Instances can be created from
+selected files. The instance level is unchanged.
+
+- **Design: a real row kind per collection (option A of `instances-vs-images.md` §3.10), not
+  phantom rows.**
+  - Why not phantom rows: they mix file and instance ids in one slot space (ids collide, both
+    start at 1). Counts would be wrong by construction, and every write would need a guard.
+  - Why A was cheap enough: the engine already reads everything through one store object. The
+    store and the managers did not need a rewrite, only a parameter:
+    - `columnStore.ts` is now a factory `createRowStore(rowKind)` with two pinia stores:
+      `useColumnStore` (instances, as before) and `useFileColumnStore` (files). The file store
+      has the same shape: `instanceIds()` = file ids, `sha1s()` = hashes. It is filled from
+      `/files/base` and `/files/column`, so file values are stored once per file row, with no
+      copy into instance slots.
+    - An instance property (mode `id`) is a loaded column of nulls on file rows.
+    - `rowStore(kind)` returns the store for a kind.
+    - `instanceStore.ts` follows the same pattern: `useInstanceStore` / `useFileEntryStore`.
+      File entries carry `rowKind: 'file'` and are fetched from `/files/values`.
+  - `CollectionState.rowKind?: 'instance' | 'file'` is optional (missing = instance), so
+    `TAB_MODEL_VERSION` is not bumped.
+  - `CollectionManager` passes the kind to Filter, Sort and Group managers (`rowKind`,
+    `get col()`). `GroupResult` holds it, so the navigator, ClusterManager, ClusterOverlay and
+    groupOps read `result.col`. Free functions in Filter and Sort take `col` as a parameter.
+    `GroupTree` gains `col`.
+  - `setRowKind(kind)` clears the selection and cluster piles (they belong to one store),
+    switches the change listener (`onChange` for instance ids, new `onFileChange` for file
+    ids), and recomputes.
+  - A collection that never chose a kind opens on files when the project has files and no
+    instance.
+  - Components read their store through `data/composables/useRows.ts`
+    (`useRowColumnStore` / `useRowEntryStore`). It uses an inject that `ViewPanel`,
+    `FilterPanel` and `TopBarPanel` provide from their collection. Without a provider, a
+    component gets the instance stores, as before. The views are keyed by row kind, so they
+    remount on a switch.
+- **Edits and live update:**
+  - `dataStore.setPropertyValue` / `setTagPropertyValue` on file entries go to the new
+    `setFileValues(propId, fileIds, values)` → `POST /commit/file_values`. Writes are
+    optimistic in the file entries. The file rows and the instances of those hashes are
+    updated after confirmation.
+  - The stamp (StampDropdown) on file rows writes file properties by file id and skips
+    instance properties.
+  - Saving clusters from a file-row group (GroupLine) uses a sha1 property.
+  - The socket delta now asks `/delta?files=true` with the loaded columns of both stores.
+    `applyFileDelta` adds new files as rows, writes values and clears to the file store and
+    file entries (`applyRowValues`, `importFileRowValues`), and emits `onFileChange`.
+- **Create instances:**
+  - Backend: new `POST /instances/create {file_ids}` → `{ids}`. It makes one instance per file
+    (duplicates once, input order), cover = that file, with the file's first path (present
+    first, None without a path). It is one undoable `ui` commit, and 400 for an unknown file.
+  - Front: `apiCreateInstancesFromFiles`, `dataStore.createInstancesFromFiles`, and a
+    "Create N instances" button in the top bar when the active collection is on files and has
+    a selection (WithToolTip, NumText). New instances arrive through the normal delta.
+- **Counts:**
+  - `dataStore.levelCounts` comes from `/counts`. It is loaded at init and refreshed when a
+    delta brings new files or created / deleted instances.
+  - The level dropdown (ImageInstanceDropdown) has three choices: Instances (count), Instances
+    stacked by image (the old sha1 mode), and Files (count). Below them is the line "N of M
+    files have an instance". Numbers use `.num` / NumText.
+- **What a file view hides or refuses:**
+  - Instance-property columns are left out of the visible properties.
+  - Map, reco and group views show a notice ("This view works on instances…").
+  - The image modal does not open on file rows: it reads instances only.
+- **Files changed:**
+  - Front stores and api: `data/stores/{columnStore,instanceStore,dataStore,socketStore}.ts`,
+    `data/api/projectApi.ts`, `data/models/{tab,plugin}.ts`, new
+    `data/composables/useRows.ts`.
+  - Engine: `core/{CollectionManager,FilterManager,SortManager,GroupManager}.ts`,
+    `core/group/{GroupResult,GroupNavigator,ClusterManager,ClusterOverlay,groupOps,types}.ts`.
+  - Components:
+    - `layoutpanels/{ViewPanel,FilterPanel,TopBarPanel,ImageInstanceDropdown}.vue`.
+    - Scrollers: `tree/{TreeScroller,GroupLine,PileLine,ImageLine,Image}.vue`,
+      `grid/{GridScroller,GridScrollerLine,RowLine}.vue`,
+      `image/{ImageScroller,ImageCell}.vue`.
+    - `images/CenteredImage.vue`, `property_inputs/TagInput.vue`, `data/InstanceData.vue`,
+      `inputs/StampDropdown.vue`, `selection/SelectionStamp.vue`,
+      `tags/TagPropInputDropdown.vue`, `dropdowns/ColumnStatusDropdown.vue`.
+  - Locales en/fr: `main.rows.*`.
+  - Tests:
+    - `test/group/harness/stubs/columnStore.ts`: two row stubs, `fileRows`, `rowStore`.
+    - `harness/world.ts`: `i2gProblems` reads the manager's store.
+    - New `specs/r1_fileRows.ts` (4 tests), plus `suite.ts` and the README map.
+  - Backend: `routes/project_routes.py` (`/instances/create`), and in `test/test_files_api.py`
+    the new `test_create_instances_from_files`.
+- **Checks:**
+  - `vue-tsc --noEmit`: only the baseline error (`test/group/sim/ops.ts`).
+  - `npm test`: 295 pass (291 + 4 R1). `npm run test:sim`: 59 999 operations, every
+    invariant held.
+  - Backend full suite (`test panoptic/core/task/tests`, JUnit): 955 tests (954 + 1), 0
+    failures, 148 skipped.
+  - Real browser check: a scratch backend on 8021 and Vite on 5181, Playwright chromium
+    headless shell. The project in `/private/tmp/claude-501/step5/proj` has the 10 test
+    images imported by scan (0 instances).
+    - The tab opens on Files and shows the 10 images.
+    - A file text property is edited by typing in the grid cell. It goes through
+      `/commit/file_values` and the backend column holds it. The file row store gets it, and
+      grouping by it moves the file to its own group live.
+    - Select 3 files → "Create 3 instances" → counts `{instances: 3, files: 10,
+      files_with_instance: 3}`. The new instance on file 1 reads `hello file` through its
+      cover file. The Instances view shows them.
+    - Undo removes them (counts back to 0).
+    - No page error in the final run.
+  - Screenshots in `/private/tmp/claude-501/step5/`:
+    - `02-files-tree.png` (Files view, new project).
+    - `03a-grid.png`, `03-files-grid-edit.png` (grid and edit).
+    - `04-files-grouped.png` (grouped by the edited file property).
+    - `05-selection-create.png` (selection and create button).
+    - `07-level-dropdown.png` (instance view, level menu with counts).
+- **What remains:**
+  - Image modal on file rows. It reads instances: similar images, an "Instances of this file"
+    tab, file properties.
+  - Map, reco, group/cluster views and plugin clustering on file rows.
+    `convertClusterGroupResult` / `convertSearchGroupResult` and actionStore still build
+    instance ids. Plugin text-search filters already send `file_ids` on file rows.
+  - Action buttons (`ActionButton2`, `ActionSelectButton`) still send `instanceIds` from the
+    selection. On file rows they should send `fileIds`.
+  - Graph view on file rows runs (it counts slots) but was not checked by hand.
+    `LineChart`, `MapView`, `paintTag`, `RecommendView`, `RecoPanel`, `GroupView`,
+    `TagImagesPreview`, `Similarity`, `Instances.vue` and `ExportModal2` still use the
+    instance stores.
+  - Folder counts (`/folders/counts`) and tag counts are per instance. A file view shows
+    instance counts in the folder tree.
+  - Instance-only filters, sorts and groups persisted in a collection stay in its state. On
+    file rows they read an empty column; `verifyState` does not drop or mark them yet.
+  - File deletes and path deletes in the file delta (`empty_files`, `empty_paths`) are not
+    applied (D24 out of scope). A reload picks them up.
+  - Export UI for `level` / `file_id_column` (from step 2) is not done.
+  - DataLoad / base progress shows only the instance store loading.
+  - Moving from instances to files with a selection does not convert it (03 §7 up/down
+    rules). The selection is cleared.
+
+## 7. One engine for every level (added 2026-12-14)
+
+Decided with the user. The front engine (filters, sorts, groups, clusters, counts, selection,
+scrollers) is written once, on slots `0..n-1` and columns. A view's level chooses a
+`RowSource` that loads the slots: `instance`, `file` or `subimage`.
+
+**Decisions**
+- Front: an instance always shows one image, its cover file (position 0). No multi-image UI.
+- File level: instance properties are ignored (not offered in columns, filters, sorts, groups;
+  saved ones in a file collection are skipped, not read as empty).
+- Subimage level: parent = file; media = the file's sha1 plus the rectangle; its file-property
+  values are its own (`subimage_values`), not inherited.
+- Instance level: a file property is read through the cover index (`fileColumn[cover[slot]]`), a
+  view, not a copy. Editing it writes the cover file (shared by the instances of that file).
+- Each source keeps its own id space; slots are local to a source.
+- Switching level converts the selection through the parent index when it can.
+
+```ts
+interface RowSource {
+  kind: 'instance' | 'file' | 'subimage'
+  load(): Promise<{ ids: Int32Array }>
+  column(prop: Property): Column | null        // null: the property does not apply
+  media(slot): { sha1: string, crop?: Rect }
+  parent?: { source: RowSource, index: Int32Array }
+  write(slots, prop, value): Promise<void>
+  onDelta(cb): Unsubscribe
+}
+```
+
+**Steps** (one agent each, in order; results appended below)
+1. **Front `RowSource`.** Extract it from the current `createRowStore(kind)` factory. Instance
+   level reads file properties through the cover index (no copy). File level drops instance
+   properties. Engine and components take the source of their collection. No backend change.
+2. **Backend `/rows/{level}`.** `/rows/{level}/base` (ids + parent index), `/rows/{level}/column/{prop}`,
+   `/commit/rows/{level}/values`, delta per level. Old `/instances/*` and `/files/*` stay as
+   aliases. Front sources switch to them.
+3. **Subimage level.** One more source; grid shows crops; subimage values editable.
+4. **Views on the source.** Image modal, map, reco, group views, actions (send the ids of the
+   level), clustering, folder and tag counts per level, export per level.
+
+### Results
+
+#### Step 1: Front RowSource (2026-12-14)
+
+**Done.** Instance rows read file properties through the cover index, a view with no copy.
+File rows skip instance properties. A level switch carries the selection over.
+
+- **`RowSource`** (`data/stores/columnStore.ts`): `{ kind, rows, parent, applies(prop) }`.
+  - `rows` is the row store: slots, typed columns and selection.
+  - `parent` exists on the instance source only: the file source and `index()`, the cover
+    index.
+  - `applies` is false for an instance property on file rows.
+  - `rowSource(kind)` returns one of two fixed objects. `CollectionManager.source` is the one
+    place a collection resolves it (`col` = `source.rows`). Components use `useRowSource()`
+    (`useRows.ts`); `useRowColumnStore` now goes through it.
+  - Writes stay in `dataStore` (`setFileValues`). The interface's `load`, `media` and
+    `onDelta` are left for step 2.
+- **Pure helpers** (`data/lib/rowIndex.ts`, run headless):
+  - `propertyApplies` and `readsThroughCover`.
+  - `buildCoverIndex`, `buildChains` / `chainSlots`.
+  - `selectionUp` / `selectionDown` / `moveSelection`.
+  - `isSkippedFilter`.
+- **Cover index.** The instance store's `fileIds` are path ids (the `/instances/base`
+  `file_id`), not storage file ids. So the cover is found **by hash**: one file per hash, and
+  an instance's hash is its cover's.
+  - `coverIndex()` is an `Int32Array` (instance slot → file slot, -1 without a file row). It
+    is rebuilt only when either side's slot count changes.
+  - A mode `sha1` property has no column in the instance store:
+    - `readSlot` / `isFetched` read the file store through the cover.
+    - `writeSlot`, `clearCell` and `updateFromLoadResult` skip it.
+    - `requireFullColumn` waits for the file base, then loads the column in the file store.
+  - New `rawColumn(id) → { buf, index }`. The Filter, Sort and Group fast paths, MapView
+    times and TagModal read `buf[index ? index[s] : s]`. `getRawBuffer` returns undefined for
+    a view.
+  - Memory: one `Int32Array` of n slots replaces one column per file property (e.g. a
+    Float64Array or a string array of n). No per-row objects.
+  - Speed: the numeric filter gathers into a Float64Array(n) first, then runs the same loops.
+  - `getInstancesByFileId` now walks a chain index, no longer a full scan per call.
+- **Writes.**
+  - `setPropertyValue` / `setTagPropertyValue` on instance rows for a file property go to
+    `setFileValues(cover file ids)` → `/commit/file_values`. Tags are merged with the file
+    entry's value.
+  - `setFileValues` marks the file entries and every instance entry of those hashes pending
+    (rollback on error). On confirmation it writes the file rows once.
+  - `applyValuesToColumnStore` writes a by-hash value (imageValues) to the file rows and the
+    file and instance entries, not to instance slots. Other callers (bulk, merge tags) are
+    covered too.
+  - `triggerRefs` adds the instances covered by every dirty file to the instance dirty set, so
+    file deltas and tag scrubs recompute instance views.
+- **File level.**
+  - `FilterManager` drops skipped filters before AND/OR. A group of skipped filters only counts
+    as absent. `getRequiredColumns` skips them.
+  - `SortManager.sortBy` and `GroupManager.groupBy` are getters filtered by `propertyApplies`.
+    The saved state is untouched, so the filters, sorts and groups come back on instance rows.
+  - Pickers:
+    - `PropertySelection` (filter, sort, group, stamp, cluster assign) hides instance
+      properties via `useRowSource()`.
+    - The property side panel (column picker, `PropertyGroup.vue`) hides them via
+      `tab.collection.source`.
+- **Selection.** `CollectionManager.setRowKind` calls `convertSelection(from, to)` instead of
+  clearing.
+  - Instances → the distinct cover files.
+  - Files → all their instances (hash chain).
+  - The source selection is cleared ('global' namespace).
+- **Removed duplication:**
+  - The instance-side copy of file values: the per-sha1 loops in `applyValuesToColumnStore`,
+    and the manual file-row write loop in `setFileValues`.
+  - The O(n) scan in `getInstancesByFileId`.
+  - The `propertyHasRows` special case (now `propertyApplies`).
+- **Also fixed:** after a files → instances switch the grid registered a `null` id for one
+  frame (422 on `/instances/values`). `instanceStore.register` now drops null ids. The cause
+  (a view remounted before the new result) is still there.
+- **Checks:**
+  - `vue-tsc --noEmit`: baseline error only.
+  - `npm test`: 300 pass (295 + 5 new in `specs/r2_rowSource.ts`: cover index, view reads in
+    group and sort, file-level skipping, selection up/down). The stub columnStore gained
+    `setCover`, `rawColumn`, `coverIndex`, `slotsOfFile`, `rowSource`, `convertSelection`.
+  - `npm run test:sim`: 59 998 operations, all invariants held.
+  - Browser:
+    - Setup: scratch backend on 8031 and Vite on 5191, a copy of the step 5 project in
+      `/private/tmp/claude-501/step7-1/proj`. Instances 10–13 were created (10 and 13 on
+      file 1), file property `fileNote`, file 2 = "from file two".
+    - The instance view reads "from file two" on instance 11 through the cover (no own
+      column).
+    - An edit from instance 10 hits `/commit/file_values`. Instances 10 and 13, file row 1
+      and the backend column all read "edited on instance".
+    - Selecting instances {10, 12} then switching to Files gives files {1, 3}. Switching back
+      gives instances {10, 12, 13}.
+    - No page error.
+    - Screenshots `01`–`05` in `/private/tmp/claude-501/step7-1/`. Scratch processes stopped
+      by PID.
+- **Not done / open:**
+  - No 1M-row bench was run. The existing harness has no real-store bench; the cost is argued
+    above.
+  - Graph view, map and reco still read the instance store directly. They get view reads
+    through `readSlot` / `rawColumn` where they use those.
+  - `ColumnStatusDropdown` progress for a view shows the instance-side status only.
+
+#### Step 2: Backend /rows/{level} (2026-12-14)
+
+**Done.** One set of routes serves the three levels. The front instance and file sources
+load from them. The instance source's cover index is now the parent index (storage file ids),
+not the hash. Old `/instances/*` and `/files/*` routes are untouched and their goldens are
+unchanged.
+
+- **Routes** (`routes/project_routes.py`; reads in `layout3/file_reads.py`, so the SDK-synced
+  adapter and reader are untouched). `level` is `instance`, `file` or `subimage`, 404
+  otherwise.
+
+  | route | shape |
+  |---|---|
+  | `GET /rows/{level}/base` | NDJSON, batches of 10 000, `total` and `level` on the first line, one line of empty arrays for an empty level. `ids` plus: **instance** `parents` (cover storage file id), `hashes` (cover hash), `path_ids` (cover path id, as `/instances/base` `file_ids`), `paths` (that full path). **file** `hashes`, `sizes`, `kinds`, `path_ids`, `paths` (lists, as `/files/base`), no parents. **subimage** `parents` (file id), `hashes` (the file's hash), `x0`, `y0`, `x1`, `y1` (fractions 0..1). |
+  | `GET /rows/{level}/column/{prop_id}` | NDJSON lines `{property_id, ids, values, total}`; values JSON strings, keyed by row id. 404 unknown property, 400 when it has no cells at the level. Applies: instance = storage mode instance (with the computed system ones: id, sha1, path…); file = file properties plus `sha1` and the path system ones (as `/files/column`); subimage = user file properties, read from `subimage_values` / `subimage_tag_values`. |
+  | `POST /commit/rows/{level}/values` | `{values: [{property_id, id, value}]}` → `{ok, written}`. One `ui` commit built with `plugin_api.value_changes` (new `Project.commit_changes`), undoable by `/undo`. `null` clears; a tag value is a list of tag ids. 400 unknown row, a property with no cells at the level or a system property; 403 read-only; 404 unknown property. |
+  | `GET /delta?levels=instance,file,subimage` | Adds `level_deltas: {level: {<base fields>, removed, values, empty_values}}`. Rows: created or changed since (instances by their sequence, files by `files` or a path, subimages by their row), whole in the base shape. `removed`: row tombstones not alive now. Cells: every value / tag-row / tombstone in the window is re-read now, so tag cells come whole; `values` `[{property_id, ids, values}]`, `empty_values` `[{property_id, id}]`. Hidden properties are left out. Built from one `Reader.changes_since`. 400 for an unknown level. Without `levels` the answer is byte-identical (checked in the test). |
+  | `GET /counts` | gains `subimages`. |
+
+- **Front:**
+  - `projectApi.ts`: `RowLevel`, `RowBaseBatch`, `RowColumnBatch`, `LevelDelta`,
+    `apiStreamRowsBase`, `apiStreamRowsColumn`, `apiSetRowValues`; `apiGetDelta` takes
+    `levels`; `LevelCounts.subimages`.
+  - `columnStore.ts`:
+    - `init` streams `/rows/{kind}/base`. Instance rows keep the cover **path id** in
+      `fileIds()`, because paths, folders and the old delta's `fileValues` still use it. They
+      also get a new `parents()` array (cover storage file id).
+    - `coverIndex()` is built from `parents` through the file store's `slotMap`. A row whose
+      parent is not known yet falls back to its hash.
+    - `slotsOfFile` walks parent chains, plus that same hash fallback.
+    - `addInstances` takes optional parents. New `setParents(ids, parents)`.
+    - Columns load from `/rows/{kind}/column` (one `_loadLevelColumn` replaces the instance
+      stream loop and `_loadFileColumn`).
+  - `RowSource` gains `load()` (row ids once the base is in), `media(slot)` (`{sha1}`, `crop`
+    for step 3) and `onDelta(cb)`. `emitRowDelta(kind, ids)` is fired by `dataStore.applyDelta`
+    with the rows and cells each level delta touched.
+  - `socketStore` asks `/delta?levels=instance,file` (no more `files=true`).
+    - `dataStore` maps the file level delta onto the existing `applyFileDelta`
+      (`fileDeltaOf`).
+    - It takes the instance level delta's `parents` for new or changed instances
+      (`applyInstanceLevelDelta`). Instance rows and values still come from the main delta.
+  - `setFileValues` writes through `/commit/rows/file/values`.
+- **Tests** (`test/test_rows_api.py`, 6; subimages made through
+  `make_plugin_interface().create_subimages`):
+  - base per level (parents are storage ids, path ids as `/instances/base`, rectangles, empty
+    level line);
+  - columns per level and refusals, system columns, old routes still answering;
+  - writes on the three levels with tags, one commit, undo / redo, null clear, refusals;
+  - delta per level (plain delta unchanged, values, new subimage rows, clears, removed
+    subimages and instances, bad level);
+  - counts.
+
+  `test_files_api.test_counts` and the contract golden `05_counts_after_scan.json` gain
+  `subimages: 0`.
+- **Checks:**
+  - Backend full suite (`test panoptic/core/task/tests`, JUnit): 961 tests (955 + 6), 0 failures, 148 skipped.
+  - `vue-tsc --noEmit`: baseline error only.
+  - `npm test`: 300 pass.
+  - `npm run test:sim`: 59 999 operations, every invariant held.
+  - Browser setup: scratch backend on 8041, Vite on 5201, Playwright chromium headless shell.
+    The project is a copy of the step 7-1 project in `/private/tmp/claude-501/step7-2/proj`,
+    plus 2 subimages written straight to data.db.
+  - Browser results:
+    - The page loads `/rows/instance/base`, `/rows/file/base` and `/rows/file/column/*`, and
+      no old base or column route.
+    - `parents` = [1, 2, 3, 1] and cover = [0, 1, 2, 0].
+    - An outside write to `/commit/rows/file/values` reaches instance 11 through the
+      `levels` delta.
+    - `/instances/create` on file 6 adds instance 15, whose parent 6 comes from the
+      instance level delta. Its cover reads "file six".
+    - An edit on instance 10 posts `/commit/rows/file/values`. Instances 10 and 13 read it.
+    - No page error.
+    - Screenshots `01-open.png`, `02-after-delta.png`, `03-after-ui-edit.png` are in
+      `/private/tmp/claude-501/step7-2/`. Processes were stopped by PID.
+- **Open points:**
+  - The instance level delta re-sends the values the main delta already carries. The front
+    reads only its `parents`. Dropping the old instance part is step 4 work.
+  - In the browser project, path ids equal file ids, so the browser check cannot tell them
+    apart. The backend test does (`parents` against the hashes).
+  - The subimage level has no front source yet (step 3). `emitRowDelta` skips it.
+  - `level_delta` re-reads each touched property with one `load_column` per property. That is
+    fine for UI-sized deltas, but a bulk plugin write over many properties costs one range
+    read each.
+  - `/files/*`, `/instances/base` and `/instances/column` are no longer called by the front
+    stores, but stay for the goldens and other callers.
+
+#### Step 3: Subimage level (2026-12-14)
+
+**Done.** A third source, `subimage`, on the same row store factory. Grid and tree draw the
+crop of the file's thumbnail. Its file properties are its own values and are editable. The
+level menu offers Subimages when the project has some. The selection converts between all
+three levels. Front only; no backend change.
+
+- **Source** (`data/stores/columnStore.ts`, `useSubimageColumnStore`):
+  - `createRowStore('subimage')` streams `/rows/subimage/base`. `parents` and `fileIds` are the
+    file id. A new `crops` Float32Array (4 per slot) holds x0, y0, x1, y1 as fractions;
+    `cropOf(slot)` and `setCrops(ids, …)` read and write it. `addInstances` takes optional crops.
+  - `coverIndex()` / `slotsOfFile()` are the same code as on instance rows, so the subimage
+    parent index is `parents` → file slot, with the same hash fallback.
+  - Columns load from `/rows/subimage/column/{prop}` and are its own values, never read through
+    the parent. `updateFromLoadResult` is skipped (the old delta has instance ids only).
+  - `rowSource('subimage')`: `parent` = file source + parent index; `media(slot)` = `{sha1, crop}`;
+    `onDelta` listeners per level.
+- **What applies** (`data/lib/rowIndex.ts`): `propertyApplies(kind, mode, systemKey?)`. Subimage
+  rows take user file properties only (no instance property, no system one), as the backend's
+  `property_applies`. Sort, group, filter skipping and the pickers pass `systemKey`. The store
+  learns it from `registerProperty(…, systemKey)`.
+- **Selection**: `selectionPath(from, to)` gives the moves, each between a child level and the
+  file level. Subimage → files, file → its subimages, instance ↔ subimage through the files (the
+  intermediate file selection is left empty). `convertSelection` runs them with the child's
+  parent index.
+- **Entries** (`instanceStore.ts`, `useSubimageEntryStore`): there is no values route at the
+  subimage level, so entries read the column store (`requireFullColumn` and `readSlot`).
+  Subimages are few, made by plugins. Entries carry `rowKind: 'subimage'` and `crop`.
+- **Delta and writes** (`dataStore.ts`, `socketStore.ts`):
+  - `/delta?levels=instance,file,subimage`. `applySubimageLevelDelta` adds rows (with parents
+    and crops), updates the rectangles of known rows, marks removed rows deleted, writes values
+    and clears. New `onSubimageChange` emitter and dirty set; tag scrubs and renames cover the
+    subimage rows.
+  - `setSubimageValues` → `/commit/rows/subimage/values` (pending, then confirmed, rollback on
+    error). `setPropertyValue`, `setTagPropertyValue` and the stamp dropdown route subimage
+    rows to it.
+- **Crops** (`components/images/CenteredImage.vue`, used by the grid, tree, image scroller and
+  cluster lines):
+  - With `entry.crop`, a box of the crop's aspect (from the loaded image's natural size) clips
+    the whole image, scaled by 1/(x1-x0) and shifted by -x0, -y0.
+  - Fractions are of the EXIF-rotated frame, the frame the thumbnails are stored in, so no
+    rotation is applied.
+  - The size asked is the size the crop needs (cell / crop fraction, capped at 4096). A small
+    crop therefore gets a larger thumbnail, or the original (by_size serves it past the largest
+    stored size).
+- **UI**:
+  - `ImageInstanceDropdown`: Subimages (count, `.num`) with a `bi-crop` icon, shown when
+    `counts.subimages > 0` or the collection is on subimages.
+  - `CollectionManager.changeEmitter` per level.
+  - `CollectionState.rowKind` accepts `'subimage'`.
+  - ViewPanel: the property columns are filtered by `source.applies`. Map, reco and group views
+    say "instances only" on any non-instance level.
+  - The image modal stays instance-only.
+  - Saving clusters on subimage rows makes a file property.
+  - A similarity filter on subimage rows sends their files.
+  - en + fr `main.rows.subimages`.
+- **Tests**: `test/group/specs/r3_subimageRows.ts` (4): what applies, `media` and the parent
+  index, own-value group and sort, selection subimage ↔ file and instance ↔ subimage. The stub
+  gained a subimage row store (`subimageRows`, `setCrops`, `cropOf`), `media`, and the generic
+  `convertSelection`.
+- **Checks:**
+  - `vue-tsc --noEmit`: baseline error only.
+  - `npm test`: 304 pass.
+  - `npm run test:sim`: 60 000 operations, every invariant held.
+  - The backend suite was not run (backend untouched).
+  - Browser setup: scratch backend on 8051, Vite on 5211, chromium headless shell. The project
+    is a copy of step 7-2 in `/private/tmp/claude-501/step7-3/proj`, with 4 more subimages made
+    by `make_plugin_interface('test').create_subimages` (`mk_sub.py`), 6 in all.
+  - Browser results:
+    - The menu shows Subimages 6.
+    - The Subimages grid shows 6 crops. Small crops load size 512, the others 256.
+    - Only file properties are offered; metadata is hidden.
+    - An edit on subimage 2 posts `/commit/rows/subimage/values` `{1008, id 2}`. It comes back
+      through `levels=…,subimage`, and the column reads "edited on subimage". The file column
+      is unchanged.
+    - Subimages {4, 5} → Files gives {1, 2} → Subimages gives {1…5} → Instances gives
+      {10, 11, 13} (parents 1, 2, 1).
+    - No page error.
+    - Screenshots `02-level-menu.png`, `03-subimages.png`, `04-subimage-edit.png` and
+      `05`–`07` are in `/private/tmp/claude-501/step7-3/`. Processes were stopped by PID.
+- **Open points:**
+  - A subimage created or removed while the page is open is only covered by code (the level
+    delta path), not checked in the browser.
+  - Entry values load whole subimage columns. That is fine for plugin-sized sets. A
+    `/rows/{level}/values` route would be needed for very many subimages.
+  - The image modal, map, reco, group views, actions and per-level counts are step 4.
+  - The crop box uses the natural size of the loaded thumbnail, so it is hidden for one frame
+    until the image loads.
+
+#### Step 4: Views on the source (2026-12-14)
+
+**Done.** Every view reads the rows of its collection's level. The image modal opens on file
+and subimage rows. Actions and clustering send the ids of the level. Folder and tag counts
+follow the level. Export offers instance or file rows. File and path deletes in the delta are
+applied live. Subimage entries load by visible ids.
+
+- **Backend** (`layout3/file_reads.py`, not SDK-synced; `routes/project_routes.py`):
+
+  | route | change |
+  |---|---|
+  | `POST /rows/{level}/values` `{ids, prop_ids}` | new. `{row_id: {prop_id: value}}`. Properties without cells at the level are skipped. Rows without a value are left out. |
+  | `POST /rows/{level}/rows` `{ids}` | new. Those rows in the `/rows/{level}/base` shape: a file's paths, a subimage's file and rectangle. Unknown ids are left out. |
+  | `GET /folders/counts?level=` | `file`: distinct files per folder, parents included (recursive CTE). `subimage`: subimages of those files. Default `instance` is unchanged; 400 for an unknown level. |
+  | `GET /tags/counts?level=` | `file` / `subimage`: `[{tag_id, count}]`, user file tag properties, cells of that level. The default shape is unchanged. |
+  | `POST /action_execute` | `context.subimage_ids`. Without `file_ids`, the backend fills them with the subimages' parent files (`file_reads.subimage_files`), then `sha1s`. |
+
+  - `ActionContext.subimage_ids` is in `models/action_models.py`, and in the SDK
+    (`panoptic_plugin/models.py`, `runtime.py` reads it from the RPC context). The SDK suite
+    passes (28 tests). `tools/sync_layout3.py` was not run: no synced module changed.
+  - Export: no change. `level='file'` and `file_id_column` existed already. Subimage export is
+    not done: it needs crops, which is not simple.
+  - Goldens are unchanged.
+
+- **Actions and clustering:**
+  - `core/group/convertGroupResult.ts` gains `levelContext(kind, ids, base)`:
+    - instance rows send `instanceIds`, file rows `fileIds`, subimage rows `subimageIds`;
+    - `rowKind` is front only (the backend ignores it);
+    - `contextIds(ctx)` reads the ids back.
+  - `convertClusterGroupResult` maps the result through the context's level store.
+    `convertSearchGroupResult` and `sortGroupByScore` take the level.
+  - A sha1 result maps to the rows of that hash. A subimage cluster by sha1 therefore puts all
+    the subimages of one file in the same group, because a subimage has its file's hash.
+  - Callers:
+    - `ClusterManager.cluster` (the group and execute hooks of group lines, cluster lines and
+      map groups);
+    - `ActionButton2` / `ActionButton` (the entry's `rowKind`, else the injected level);
+    - `RecommendView`.
+  - `FilterManager`'s text or similarity search now sends `subimageIds` on subimage rows.
+
+- **Views** (`useRowColumnStore` / `useRowEntryStore` instead of the instance stores):
+  - `GraphView`, `LineChart`, `GroupView`, `RecommendView`, `RecoPanel`, `ClusterScroller`,
+    `ClusterLine`, `MapView` (and `MapRenderer` hover via `useMapRenderer`).
+  - ViewPanel no longer refuses a level (`instanceOnlyView` is kept as the hook and is always
+    false; its text is now `main.rows.level_view_unavailable`). Map, reco and group views are
+    keyed by level.
+  - Map:
+    - Points are per sha1, so file rows map one to one.
+    - Subimages sit at their file's point. A notice says so (`main.rows.map_parent_file`).
+    - On non-instance levels the point aspect is read from the file rows' width and height.
+    - The tag brush (`paintTag(…, rows)`) writes the rows' own values through
+      `setFileValues` / `setSubimageValues`. Instance properties are skipped.
+  - Reco and group views:
+    - Descriptors carry `rowKind`, so `setPropertyValue` routes the writes.
+    - Reco accept and remove on file and subimage rows write the rows' own values
+      (`writeValues`).
+
+- **Image modal** (`ImageModal.vue`):
+  - The target carries its level: `ImageIterator.rowKind` (new `IteratorHost.rowKind`), or
+    `{slot, rowKind}` from `ImageScroller`. The modal provides `rowKindKey` and keys its content
+    by level. Grid, tree and scroller open it on every level.
+  - File row:
+    - title `File {id}` with its size;
+    - file properties (`ImageProperties` filters by `source.applies`, and hides the instance
+      section);
+    - a panel (`modals/image/LevelInfo.vue`, via `/rows/file/rows`) with its paths and the
+      instances using it (instance thumbnails in a new `data/LevelScope.vue`). A click opens
+      that instance.
+  - Subimage row:
+    - title `Subimage {id} | Subimage of file {parent}`;
+    - the crop in the main view;
+    - its own values;
+    - the parent picture with the rectangle drawn on it, and a "File {id}" link that opens the
+      parent file.
+  - The similar and instances panels are instance-level only.
+  - The history thumbnails each use their own level.
+
+- **Counts:**
+  - `dataStore.countsLevel` / `setCountsLevel`. FilterPanel (pane 0) follows its collection's
+    level and refetches.
+  - A full refresh zeroes the folders and tags missing from the answer.
+  - Level-delta tag cells refetch the tag counts at that level.
+
+- **Export** (`ExportModal2.vue`, `apiExportProperties`):
+  - Rows: Instances / Files (defaults to the tab's level).
+  - The file level hides the key choice (a hint explains: `file_id`), offers file properties
+    only, and sends `file_ids` from the selection or filter.
+  - The instance level has an "Add the file id column" switch.
+  - When the export level differs from the tab's level, "Selected" and "Filtered" are hidden.
+  - On a subimage tab a hint says subimages cannot be exported yet.
+  - Also fixed: the request sent `exportImages` (camelCase), which the backend ignored. It now
+    sends `export_images`.
+
+- **Delta** (`dataStore.applyFileDelta`):
+  - Removed files (`levels=file` `removed`, or the old `emptyFiles`) are marked deleted in the
+    file rows and entries.
+  - A known file sent again (its paths changed) is marked dirty.
+  - Any file or path change refetches the folder counts.
+  - Subimage removals also refetch the folder and tag counts when counts are at the subimage
+    level.
+
+- **Subimage entries** (`instanceStore`): `fetchValues` posts `/rows/subimage/values` for the
+  registered ids, and no longer loads whole columns.
+
+- **Locales** en + fr:
+  - `main.rows.*`: map_parent_file, level_view_unavailable, file_tab, instances_of_file,
+    no_instance_of_file, file_paths, parent_file, open_parent_file, subimage_title,
+    subimage_of, file_title, export_subimages_unavailable;
+  - `modals.export.*`: level_label, level_instance, level_file, file_id_column (+ tooltip),
+    file_level_key.
+
+  Numbers use `.num` / NumText; the tooltip uses WithToolTip.
+
+- **Tests:**
+  - Backend, `test/test_rows_api.py` +4:
+    - `test_row_values_by_ids`;
+    - `test_folder_and_tag_counts_per_level` (the default shapes are unchanged);
+    - `test_action_context_subimages`;
+    - `test_rows_by_ids`.
+  - Front: `test/group/specs/r4_levelActions.ts` (2: `levelContext` / `contextIds`, sha1
+    clusters mapped on file and subimage rows), plus the README map.
+
+- **Checks:**
+  - `vue-tsc --noEmit`: baseline error only.
+  - `npm test`: 306 pass (304 + 2).
+  - `npm run test:sim`: 59 999 operations, every invariant held.
+  - Backend full suite (JUnit `/private/tmp/claude-501/step7-4-junit.xml`): 965 tests
+    (961 + 4), 0 failures, 148 skipped.
+  - Browser setup:
+    - scratch backend on 8061, Vite on 5221, chromium headless shell;
+    - project: a copy of step 7-3 (6 subimages on files 1, 2, 3) in
+      `/private/tmp/claude-501/step7-4/proj`;
+    - a 10-point test map made with `mk_map.py`.
+  - Browser results:
+    - Folder counts per level:
+      - instance: images 5 / 7-10 3;
+      - file: images 10, 2-3 2, 4-6 3, 7-10 4;
+      - subimage: images 6, 7-10 3, which matches SQL.
+    - Modal on subimage 2: crop, own value "edited on subimage", parent panel. The parent link
+      opens file 2 (`/rows/file/rows`).
+    - Modal on file 1: path, instances 10 and 13.
+    - Map on files: 10 points. On subimages: 3 points, the 3 parent files.
+    - Export at file level: posts `level: file`, and `exports/step74files/data.csv` is keyed by
+      `file_id`.
+    - An outside `DELETE /folder` (2-3) removes files 5 and 10 from the live file rows. The
+      folder counts update without a reload.
+    - No page error.
+  - Screenshots in `/private/tmp/claude-501/step7-4/`:
+    - `03-modal-subimage.png`, `04-modal-file-from-parent-link.png`, `05-modal-file.png`;
+    - `06-map-file-level.png`, `07-map-subimage-level.png`;
+    - `08-export-file-level.png`, `09-export-instance-level.png`;
+    - `10-after-folder-delete-file-level.png`;
+    - `11`/`12`/`13-folder-counts-{instance,file,subimage}.png`.
+
+    Processes were stopped by PID.
+
+- **Open points:**
+  - Map atlas thumbnails of subimages show the whole file, not the crop.
+  - Subimage export is not done.
+  - The similarity panel of the modal is instance only.
+  - A sha1 result from a plugin cannot tell two subimages of one file apart; a plugin would
+    have to return `ids` for that.
+  - Instance-level tag counts keep their mixed meaning (instance cells + file cells).
+  - The DataLoad progress and `ColumnStatusDropdown` still show the instance store only.
+  - The PanelBox close button of the level panel does nothing.
+  - The `levels=instance` delta still re-sends values the main delta carries (from step 2).
+
+**§7 status:** steps 1–4 done. Left: subimage export, subimage crops in map atlases, a
+level-aware similarity panel, the duplicate instance values in the `levels` delta, and
+progress UI per level.

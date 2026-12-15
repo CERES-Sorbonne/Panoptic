@@ -163,7 +163,7 @@ def test_upgrade_gives_back_the_log_and_the_result_tables(history):
     report = upgrade_file(path)
     conn = open_data_db(path)
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 5
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 6
         assert schema_signature(conn) == fresh_signature()
         assert replay(conn) == result_rows(conn)
         assert snapshot(conn) == before

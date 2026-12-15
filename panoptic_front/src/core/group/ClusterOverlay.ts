@@ -19,7 +19,6 @@
  * overlay is plain data and is never made reactive — change is signalled by the result version,
  * as for the rest of the tree.
  */
-import { useColumnStore } from "@/data/stores/columnStore";
 import { getTmpId } from "@/utils/utils";
 import { buildGroup } from "./builders";
 import { groupSlots, refreshSubGroupType } from "./groupOps";
@@ -115,7 +114,7 @@ export class ClusterOverlay {
     }
 
     ensureContainer(parentId: number): ClusterContainer {
-        const epoch = useColumnStore().slotEpoch()
+        const epoch = this.host.result.col.slotEpoch()
         let c = this.byGroup.get(parentId)
         if (c && c.epoch !== epoch) { this.dropContainer(parentId); c = undefined }
         if (!c) {
@@ -130,7 +129,7 @@ export class ClusterOverlay {
     // Grow the map with the store. Allocated on the first own(), so a container that owns
     // nothing costs nothing.
     private grow(c: ClusterContainer) {
-        const count = useColumnStore().slotCount()
+        const count = this.host.result.col.slotCount()
         if (c.owner.length >= count) return
         const next = new Uint32Array(count)
         next.set(c.owner)
@@ -269,7 +268,7 @@ export class ClusterOverlay {
     // reads as new to the tree, so the next update appended it to the root a second time.
     private addLeafIndex(group: Group) {
         if (group.children.length) return
-        const ids = useColumnStore().instanceIds()
+        const ids = this.host.result.col.instanceIds()
         const i2g = this.host.result.imageToGroups
         for (const s of group.slots) {
             const id = ids[s]
@@ -295,7 +294,7 @@ export class ClusterOverlay {
     // image whose value is cleared later returns to its pile. Images the build does not show
     // (filtered out) are in neither group and keep their owner, as masked members.
     descend(c: ClusterContainer, levels: number) {
-        if (c.epoch !== useColumnStore().slotEpoch()) { this.dropContainer(c.parentId); return }
+        if (c.epoch !== this.host.result.col.slotEpoch()) { this.dropContainer(c.parentId); return }
         const key = c.key.concat(new Array(levels).fill(undefined))
         const toId = this.host.result.valueIndex.get(key)
         const index = this.host.result.index
@@ -338,7 +337,7 @@ export class ClusterOverlay {
             grpLog('6c \u00b7 cluster.resyncDirty', {
                 dirtyGroups: few(groupIds, 30),
                 containers: Array.from(this.byGroup.values()).map(c => {
-                    const col = useColumnStore()
+                    const col = this.host.result.col
                     const bucket = this.host.result.index[c.parentId]
                     return {
                         bucketId: c.parentId,
@@ -364,7 +363,7 @@ export class ClusterOverlay {
     }
 
     private dropStaleEpochs() {
-        const epoch = useColumnStore().slotEpoch()
+        const epoch = this.host.result.col.slotEpoch()
         for (const c of Array.from(this.byGroup.values())) {
             if (c.epoch !== epoch) this.dropContainer(c.parentId)
         }
@@ -405,7 +404,7 @@ export class ClusterOverlay {
         // actually changed anything. Taken before the slots are cleared below.
         const before = this.fingerprint(c, parent)
 
-        const col = useColumnStore()
+        const col = this.host.result.col
         const ids = col.instanceIds()
         const i2g = this.host.result.imageToGroups
 
@@ -492,7 +491,7 @@ export class ClusterOverlay {
     // decides: an instance the map still owns returns to its pile, one that was released
     // (drained on a value write) routes to the leftover, whatever the tree does.
     private logResync(c: ClusterContainer, parent: Group, route: Int32Array) {
-        const col = useColumnStore()
+        const col = this.host.result.col
         grpLog('6d \u00b7 cluster.resync', {
             bucketId: c.parentId, bucketSlots: parent.slots.length,
             piles: this.liveNodes(c).map(i => {
@@ -560,7 +559,7 @@ export class ClusterOverlay {
         if (owned !== counted) fail('I3', `authored total ${owned} but ${counted} slots are owned`)
 
         // I4 — the map still describes the store's current slots.
-        if (c.epoch !== useColumnStore().slotEpoch()) fail('I4', 'epoch mismatch survived the pass')
+        if (c.epoch !== this.host.result.col.slotEpoch()) fail('I4', 'epoch mismatch survived the pass')
 
         // I5 — a leaf's slots follow the bucket's display order.
         const pos = new Map<number, number>()
@@ -732,7 +731,7 @@ export class ClusterOverlay {
     // in the table.
     private detachNode(c: ClusterContainer, node: ClusterNode) {
         const result = this.host.result
-        const ids = useColumnStore().instanceIds()
+        const ids = this.host.result.col.instanceIds()
         for (const s of node.group.slots) dropFromIndex(result.imageToGroups, ids[s], node.group.id)
         node.group.slots.length = 0
         node.group.children = []

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useRowColumnStore, useRowEntryStore } from '@/data/composables/useRows'
 import { ref, nextTick, onMounted, watch, computed, shallowRef, provide, getCurrentInstance } from 'vue';
 import ImageLineVue from './ImageLine.vue';
 import PileLine from './PileLine.vue';
@@ -9,10 +10,8 @@ import { keyState } from '@/data/composables/keyState';
 import { Property, Sha1Scores, PropertyMode, ModalId } from '@/data/models';
 import { GroupLine, ImageLine } from '@/components/scrollers/types';
 import {
-    GROUP_LINE_SIZE, TreeGeometry, type TreeLineParams, leafLine, lineFirstSlots, treeCellWalk, treeLinesBuiltKey, treeSource,
-} from './treeLines';
+    GROUP_LINE_SIZE, TreeGeometry, type TreeLineParams, leafLine, lineFirstSlots, treeCellWalk, treeLinesBuiltKey, treeSource, cardViewKey } from './treeLines';
 import { usePanopticStore } from '@/data/stores/panopticStore';
-import { useColumnStore } from '@/data/stores/columnStore';
 import InstanceData from '@/components/data/InstanceData.vue';
 import VirtualScroller from '@/components/scrollers/virtual/VirtualScroller.vue';
 import { ScrollLayout, lineKey } from '@/components/scrollers/virtual/scrollLayout';
@@ -23,11 +22,10 @@ import { cellEditingKey, CellKey, useCellEditing } from '@/components/scrollers/
 import { cellPointedKey, useCellHover } from '@/components/scrollers/cellHover';
 import { adjacentCellIn, revealOffset } from '@/components/scrollers/cellNavigation';
 import { useDataStore } from '@/data/stores/dataStore';
-import { useInstanceStore } from '@/data/stores/instanceStore';
 import { cellFullText } from './cellDisplay';
 
 const panoptic = usePanopticStore()
-const columnStore = useColumnStore()
+const columnStore = useRowColumnStore()
 
 const props = defineProps<{
     imageSize: number,
@@ -95,6 +93,8 @@ const emit = defineEmits(['reco'])
 // Selection namespace for descendant cells (defaults to 'global'). Sourced from
 // the manager so there is a single source of truth per scroller.
 provide('selectNamespace', computed(() => props.manager?.selectionNamespace ?? 'global'))
+// How the piles of a card level show their images (PileLine).
+provide(cardViewKey, computed(() => props.manager?.cardLevel?.view ?? 'single'))
 
 // Trim off the width prop: the vertical scrollbar (15) + 2px so cells don't touch it.
 const WIDTH_OFFSET = 17
@@ -221,7 +221,7 @@ function onGroupClosed(groupIds: number | number[]) {
 // too, once for all of them: hover-store reporting, the value tooltip, and which row gets the
 // filter/copy buttons.
 const data = useDataStore()
-const instanceStore = useInstanceStore()
+const instanceStore = useRowEntryStore()
 
 const cells = useCellEditing({ navigate: navigateCell })
 provide(cellEditingKey, cells)

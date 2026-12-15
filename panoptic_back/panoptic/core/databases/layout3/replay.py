@@ -8,7 +8,7 @@ undos, redos and deletes the two must be equal (tests; the step 6 migration chec
 Covers every logged table. Rows are tuples of the key columns and the logged columns, in the
 order of `TableInfo`, without `sequence` and without the observed columns of files and
 folders (01 §3: never logged). An instance's row is `(id, key, images)`, `images` the JSON text
-of its `instance_images` list in position order; a tag row is `(..., weight)`. Images are logged only when purged (op 3) or brought back
+of its `instance_files` list in position order; a tag row is `(..., weight)`. Images are logged only when purged (op 3) or brought back
 (op 1): an image is alive when it has a row or log rows, and its last active log row is not a
 purge; `images` rows are `(id, hash, size)`.
 """
@@ -21,7 +21,7 @@ from panoptic.core.databases.layout3.resolver import (
     to_stored,
 )
 from panoptic.core.databases.layout3.table_ids import (
-    SUBIMAGES, IMAGES, INSTANCES, PROPERTIES, TABLES, TAGS, TAG_LISTS, TAG_TABLE_IDS,
+    SUBIMAGES, FILES, INSTANCES, PROPERTIES, TABLES, TAGS, TAG_LISTS, TAG_TABLE_IDS,
     VALUE_TABLE_IDS,
 )
 
@@ -36,12 +36,12 @@ def replay(conn, active: set[int] | None = None) -> dict[str, set[tuple]]:
     """
     if active is None:
         active = {r[0] for r in conn.execute("SELECT id FROM commits WHERE active = 1")}
-    states: dict[int, dict[tuple, object]] = {t: {} for t in REPLAYED if t != IMAGES}
+    states: dict[int, dict[tuple, object]] = {t: {} for t in REPLAYED if t != FILES}
     purged: dict[int, tuple] = {}   # image id -> (dead now, hash, size), from its purge rows
     rows = conn.execute("SELECT table_id, k1, k2, k3, commit_id, op, value, changes "
                         "FROM entity_log ORDER BY table_id, k1, k2, k3, commit_id")
     for (table_id, k1, k2, k3), group in groupby(rows, key=lambda r: r[:4]):
-        if table_id == IMAGES:
+        if table_id == FILES:
             group = list(group)
             data = json.loads(group[-1][7] or '{}')
             ops = [r[5] for r in group if r[4] in active]
@@ -54,12 +54,12 @@ def replay(conn, active: set[int] | None = None) -> dict[str, set[tuple]]:
         if state is not None:
             states[table_id][(k1, k2, k3)] = state
 
-    image_rows = {r[0]: r for r in conn.execute("SELECT id, hash, size FROM images")}
-    for image_id, (dead, h, size) in purged.items():
+    image_rows = {r[0]: r for r in conn.execute("SELECT id, hash, size FROM files")}
+    for file_id, (dead, h, size) in purged.items():
         if dead:
-            image_rows.pop(image_id, None)
+            image_rows.pop(file_id, None)
         else:
-            image_rows.setdefault(image_id, (image_id, h, size))
+            image_rows.setdefault(file_id, (file_id, h, size))
     images = set(image_rows)
     # an image removed for good (by compaction) has neither log rows nor a row (rows written by
     # plain SQL have no log rows); a file hint is kept as it is
@@ -68,7 +68,7 @@ def replay(conn, active: set[int] | None = None) -> dict[str, set[tuple]]:
     tags = {k[0] for k, s in states[TAGS].items() if s['list_id'] is None or s['list_id'] in lists}
     props = {k[0]: s for k, s in states[PROPERTIES].items()}
     subimages = {k for k in states[SUBIMAGES] if k[0] in images}
-    owners = {INSTANCES: {k[0] for k in states[INSTANCES]}, IMAGES: images,
+    owners = {INSTANCES: {k[0] for k in states[INSTANCES]}, FILES: images,
               SUBIMAGES: {k[1] for k in subimages}}
 
     def value_alive(table_id, key, value):
@@ -82,12 +82,12 @@ def replay(conn, active: set[int] | None = None) -> dict[str, set[tuple]]:
         return p['dtype'] != codec.TAG or value in tags
 
     def adjust_instance(state):
-        state = {**state, 'images': state.get('images') or []}
+        state = {**state, 'files': state.get('files') or []}
         return drop_gone_images(state, lambda i: i not in known_images)
 
-    out = {'images': set(image_rows.values())}
+    out = {'files': set(image_rows.values())}
     for table_id in REPLAYED:
-        if table_id == IMAGES:
+        if table_id == FILES:
             continue
         info = TABLES[table_id]
         rows = set()
@@ -109,9 +109,9 @@ def replay(conn, active: set[int] | None = None) -> dict[str, set[tuple]]:
 
 def result_rows(conn) -> dict[str, set[tuple]]:
     """The rows of each replayed table, in the shape of `replay`."""
-    out = {'images': {(i, bytes(h), size) for i, h, size in conn.execute("SELECT id, hash, size FROM images")}}
+    out = {'files': {(i, bytes(h), size) for i, h, size in conn.execute("SELECT id, hash, size FROM files")}}
     for table_id in REPLAYED:
-        if table_id == IMAGES:
+        if table_id == FILES:
             continue
         info = TABLES[table_id]
         n = len(info.keys)

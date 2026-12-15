@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useRowEntryStore } from '@/data/composables/useRows'
 // Instance-based image cell. Unlike tree/Image.vue (which is hard-coupled to the
 // ImageIterator class and its GroupManager), this takes a plain Instance so it can be
 // used by ImageScroller.vue, which renders a flat instance list with no groups.
@@ -8,9 +9,10 @@ import { Property } from '@/data/models'
 import Zoomable from '@/components/Zoomable.vue'
 import CenteredImage from '@/components/images/CenteredImage.vue'
 import TreePropertyInput from '@/components/scrollers/tree/TreePropertyInput.vue'
-import { emptyInstanceEntry, useInstanceStore } from '@/data/stores/instanceStore'
+import { emptyInstanceEntry } from '@/data/stores/instanceStore'
 import { useDataStore } from '@/data/stores/dataStore'
 import { Instance } from '@/data/models'
+const rowEntries = useRowEntryStore()
 
 const data = useDataStore()
 
@@ -41,7 +43,7 @@ const w = computed(() => props.width ?? props.size)
 // Reactive per-instance data (property values live here, keyed by instance id).
 const inst = computed(() => {
     const id = props.instance.id
-    return useInstanceStore().instanceData[id] ?? emptyInstanceEntry(id)
+    return rowEntries.instanceData[id] ?? emptyInstanceEntry(id)
 })
 
 const isSelected = computed(() => props.selected ?? false)

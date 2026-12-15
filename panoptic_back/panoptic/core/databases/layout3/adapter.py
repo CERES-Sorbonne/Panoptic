@@ -23,7 +23,7 @@ end). File-mode properties no longer exist (D7): a read that names file mode rai
 `FileModeError`; "all file values" reads answer that there are none.
 
 Layout 5 (01 §3, opti/sql-changes.md §1 "left out"): an instance's single image and file at the
-API are position 0 of its `instance_images` list (none when the list is empty, as before).
+API are position 0 of its `instance_files` list (none when the list is empty, as before).
 `front_hidden` names what the front never sees: the set properties and their tags,
 `weighted_multi_tags` properties and their values, subimages and subimage cells. An
 `Adapter(conn)` hides them (the routes); `Adapter(conn, show_hidden=True)` shows them (the
@@ -44,7 +44,7 @@ from panoptic.core.databases.data.system_properties import SYSTEM_PROPERTY_MAP
 from panoptic.core.databases.layout3 import codec
 from panoptic.core.databases.layout3.reader import Reader
 from panoptic.core.databases.layout3.table_ids import (
-    IMAGE_TAG_VALUES, IMAGE_VALUES, INSTANCES, INSTANCE_TAG_VALUES, INSTANCE_VALUES, MODE_IMAGE,
+    FILE_TAG_VALUES, FILE_VALUES, INSTANCES, KIND_IMAGE, INSTANCE_TAG_VALUES, INSTANCE_VALUES, MODE_FILE,
     MODE_INSTANCE, PROPERTIES, PROPERTY_GROUPS, SET_SYSTEM_KEYS, TAGS, TAG_LISTS,
 )
 from panoptic.core.databases.layout3.writer import SYSTEM_DTYPES
@@ -55,8 +55,8 @@ from panoptic.models.stream_models import (
 OP_ALIVE = 1      # v2 `operation` of an alive row
 OP_DELETED = -1   # v2 `operation` of a delete row (the routes split on it)
 
-API_MODE = {MODE_INSTANCE: 'id', MODE_IMAGE: 'sha1'}
-L3_MODE = {'id': MODE_INSTANCE, 'sha1': MODE_IMAGE}
+API_MODE = {MODE_INSTANCE: 'id', MODE_FILE: 'sha1'}
+L3_MODE = {'id': MODE_INSTANCE, 'sha1': MODE_FILE}
 TAG_DTYPES = frozenset({codec.TAG, codec.MULTI_TAGS})
 
 # System properties computed from the structural tables. width, height and format are image
@@ -170,8 +170,10 @@ def front_hidden(properties: dict) -> tuple[set, set]:
 
 def _first_image(row: dict) -> tuple:
     """(image_id, file_id) of an instance at the API: position 0 of its list, (None, None)
-    for an empty list."""
-    return row['images'][0] if row['images'] else (None, None)
+    for an empty list. The API's `image_id` is the storage file id (`instance_files.file_id`)
+    and its `file_id` the storage path id (`instance_files.path_id`, `file_paths.id`): the API
+    keeps its v2 names (opti/sql-changes.md §6 step 1)."""
+    return row['files'][0] if row['files'] else (None, None)
 
 
 class _Schema:
@@ -286,21 +288,21 @@ class Adapter:
             "SELECT commit_id, table_id, k1, COUNT(*) FROM entity_log "
             "WHERE commit_id IN (SELECT value FROM json_each(?)) AND table_id IN (?, ?, ?, ?) "
             "GROUP BY commit_id, table_id, k1",
-            (orjson.dumps(list(stats)).decode(), INSTANCE_VALUES, IMAGE_VALUES,
-             INSTANCE_TAG_VALUES, IMAGE_TAG_VALUES)).fetchall()
-        dtypes = self._logged_dtypes({k1 for _c, t, k1, _n in rows if t in (INSTANCE_VALUES, IMAGE_VALUES)})
+            (orjson.dumps(list(stats)).decode(), INSTANCE_VALUES, FILE_VALUES,
+             INSTANCE_TAG_VALUES, FILE_TAG_VALUES)).fetchall()
+        dtypes = self._logged_dtypes({k1 for _c, t, k1, _n in rows if t in (INSTANCE_VALUES, FILE_VALUES)})
         # the image system values an import writes (width, height, format) are not user edits
         system = {r[0] for r in self.conn.execute(
             "SELECT id FROM properties WHERE system_key IS NOT NULL")}
         if not self.show_hidden:
             system |= {pid for pid, d in dtypes.items() if d == codec.WEIGHTED_MULTI_TAGS}
             system |= {pid for pid, d in self._logged_dtypes(
-                {k1 for _c, t, k1, _n in rows if t in (INSTANCE_TAG_VALUES, IMAGE_TAG_VALUES)}).items()
+                {k1 for _c, t, k1, _n in rows if t in (INSTANCE_TAG_VALUES, FILE_TAG_VALUES)}).items()
                 if d == codec.WEIGHTED_MULTI_TAGS}
         for cid, table_id, k1, n in rows:
             if k1 in system:
                 continue
-            is_tag = table_id in (INSTANCE_TAG_VALUES, IMAGE_TAG_VALUES) or dtypes.get(k1) == codec.TAG
+            is_tag = table_id in (INSTANCE_TAG_VALUES, FILE_TAG_VALUES) or dtypes.get(k1) == codec.TAG
             stats[cid]['tags' if is_tag else 'values'] += n
         return stats
 
@@ -467,7 +469,7 @@ class Adapter:
         for key in IMAGE_SYSTEM_KEYS:
             pid = schema.system.get(key)
             out[key] = {}
-            if pid is not None and schema.properties[pid]['mode'] == MODE_IMAGE and image_ids:
+            if pid is not None and schema.properties[pid]['mode'] == MODE_FILE and image_ids:
                 col = self.reader.load_column(pid, rows=image_ids)
                 out[key] = dict(zip(col.ids, api_values(col.dtype, col.values)))
         return out
@@ -478,12 +480,12 @@ class Adapter:
         return None if not ms else local_datetime(ms)
 
     def _files(self, rows: list[dict], schema: _Schema) -> list[File]:
-        image_ids = list({r['image_id'] for r in rows})
-        hashes = self.reader.image_hashes(image_ids)
+        image_ids = list({r['file_id'] for r in rows})   # API File = a `file_paths` row
+        hashes = self.reader.file_hashes(image_ids)
         sysv = self._image_system_values(schema, image_ids)
         return [File(id=r['id'], name=r['name'], folder_id=r['folder_id'],
-                     sha1=hashes.get(r['image_id']), width=sysv['width'].get(r['image_id']),
-                     height=sysv['height'].get(r['image_id']), format=sysv['format'].get(r['image_id']),
+                     sha1=hashes.get(r['file_id']), width=sysv['width'].get(r['file_id']),
+                     height=sysv['height'].get(r['file_id']), format=sysv['format'].get(r['file_id']),
                      created_at=self._created_at(r['created_at']))
                 for r in rows]
 
@@ -496,7 +498,7 @@ class Adapter:
 
     def _instances(self, rows: list[dict]) -> list[Instance]:
         firsts = [_first_image(r) for r in rows]
-        hashes = self.reader.image_hashes({img for img, _f in firsts if img is not None})
+        hashes = self.reader.file_hashes({img for img, _f in firsts if img is not None})
         return [Instance(id=r['id'], file_id=f, sha1=hashes.get(img))
                 for r, (img, f) in zip(rows, firsts)]
 
@@ -504,15 +506,16 @@ class Adapter:
         with self.snapshot():
             # the reader narrows on any entry's file; `_filtered` keeps the API file (position 0)
             rows = self.reader.instances(ids=_as_list(filters.pop('id', None)),
-                                         file_ids=_as_list(filters.get('file_id')))
+                                         path_ids=_as_list(filters.get('file_id')))
             instances = self._instances(rows)
         return _filtered(instances, filters)
 
-    def count_instance_images(self) -> int:
-        """Distinct API images of the instances (position 0; `get_image_stats`,
+    def count_image_files(self) -> int:
+        """Image files of the project, with or without an instance: a scan makes files and
+        no instance, and images and vectors are computed per file (`get_image_stats`,
         `get_vector_stats`)."""
         return self.conn.execute(
-            "SELECT COUNT(DISTINCT image_id) FROM instance_images WHERE position = 0").fetchone()[0]
+            "SELECT COUNT(*) FROM files WHERE kind = ?", (KIND_IMAGE,)).fetchone()[0]
 
     # --- value rows (v2 value structs) ---------------------------------------------------------
 
@@ -553,10 +556,10 @@ class Adapter:
         with self.snapshot():
             image_rows = None
             if sha1s is not None:
-                image_rows = list(self.reader.image_ids(sha1s).values())
-            props = self._value_props(self.schema(), MODE_IMAGE, False, pids)
+                image_rows = list(self.reader.file_ids(sha1s).values())
+            props = self._value_props(self.schema(), MODE_FILE, False, pids)
             cols = [self.reader.load_column(p['id'], rows=image_rows) for p in props]
-            hashes = self.reader.image_hashes({i for c in cols for i in c.ids})
+            hashes = self.reader.file_hashes({i for c in cols for i in c.ids})
             for col in cols:
                 out += [Sha1Value(property_id=col.property_id, sha1=hashes.get(i), value=v,
                                   operation=OP_ALIVE)
@@ -590,9 +593,9 @@ class Adapter:
         pids = _as_list(filters.pop('property_id', None))
         sha1s = _as_list(filters.pop('sha1', None))
         with self.snapshot():
-            rows = None if sha1s is None else list(self.reader.image_ids(sha1s).values())
-            found = self._tag_rows(MODE_IMAGE, pids, rows)
-            hashes = self.reader.image_hashes({r for _p, r, _t in found})
+            rows = None if sha1s is None else list(self.reader.file_ids(sha1s).values())
+            found = self._tag_rows(MODE_FILE, pids, rows)
+            hashes = self.reader.file_hashes({r for _p, r, _t in found})
             out = [Sha1TagValue(sha1=hashes.get(r), property_id=p, tag_id=t, operation=OP_ALIVE)
                    for p, r, t in found]
         return _filtered(out, filters)
@@ -623,7 +626,7 @@ class Adapter:
         """Batches of (ids, sha1s, file_ids) of every instance, in id order."""
         with self.snapshot():
             rows = self.reader.instances()
-            hashes = self.reader.image_hashes()
+            hashes = self.reader.file_hashes()
         for start in range(0, len(rows), batch_size):
             batch = rows[start:start + batch_size]
             firsts = [_first_image(r) for r in batch]
@@ -687,7 +690,7 @@ class Adapter:
         if system_key == 'file_id':
             return {r['id']: r['file_id'] for r in rows}
         if system_key == 'sha1':
-            hashes = self.reader.image_hashes({r['image_id'] for r in rows if r['image_id'] is not None})
+            hashes = self.reader.file_hashes({r['image_id'] for r in rows if r['image_id'] is not None})
             return {r['id']: hashes.get(r['image_id']) for r in rows}
         with_file = [r for r in rows if r['file_id'] is not None]
         by_file = self.file_system_values(system_key, {r['file_id'] for r in with_file}) if with_file else {}
@@ -704,8 +707,8 @@ class Adapter:
         if prop['mode'] == MODE_INSTANCE:
             col = self.reader.load_column(prop['id'], rows=instance_ids)
             return col.ids, api_values(col.dtype, col.values)
-        m = self.reader.instance_images(instance_ids)
-        firsts = [m.image_ids[m.offsets[k]] for k in range(len(m.instance_ids))]
+        m = self.reader.instance_files(instance_ids)
+        firsts = [m.file_ids[m.offsets[k]] for k in range(len(m.instance_ids))]
         wanted = None if instance_ids is None else set(firsts)
         col = self.reader.load_column(prop['id'], rows=wanted)
         by_image = dict(zip(col.ids, api_values(col.dtype, col.values)))
@@ -813,7 +816,7 @@ class Adapter:
             return None
         with self.snapshot():
             row = self.conn.execute(
-                "SELECT f.id, f.folder_id, f.name FROM images i JOIN files f ON f.image_id = i.id "
+                "SELECT f.id, f.folder_id, f.name FROM files i JOIN file_paths f ON f.file_id = i.id "
                 "WHERE i.hash = ? ORDER BY f.status, f.id LIMIT 1", (blob,)).fetchone()
             if row is None:
                 return None
@@ -836,14 +839,14 @@ class Adapter:
             files = self.reader.files()
             sources = self.reader.file_sources()
             folders = self.reader.folders(sources)
-            hashes = self.reader.image_hashes()
+            hashes = self.reader.file_hashes()
         paths = {fid: f['path'] for fid, f in folders.items()}
         dtypes = {fid: (sources.get(f['source_id']) or {}).get('dtype') for fid, f in folders.items()}
         out = {}
         for f in sorted(files, key=lambda f: (f['status'], f['id'])):
             if dtypes.get(f['folder_id']) == 'iiif':
                 continue
-            sha1 = hashes.get(f['image_id'])
+            sha1 = hashes.get(f['file_id'])
             path = self._file_path(f, paths, dtypes)
             if sha1 is not None and path is not None:
                 out.setdefault(sha1, path)
@@ -883,8 +886,8 @@ class Adapter:
         """`{folder_id: instances under it}`, parents included."""
         with self.snapshot():
             direct = dict(self.conn.execute(
-                "SELECT f.folder_id, COUNT(DISTINCT ii.instance_id) FROM instance_images ii "
-                "JOIN files f ON f.id = ii.file_id WHERE ii.position = 0 "
+                "SELECT f.folder_id, COUNT(DISTINCT ii.instance_id) FROM instance_files ii "
+                "JOIN file_paths f ON f.id = ii.path_id WHERE ii.position = 0 "
                 "GROUP BY f.folder_id").fetchall())
             parents = dict(self.conn.execute("SELECT id, parent FROM folders").fetchall())
         totals = dict(direct)
@@ -943,7 +946,7 @@ class Adapter:
             def kept(pid, row_id, table_id):
                 if not filtering:
                     return True
-                if table_id == IMAGE_VALUES:
+                if table_id == FILE_VALUES:
                     return pid in full or pid in point
                 return pid in full or (pid in point and row_id in point_rows)
 
@@ -991,14 +994,14 @@ class Adapter:
             system_pids = set(schema.system.values())
             cells: dict[tuple, object] = {}
             for table_id, k1, k2, _k3, _seq in ch.tombstones:
-                if table_id in (INSTANCE_VALUES, IMAGE_VALUES) and k1 not in system_pids:
+                if table_id in (INSTANCE_VALUES, FILE_VALUES) and k1 not in system_pids:
                     dtype = schema.dtype(k1)
                     if dtype == codec.TAG:
                         cells[(table_id, k1, k2)] = None    # a tag cell emptied: an upsert of null
                     elif dtype is not None and dtype not in TAG_DTYPES and dtype not in codec.ROW_DTYPES:
                         cells[(table_id, k1, k2)] = _GONE
             for table_id, rows in ch.values.items():
-                if table_id not in (INSTANCE_VALUES, IMAGE_VALUES):
+                if table_id not in (INSTANCE_VALUES, FILE_VALUES):
                     continue   # subimage cells: not in the v2 delta
                 for pid, row_id, value, _seq in rows:
                     dtype = schema.dtype(pid)
@@ -1009,22 +1012,22 @@ class Adapter:
                     elif cells.get((table_id, pid, row_id)) is _GONE:
                         del cells[(table_id, pid, row_id)]   # set again: no longer a delete
             for (table_id, pid, row_id), tag_ids in ch.tag_cells.items():
-                if table_id not in (INSTANCE_TAG_VALUES, IMAGE_TAG_VALUES):
+                if table_id not in (INSTANCE_TAG_VALUES, FILE_TAG_VALUES):
                     continue   # subimage cells: not in the v2 delta
-                value_table = INSTANCE_VALUES if table_id == INSTANCE_TAG_VALUES else IMAGE_VALUES
+                value_table = INSTANCE_VALUES if table_id == INSTANCE_TAG_VALUES else FILE_VALUES
                 if schema.dtype(pid) == codec.MULTI_TAGS:
                     cells[(value_table, pid, row_id)] = sorted(tag_ids) or None
                 elif schema.dtype(pid) == codec.WEIGHTED_MULTI_TAGS:   # plugin path only
                     cells[(value_table, pid, row_id)] = api_value(codec.WEIGHTED_MULTI_TAGS, sorted(tag_ids))
 
-            image_ids = {row for (t, _p, row) in cells if t == IMAGE_VALUES}
+            image_ids = {row for (t, _p, row) in cells if t == FILE_VALUES}
             changed_instances = [{'id': r['id'], 'image_id': img, 'file_id': f}
                                  for r in ch.instances for img, f in (_first_image(r),)]
             # instances deleted in the window and not alive again (deletes before sets)
             alive_again = {r['id'] for r in changed_instances}
             dead_instances = sorted({k1 for table_id, k1, _k2, _k3, _seq in ch.tombstones
                                      if table_id == INSTANCES and k1 not in alive_again})
-            hashes = self.reader.image_hashes(image_ids | {r['image_id'] for r in changed_instances
+            hashes = self.reader.file_hashes(image_ids | {r['image_id'] for r in changed_instances
                                                            if r['image_id'] is not None})
             file_ids = {f['id'] for f in ch.files} | {r['file_id'] for r in changed_instances
                                                      if r['file_id'] is not None}

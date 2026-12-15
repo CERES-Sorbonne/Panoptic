@@ -7,13 +7,13 @@ import { sleep } from '@/utils/utils';
 import PropertyIcon from '../properties/PropertyIcon.vue';
 import { useDataStore } from '@/data/stores/dataStore';
 import { useTabStore } from '@/data/stores/tabStore';
-import { useColumnStore } from '@/data/stores/columnStore';
+import { rowStore, rowSource } from '@/data/stores/columnStore';
+import wTT from '@/components/tooltips/withToolTip.vue';
 import Modal2 from './Modal2.vue';
 import { apiExportProperties } from '@/data/api/projectApi';
 
 const data = useDataStore()
 const tabStore = useTabStore()
-const col = useColumnStore()
 const { t } = useI18n()
 
 const state = reactive({
@@ -22,8 +22,17 @@ const state = reactive({
     selection: 'all',
     key: 'id',
     properties: {},
-    exportImages: false
+    exportImages: false,
+    // Rows of the export (opti/sql-changes.md §7 step 4): one per instance or one per file.
+    level: 'instance' as 'instance' | 'file',
+    fileIdColumn: false,
 })
+
+// Level of the main tab's collection: subimages cannot be exported yet.
+const tabLevel = ref<'instance' | 'file' | 'subimage'>('instance')
+// The selection and filter are rows of the tab's level: they apply when the export is at it.
+const sameLevel = computed(() => state.level === tabLevel.value)
+const col = computed(() => rowStore(tabLevel.value === 'subimage' ? 'instance' : state.level))
 
 const modalElem = ref(null)
 const isLoading = ref(false)
@@ -40,9 +49,11 @@ const propertyGroups = computed(() => data.propertyTree
         groupId: n.groupId,
         name: groupName(n.groupId),
         properties: n.propertyIds.map(id => data.properties[id]).filter(Boolean)
+            .filter(p => state.level === 'instance' || rowSource('file').applies(p))
     }))
     .filter(g => g.properties.length))
 
+// Instance properties have no value on file rows: not offered at the file level.
 const properties = computed(() => propertyGroups.value.flatMap(g => g.properties))
 
 const selectedPropertyCount = computed(() => properties.value.filter(p => state.properties[p.id]).length)
@@ -66,8 +77,9 @@ function toggleGroup(group) {
 }
 
 const selectedCount = computed(() => {
-    col.selectionVersion  // reactive dep on global selection (step 2)
-    return col.selectedCount()
+    if (!sameLevel.value) return 0
+    col.value.selectionVersion  // reactive dep on global selection (step 2)
+    return col.value.selectedCount()
 })
 
 
@@ -103,15 +115,25 @@ function clear() {
         selection: 'all',
         key: 'id',
         properties: {},
-        exportImages: false
+        exportImages: false,
+        level: 'instance',
+        fileIdColumn: false,
     })
+}
+
+function setLevel(level: 'instance' | 'file') {
+    state.level = level
+    if (!sameLevel.value && state.selection !== 'all') state.selection = 'all'
 }
 
 function show() {
     clear()
+    const kind = tabStore.getMainTab()?.collection?.rowKind ?? 'instance'
+    tabLevel.value = kind
+    state.level = kind === 'file' ? 'file' : 'instance'
     const properties = tabStore.getMainTab()?.getVisibleProperties() ?? []
     properties.forEach(p => state.properties[p.id] = true)
-    filteredCount.value = tabStore.getMainTab()?.collection?.filterManager?.result?.slots?.length ?? 0
+    filteredCount.value = kind === 'subimage' ? 0 : (tabStore.getMainTab()?.collection?.filterManager?.result?.slots?.length ?? 0)
     // state.properties[-1] = true
 }
 
@@ -119,19 +141,20 @@ function show() {
 function getFilteredIds() {
     const collection = tabStore.getMainTab()?.collection
     if (!collection) return []
-    const ids = col.instanceIds()
+    const ids = col.value.instanceIds()
     return Array.from(collection.filterManager.result.slots).map(s => ids[s])
 }
 
 async function buildRequest() {
     const req = { exportImages: state.exportImages, properties: undefined, images: undefined, name: undefined, key: 'id' }
     req.properties = Object.keys(state.properties).map(Number).filter(k => state.properties[k])
+        .filter(k => properties.value.some(p => p.id == k))
     req.properties.sort((a, b) => properties.value.findIndex(p => p.id == a) - properties.value.findIndex(p => p.id == b))
     if (state.name && state.name != '') {
         req.name = state.name
     }
     if (state.selection == 'selected') {
-        req.images = col.getSelectedIds()
+        req.images = col.value.getSelectedIds()
     }
     if (state.selection == 'filtered') {
         req.images = getFilteredIds()
@@ -140,7 +163,12 @@ async function buildRequest() {
     isLoading.value = true
     await sleep(100)
     try {
-        await apiExportProperties(req.name, req.images, req.key, req.properties, req.exportImages)
+        const file = state.level === 'file'
+        await apiExportProperties(req.name, file ? undefined : req.images, req.key, req.properties, req.exportImages, {
+            level: state.level,
+            fileIds: file ? req.images : undefined,
+            fileIdColumn: !file && state.fileIdColumn,
+        })
     } finally {
         isLoading.value = false
     }
@@ -168,6 +196,19 @@ async function buildRequest() {
                     </div>
 
                     <div class="field">
+                        <div class="field-label">{{ $t('modals.export.level_label') }}</div>
+                        <div class="segmented">
+                            <div class="segment" :class="getClass(state.level, 'instance')" @click="setLevel('instance')">
+                                {{ $t('modals.export.level_instance') }}
+                            </div>
+                            <div class="segment" :class="getClass(state.level, 'file')" @click="setLevel('file')">
+                                {{ $t('modals.export.level_file') }}
+                            </div>
+                        </div>
+                        <div v-if="tabLevel === 'subimage'" class="hint">{{ $t('main.rows.export_subimages_unavailable') }}</div>
+                    </div>
+
+                    <div class="field">
                         <div class="field-label">{{ $t('modals.export.selection_label') }}</div>
                         <div class="segmented">
                             <div class="segment" :class="getClass(state.selection, 'all')"
@@ -179,7 +220,7 @@ async function buildRequest() {
                                 {{ $t('modals.export.selection_selected') }}
                                 <span class="segment-count num">{{ selectedCount }}</span>
                             </div>
-                            <div class="segment" :class="getClass(state.selection, 'filtered')"
+                            <div class="segment" v-if="sameLevel" :class="getClass(state.selection, 'filtered')"
                                 @click="set('selection', 'filtered')">
                                 {{ $t('modals.export.selection_filtered') }}
                                 <span class="segment-count num" v-if="filteredCount > 0">{{ filteredCount }}</span>
@@ -187,7 +228,11 @@ async function buildRequest() {
                         </div>
                     </div>
 
-                    <div class="field">
+                    <div class="field" v-if="state.level === 'file'">
+                        <div class="field-label">{{ $t('modals.export.key_label') }}</div>
+                        <div class="hint">{{ $t('modals.export.file_level_key') }}</div>
+                    </div>
+                    <div class="field" v-else>
                         <div class="field-label">{{ $t('modals.export.key_label') }}</div>
                         <div class="segmented">
                             <div class="segment" :class="getClass(state.key, 'id')" @click="set('key', 'id')">
@@ -202,6 +247,12 @@ async function buildRequest() {
                                 {{ $t('modals.export.global_path') }}
                             </div>
                         </div>
+                        <wTT message="modals.export.file_id_column_tooltip">
+                            <label class="switch-row mt-1" style="gap: 12px;">
+                                <span>{{ $t('modals.export.file_id_column') }}</span>
+                                <input type="checkbox" class="switch" v-model="state.fileIdColumn" />
+                            </label>
+                        </wTT>
                     </div>
 
                     <div class="field">
@@ -255,6 +306,11 @@ async function buildRequest() {
 </template>
 
 <style scoped>
+.hint {
+    font-size: 12px;
+    color: var(--text-secondary);
+}
+
 .modal-title {
     padding: 2px 6px;
     font-weight: var(--font-weight-semibold);

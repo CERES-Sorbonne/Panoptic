@@ -87,7 +87,7 @@ def test_value_types_at_the_api(api):
 
 def test_image_values_reach_every_instance_of_the_image(api):
     api.conn.execute("INSERT INTO instances (id, key, sequence) VALUES (9, 'c', 1)")
-    api.conn.execute("INSERT INTO instance_images VALUES (9, 0, 1, 1)")
+    api.conn.execute("INSERT INTO instance_files VALUES (9, 0, 1, 1)")
     set_values(api, sv=[(api.P['date'], SHA[0], '2024-01-01')])
     ids, values = api.a.get_full_column(api.P['date'], 'sha1', None)
     assert ids == [1, 9] and values == ['2024-01-01T00:00:00.000Z'] * 2
@@ -100,9 +100,9 @@ def test_image_values_reach_every_instance_of_the_image(api):
 
 def test_system_values(api):
     S = api.S
-    api.conn.execute("UPDATE files SET created_at = 1714744807250 WHERE id = 1")
+    api.conn.execute("UPDATE file_paths SET created_at = 1714744807250 WHERE id = 1")
     api.conn.execute("INSERT INTO instances (id, key, sequence) VALUES (9, 'c', 1)")
-    api.conn.execute("INSERT INTO instance_images VALUES (9, 0, 2, NULL)")
+    api.conn.execute("INSERT INTO instance_files VALUES (9, 0, 2, NULL)")
     api.w.apply_upsert_commit('import', UpsertCommit(sha1_values={S['width']: [
         Sha1Value(property_id=S['width'], sha1=SHA[0], value=640)]}))
     ids = [1, 2, 9]
@@ -271,7 +271,7 @@ def test_delta_instances(api):
     s = api.a.reader.sequence()
     with write_transaction(api.conn) as (cur, seq):
         cur.execute("INSERT INTO instances (id, key, sequence) VALUES (9, '9', ?)", (seq,))
-        cur.execute("INSERT INTO instance_images VALUES (9, 0, 2, 2)")
+        cur.execute("INSERT INTO instance_files VALUES (9, 0, 2, 2)")
     d = delta(api, s)
     assert d['chunk']['instances'] == [{
         'id': 9, 'sha1': SHA[1], 'name': 'f2.jpg', 'ahash': '', 'width': 800, 'height': 0,
@@ -335,8 +335,8 @@ def test_image_refs_and_local_paths(tmp_path):
         cur.execute("INSERT INTO file_sources (id, dtype, name, root_url, sequence) "
                     "VALUES (2, 'iiif', 'Manifest', 'https://ex.org/m.json', ?)", (seq,))
         cur.execute("INSERT INTO folders (id, source_id, parent, name, status, sequence) VALUES (3, 2, NULL, '', 0, ?)", (seq,))
-        cur.execute("INSERT INTO images (id, hash, size, sequence) VALUES (5, ?, 0, ?)", (codec.hash_from_hex(SHA[4]), seq))
-        cur.execute("INSERT INTO files (id, folder_id, image_id, name, size, mtime, created_at, status, sequence) "
+        cur.execute("INSERT INTO files (id, kind, hash, size, sequence) VALUES (5, 1, ?, 0, ?)", (codec.hash_from_hex(SHA[4]), seq))
+        cur.execute("INSERT INTO file_paths (id, folder_id, file_id, name, size, mtime, created_at, status, sequence) "
                     "VALUES (5, 3, 5, 'https://ex.org/img/full/max/0/default.jpg', 0, 0, 0, 0, ?)", (seq,))
     assert api.a.resolve_image_ref(SHA[1]) == {'kind': 'local', 'path': '/data/photos/sub/f2.jpg'}
     assert api.a.resolve_image_ref(SHA[4]) == {'kind': 'iiif', 'url': 'https://ex.org/img/full/max/0/default.jpg',
@@ -346,14 +346,14 @@ def test_image_refs_and_local_paths(tmp_path):
     assert api.a.get_local_paths() == {SHA[0]: '/data/photos/f1.jpg', SHA[1]: '/data/photos/sub/f2.jpg',
                                        SHA[2]: '/data/photos/f3.jpg', SHA[3]: '/data/photos/sub/f4.jpg'}
     assert [f.name for f in api.a.get_folders() if f.id == 3] == ['Manifest']
-    assert api.a.count_instance_images() == 4
+    assert api.a.count_image_files() == 5  # file 5 (IIIF) has no instance and still counts
     api.conn.close()
 
 
 def test_tag_and_folder_counts(api):
     P, T = api.P, api.T
     api.conn.execute("INSERT INTO instances (id, key, sequence) VALUES (9, 'c', 1)")
-    api.conn.execute("INSERT INTO instance_images VALUES (9, 0, 2, 4)")
+    api.conn.execute("INSERT INTO instance_files VALUES (9, 0, 2, 4)")
     set_values(api, iv=[(P['tags'], 1, [T['a'], T['b']]), (P['tags'], 2, [T['a']])],
                sv=[(P['mono'], SHA[0], [T['m1']]), (P['mono'], SHA[1], [T['m1']])])
     counts = {c['tag_id']: c for c in api.a.get_tag_counts()}

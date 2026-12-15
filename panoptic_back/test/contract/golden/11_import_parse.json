@@ -3,10 +3,10 @@
     "missing_rows": [
       [
         2,
-        "/does/not/exist.png"
+        "/does/not/exist.png",
+        "path_not_found"
       ]
-    ],
-    "new_instances_count": 0
+    ]
   },
   "content_type": "application/json",
   "status": 200

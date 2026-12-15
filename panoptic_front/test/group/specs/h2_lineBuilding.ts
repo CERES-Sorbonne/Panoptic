@@ -106,8 +106,8 @@ async function flatTree() {
 
 function pileTree() {
     const t = handTree()
-    t.m.state.sha1Mode = true
-    t.m.applySha1Piles()
+    t.m.setSha1Mode(true)
+    t.m.applyPiles()
     t.m.buildOrdinalRanges()
     return t
 }
@@ -345,7 +345,7 @@ test('H2 grid: pile rows, and a pile row is edited as its first image', () => {
     assert.deepEqual(pileRows[0].data, { groupId: a.id, pileIndex: 0, slots: [0, 1] })
     assert.equal(rowInstanceId(pileRows[0], ids), ids[0])
     // The overlay recomputed to an equal pile (new object): the row still matches, so it is kept.
-    m.applySha1Piles()
+    m.applyPiles()
     m.buildOrdinalRanges()
     assert.equal(gridRow(m.result, ids, { node: a.id as number, index: 0 }, pileRows[0]), pileRows[0])
 })

@@ -17,7 +17,7 @@ import { usePanopticStore } from '@/data/stores/panopticStore'
 import { useProjectStore } from './projectStore'
 import { useDataStore } from './dataStore'
 import { useMediaStore } from './mediaStore'
-import { useColumnStore } from './columnStore'
+import { useColumnStore, useFileColumnStore } from './columnStore'
 import { apiGetDelta, mapVectorType } from '../api/projectApi'
 
 const CONNECTION_ID_KEY = 'panoptic_connection_id'
@@ -43,9 +43,12 @@ export const useSocketStore = defineStore('socketStore', () => {
         isSyncing = true
         pendingUpdate = false
         try {
-            const fullPropIds = useColumnStore().getFullyLoadedPropIds()
+            const fullPropIds = [...new Set([
+                ...useColumnStore().getFullyLoadedPropIds(),
+                ...useFileColumnStore().getFullyLoadedPropIds(),
+            ])]
             console.log('[delta] processDelta fetch', { since: dataStore.lastSequence, fullPropIds })
-            const delta = await apiGetDelta(dataStore.lastSequence, { fullPropIds, pointPropIds: [], instanceIds: [] })
+            const delta = await apiGetDelta(dataStore.lastSequence, { fullPropIds, pointPropIds: [], instanceIds: [], levels: ['instance', 'file', 'subimage'] })
             await dataStore.applyDelta(delta)
         } finally {
             isSyncing = false

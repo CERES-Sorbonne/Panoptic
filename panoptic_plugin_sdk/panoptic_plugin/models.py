@@ -63,6 +63,12 @@ class FilePath(_ServerPath):
 @dataclass
 class ActionContext:
     instance_ids: list[int] | None = None
+    # Files (content ids) the action was called on: selected at the file level, else the
+    # cover files of `instance_ids`. None: not sent (use project.files_of(ctx)).
+    file_ids: list[int] | None = None
+    sha1s: list[str] | None = None   # hex sha1 of `file_ids`, same order
+    # Subimages the action was called on (subimage level); `file_ids` are then their files.
+    subimage_ids: list[int] | None = None
     group_name: str | None = None
     ui_inputs: dict[str, Any] = field(default_factory=dict)
     # New in the socket protocol: who triggered the action (None when unknown)

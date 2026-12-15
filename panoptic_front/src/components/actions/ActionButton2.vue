@@ -3,6 +3,8 @@ import { ref, onMounted, watch, computed, inject } from 'vue';
 import Dropdown, { dropdownRegistryKey } from '../dropdowns/Dropdown.vue';
 import { ActionContext, Instance, ParamDescription } from '@/data/models';
 import { useActionStore } from '@/data/stores/actionStore';
+import { useRowKind } from '@/data/composables/useRows';
+import { levelContext } from '@/core/group/convertGroupResult';
 import wTT from '@/components/tooltips/withToolTip.vue'
 import Autofocus from '../utils/Autofocus.vue';
 import ActionForm from './ActionForm.vue';
@@ -12,6 +14,7 @@ import { ClusterRequest, clusterErrorText } from '@/core/group/ClusterManager';
 import { i18n } from '@/locales/i18n';
 
 const actions = useActionStore()
+const rowKind = useRowKind()
 
 const props = defineProps<{
     action: string
@@ -92,7 +95,8 @@ async function call(): Promise<string | undefined> {
     let error: string | undefined
     try {
         const imageIds = imgs.map(i => i.id)
-        const context: ActionContext = { instanceIds: imageIds, propertyIds: props.propertyIds }
+        // ids of the rows' level: an entry carries its rowKind (file and subimage rows)
+        const context: ActionContext = levelContext(imgs[0]?.rowKind ?? rowKind, imageIds, { propertyIds: props.propertyIds })
         const { result, groups } = await actions.executeAction(localFunction.value, props.action, context, localInputs.value)
         // apiCallActions swallows backend errors (the axios interceptor already notified them)
         // and yields no result: that is the only failure signal we get.

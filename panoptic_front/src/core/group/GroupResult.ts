@@ -10,13 +10,16 @@
  */
 import { Ref, ref } from "vue";
 import { EventEmitter } from "@/utils/utils";
-import { useColumnStore } from "@/data/stores/columnStore";
-import { PileData, pileIndexOfSlot } from "../sha1Piles";
+import { RowKind, RowStore, rowStore } from "@/data/stores/columnStore";
+import { PileData, pileIndexOfSlot } from "../piles";
 import { Group, GroupIndex, GroupTree, IteratorHost } from "./types";
 import { GroupValueIndex } from "./valueIndex";
 import { GroupIterator, ImageIterator, GroupIteratorOptions } from "./GroupIterator";
 
 export class GroupResult implements GroupTree, IteratorHost {
+    // Which rows the slots and ids name (columnStore RowKind). Kept in step by GroupManager.
+    rowKind: RowKind = 'instance'
+    get col(): RowStore { return rowStore(this.rowKind) }
     root: Group
     index: GroupIndex
     imageToGroups: Map<number, Set<number>>
@@ -91,7 +94,7 @@ export class GroupResult implements GroupTree, IteratorHost {
     findImageIterator(groupId: number, imageId: number): ImageIterator | undefined {
         const group = this.index[groupId]
         if (!group) return undefined
-        const targetSlot = useColumnStore().slotMap.get(imageId)
+        const targetSlot = this.col.slotMap.get(imageId)
         if (targetSlot === undefined) return undefined
         const pile = this.pileIndex.get(groupId)
         const idx = pile ? pileIndexOfSlot(pile, targetSlot) : group.slots.indexOf(targetSlot)
@@ -116,7 +119,7 @@ export class GroupResult implements GroupTree, IteratorHost {
         if (!this.cacheStale) return
         this.cacheStale = false
         if (!this.root) { this._orderedIds = new Int32Array(0); return }
-        const ids = useColumnStore().instanceIds()
+        const ids = this.col.instanceIds()
 
         // The total is NOT root.slots.length: under tag grouping one instance lands in several
         // leaves, so the DFS emits more entries than the root holds. Pre-sizing from the root

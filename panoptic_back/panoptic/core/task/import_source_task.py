@@ -31,9 +31,11 @@ class ImportSourceTask(Task):
     def start(self):
         # D5: every commit of one import (source, folders, file batches, removals, sync
         # status) is one undoable group; plugins hear about it after the group is closed
+        before = self._project.max_file_id()
         with write_group():
             root_folder_id = self._import()
         self._project._trigger_import_complete(root_folder_id)
+        self._project._trigger_new_files(before)
 
     def _import(self) -> int | None:
         t0 = time.monotonic()

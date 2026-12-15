@@ -210,7 +210,7 @@ export class TabManager {
     }
 
     getSha1Mode() {
-        return this.collection.groupState.sha1Mode
+        return this.collection.sha1Mode
     }
 
     getVisibleProperties() {

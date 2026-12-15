@@ -3,7 +3,7 @@
  * They depend only on IteratorHost (tree index + pile overlay + rev), never on the concrete
  * GroupManager class, so this module has no cycle back to the manager.
  */
-import { PileData } from "../sha1Piles";
+import { PileData } from "../piles";
 import { Group, IteratorHost } from "./types";
 import { groupSlots } from "./groupSlots";
 
@@ -149,6 +149,9 @@ export class ImageIterator extends GroupIterator {
     declare readonly group: Group
 
     imageIdx: number
+
+    /** Level of the slot: the rows of the tree the iterator walks. */
+    get rowKind(): 'instance' | 'file' | 'subimage' { return this.manager.rowKind ?? 'instance' }
 
     constructor(manager: IteratorHost, groupId?: number, imageIdx?: number, options?: GroupIteratorOptions) {
         super(manager, groupId, options)

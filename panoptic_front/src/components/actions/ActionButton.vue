@@ -4,11 +4,14 @@ import Dropdown from '../dropdowns/Dropdown.vue';
 import { ActionContext, Instance, ParamDescription } from '@/data/models';
 import ParamInput from '../inputs/ParamInput.vue';
 import { useActionStore } from '@/data/stores/actionStore';
+import { useRowKind } from '@/data/composables/useRows';
+import { levelContext } from '@/core/group/convertGroupResult';
 import wTT from '@/components/tooltips/withToolTip.vue'
 import { sourceFromFunction, objValues, isParamVisible } from '@/utils/utils';
 import Autofocus from '../utils/Autofocus.vue';
 
 const actions = useActionStore()
+const rowKind = useRowKind()
 
 const props = defineProps<{
     action: string
@@ -69,8 +72,9 @@ async function call() {
 
     loading.value = true
     try {
-        const imageIds = (typeof props.images === 'function' ? props.images() : (props.images ?? [])).map(i => i.id)
-        const context: ActionContext = { instanceIds: imageIds, propertyIds: props.propertyIds, groupName: props.groupName }
+        const imgs = typeof props.images === 'function' ? props.images() : (props.images ?? [])
+        const imageIds = imgs.map(i => i.id)
+        const context: ActionContext = levelContext(imgs[0]?.rowKind ?? rowKind, imageIds, { propertyIds: props.propertyIds, groupName: props.groupName })
         const { groups } = await actions.executeAction(localFunction.value, props.action, context, localInputs.value)
         if (groups) {
             emits('groups', groups)

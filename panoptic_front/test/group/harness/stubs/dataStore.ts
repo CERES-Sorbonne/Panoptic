@@ -11,8 +11,8 @@ export const dataStub = {
 }
 
 /** Declare a simple (non-tag) property. */
-export function setProperty(id: number, type: PropertyType, name = 'p' + id) {
-    dataStub.properties[id] = { id, name, type }
+export function setProperty(id: number, type: PropertyType, name = 'p' + id, mode?: string) {
+    dataStub.properties[id] = { id, name, type, mode }
 }
 
 /**

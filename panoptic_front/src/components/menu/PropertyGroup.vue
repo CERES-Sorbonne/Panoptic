@@ -156,7 +156,7 @@ watch(props, updateLocalName)
             </template>
             <template #item="{ element, index }">
                 <div v-if="open && properties.length && data.properties[element]" class="property-item">
-                    <PropertyOptions :tab="props.tab" :property="data.properties[element]" :open="props.menuOpen" />
+                    <PropertyOptions v-if="props.tab.collection.source.applies(data.properties[element])" :tab="props.tab" :property="data.properties[element]" :open="props.menuOpen" />
                 </div>
             </template>
         </draggableComponent>

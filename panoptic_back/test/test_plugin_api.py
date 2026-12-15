@@ -40,7 +40,7 @@ def _add_images(project, sha1s):
     """Images known to the project (layout 3 refuses values of an unknown image)."""
     from panoptic.core.databases.layout3 import codec
     with project._data_writer() as w:
-        w.writer.add_images([(codec.hash_from_hex(s), 0) for s in sha1s])
+        w.writer.add_files([(codec.hash_from_hex(s), 0) for s in sha1s])
 
 
 def _structure(project):
@@ -496,7 +496,7 @@ def test_deprecated_db_aliases_still_work(iface):
 def _image_ids(project, sha1s) -> list[int]:
     from panoptic.core.databases.layout3 import codec
     with project._data_writer() as w:
-        ids = w.writer.add_images([(codec.hash_from_hex(s), 0) for s in sha1s])
+        ids = w.writer.add_files([(codec.hash_from_hex(s), 0) for s in sha1s])
     return [ids[codec.hash_from_hex(s)] for s in sha1s]
 
 

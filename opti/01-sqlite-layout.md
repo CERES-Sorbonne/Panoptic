@@ -56,12 +56,16 @@ Platform requirements:
 - **SQLite 3.37 or later**, for `STRICT` tables (`RETURNING`, used in §7, needs 3.35). The
   backend and the plugin API must check `sqlite_version()` when they open `data.db` and refuse
   an older library with a clear error.
-- **Layout version.** `PRAGMA user_version` holds the layout version, 5 for the layout of this
+- **Layout version.** `PRAGMA user_version` holds the layout version, 6 for the layout of this
   note. Version 3 had one image per instance (`instances.image_id`, `instances.file_id`);
-  version 4 has an ordered list (`instance_images`). Version 5 renames images to files and files
-  to paths (§3 notes, files), replaces version 4's boxes and box sets with subimages, and adds
-  sets and `weighted_multi_tags`. The backend and the plugin API must refuse a
-  `data.db` with another version. A `data.db` with version 0 and no tables is new and gets created.
+  version 4 has an ordered list (`instance_images`). Version 5 replaces version 4's boxes and
+  box sets with subimages, and adds sets and `weighted_multi_tags`. Version 6 is version 5 with
+  images renamed to files (with `kind`) and files to paths (§3 notes, files): `file_paths`,
+  `instance_files`, `file_values`, `file_tag_values`, property mode `file`, set key
+  `file_sets`, and the same names in the log fields. The backend renames a version 5 file in
+  place when it opens it (not on a read-only connection); version 5 code refuses a version 6
+  file. The backend and the plugin API must refuse a `data.db` with another version. A
+  `data.db` with version 0 and no tables is new and gets created.
 
 ## 2. Performance points
 
@@ -136,7 +140,7 @@ Set once, when the backend creates `data.db`, before the first table:
 ```sql
 PRAGMA page_size = 8192;      -- only takes effect before the first table (or with VACUUM)
 PRAGMA journal_mode = WAL;    -- stored in data.db: every later connection is in WAL mode
-PRAGMA user_version = 5;      -- the layout version (§1)
+PRAGMA user_version = 6;      -- the layout version (§1)
 ```
 
 Set by every connection, the backend's and the plugin API's, since SQLite does not store them:

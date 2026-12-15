@@ -122,8 +122,8 @@ export function computeGridAssignment(xs: ArrayLike<number>, ys: ArrayLike<numbe
 export interface MapGrid {
     cols: number
     rows: number
-    // sha1 -> row * cols + col
-    cells: Map<string, number>
+    // map key (sha1, or instance id in an instance map) -> row * cols + col
+    cells: Map<string | number, number>
 }
 
 // Keyed by the map's flat data array, so a reloaded map gets a fresh grid.
@@ -150,7 +150,7 @@ export function mapGrid(data: any[], density = DEFAULT_GRID_DENSITY): MapGrid {
         ys[i] = data[i * 3 + 2]
     }
     const a = computeGridAssignment(xs, ys, density)
-    const cells = new Map<string, number>()
+    const cells = new Map<string | number, number>()
     for (let i = 0; i < n; i++) cells.set(data[i * 3], a.row[i] * a.cols + a.col[i])
     const grid = { cols: a.cols, rows: a.rows, cells }
     byDensity.set(density, grid)

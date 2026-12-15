@@ -12,7 +12,7 @@
  * Pure on purpose (no Vue, no stores): the scroller adapts it, and the tests drive it.
  */
 import type { Group, GroupIndex } from '@/core/group/types'
-import type { PileData } from '@/core/sha1Piles'
+import type { PileData } from '@/core/piles'
 import type { GroupLine, PileRowLine, RowLine } from '../types'
 import type { LayoutSource, LineRef, ScrollLayout } from '../virtual/scrollLayout'
 import type { CellWalk } from '../cellNavigation'

@@ -158,7 +158,7 @@ def structure(p: Project) -> dict:
     update_sync_status(p, fs_iiif, done=2, failed=0, total=2)
 
     files_by_name = {f.name: f for f in p.get_files()}
-    # A clone: a second instance of c.jpg (what a CSV import with fusion='new' does)
+    # A clone: a second instance of c.jpg
     c = files_by_name['c.jpg']
     clone_id = p.allocate_instances(1)
     clone_id = clone_id.start if isinstance(clone_id, range) else clone_id
@@ -414,31 +414,50 @@ def build_compacted(folder: Path) -> None:
 
 def build_import(folder: Path, work: Path) -> None:
     """Real folder import of test/data/images (plus a byte copy of one image in a second
-    folder), then a CSV import with instance-mode and image-mode columns and a duplicate row
-    (fusion 'new' creates a clone instance for it)."""
+    folder), then CSV imports: instance-mode columns by id (with a clone instance of
+    number_1.png for a second row) and image-mode columns by path, with a duplicate row."""
     random.seed(3)
     images = work / 'import_images'
     shutil.copytree(TEST_DATA / 'images', images / 'images')
     (images / 'images' / 'dup').mkdir()
     shutil.copy(images / 'images' / 'number_1.png', images / 'images' / 'dup' / 'number_1_copy.png')
-    csv = work / 'import_values.csv'
-    csv.write_text(
-        'path;inote[text];iscore[number];itags[multi_tags];idate[date];icheck[checkbox];shared[text];stag[tag]\n'
-        'images/number_1.png;first;1;a,b;2024-09-01T00:00:00Z;True;one;red\n'
-        'images/number_1.png;second row same image;2;b;2024-09-02T00:00:00Z;;one again;blue\n'
-        'images/2-3/number_2.png;two;2.5;c;;True;two;red\n'
-        'images/dup/number_1_copy.png;copy;3;a;2024-09-03T00:00:00Z;;copy;\n'
-        'images/7-10/number_9.png;;;;;;nine;green\n',
-        encoding='utf-8')
     p = Project(folder)
     p.start()
     try:
         p.import_folder(str(images / 'images')).wait()
+        files = {f.name: f for f in p.get_files()}
+        inst = {i.file_id: i.id for i in p.get_instances()}
+        # A clone: a second instance of number_1.png
+        one = files['number_1.png']
+        clone_id = p.allocate_instances(1)
+        clone_id = clone_id.start if isinstance(clone_id, range) else clone_id
+        p.apply_upsert_commit('import', UpsertCommit(instances={
+            clone_id: Instance(id=clone_id, file_id=one.id, sha1=one.sha1)}))
+        ids = [inst[one.id], clone_id, inst[files['number_2.png'].id], inst[files['number_1_copy.png'].id]]
+        by_id = work / 'import_values_id.csv'
+        by_id.write_text(
+            'id;inote[text];iscore[number];itags[multi_tags];idate[date];icheck[checkbox]\n'
+            f'{ids[0]};first;1;a,b;2024-09-01T00:00:00Z;True\n'
+            f'{ids[1]};second row same image;2;b;2024-09-02T00:00:00Z;\n'
+            f'{ids[2]};two;2.5;c;;True\n'
+            f'{ids[3]};copy;3;a;2024-09-03T00:00:00Z;\n',
+            encoding='utf-8')
+        by_path = work / 'import_values_path.csv'
+        by_path.write_text(
+            'path;shared[text];stag[tag]\n'
+            'images/number_1.png;one;red\n'
+            'images/number_1.png;one again;blue\n'
+            'images/2-3/number_2.png;two;red\n'
+            'images/dup/number_1_copy.png;copy;\n'
+            'images/7-10/number_9.png;nine;green\n',
+            encoding='utf-8')
         imp = p.importer
-        imp.parse_headers(str(csv))
-        imp.verify_mapping(relative=True, fusion='new')
-        modes = {str(i): {'mode': 'id'} for i in range(1, 6)}
-        imp.import_data_and_commit(properties=modes)
+        imp.parse_headers(str(by_id))
+        imp.verify_mapping()
+        imp.import_data_and_commit(properties={str(i): {'mode': 'id'} for i in range(1, 6)})
+        imp.parse_headers(str(by_path))
+        imp.verify_mapping(relative=True)
+        imp.import_data_and_commit()
         # a UI edit on top, by alice
         props = {pr.name: pr.id for pr in p.get_properties()}
         inst = p.get_instances()[0]

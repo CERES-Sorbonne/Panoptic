@@ -13,13 +13,13 @@ from layout3_harness import Db
 from panoptic.core.databases.layout3.codec import ValueTypeError
 from panoptic.core.databases.layout3.schema import now_ms, open_data_db
 from panoptic.core.databases.layout3.table_ids import (
-    IMAGE_VALUES, INSTANCE_TAG_VALUES, INSTANCE_VALUES, PROPERTIES,
+    FILE_VALUES, INSTANCE_TAG_VALUES, INSTANCE_VALUES, PROPERTIES,
     PROPERTY_GROUPS, TAGS, TAG_LISTS,
 )
 from panoptic.core.databases.layout3.writer import Delete, Row, Value, WriteError, Writer
 
 RESULT_TABLES = ('tag_lists', 'property_groups', 'properties', 'tags', 'instance_values',
-                 'image_values', 'instance_tag_values', 'image_tag_values', 'tombstones')
+                 'file_values', 'instance_tag_values', 'file_tag_values', 'tombstones')
 
 
 @pytest.fixture
@@ -59,7 +59,7 @@ def test_value_log_rows_are_native_and_every_set_is_op_1(db):
     assert log_rows(db, c1.id) == sorted([
         (INSTANCE_VALUES, db.NUM, 1, 0, 1, 5, None),
         (INSTANCE_VALUES, db.TEXT, 1, 0, 1, 'héllo', None),
-        (IMAGE_VALUES, db.DATE, 7, 0, 1, 1714694400000, None),
+        (FILE_VALUES, db.DATE, 7, 0, 1, 1714694400000, None),
     ])
     c2 = db.commit(Value(db.NUM, 1, 6.5), Value(db.TEXT, 1, None))
     assert log_rows(db, c2.id) == sorted([
@@ -431,9 +431,9 @@ def test_reserve_ids_inserts_the_missing_sqlite_sequence_row(tmp_path):
     assert conn.execute("SELECT seq FROM sqlite_sequence WHERE name = 'tags'").fetchone() == (3,)
     assert w.reserve_ids('tags', 2) == range(4, 6)
     # a table with rows but no sqlite_sequence row starts above its largest id
-    conn.execute("INSERT INTO images (id, hash, size, sequence) VALUES (7, x'01', 0, 0)")
-    conn.execute("DELETE FROM sqlite_sequence WHERE name = 'images'")
-    assert w.reserve_ids('images', 1) == range(8, 9)
+    conn.execute("INSERT INTO files (kind, id, hash, size, sequence) VALUES (1, 7, x'01', 0, 0)")
+    conn.execute("DELETE FROM sqlite_sequence WHERE name = 'files'")
+    assert w.reserve_ids('files', 1) == range(8, 9)
     assert w.reserve_ids('properties', 0) == range(1001, 1001)
     # properties / tag_lists never hand out a reserved id, even with the counter row gone
     conn.execute("DELETE FROM sqlite_sequence WHERE name IN ('properties', 'tag_lists')")
@@ -453,11 +453,11 @@ def test_new_rows_take_ids_after_the_reserved_ones(db):
     c, pid = new_prop(db)
     assert pid == reserved[-1] + 1
     # a reserved id can be used for a new row
-    c2 = db.commit(Row(PROPERTIES, reserved[0], {'dtype': 'number', 'mode': 'image', 'name': 'r'}))
+    c2 = db.commit(Row(PROPERTIES, reserved[0], {'dtype': 'number', 'mode': 'file', 'name': 'r'}))
     assert db.prop_name(reserved[0]) == 'r' and c2.new_ids == {}
     # an id never handed out is refused
     with pytest.raises(WriteError):
-        db.commit(Row(PROPERTIES, pid + 100, {'dtype': 'number', 'mode': 'image'}))
+        db.commit(Row(PROPERTIES, pid + 100, {'dtype': 'number', 'mode': 'file'}))
     # AUTOINCREMENT still goes on above everything
     db.conn.execute("BEGIN IMMEDIATE")
     db.conn.execute("INSERT INTO tag_lists (name, sequence) VALUES ('raw', 0)")
@@ -527,13 +527,13 @@ def test_values_need_an_alive_property(db):
 
 def test_schema_writes_are_checked(db):
     bad = [
-        Row(PROPERTIES, db.NUM, {'mode': 'image'}),           # a property keeps its mode
+        Row(PROPERTIES, db.NUM, {'mode': 'file'}),           # a property keeps its mode
         Row(PROPERTIES, db.NUM, {'dtype': 'text'}),           # only tag <-> multi_tags
         Row(PROPERTIES, db.MONO, {'tag_list_id': db.LIST_A}),  # its tag list stays
         Row(TAGS, db.A1, {'list_id': db.LIST_M}),             # a tag stays in its list
         Row(PROPERTIES, db.NUM, {'colour': 1}),               # unknown field
         Row(PROPERTIES, -1, {'dtype': 'number'}),             # no mode
-        Row(PROPERTIES, -1, {'dtype': 'nope', 'mode': 'image'}),
+        Row(PROPERTIES, -1, {'dtype': 'nope', 'mode': 'file'}),
         Row(PROPERTIES, -1, {'dtype': 'box', 'mode': 'instance'}),
         Row(TAGS, -1, {'list_id': 9999}),                     # dangling reference
         Row(TAGS, -1, {'parents': 'x'}),

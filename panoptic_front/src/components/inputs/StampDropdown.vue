@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useRowColumnStore, useRowEntryStore } from '@/data/composables/useRows'
 import { ImagePropertyValue, Instance, InstancePropertyValue, PropertyMode, PropertyType } from '@/data/models';
 import StampForm from '../forms/StampForm.vue';
 import { computed, inject, nextTick, reactive, ref } from 'vue';
@@ -6,13 +7,11 @@ import Dropdown, { dropdownRegistryKey } from '../dropdowns/Dropdown.vue';
 import ViewModal from '../utils/ViewModal.vue';
 import { viewModalScopeKey } from '@/data/composables/viewModal';
 import { useDataStore } from '@/data/stores/dataStore';
-import { useColumnStore } from '@/data/stores/columnStore';
-import { useInstanceStore } from '@/data/stores/instanceStore';
 import { useProjectStore } from '@/data/stores/projectStore';
 
 const data = useDataStore()
-const columnStore = useColumnStore()
-const instanceStore = useInstanceStore()
+const columnStore = useRowColumnStore()
+const instanceStore = useRowEntryStore()
 const project = useProjectStore()
 
 const props = defineProps<{
@@ -96,6 +95,7 @@ async function apply() {
 
     const instanceValues: InstancePropertyValue[] = []
     const imageValues: ImagePropertyValue[] = []
+    const fileWrites = new Map<number, { ids: number[], values: any[] }>()
 
     const propIds = Object.keys(stamp).map(Number)
     const resolvedImages = typeof props.images === 'function' ? props.images() : props.images
@@ -120,7 +120,13 @@ async function apply() {
                 }
 
             }
-            if (data.properties[propId].mode == PropertyMode.id) {
+            if (columnStore.rowKind !== 'instance') {
+                // File and subimage rows: file properties only, written by row id below.
+                if (data.properties[propId].mode == PropertyMode.id) continue
+                if (!fileWrites.has(propId)) fileWrites.set(propId, { ids: [], values: [] })
+                fileWrites.get(propId)!.ids.push(img.id)
+                fileWrites.get(propId)!.values.push(stampValue)
+            } else if (data.properties[propId].mode == PropertyMode.id) {
                 const value: InstancePropertyValue = { propertyId: propId, instanceId: img.id, value: stampValue }
                 instanceValues.push(value)
             } else {
@@ -129,7 +135,13 @@ async function apply() {
             }
         }
     }
-    await data.setPropertyValues(instanceValues, imageValues)
+    if (columnStore.rowKind === 'subimage') {
+        for (const [propId, w] of fileWrites) await data.setSubimageValues(propId, w.ids, w.values)
+    } else if (columnStore.rowKind === 'file') {
+        for (const [propId, w] of fileWrites) await data.setFileValues(propId, w.ids, w.values)
+    } else {
+        await data.setPropertyValues(instanceValues, imageValues)
+    }
     close()
     // only a real stamp notifies the parent (the selection bar clears the selection on it)
     emits('stamped')

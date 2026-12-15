@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useRowColumnStore, useRowEntryStore } from '@/data/composables/useRows'
 // Toolbar icon button that shows which property values are loaded in the browser.
 // The icon turns amber while something loads. The panel lists every
 // property with its load state and marks the ones the current tab needs.
@@ -6,8 +7,6 @@ import { computed, ref } from 'vue'
 import Dropdown from './Dropdown.vue'
 import wTT from '@/components/tooltips/withToolTip.vue'
 import { useDataStore } from '@/data/stores/dataStore'
-import { useColumnStore } from '@/data/stores/columnStore'
-import { useInstanceStore } from '@/data/stores/instanceStore'
 import { TabManager } from '@/core/TabManager'
 import { useI18n } from 'vue-i18n'
 
@@ -15,8 +14,8 @@ const props = defineProps<{ tab: TabManager }>()
 const { t: $t } = useI18n()
 
 const dataStore     = useDataStore()
-const columnStore   = useColumnStore()
-const instanceStore = useInstanceStore()
+const columnStore   = useRowColumnStore()
+const instanceStore = useRowEntryStore()
 // Keeps the button highlighted while the panel is open.
 const open = ref(false)
 

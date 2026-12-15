@@ -1,5 +1,6 @@
 import { FilterState } from "@/core/FilterManager"
 import { GroupState } from "@/core/GroupManager"
+import type { CardView } from "@/core/group/types"
 import { SortState } from "@/core/SortManager"
 import { PropertyOption } from "./property"
 
@@ -9,6 +10,9 @@ export const TAB_MODEL_VERSION = 11
 export interface CollectionState {
     autoReload: boolean,
     filterBySelection?: boolean
+    // Rows of the collection: 'instance' (default, also for tabs saved before) or 'file'.
+    // Optional, so no TAB_MODEL_VERSION bump.
+    rowKind?: 'instance' | 'file' | 'subimage'
 }
 
 export interface ScoreInterval {
@@ -134,6 +138,8 @@ export interface RecoOptions {
 // currently shown so the selection survives re-renders.
 export interface ClusterOptions {
     selectedGroupId: number | null
+    // How each group card shows its images (single or mosaic). Missing = single.
+    viewMode?: CardView
 }
 
 // Per-view options for the graph view: how the grouped counts are drawn.

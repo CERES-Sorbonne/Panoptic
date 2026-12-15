@@ -18,7 +18,7 @@ from panoptic.core.databases.layout3.migrate_source import load_json
 from panoptic.core.databases.layout3.replay import replay, result_rows
 from panoptic.core.databases.layout3.resolver import same_row
 from panoptic.core.databases.layout3.table_ids import (
-    IMAGE_TAG_VALUES, IMAGE_VALUES, INSTANCE_TAG_VALUES, INSTANCE_VALUES, MODE_IMAGE, MODE_INSTANCE,
+    FILE_TAG_VALUES, FILE_VALUES, INSTANCE_TAG_VALUES, INSTANCE_VALUES, MODE_FILE, MODE_INSTANCE,
     SET_SYSTEM_KEYS,
 )
 
@@ -80,13 +80,13 @@ def check_state(b: Builder) -> dict:
     alive_tags = set(v2_tags)
 
     # --- structure ------------------------------------------------------------------------
-    hashes = {i: codec.hex_from_hash(h) for i, h in cur.execute("SELECT id, hash FROM images")}
+    hashes = {i: codec.hex_from_hash(h) for i, h in cur.execute("SELECT id, hash FROM files")}
     want_inst, have_inst = {}, {}
     for r in src.instances:
         want_inst[r['id']] = valid_sha1(r.get('sha1'))
     for (iid,) in cur.execute("SELECT id FROM instances"):
         have_inst[iid] = None
-    for iid, image in cur.execute("SELECT instance_id, image_id FROM instance_images WHERE position = 0"):
+    for iid, image in cur.execute("SELECT instance_id, file_id FROM instance_files WHERE position = 0"):
         have_inst[iid] = hashes.get(image)
     compare('instance image', want_inst, have_inst)
     n_folders = cur.execute("SELECT COUNT(*) FROM folders").fetchone()[0]
@@ -116,9 +116,9 @@ def check_state(b: Builder) -> dict:
     for r in src.result_rows('sha1_values'):
         p = alive_props.get(r['property_id'])
         sha1 = valid_sha1(r.get('sha1'))
-        if p is not None and not p.system and p.dtype not in TAG_DTYPES and p.mode == MODE_IMAGE \
+        if p is not None and not p.system and p.dtype not in TAG_DTYPES and p.mode == MODE_FILE \
                 and sha1 is not None:
-            put((IMAGE_VALUES, p.id, b.images[sha1]), scalar(p, load_json(r.get('value'))))
+            put((FILE_VALUES, p.id, b.images[sha1]), scalar(p, load_json(r.get('value'))))
     for r in src.result_rows('file_values'):
         p = alive_props.get(r['property_id'])
         if p is None or not p.file_mode:
@@ -136,12 +136,12 @@ def check_state(b: Builder) -> dict:
             else:
                 put((INSTANCE_VALUES, p.id, iid), scalar(p, v))
     for table, mono, multi, image_mode in (('instance_tag_values', INSTANCE_VALUES, INSTANCE_TAG_VALUES, False),
-                                           ('sha1_tag_values', IMAGE_VALUES, IMAGE_TAG_VALUES, True)):
+                                           ('sha1_tag_values', FILE_VALUES, FILE_TAG_VALUES, True)):
         mono_cells = defaultdict(list)
         anchor = 'sha1' if image_mode else 'instance_id'
         for r in src.result_rows(table):
             p = alive_props.get(r['property_id'])
-            if p is None or not p.tag or p.file_mode or (p.mode == MODE_IMAGE) != image_mode:
+            if p is None or not p.tag or p.file_mode or (p.mode == MODE_FILE) != image_mode:
                 continue
             if image_mode:
                 sha1 = valid_sha1(r.get('sha1'))
@@ -169,15 +169,15 @@ def check_state(b: Builder) -> dict:
         for key, p in system.items():
             native = convert(p.dtype, f.get(key)) if f.get(key) is not None else None
             if native is not None and native is not _REFUSED:
-                want[(IMAGE_VALUES, p.id, b.images[sha1])] = native
+                want[(FILE_VALUES, p.id, b.images[sha1])] = native
 
     have: dict[tuple, object] = {}
     for table, sql in ((INSTANCE_VALUES, "SELECT property_id, instance_id, value FROM instance_values"),
-                       (IMAGE_VALUES, "SELECT property_id, image_id, value FROM image_values")):
+                       (FILE_VALUES, "SELECT property_id, file_id, value FROM file_values")):
         for pid, row_id, value in cur.execute(sql):
             have[(table, pid, row_id)] = value
     for table, sql in ((INSTANCE_TAG_VALUES, "SELECT property_id, instance_id, tag_id FROM instance_tag_values"),
-                       (IMAGE_TAG_VALUES, "SELECT property_id, image_id, tag_id FROM image_tag_values")):
+                       (FILE_TAG_VALUES, "SELECT property_id, file_id, tag_id FROM file_tag_values")):
         for pid, row_id, tid in cur.execute(sql):
             have[(table, pid, row_id, tid)] = True
     compare('value', want, have)

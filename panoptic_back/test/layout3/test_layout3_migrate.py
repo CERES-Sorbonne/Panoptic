@@ -164,7 +164,7 @@ def test_checks_passed(m):
     assert v['state']['differences'] == 0
     assert v['replay']['rows'] == sum(len(r) for r in result_rows(m.conn).values())
     assert replay(m.conn) == result_rows(m.conn)
-    assert m.conn.execute("PRAGMA user_version").fetchone()[0] == 5
+    assert m.conn.execute("PRAGMA user_version").fetchone()[0] == 6
 
 
 def test_report_lists_the_full_fixture_changes(migrated):

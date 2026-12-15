@@ -21,6 +21,7 @@
       }
     },
     "errors": {},
+    "ignored": {},
     "key": "path"
   },
   "content_type": "application/json",

@@ -15,6 +15,8 @@ import RecommendView from '@/components/layoutpanels/RecommendView.vue'
 import GroupView from '@/components/layoutpanels/GroupView.vue'
 import wTT from '@/components/tooltips/withToolTip.vue'
 import { useCurrentTab } from '@/data/composables/useCurrentTab'
+import { rowKindKey } from '@/data/composables/useRows'
+import { rowSource } from '@/data/stores/columnStore'
 
 const props = defineProps<{
     viewIndex: number
@@ -26,6 +28,16 @@ const tab = useCurrentTab()
 const view = computed(() => tab.value?.state.views[props.viewIndex] ?? null)
 // The collection this pane renders (M4): may differ from the other pane's.
 const collection = computed(() => tab.value?.collectionForView(props.viewIndex) ?? null)
+// Rows of this pane's collection (instances or files). The views below are keyed by it, so
+// they are rebuilt on the matching row store when it changes.
+const rowKind = computed(() => collection.value?.rowKind ?? 'instance')
+provide(rowKindKey, () => rowKind.value)
+// Every view reads the rows of the collection's level (opti/sql-changes.md §7 step 4). No view
+// is refused on a level today; this is where one would be (it then shows
+// main.rows.level_view_unavailable instead of the view).
+const instanceOnlyView = computed(() => false)
+// Map points are per image: a subimage sits at its file's position.
+const mapParentNotice = computed(() => rowKind.value === 'subimage' && view.value?.type == 'map')
 
 // The group view was previously named "cluster"; views persisted before the rename still
 // carry that type, so both values map to it.
@@ -58,7 +70,14 @@ function closeReco() {
 
 const containerRef = ref<HTMLElement>()
 const dimensions = ref({ width: 0, height: 0 })
-const visibleProperties = computed(() => tab.value?.getVisibleProperties() ?? [])
+// A file row has no instance property (03 §7), a subimage row only the user file properties:
+// the others are left out of the view.
+const visibleProperties = computed(() => {
+    const all = tab.value?.getVisibleProperties() ?? []
+    if (rowKind.value === 'instance') return all
+    const source = rowSource(rowKind.value)
+    return all.filter(p => source.applies(p))
+})
 
 function onResize(entries: ResizeObserverEntry[]) {
     for (const entry of entries) {
@@ -132,7 +151,7 @@ onUnmounted(() => {
         <div ref="containerRef" class="view-container">
             <div v-if="tab && view && collection && view.type == 'tree' && dimensions.width > 0"
                 style="padding-left: 0.45rem">
-                <TreeScroller input-key="view-panel-tree" :manager="collection" :image-size="view.imageSize"
+                <TreeScroller :key="rowKind" input-key="view-panel-tree" :manager="collection" :image-size="view.imageSize"
                     :height="dimensions.height" :width="dimensions.width"
                     :properties="view.showProperties ? visibleProperties : []" :hide-if-modal="true"
                     :sticky="view.stickyGroups ?? true" @reco="openReco" />
@@ -140,27 +159,29 @@ onUnmounted(() => {
             </div>
 
             <div v-if="tab && view && collection && view.type == 'grid' && dimensions.width > 0" class="grid-container">
-                <GridScroller :tab="tab" :image-size="view.imageSize" :manager="collection" :height="dimensions.height"
+                <GridScroller :key="rowKind" :tab="tab" :image-size="view.imageSize" :manager="collection" :height="dimensions.height"
                     :width="dimensions.width" :selected-properties="view.showProperties ? visibleProperties : []"
                     class="p-0 m-0" :show-images="true" />
             </div>
 
             <div v-if="tab && view && collection && view.type == 'graph' && dimensions.height > 0"
                 style="padding-left: 0.45rem; padding-top: var(--spacing-xs);">
-                <GraphView :collection="collection" :height="dimensions.height - 15" :view="view" />
+                <GraphView :key="rowKind" :collection="collection" :height="dimensions.height - 15" :view="view" />
             </div>
-            <MapView v-if="tab && view && collection && view.type == 'map'" :collection="collection"
+            <div v-if="instanceOnlyView" class="p-3 text-secondary">{{ $t('main.rows.level_view_unavailable') }}</div>
+            <div v-if="mapParentNotice" class="map-level-notice text-secondary">{{ $t('main.rows.map_parent_file') }}</div>
+            <MapView v-if="tab && view && collection && view.type == 'map' && !instanceOnlyView" :key="rowKind" :collection="collection"
                 :map-options="view.mapOptions" :image-size="view.imageSize" />
 
-            <div v-if="tab && view && collection && view.type == 'reco' && dimensions.width > 0"
+            <div v-if="tab && view && collection && view.type == 'reco' && dimensions.width > 0 && !instanceOnlyView"
                 style="padding-left: 0.45rem">
-                <RecommendView :tab="tab" :collection="collection" :reco-options="view.recoOptions"
+                <RecommendView :key="rowKind" :tab="tab" :collection="collection" :reco-options="view.recoOptions"
                     :image-size="view.imageSize"
                     :width="dimensions.width - 32" :height="dimensions.height - 15" @close="closeReco" />
             </div>
 
-            <div v-if="tab && view && collection && isGroupView && dimensions.width > 0" style="padding-left: 0.45rem">
-                <GroupView :tab="tab" :collection="collection" :cluster-options="view.clusterOptions"
+            <div v-if="tab && view && collection && isGroupView && dimensions.width > 0 && !instanceOnlyView" style="padding-left: 0.45rem">
+                <GroupView :key="rowKind" :tab="tab" :collection="collection" :cluster-options="view.clusterOptions"
                     :image-size="view.imageSize"
                     :properties="view.showProperties ? visibleProperties : []" :width="dimensions.width"
                     :height="dimensions.height - 15" />
@@ -171,6 +192,20 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
+.map-level-notice {
+    position: absolute;
+    z-index: 5;
+    bottom: 8px;
+    left: 50%;
+    transform: translateX(-50%);
+    padding: 2px 10px;
+    font-size: 12px;
+    background: var(--bg-primary);
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-sm);
+    pointer-events: none;
+}
+
 .view-header-bar {
     display: flex;
     align-items: center;
@@ -201,6 +236,7 @@ onUnmounted(() => {
 }
 
 .view-container {
+    position: relative;
     flex: 1;
     min-width: 0;
     min-height: 0;

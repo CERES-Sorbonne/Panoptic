@@ -68,7 +68,7 @@ from panoptic.core.databases.layout3.adapter import (
     FileModeError, _Schema,
 )
 from panoptic.core.databases.layout3.table_ids import (
-    FILES, FILE_SOURCES, FOLDERS, IMAGES, INSTANCES, MODE_IMAGE, MODE_INSTANCE, PROPERTIES,
+    FILE_PATHS, FILE_SOURCES, FOLDERS, FILES, INSTANCES, MODE_FILE, MODE_INSTANCE, PROPERTIES,
     PROPERTY_GROUPS, TAGS, TAG_LISTS,
 )
 from panoptic.core.databases.layout3.writer import Delete, Image, Row, Value, WriteError, Writer
@@ -76,9 +76,10 @@ from panoptic.core.databases.layout3.writer import Delete, Image, Row, Value, Wr
 # dtypes whose property has a tag list (weighted ones: plugin path only)
 LIST_DTYPES = TAG_DTYPES | {codec.WEIGHTED_MULTI_TAGS}
 
-# The tables the allocation routes, the plugin API and the file sources may reserve ids in (D14).
-ALLOCATABLE = {t: t for t in ('tags', 'property_groups', 'properties', 'tag_lists',
-                              'file_sources', 'folders', 'files', 'instances')}
+# The tables the allocation routes, the plugin API and the file sources may reserve ids in (D14):
+# API name -> data.db table. The API's `files` are `file_paths` rows (opti/sql-changes.md §6 step 1).
+ALLOCATABLE = {**{t: t for t in ('tags', 'property_groups', 'properties', 'tag_lists',
+                                 'file_sources', 'folders', 'instances')}, 'files': 'file_paths'}
 
 
 class StructuralWriteError(WriteError):
@@ -127,7 +128,7 @@ def _system_mode(system_key):
     """The layout 3 mode of a system property, None for a user property."""
     if system_key not in SYSTEM_PROPERTY_MAP:
         return None
-    return MODE_IMAGE if system_key in IMAGE_SYSTEM_KEYS else MODE_INSTANCE
+    return MODE_FILE if system_key in IMAGE_SYSTEM_KEYS else MODE_INSTANCE
 
 
 class _Translation:
@@ -297,33 +298,41 @@ class _Translation:
         size = self.sizes.get(f.id)
         image = self._image(f.sha1, size or 0)
         ms = _ms_from_local(f.created_at)
-        fields = {'folder_id': f.folder_id, 'image_id': image, 'name': f.name,
+        fields = {'folder_id': f.folder_id, 'file_id': image, 'name': f.name,
                   'created_at': ms, 'mtime': ms}
         if size is not None:
             fields['size'] = size   # observed state (01 §3 notes), from the file on disk (D18)
-        self.rows.append(Row(FILES, f.id, fields))
+        self.rows.append(Row(FILE_PATHS, f.id, fields))
         for key in IMAGE_SYSTEM_KEYS:
             value = getattr(f, key, None)
             pid = self.schema.system.get(key)
             if value is not None and pid is not None:
                 self.values.append(('image', pid, f.sha1, value))
 
-    def instance(self, i: Instance, key: str | None = None) -> None:
-        # the API keeps one image per instance: a list of one pair (01 §3 notes, instances)
-        fields = {'images': [[self._image(i.sha1), i.file_id or None]] if i.sha1 else []}
+    def instance(self, i: Instance, key: str | None = None,
+                 images: list[tuple[str, int | None]] | None = None) -> None:
+        # The API keeps one image per instance: a list of one pair (01 §3 notes, instances).
+        # The API's `file_id` is the storage path id. `images` ((sha1, path id) in order)
+        # gives an instance several images; the API still shows the first.
+        if images:
+            fields = {'files': [[self._image(sha1), path_id or None] for sha1, path_id in images]}
+        else:
+            fields = {'files': [[self._image(i.sha1), i.file_id or None]] if i.sha1 else []}
         if key is not None:
             fields['key'] = key
         self.rows.append(Row(INSTANCES, i.id, fields))
 
-    def structure(self, file_sources=(), folders=(), files=(), instances=()) -> None:
+    def structure(self, file_sources=(), folders=(), files=(), instances=(),
+                  instance_images=None) -> None:
         for s in file_sources:
             self.file_source(s)
         for f in sorted(folders, key=lambda f: f.parent is not None):   # roots first
             self.folder(f)
         for f in files:
             self.file(f)
+        images = instance_images or {}
         for i in instances:
-            self.instance(i)
+            self.instance(i, images=images.get(i.id))
 
     # --- values ----------------------------------------------------------------------------
 
@@ -349,7 +358,7 @@ class _Translation:
 
     def _value_changes(self) -> list[Value]:
         sha1s = [key for kind, _p, key, _v in self.values if kind == 'image' and key not in self.images]
-        images = self.reader.image_ids(sha1s) if sha1s else {}
+        images = self.reader.file_ids(sha1s) if sha1s else {}
         images.update(self.images)   # images named by a file of this commit: their placeholder
         out = []
         for kind, pid, key, value in self.values:
@@ -359,7 +368,7 @@ class _Translation:
             if info['system_key'] in COMPUTED_SYSTEM_KEYS:
                 raise WriteError(f"property {pid} ({info['system_key']}) is computed from the "
                                  "files and instances: it holds no values")
-            want = MODE_IMAGE if kind == 'image' else MODE_INSTANCE
+            want = MODE_FILE if kind == 'image' else MODE_INSTANCE
             if info['mode'] != want:
                 raise WriteError(f"property {pid} has mode {info['mode']}: "
                                  f"its values are not written as {kind} values")
@@ -449,6 +458,12 @@ class ApiWriter:
         if table not in ALLOCATABLE:
             raise WriteError(f"no ids to allocate for {table!r}")
         return list(self.writer.reserve_ids(ALLOCATABLE[table], n))
+
+    def reserve_through(self, table: str, last: int) -> None:
+        """Reserve the ids of `table` up to `last`, for rows created with a chosen id."""
+        if table not in ALLOCATABLE:
+            raise WriteError(f"no ids to allocate for {table!r}")
+        self.writer.reserve_ids_through(ALLOCATABLE[table], last)
 
     # --- commits ---------------------------------------------------------------------------
 
@@ -560,7 +575,8 @@ class ApiWriter:
         """A v2 `UpsertCommit`: its structural parts and the rest in one commit (D5)."""
         structure = dict(file_sources=list(data.file_sources.values()),
                          folders=list(data.folders.values()), files=list(data.files.values()),
-                         instances=list(data.instances.values()))
+                         instances=list(data.instances.values()),
+                         instance_images=data.instance_images)
         return self.apply_commit(source, DataCommit(
             properties=list(data.properties.values()),
             property_groups=list(data.property_groups.values()),
@@ -606,7 +622,7 @@ class ApiWriter:
         if result.commit is not None and result.orphan_images:
             sha1s = sorted(codec.hex_from_hash(bytes.fromhex(json.loads(c)['hash'])) for (c,) in self.writer.conn.execute(
                 "SELECT changes FROM entity_log WHERE commit_id = ? AND table_id = ?",
-                (result.commit.id, IMAGES)))
+                (result.commit.id, FILES)))
         return {'orphan_sha1s': sha1s, 'orphan_file_ids': [],
                 'commit_id': result.commit.id if result.commit is not None else None}
 
@@ -621,7 +637,7 @@ class ApiWriter:
                      group_id: int = None) -> dict:
         """D24: the files, their instances and the images left unused, in one undoable commit.
         The result also names the commit (`commit_id`, None when nothing was deleted)."""
-        return self._removed(self.writer.remove_files(file_ids=list(file_ids), source=source,
+        return self._removed(self.writer.remove_files(path_ids=list(file_ids), source=source,
                                                       author=author, group_id=group_id))
 
     def delete_folders(self, folder_ids, source: str = 'ui', author: str = None,

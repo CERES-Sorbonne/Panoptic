@@ -17,9 +17,10 @@
  * Pure on purpose (no Vue, no stores): the scroller adapts it, and the tests drive it over a
  * real GroupManager.
  */
-import type { InjectionKey, Ref } from 'vue'
+import type { ComputedRef, InjectionKey, Ref } from 'vue'
 import type { Group, GroupIndex } from '@/core/group/types'
-import type { PileData } from '@/core/sha1Piles'
+import type { PileData } from '@/core/piles'
+import type { GroupViewMode } from '@/components/scrollers/types'
 import type { ImageIterator } from '@/core/group/GroupIterator'
 import type { ImageLine } from '../types'
 import type { LayoutSource, LineRef, ScrollLayout } from '../virtual/scrollLayout'
@@ -307,3 +308,6 @@ export function treeCellWalk(host: LineHost, layout: ScrollLayout, geometry: Tre
         prev: line => layout.prev(line),
     }
 }
+
+// Provided by TreeScroller: how the piles of the card level show their images.
+export const cardViewKey: InjectionKey<ComputedRef<GroupViewMode>> = Symbol('cardView')

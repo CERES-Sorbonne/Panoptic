@@ -12,7 +12,7 @@
  */
 
 import type { Ref } from "vue"
-import type { Group, GroupState } from "./types"
+import type { CardLevel, Group, GroupState } from "./types"
 import type { GroupResult } from "./GroupResult"
 import type { GroupIterator, ImageIterator, GroupIteratorOptions } from "./GroupIterator"
 import type { ClusterRequest } from "./ClusterManager"
@@ -25,6 +25,10 @@ export interface GroupInspector {
     // `state`, the CollectionState).
     readonly groupState: GroupState
     readonly selectionNamespace: string
+    // A card level on sha1 is set: the rows are piled by file content (the old sha1 mode).
+    readonly sha1Mode: boolean
+    // The last group level when it is drawn as cards (its view says single or mosaic), or null.
+    readonly cardLevel: CardLevel | null
 
     hasResult(): boolean
     emitResult(): void

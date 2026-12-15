@@ -5,11 +5,14 @@ import { deletedID, PropertyType, PropertyGroupId } from '@/data/models'
 import { useDataStore } from '@/data/stores/dataStore'
 import { useUiStore } from '@/data/stores/uiStore'
 import { useI18n } from 'vue-i18n'
+import { useRowSource } from '@/data/composables/useRows'
 
 const { t } = useI18n()
 
 const data = useDataStore()
 const uiStore = useUiStore()
+// File rows have no instance property: it is not offered (filters, sorts, groups, stamps).
+const source = useRowSource()
 
 interface Props {
     ignoreIds?: number[]
@@ -50,6 +53,7 @@ function isPropertyVisible(propId: number, filter: string): boolean {
     const prop = data.properties[propId]
     if (!prop || prop.id === deletedID) return false
     if (props.ignoreIds?.includes(prop.id)) return false
+    if (!source.applies(prop)) return false
     if (props.acceptableTypes && props.acceptableTypes.length > 0) {
         if (!props.acceptableTypes.includes(prop.type)) return false
     }

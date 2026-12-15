@@ -50,20 +50,20 @@ from panoptic.core.databases.layout3.migrate_source import (
 from panoptic.core.databases.layout3.resolver import Resolver
 from panoptic.core.databases.layout3.schema import create_set_properties, write_transaction
 from panoptic.core.databases.layout3.table_ids import (
-    FILES, FILE_SOURCES, FOLDERS, IMAGE_TAG_VALUES, IMAGE_VALUES, INSTANCES, INSTANCE_TAG_VALUES,
-    INSTANCE_VALUES, MODE_IMAGE, MODE_INSTANCE, OP_CREATE, OP_DELETE, OP_UPDATE, PROPERTIES,
+    KIND_IMAGE, FILE_PATHS, FILE_SOURCES, FOLDERS, FILE_TAG_VALUES, FILE_VALUES, INSTANCES, INSTANCE_TAG_VALUES,
+    INSTANCE_VALUES, MODE_FILE, MODE_INSTANCE, OP_CREATE, OP_DELETE, OP_UPDATE, PROPERTIES,
     PROPERTY_GROUPS, TABLES, TAGS, TAG_LISTS,
 )
 
 TAG_DTYPES = frozenset({codec.TAG, codec.MULTI_TAGS})
 SYSTEM_DTYPES = frozenset({'id', 'sha1', 'folder'})
 KNOWN_DTYPES = codec.VALUE_DTYPES | {codec.MULTI_TAGS} | SYSTEM_DTYPES
-# image system values (01 §3 notes): width, height and format live in image_values
+# image system values (01 §3 notes): width, height and format live in file_values
 IMAGE_SYSTEM_KEYS = ('width', 'height', 'format')
 
 # the AUTOINCREMENT tables of 01 §3 and the v2 table holding the same ids
 SEQUENCE_TABLES = {
-    'images': None, 'files': 'files', 'instances': 'instances', 'subimages': None,
+    'files': None, 'file_paths': 'files', 'instances': 'instances', 'subimages': None,
     'file_sources': 'file_sources', 'folders': 'folders', 'scans': None,
     'property_groups': 'property_groups', 'properties': 'properties', 'tag_lists': None,
     'tags': 'tags', 'commits': 'commits',
@@ -427,9 +427,9 @@ class Builder:
             if l3_dtype != dtype:
                 rep.item('unknown_dtype_made_text', {'property': pid, 'dtype': dtype})
             if system_key is not None:
-                l3_mode = MODE_IMAGE if system_key in IMAGE_SYSTEM_KEYS else MODE_INSTANCE
+                l3_mode = MODE_FILE if system_key in IMAGE_SYSTEM_KEYS else MODE_INSTANCE
             else:
-                l3_mode = MODE_IMAGE if mode == 'sha1' else MODE_INSTANCE
+                l3_mode = MODE_FILE if mode == 'sha1' else MODE_INSTANCE
             prop = _Prop(pid, rows, l3_dtype, dtype, l3_mode, mode, system_key,
                          scalars.get('name'), alive)
             self.props[pid] = prop
@@ -566,8 +566,8 @@ class Builder:
             if created is None and f.get('created_at') is not None:
                 rep.count('file_created_at_unreadable')
             created = created or 0
-            self.emit(FILES, fid, 0, 0, 0, OP_CREATE, changes={
-                'folder_id': folder_id, 'image_id': image, 'name': name, 'created_at': created})
+            self.emit(FILE_PATHS, fid, 0, 0, 0, OP_CREATE, changes={
+                'folder_id': folder_id, 'file_id': image, 'name': name, 'created_at': created})
             size, mtime = 0, created
             if self.stat_files and source_dtype.get(folder_source[folder_id]) == 'local' \
                     and folders[folder_id].get('path'):
@@ -593,7 +593,7 @@ class Builder:
             changes = {'key': str(iid)}
             if sha1 is not None:
                 # one image per migrated instance: position 0, with its file hint
-                changes['images'] = [[self.image_id(sha1),
+                changes['files'] = [[self.image_id(sha1),
                                       file_id if file_id in kept_files else None]]
             else:
                 no_image += 1
@@ -627,7 +627,7 @@ class Builder:
                 return None, 'values_dropped_wrong_mode'
             if key[1] not in self.instances:
                 return None, 'values_dropped_missing_instance'
-        elif prop.mode != MODE_IMAGE:
+        elif prop.mode != MODE_FILE:
             return None, 'values_dropped_wrong_mode'
         elif valid_sha1(key[1]) is None:
             return None, 'values_dropped_bad_hash'
@@ -768,7 +768,7 @@ class Builder:
             if entity_type == 'instance_value':
                 table, row_id = INSTANCE_VALUES, key[1]
             else:
-                table, row_id = IMAGE_VALUES, self.image_id(valid_sha1(key[1]))
+                table, row_id = FILE_VALUES, self.image_id(valid_sha1(key[1]))
             for c, op, ch in rows:
                 if op == V2_OP_DELETE:
                     self.emit(table, pid, row_id, 0, c, OP_DELETE)
@@ -778,7 +778,7 @@ class Builder:
         if null_now:
             rep.count('null_cells_now_no_value', null_now)
         self._tag_rows('instance_tag_value', INSTANCE_VALUES, INSTANCE_TAG_VALUES)
-        self._tag_rows('sha1_tag_value', IMAGE_VALUES, IMAGE_TAG_VALUES)
+        self._tag_rows('sha1_tag_value', FILE_VALUES, FILE_TAG_VALUES)
 
     def _file_value(self, prop: _Prop, file_id, rows) -> None:
         """D7: a file value and its history, copied to every instance of the file."""
@@ -833,7 +833,7 @@ class Builder:
             if prop is None or not prop.tag or prop.file_mode:
                 rep.count('tag_rows_dropped_not_a_tag_property', len(rows))
                 continue
-            if prop.mode != (MODE_IMAGE if image_mode else MODE_INSTANCE):
+            if prop.mode != (MODE_FILE if image_mode else MODE_INSTANCE):
                 rep.count('tag_rows_dropped_wrong_mode', len(rows))
                 continue
             if not _is_int(tid) or tid < 1:
@@ -907,14 +907,14 @@ class Builder:
                 if native is _REFUSED or native is None:
                     self.report.count('image_system_values_unconvertible')
                     continue
-                self.emit(IMAGE_VALUES, prop.id, image, 0, 0, OP_CREATE, native)
+                self.emit(FILE_VALUES, prop.id, image, 0, 0, OP_CREATE, native)
 
     # --- 7. images, resolution, observed state, ids --------------------------------------------
 
     def _write_images(self) -> None:
         self.cur.executemany(
-            "INSERT INTO images (id, hash, size, sequence) VALUES (?, ?, ?, ?)",
-            [(i, codec.hash_from_hex(sha1), self.image_size.get(i, 0), self.seq)
+            "INSERT INTO files (id, kind, hash, size, sequence) VALUES (?, ?, ?, ?, ?)",
+            [(i, KIND_IMAGE, codec.hash_from_hex(sha1), self.image_size.get(i, 0), self.seq)
              for sha1, i in self.images.items()])
 
     def _resolve(self) -> None:
@@ -923,7 +923,7 @@ class Builder:
         self.report.verification['resolver'] = dict(resolver.run())
 
     def _write_observed(self) -> None:
-        self.cur.executemany("UPDATE files SET size = ?, mtime = ? WHERE id = ?",
+        self.cur.executemany("UPDATE file_paths SET size = ?, mtime = ? WHERE id = ?",
                              [(size, mtime, fid) for fid, (size, mtime) in self.observed.items()])
 
     def _sequences(self) -> None:
@@ -939,7 +939,10 @@ class Builder:
                     (table_id[table],)).fetchone()[0])
             if v2_table is not None:
                 want = max(want, self.src.max_id(v2_table))
-            want = max(want, self.registry.get(table, 0))
+            # the registry has v2 / API names: its `files` are paths; content files have none
+            registry_name = {'file_paths': 'files', 'files': None}.get(table, table)
+            if registry_name is not None:
+                want = max(want, self.registry.get(registry_name, 0))
             if table == 'commits':
                 want = max(want, self.horizon)
             row = self.cur.execute("SELECT seq FROM sqlite_sequence WHERE name = ?", (table,)).fetchone()

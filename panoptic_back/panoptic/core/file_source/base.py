@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Callable, Optional
 
-from panoptic.core.databases.data.models import File, FileSource, Folder, Instance, UpsertCommit
+from panoptic.core.databases.data.models import File, FileSource, Folder, UpsertCommit
 from panoptic.core.databases.media.models import Image
 
 
@@ -244,23 +244,22 @@ def _local_tree(source, sources: dict, nodes: list[FolderNode], roots: list[Fold
 
 def write_batch(project, results: list[dict], commit_source: str) -> None:
     """results: dicts produced by a reader's worker_fn, each augmented with
-    'folder_id' and 'name' (-> File.name) before being passed here."""
+    'folder_id' and 'name' (-> File.name) before being passed here.
+    Writes files and paths only: a scan creates no instance (instances come from a CSV
+    import, a plugin or an explicit action)."""
     if not results:
         return
 
     n = len(results)
     file_ids = project.allocate_files(n)
-    inst_ids = project.allocate_instances(n)
     if isinstance(file_ids, int):
         file_ids = range(file_ids, file_ids + 1)
-    if isinstance(inst_ids, int):
-        inst_ids = range(inst_ids, inst_ids + 1)
 
     commit = UpsertCommit()
     media: list[Image] = []
     sizes: dict[int, int] = {}
 
-    for info, fid, iid in zip(results, file_ids, inst_ids):
+    for info, fid in zip(results, file_ids):
         if info.get('size') is not None:
             sizes[fid] = info['size']   # D18: observed file size
         commit.files[fid] = File(
@@ -273,7 +272,6 @@ def write_batch(project, results: list[dict], commit_source: str) -> None:
             format=info.get('format'),
             created_at=info.get('created_at'),
         )
-        commit.instances[iid] = Instance(id=iid, file_id=fid, sha1=info['sha1'])
         for type_id, data in info.get('images', []):
             media.append(Image(type_id=type_id, sha1=info['sha1'], data=data))
 

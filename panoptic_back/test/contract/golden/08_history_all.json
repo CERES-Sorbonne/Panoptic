@@ -39,8 +39,17 @@
         "values": 0
       },
       {
-        "author": "default",
+        "author": null,
         "id": 5,
+        "own": false,
+        "source": "import",
+        "tags": 0,
+        "timestamp": "<volatile>",
+        "values": 0
+      },
+      {
+        "author": "default",
+        "id": 6,
         "own": true,
         "source": "ui",
         "tags": 0,
@@ -49,7 +58,7 @@
       },
       {
         "author": "default",
-        "id": 6,
+        "id": 7,
         "own": true,
         "source": "ui",
         "tags": 5,

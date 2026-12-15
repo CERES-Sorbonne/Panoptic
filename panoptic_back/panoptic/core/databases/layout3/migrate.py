@@ -56,9 +56,9 @@ DATA_DB = 'data.db'
 _COUNTED_V2 = ('commits', 'entity_log', 'file_sources', 'folders', 'files', 'instances',
                'properties', 'property_groups', 'tags', 'instance_values', 'sha1_values',
                'file_values', 'instance_tag_values', 'sha1_tag_values')
-_COUNTED_L3 = ('commits', 'entity_log', 'file_sources', 'folders', 'files', 'instances', 'images',
+_COUNTED_L3 = ('commits', 'entity_log', 'file_sources', 'folders', 'file_paths', 'instances', 'files',
                'properties', 'property_groups', 'tags', 'tag_lists', 'instance_values',
-               'image_values', 'instance_tag_values', 'image_tag_values')
+               'file_values', 'instance_tag_values', 'file_tag_values')
 
 
 def needs_migration(folder) -> bool:

@@ -8,6 +8,7 @@ from datetime import date, datetime
 from pathlib import Path
 
 import pytest
+from instance_helpers import add_instance_per_path
 
 from panoptic.core.databases.data.models import (
     DataCommit, FileSource, InstanceValue, UpsertCommit,
@@ -150,7 +151,7 @@ def test_import_is_one_group_with_observed_sizes(project, tmp_path):
 
     with project._data_reader() as r:
         rows = r.conn.execute(
-            "SELECT f.name, f.size, i.size FROM files f JOIN images i ON i.id = f.image_id").fetchall()
+            "SELECT f.name, f.size, i.size FROM file_paths f JOIN files i ON i.id = f.file_id").fetchall()
     sizes = {name: (fsize, isize) for name, fsize, isize in rows}
     for name in ('number_1.png', 'number_2.png', 'number_3.png'):
         disk = _image(name).stat().st_size
@@ -163,6 +164,7 @@ def test_import_is_one_group_with_observed_sizes(project, tmp_path):
 def test_resync_removes_files_gone_from_disk(project, tmp_path):
     root = _tree(tmp_path / 'imgs', {'.': ['number_1.png', 'number_2.png']})
     project.import_folder(str(root)).wait()
+    add_instance_per_path(project)          # a scan creates no instance
     (root / 'number_2.png').unlink()
     source = next(s for s in project.get_file_sources() if s.root_url == str(root))
     for task in project.resync_file_source(source.id):
@@ -193,6 +195,7 @@ def test_iiif_tree_matches_repeated_labels(project):
 def _instances(project, tmp_path, n=2) -> list[int]:
     names = [f'number_{i}.png' for i in range(1, n + 1)]
     project.import_folder(str(_tree(tmp_path / 'imgs', {'.': names}))).wait()
+    add_instance_per_path(project)          # a scan creates no instance
     return sorted(i.id for i in project.get_instances())
 
 
@@ -308,7 +311,7 @@ def test_csv_import_counts_bad_date_cells(project, tmp_path):
                    f'{root / "number_1.png"};2024-01-02\n'
                    f'{root / "number_2.png"};02/01/2024\n', encoding='utf-8')
     project.importer.parse_headers(str(csv))
-    project.importer.verify_mapping(relative=False, fusion='first')
+    project.importer.verify_mapping(relative=False)
     job = project.importer._take_import(None, None)
     results = list(job.run())
     assert results[-1] == (2, 1)            # 2 rows, 1 cell refused (rule 9)

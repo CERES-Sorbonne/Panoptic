@@ -270,17 +270,62 @@ class ProjectReader:
 
     # ------------------------------------------------------------------
     # data.db — layout 5: subimages, cells by row id, sets (09 §5.1, `layout3.plugin_api`)
-    # Rows are named by id; ``level`` is 'instance' | 'image' | 'subimage' (None: the
-    # property's first level); subimage coordinates are fractions 0..1.
+    # Rows are named by id; ``level`` is 'instance' | 'file' | 'subimage' (None: the
+    # property's first level; 'image' is accepted for 'file'); subimage coordinates are fractions 0..1.
     # ------------------------------------------------------------------
 
     def _reader(self) -> Reader:
         return Reader(self._data())
 
-    def subimages(self, image_ids: list[int] | None = None, ids: list[int] | None = None) -> list[dict]:
-        """Subimage rows {id, image_id, x0, y0, x1, y1} (fractions 0..1), by id."""
-        return l5.read_subimages(self._reader(), None if image_ids is None else list(image_ids),
+    def subimages(self, file_ids: list[int] | None = None, ids: list[int] | None = None, *,
+                  image_ids: list[int] | None = None) -> list[dict]:
+        """Subimage rows {id, file_id, x0, y0, x1, y1} (fractions 0..1), by id. `image_id`
+        repeats `file_id`, and `image_ids=` is accepted for `file_ids=` (older names)."""
+        if file_ids is None:
+            file_ids = image_ids
+        return l5.read_subimages(self._reader(), None if file_ids is None else list(file_ids),
                                  None if ids is None else list(ids))
+
+    # ------------------------------------------------------------------
+    # data.db — files: the content, one per hash (`files.id`). A scan makes files and no
+    # instance, so a compute over the project's images walks files. Same names as the
+    # backend's plugin interface.
+    # ------------------------------------------------------------------
+
+    def list_files(self, ids: list[int] | None = None, folder_id: int | None = None) -> list[dict]:
+        """Files by id: {file_id, sha1, kind, size, path_ids, paths} (hex sha1, full paths,
+        present ones first). `ids`: only these files; `folder_id`: files with a path in that
+        folder or under it. Files with no instance are listed."""
+        return l5.read_files(self._reader(), None if ids is None else list(ids), folder_id)
+
+    def file_sha1s(self, file_ids: list[int] | None = None) -> dict[int, str]:
+        """{file id: hex sha1} (all files when None)."""
+        return self._reader().file_hashes(None if file_ids is None else list(file_ids))
+
+    def file_ids_of(self, sha1s: list[str]) -> dict[str, int]:
+        """{hex sha1: file id} for the hashes that have a file."""
+        return self._reader().file_ids(list(sha1s))
+
+    def files_of(self, ctx) -> list[int]:
+        """File ids an action was called on: `ctx.file_ids`, else the cover files of
+        `ctx.instance_ids` (selection order, distinct), else every file."""
+        if ctx.file_ids:
+            return list(dict.fromkeys(ctx.file_ids))
+        r = self._reader()
+        if ctx.instance_ids:
+            return l5.cover_files(r, list(dict.fromkeys(ctx.instance_ids)))
+        return [fid for (fid,) in r.conn.execute("SELECT id FROM files ORDER BY id")]
+
+    def sha1s_of(self, ctx) -> list[str]:
+        """Hex sha1s of files_of(ctx), distinct, in that order."""
+        ids = self.files_of(ctx)
+        hashes = self.file_sha1s(ids)
+        return list(dict.fromkeys(hashes[f] for f in ids if f in hashes))
+
+    def file_values(self, property_id: int, file_ids: list[int] | None = None) -> dict:
+        """{file id: value} of a file (mode 'sha1') property; a tag cell is a list of tag ids.
+        Same as cell_values(property_id, 'file', file_ids)."""
+        return self.cell_values(property_id, 'file', file_ids)
 
     def cell_values(self, property_id: int, level: str | None = None, ids: list[int] | None = None) -> dict:
         """{row id: value} of one property at one level. Weighted cells are lists of
@@ -288,7 +333,7 @@ class ProjectReader:
         return l5.read_values(self._reader(), property_id, level, ids)
 
     def sets(self, kind: str) -> dict[str, int]:
-        """{set name: set id} of a kind ('instance' | 'image' | 'subimage')."""
+        """{set name: set id} of a kind ('instance' | 'file' | 'subimage'; 'image' = 'file')."""
         return l5.read_sets(self._reader(), kind)
 
     def set_members(self, kind: str, set_id: int, direct: bool = False) -> list[int]:

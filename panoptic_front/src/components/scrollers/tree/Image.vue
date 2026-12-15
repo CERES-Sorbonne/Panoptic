@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useRowColumnStore, useRowEntryStore } from '@/data/composables/useRows'
 import { computed, inject, shallowRef } from 'vue'
 import SelectCircle from '@/components/inputs/SelectCircle.vue'
 import wTT from '../../tooltips/withToolTip.vue'
@@ -7,16 +8,18 @@ import { ModalId, Property } from '@/data/models'
 import { usePanopticStore } from '@/data/stores/panopticStore'
 import Zoomable from '@/components/Zoomable.vue'
 import CenteredImage from '@/components/images/CenteredImage.vue'
+import MosaicImage from '@/components/images/MosaicImage.vue'
+import type { GroupViewMode } from '@/components/scrollers/types'
 import TreePropertyInput from './TreePropertyInput.vue'
 import TreeCellView from './TreeCellView.vue'
-import { useColumnStore } from '@/data/stores/columnStore'
-import { emptyInstanceEntry, useInstanceStore } from '@/data/stores/instanceStore'
+import { emptyInstanceEntry } from '@/data/stores/instanceStore'
 import { useDataStore } from '@/data/stores/dataStore'
 import { cellEditingKey, openPropertiesOf, useCellEditing } from '../cellEditing'
 import { cellPointedKey } from '../cellHover'
+const rowEntries = useRowEntryStore()
 
 const panoptic = usePanopticStore()
-const store = useColumnStore()
+const store = useRowColumnStore()
 const data = useDataStore()
 
 const props = defineProps({
@@ -31,7 +34,9 @@ const props = defineProps({
     noBorder: Boolean,
     properties: Array<Property>,
     selected: Boolean,
-    selectedPreview: Boolean
+    selectedPreview: Boolean,
+    // A pile (card of a card level): how it shows its images. Missing or single = its cover.
+    mosaic: { type: String as () => GroupViewMode, default: undefined },
 })
 
 const emits = defineEmits(['resize', 'update:selected'])
@@ -49,7 +54,7 @@ const inst = computed(() => {
     if (id === undefined || isNaN(id)) {
         return emptyInstanceEntry(-1)
     }
-    return useInstanceStore().instanceData[id] ?? emptyInstanceEntry(id)
+    return rowEntries.instanceData[id] ?? emptyInstanceEntry(id)
 })
 
 const isSelected = computed(() => props.selected ?? false)
@@ -95,7 +100,10 @@ const score = computed(() => {
             <div class="img-container" :style="`width: ${w + 2}px; height: ${props.size}px;`"
                 @click="panoptic.showModal(ModalId.IMAGE, props.image)">
                 <div v-if="score != undefined" class="simi-ratio num">{{ score.toFixed(2) }}</div>
-                <CenteredImage :instance-id="instanceId" :width="w" :height="props.size"
+                <MosaicImage v-if="props.mosaic && props.mosaic !== 'single' && props.image.slots?.length > 1"
+                    :slots="props.image.slots" :mode="props.mosaic" :width="w" :height="props.size"
+                    style="position: absolute; top: 0" />
+                <CenteredImage v-else :instance-id="instanceId" :width="w" :height="props.size"
                     style="position: absolute; top: 0" />
 
                 <!-- overlay follows the container instead of being sized in px, so it can

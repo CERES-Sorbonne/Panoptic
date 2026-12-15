@@ -5,6 +5,7 @@ import { useModalStore } from '@/data/stores/modalStore';
 import { deletedID, isReadonly, ModalId, PropertyMode } from '@/data/models';
 import { InstanceEntry } from '@/data/stores/instanceStore';
 import { computed, reactive } from 'vue';
+import { useRowSource } from '@/data/composables/useRows';
 
 const data = useDataStore()
 const modals = useModalStore()
@@ -21,10 +22,14 @@ const emits = defineEmits<{
 }>()
 
 const closed = reactive({})
+// The modal's row level: file rows have no instance property, subimage rows only the user
+// file properties (their own values).
+const source = useRowSource()
+const isInstance = source.kind === 'instance'
 
-const imageProperties = computed(() => data.propertyList.filter(p => p.mode == PropertyMode.sha1 && !isReadonly(p) && p.id != deletedID))
+const imageProperties = computed(() => data.propertyList.filter(p => p.mode == PropertyMode.sha1 && !isReadonly(p) && p.id != deletedID && source.applies(p)))
 const instanceProperties = computed(() => data.propertyList.filter(p => p.mode == PropertyMode.id && !isReadonly(p) && p.id != deletedID))
-const metaProperties = computed(() => data.propertyList.filter(p => (p.id < 0 || isReadonly(p)) && p.id != deletedID))
+const metaProperties = computed(() => data.propertyList.filter(p => (p.id < 0 || isReadonly(p)) && p.id != deletedID && source.applies(p)))
 
 function toggleClosed(index: number) {
     if (closed[index]) {
@@ -54,6 +59,7 @@ function toggleClosed(index: number) {
                 <span>{{ $t('main.nav.properties.add_property') }}</span>
             </div>
         </template>
+        <template v-if="isInstance">
         <div class="option" @click="toggleClosed(1)">
             <span>
                 <i v-if="closed[1]" class="bi bi-caret-right-fill" />
@@ -70,6 +76,7 @@ function toggleClosed(index: number) {
                 <i class="bi bi-plus btn-icon" style="font-size: 25px;"></i>
                 <span>{{ $t('main.nav.properties.add_property') }}</span>
             </div>
+        </template>
         </template>
         <div class="option" @click="toggleClosed(2)">
             <span>

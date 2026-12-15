@@ -7,6 +7,7 @@ export interface Instance {
     id: number
     imageUrl: string   // base URL — append ?size=N for a specific thumbnail size
     dist?: number      // similarity score, set by search/recommend paths
+    rowKind?: 'instance' | 'file' | 'subimage'   // file / subimage entries: `id` is of that level
 }
 
 // Full shape as received from the server in stream chunks / commits.

@@ -70,6 +70,7 @@ class Project:
 
         # Event callbacks, each with the plugin that registered it (None for core)
         self._on_import_complete_callbacks: list[tuple[str | None, Callable]] = []
+        self._on_new_files_callbacks: list[tuple[str | None, Callable]] = []
         self._on_folder_delete_callbacks:   list[tuple[str | None, Callable]] = []
         self._on_vector_type_delete_callbacks: list[tuple[str | None, Callable]] = []
         self._on_commit: Optional[Callable[[], None]] = None
@@ -359,6 +360,12 @@ class Project:
     def allocate_instances(self, val: Union[List[Instance], int] = 1):
         return self._allocate_data('instances', val)
 
+    def reserve_instance_ids_through(self, last: int) -> None:
+        """Reserve instance ids up to `last`, so an instance can be created with a chosen id
+        (CSV import) and later allocations never hand it out."""
+        with self._data_writer() as w:
+            w.reserve_through('instances', last)
+
     def allocate_properties(self, val: Union[List[Property], int] = 1):
         return self._allocate_data('properties', val)
 
@@ -504,6 +511,21 @@ class Project:
         self._fire_on_commit()
         return result
 
+    def commit_changes(self, build, source: str = 'ui', author: str = None,
+                       group_id: int = None) -> Commit | None:
+        """One commit of the writer changes `build(reader)` returns (layout 3 `Value`, `Row`…),
+        joining the unit as the other writes. None: nothing to write."""
+        from panoptic.core.databases.layout3.reader import Reader
+
+        def fn(w, gid):
+            changes = build(Reader(w.conn))
+            if not changes:
+                return None
+            return w._api_commit(w.writer.commit(source, author, changes, group_id=gid))
+        result = self._write(fn, group_id)
+        self._fire_on_commit()
+        return result
+
     def apply_delete_commit(self, source: str, commit: DeleteCommit, group_id: int = None,
                             author: str = None, group: WriteGroup | None = None) -> Commit | None:
         # Structural deletes here do not garbage-collect orphaned media (a leftover blob is
@@ -630,7 +652,7 @@ class Project:
     def get_image_stats(self) -> dict:
         counts = self._media.get_image_stats()
         with self._data_reader() as r:
-            sha1_count = r.count_instance_images()
+            sha1_count = r.count_image_files()
         return {'counts': counts, 'sha1_count': sha1_count}
 
     def upsert_image_type(self, image_type: ImageType):
@@ -727,7 +749,7 @@ class Project:
     def get_vector_stats(self) -> dict:
         stats = self._media.get_vector_stats()
         with self._data_reader() as r:
-            stats['sha1_count'] = r.count_instance_images()
+            stats['sha1_count'] = r.count_image_files()
         return stats
 
     def get_vectors(self, **filters) -> List[Vector]:
@@ -904,6 +926,7 @@ class Project:
         self.task_manager.stop_owner_tasks(name)
         self.action.remove_owner(name)
         self._on_import_complete_callbacks = [c for c in self._on_import_complete_callbacks if c[0] != name]
+        self._on_new_files_callbacks = [c for c in self._on_new_files_callbacks if c[0] != name]
         self._on_folder_delete_callbacks = [c for c in self._on_folder_delete_callbacks if c[0] != name]
         self._on_vector_type_delete_callbacks = [
             c for c in self._on_vector_type_delete_callbacks if c[0] != name]
@@ -948,6 +971,7 @@ class Project:
             register_import_complete=lambda cb: self.on_import_complete(cb, owner=plugin_name),
             register_folder_delete=lambda cb: self.on_folder_delete(cb, owner=plugin_name),
             register_vector_type_delete=lambda cb: self.on_vector_type_delete(cb, owner=plugin_name),
+            register_new_files=lambda cb: self.on_new_files(cb, owner=plugin_name),
             on_commit=self._fire_on_commit,
         )
 
@@ -963,6 +987,31 @@ class Project:
 
     def on_import_complete(self, callback: Callable, owner: str | None = None) -> None:
         self._on_import_complete_callbacks.append((owner, callback))
+
+    def on_new_files(self, callback: Callable, owner: str | None = None) -> None:
+        self._on_new_files_callbacks.append((owner, callback))
+
+    def max_file_id(self) -> int:
+        """The highest file id (0 with no file); see _trigger_new_files."""
+        from panoptic.core.databases.layout3 import plugin_api as l5
+        with self._data_reader() as r:
+            return l5.max_file_id(r.reader)
+
+    def _trigger_new_files(self, after_file_id: int) -> None:
+        """Tell plugins the ids of the files made after file `after_file_id` (none: no call)."""
+        if not self._on_new_files_callbacks:
+            return
+        from panoptic.core.databases.layout3 import plugin_api as l5
+        with self._data_reader() as r:
+            ids = l5.files_after(r.reader, after_file_id)
+        if not ids:
+            return
+        for _, cb in list(self._on_new_files_callbacks):
+            try:
+                cb(ids)
+            except Exception:
+                import logging
+                logging.exception('on_new_files callback failed')
 
     def on_folder_delete(self, callback: Callable, owner: str | None = None) -> None:
         self._on_folder_delete_callbacks.append((owner, callback))

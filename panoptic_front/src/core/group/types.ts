@@ -1,3 +1,4 @@
+import type { RowStore } from "@/data/stores/columnStore";
 /**
  * Shared Group types. Kept dependency-free (only leaf modules + @/data) so every other
  * group/* module and the GroupManager class import from here, never the reverse — the
@@ -5,7 +6,7 @@
  */
 import { DateUnit, GroupScoreList, PropertyValue, Score } from "@/data/models";
 import { SortOption } from "../SortManager";
-import { PileData } from "../sha1Piles";
+import { PileData, PileSort } from "../piles";
 import { GroupValueIndex } from "./valueIndex";
 import type { ClusterOverlay } from "./ClusterOverlay";
 
@@ -19,7 +20,24 @@ export enum GroupType {
 export interface GroupState {
     groupBy: number[],
     options: { [groupId: number]: GroupOption },
-    sha1Mode: boolean
+    // Older shapes, read once by normalizeGroupState and then deleted: `sha1Mode: true` meant
+    // cards by sha1; `cards` held the card level apart from groupBy.
+    sha1Mode?: boolean
+    cards?: CardLevel | null
+}
+
+// How a card shows its images: one cover image, a mosaic of 3 (one big + two small), or a 3×3
+// mosaic of 9.
+export type CardView = 'single' | 'mosaic' | 'mosaic-large'
+
+// The card level as the engine applies it: the last level of groupBy when its option has
+// `cards`. Derived by GroupManager.cardLevel, not stored.
+export interface CardLevel {
+    propertyId: number
+    sort: PileSort
+    // SortDirection value; used by sort 'size'.
+    direction: number
+    view: CardView
 }
 
 export interface Group {
@@ -78,14 +96,16 @@ export interface GroupMetaData {
 export interface GroupIndex { [key: string]: Group }
 
 export interface GroupTree {
+    // The row store the slots index (instance or file rows).
+    readonly col: RowStore
     root: Group
     index: GroupIndex
     imageToGroups: Map<number, Set<number>>  // instanceId → Set<leafGroupId>
     valueIndex: GroupValueIndex               // persistent across rebuilds — stable group IDs
     readonly orderedIds: Int32Array           // instance IDs in DFS display order (lazy — see GroupResult)
     cacheStale: boolean
-    // sha1Mode display overlay — non-destructive. Keyed by leaf group id; present only
-    // for leaves that actually contain duplicate-sha1 instances. Absent leaves render flat.
+    // Card level overlay (GroupManager.cardLevel), non-destructive. Keyed by leaf group id; empty
+    // when there is no card level. Absent leaves render flat.
     pileIndex: Map<number, PileData>
 }
 
@@ -96,6 +116,14 @@ export enum GroupSortType {
 
 export interface GroupOption extends SortOption {
     type?: GroupSortType
+    // How each card shows its images: one cover, or a mosaic of the first few (see MOSAIC_GRID
+    // in components/scrollers/types). Missing = single.
+    cardView?: CardView
+    // Draw this level as cards in its parent's grid: one packed image per group, not a header
+    // per group. Applies to the last level of groupBy only; its groups are not built as Group
+    // objects but as the piles of result.pileIndex. Sort Size orders the cards by size; sort
+    // Property keeps them in the order of their first image.
+    cards?: boolean
     stepSize?: number
     stepUnit?: DateUnit
 }
@@ -110,6 +138,8 @@ export type SelectedImages = { [imageId: number]: boolean }
 // structural revision. Satisfied by GroupResult (the host is the result now, not the manager).
 export interface IteratorHost {
     index: GroupIndex
+    // Level of the slots (instance, file or subimage rows); missing = instance.
+    rowKind?: 'instance' | 'file' | 'subimage'
     pileIndex: Map<number, PileData>
     // Non-reactive structural revision, bumped on every tree/order change. Iterators compare
     // against it to decide whether they still describe a real position (GroupIterator.isCurrent).
@@ -130,7 +160,7 @@ export interface ClusterOpsHost {
     regsiterGroup(group: Group): void
     buildOrdinalRanges(): void
     // `only` limits the recompute to the given leaves; omitted = full rebuild.
-    applySha1Piles(only?: Iterable<Group>): void
+    applyPiles(only?: Iterable<Group>): void
     emitResult(): void
     // Needed by ClusterManager.cluster(): a clustered group is forced open so its new
     // sub-clusters are actually visible.

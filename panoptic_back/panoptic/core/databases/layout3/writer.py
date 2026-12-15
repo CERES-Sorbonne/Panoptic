@@ -16,7 +16,7 @@ A commit is a list of writes:
   row. Image creation is not logged (01 §3): undoing the commit leaves the image row.
 - `Delete(table_id, id)` deletes a row; every delete is undoable (01 §3 deletes, rule 8): undo
   brings it back with its owned rows. A folder delete deletes its subfolders and their files,
-  each logged (01 §8); a file source delete deletes its folders the same way. `Delete(IMAGES,
+  each logged (01 §8); a file source delete deletes its folders the same way. `Delete(FILES,
   id)` is a purge: logged as op 3 with the image's hash (hex) and size, refused while a file or
   an instance alive after the commit uses the image. An `Image` naming the hash of a purged
   image brings that image back under its old id, logged as op 1 with hash and size.
@@ -26,9 +26,9 @@ A commit is a list of writes:
   (`codec.encode_value`); `None` deletes the cell. For `multi_tags`, `value` is the whole set
   of tag ids of the cell; for `weighted_multi_tags`, the whole list of (tag id, weight).
 
-Instances: the field `images` is the whole ordered list of `[image_id, file_id]` pairs
-(`file_id` None when none; placeholders allowed). An image appears once per instance, and every
-image of an alive instance must be alive. Subimages: `Row(SUBIMAGES, id, {'image_id', 'x0',
+Instances: the field `images` is the whole ordered list of `[file_id, path_id]` pairs
+(`path_id` None when none; placeholders allowed). An image appears once per instance, and every
+image of an alive instance must be alive. Subimages: `Row(SUBIMAGES, id, {'file_id', 'x0',
 'y0', 'x1', 'y1'})` creates one on an alive image; a subimage is never updated (refused), only
 created and deleted. Properties and tag lists with ids 1-1000 are system rows
 (`table_ids.SYSTEM_PROPERTY_ROWS`): no commit creates, changes or deletes them, and their system
@@ -70,9 +70,10 @@ from panoptic.core.databases.layout3.errors import ConflictError, WriteError
 from panoptic.core.databases.layout3.resolver import Resolver, from_stored, read_stored, same_row
 from panoptic.core.databases.layout3.schema import now_ms, write_transaction
 from panoptic.core.databases.layout3.table_ids import (
-    SUBIMAGES, SUBIMAGE_TAG_VALUES, SUBIMAGE_VALUES, FILES, FILE_SOURCES, FOLDERS, IMAGES, IMAGE_TAG_VALUES,
-    IMAGE_VALUES, INSTANCES, INSTANCE_TAG_VALUES, INSTANCE_VALUES, LEVEL_IMAGE, LEVEL_ROW_TABLE,
-    LEVEL_SUBIMAGE, MODE_IMAGE, MODE_LEVELS, MODES as TABLE_MODES, MODE_INSTANCE, OP_CREATE,
+    KIND_IMAGE, SUBIMAGES, SUBIMAGE_TAG_VALUES, SUBIMAGE_VALUES, FILE_PATHS, FILE_SOURCES, FOLDERS, FILES,
+    FILE_TAG_VALUES,
+    FILE_VALUES, INSTANCES, INSTANCE_TAG_VALUES, INSTANCE_VALUES, LEVEL_FILE, LEVEL_ROW_TABLE,
+    LEVEL_SUBIMAGE, MODE_FILE, MODE_LEVELS, MODES as TABLE_MODES, MODE_INSTANCE, OP_CREATE,
     OP_DELETE, OP_UPDATE, PROPERTIES, PROPERTY_GROUPS, RESERVED_MAX_ID, SET_SYSTEM_KEYS,
     SYSTEM_PROPERTY_IDS, TABLES, TAGS, TAG_LISTS, TAG_ROW_DTYPES, is_reserved, value_table_id,
 )
@@ -81,13 +82,13 @@ __all__ = ['Row', 'Image', 'Delete', 'Value', 'TagRow', 'Commit', 'CommitGroup',
            'ConflictError', 'RemoveResult', 'take_ids', 'stacks']
 
 SCHEMA_TABLE_IDS = (TAG_LISTS, PROPERTY_GROUPS, PROPERTIES, TAGS)
-STRUCTURE_TABLE_IDS = (FILE_SOURCES, FOLDERS, FILES, INSTANCES)
+STRUCTURE_TABLE_IDS = (FILE_SOURCES, FOLDERS, FILE_PATHS, INSTANCES)
 # Every table written by `Row`, in the order a commit processes them (owners first).
 ROW_TABLE_IDS = (*SCHEMA_TABLE_IDS, *STRUCTURE_TABLE_IDS, SUBIMAGES)
 
 # Tables whose ids `reserve_ids` hands out (01 §7 rule 4): every AUTOINCREMENT table but commits.
 RESERVABLE_TABLES = frozenset({
-    'images', 'files', 'instances', 'subimages', 'file_sources', 'folders', 'scans',
+    'files', 'file_paths', 'instances', 'subimages', 'file_sources', 'folders', 'scans',
     'property_groups', 'properties', 'tag_lists', 'tags',
 })
 
@@ -108,25 +109,25 @@ _FIELD_TYPES = {
     TAGS: {'list_id': 'id', 'parents': 'ids', 'value': str, 'color': int},
     FILE_SOURCES: {'dtype': str, 'name': str, 'root_url': str, 'excludes': 'json', 'metadata': 'json'},
     FOLDERS: {'source_id': 'id', 'parent': 'id', 'name': str},
-    FILES: {'folder_id': 'id', 'image_id': 'id', 'name': str, 'created_at': int},
-    INSTANCES: {'key': str, 'images': 'pairs'},
-    # image_id is k1 of the log key, not a logged field
-    SUBIMAGES: {'image_id': 'id', 'x0': int, 'y0': int, 'x1': int, 'y1': int},
+    FILE_PATHS: {'folder_id': 'id', 'file_id': 'id', 'name': str, 'created_at': int},
+    INSTANCES: {'key': str, 'files': 'pairs'},
+    # file_id is k1 of the log key, not a logged field
+    SUBIMAGES: {'file_id': 'id', 'x0': int, 'y0': int, 'x1': int, 'y1': int},
 }
 
 # Observed state (01 §3 notes, rule 5): written without log, never restored by an undo.
 OBSERVED_FIELDS = {
-    FILES: {'size': int, 'mtime': int, 'status': int, 'status_scan_id': 'id', 'added_scan_id': 'id'},
+    FILE_PATHS: {'size': int, 'mtime': int, 'status': int, 'status_scan_id': 'id', 'added_scan_id': 'id'},
     FOLDERS: {'status': int, 'status_scan_id': 'id'},
 }
 
-# Fields a new row must have (a subimage also needs its `image_id`, its log key k1).
+# Fields a new row must have (a subimage also needs its `file_id`, its log key k1).
 _REQUIRED = {
     PROPERTIES: ('dtype', 'mode'),
     FILE_SOURCES: ('dtype', 'root_url'),
     FOLDERS: ('source_id', 'name'),
-    FILES: ('folder_id', 'image_id', 'name', 'created_at'),
-    SUBIMAGES: ('image_id', 'x0', 'y0', 'x1', 'y1'),
+    FILE_PATHS: ('folder_id', 'file_id', 'name', 'created_at'),
+    SUBIMAGES: ('file_id', 'x0', 'y0', 'x1', 'y1'),
 }
 
 # Fields set once, at creation.
@@ -140,9 +141,9 @@ _REFERENCES = {
     (TAGS, 'list_id'): TAG_LISTS,
     (FOLDERS, 'source_id'): FILE_SOURCES,
     (FOLDERS, 'parent'): FOLDERS,
-    (FILES, 'folder_id'): FOLDERS,
-    (FILES, 'image_id'): IMAGES,
-    (SUBIMAGES, 'image_id'): IMAGES,
+    (FILE_PATHS, 'folder_id'): FOLDERS,
+    (FILE_PATHS, 'file_id'): FILES,
+    (SUBIMAGES, 'file_id'): FILES,
     # instances: every image of `images` (checked in `_check_references`)
 }
 
@@ -389,6 +390,16 @@ class Writer:
         with write_transaction(self.conn) as (cur, _seq):
             return take_ids(cur, table, n)
 
+    def reserve_ids_through(self, table: str, last: int) -> None:
+        """Reserve every id of `table` up to `last` (a caller-chosen id, e.g. a CSV import
+        creating instance 5000): moves the counter to at least `last`, so `take_ids` never hands
+        those ids out. One write transaction; does nothing when the counter is already there."""
+        if table not in RESERVABLE_TABLES:
+            raise WriteError(f"no ids to reserve for table {table!r}")
+        with _plain_transaction(self.conn) as cur:
+            if _sequence_of(cur, table) < last:
+                cur.execute("UPDATE sqlite_sequence SET seq = ? WHERE name = ?", (last, table))
+
     # --- plugin commits (01 §7 rule 10) --------------------------------------------------------
     #
     # A plugin call is one commit: opened inactive when the call starts (`active = 0`,
@@ -473,7 +484,7 @@ class Writer:
 
     # --- images and observed state (rule 5: a sequence, no commit) -----------------------------
 
-    def add_images(self, images) -> dict[bytes, int]:
+    def add_files(self, images) -> dict[bytes, int]:
         """Images by `(hash, size)`, not logged: returns `{hash: id}`, inserting the new ones.
         Takes a sequence only when one is new."""
         images = list(images)
@@ -482,12 +493,12 @@ class Writer:
         def run(cur, seq):
             batch = _Batch(cur, seq, revive=False)   # no commit here to log a revival in
             batch.build([Image(-(i + 1), h, s) for i, (h, s) in enumerate(images)])
-            out.update({h: batch.new_ids[(IMAGES, -(i + 1))] for i, (h, _s) in enumerate(images)})
+            out.update({h: batch.new_ids[(FILES, -(i + 1))] for i, (h, _s) in enumerate(images)})
             return True if batch.images_created else None
         self._write(run)
         if not out:   # nothing new: the transaction rolled back, read the ids
             for h, _s in images:
-                row = self.conn.execute("SELECT id FROM images WHERE hash = ?", (h,)).fetchone()
+                row = self.conn.execute("SELECT id FROM files WHERE hash = ?", (h,)).fetchone()
                 if row:
                     out[h] = row[0]
         return out
@@ -496,7 +507,7 @@ class Writer:
         """Write observed state: `files` / `folders` map a row id to the fields to set
         (`OBSERVED_FIELDS`). Rows that are not alive are skipped. One sequence, stamped on the
         rows that change; None (no sequence) when nothing changes."""
-        todo = {FILES: dict(files or {}), FOLDERS: dict(folders or {})}
+        todo = {FILE_PATHS: dict(files or {}), FOLDERS: dict(folders or {})}
         for table_id, rows in todo.items():
             for row_id, fields in rows.items():
                 _check_id(row_id, f"{TABLES[table_id].table} id")
@@ -526,13 +537,13 @@ class Writer:
 
     def replace_pending_changes(self, scan_id: int, scope_file_ids, changes) -> None:
         """Rebuild `pending_changes` for the files of a rescan's scope: `changes` is a list of
-        `(file_id, old_image_id)`, open (no decision yet)."""
+        `(path_id, old_file_id)`, open (no decision yet)."""
         scope = list(scope_file_ids)
 
         def run(cur, seq):
-            cur.execute("DELETE FROM pending_changes WHERE file_id IN (SELECT value FROM json_each(?))",
+            cur.execute("DELETE FROM pending_changes WHERE path_id IN (SELECT value FROM json_each(?))",
                         (json.dumps(scope),))
-            cur.executemany("INSERT INTO pending_changes (scan_id, file_id, old_image_id, decision, "
+            cur.executemany("INSERT INTO pending_changes (scan_id, path_id, old_file_id, decision, "
                             "sequence) VALUES (?, ?, ?, NULL, ?)",
                             [(scan_id, f, img, seq) for f, img in changes])
             # rule 3 of the readers: the tables are re-read whole when one row is newer
@@ -557,21 +568,21 @@ class Writer:
         are purged in the same commit: one undo brings everything back. Image values stay with
         their image. Returns what the commit deleted; `commit` is None when nothing was."""
         changes = ([Delete(FILE_SOURCES, i) for i in sources] + [Delete(FOLDERS, i) for i in folders]
-                   + [Delete(FILES, i) for i in files] + [Delete(INSTANCES, i) for i in instances]
-                   + [Delete(IMAGES, i) for i in images])
+                   + [Delete(FILE_PATHS, i) for i in files] + [Delete(INSTANCES, i) for i in instances]
+                   + [Delete(FILES, i) for i in images])
 
         def run(cur, seq):
             batch = _Batch(cur, seq)
             batch.build(changes, remove=True, purge_orphans=purge_orphans)
             if not batch.log:
                 return None
-            gone = {t: [] for t in (FILE_SOURCES, FOLDERS, FILES, INSTANCES, IMAGES)}
+            gone = {t: [] for t in (FILE_SOURCES, FOLDERS, FILE_PATHS, INSTANCES, FILES)}
             for t, k1, _k2, _k3, op, _v, _c in batch.log:
                 if op == OP_DELETE and t in gone:
                     gone[t].append(k1)
             commit = self._finish_commit(cur, seq, batch, source, author, group_id)
-            return RemoveResult(commit, sorted(gone[FILES]), sorted(gone[FOLDERS]),
-                                sorted(gone[INSTANCES]), sorted(gone[FILE_SOURCES]), sorted(gone[IMAGES]))
+            return RemoveResult(commit, sorted(gone[FILE_PATHS]), sorted(gone[FOLDERS]),
+                                sorted(gone[INSTANCES]), sorted(gone[FILE_SOURCES]), sorted(gone[FILES]))
         return self._write(run) or RemoveResult(None)
 
     def delete_instances(self, ids, **kw) -> RemoveResult:
@@ -583,15 +594,15 @@ class Writer:
         """Delete file sources with their folders, files and the instances of those files."""
         return self.remove(sources=list(ids), **kw)
 
-    def purge_images(self, ids, **kw) -> RemoveResult:
+    def purge_files(self, ids, **kw) -> RemoveResult:
         """Purge images, with their values and subimages (refused while a file or instance uses
         one)."""
         return self.remove(images=list(ids), **kw)
 
-    def remove_files(self, folder_ids=(), file_ids=(), **kw) -> RemoveResult:
+    def remove_files(self, folder_ids=(), path_ids=(), **kw) -> RemoveResult:
         """*Delete folder / files* (D24): the folders, their subfolders and files, the instances
         of those files and the images left unused, in one undoable commit."""
-        return self.remove(folders=list(folder_ids), files=list(file_ids), **kw)
+        return self.remove(folders=list(folder_ids), files=list(path_ids), **kw)
 
 
 class CommitGroup:
@@ -724,7 +735,7 @@ class _Batch:
         self.images_created = 0
         self._stored: dict[tuple[int, int], dict | None] = {}
         self._fresh: set[tuple[int, int]] = set()   # ids taken for placeholders
-        self._image_hashes: dict[int, bytes] = {}   # images named by this commit
+        self._file_hashes: dict[int, bytes] = {}   # images named by this commit
 
     def build(self, changes: list, remove: bool = False, purge_orphans: bool = False) -> None:
         """Build the log rows of `changes`. `remove` (Writer.remove) also deletes the instances
@@ -746,10 +757,10 @@ class _Batch:
                 raise WriteError(f"table {w.table_id} is not written by Row "
                                  "(images: Image writes)")
         for w in deletes:
-            if w.table_id not in ROW_TABLE_IDS and w.table_id != IMAGES:
+            if w.table_id not in ROW_TABLE_IDS and w.table_id != FILES:
                 raise WriteError(f"table {w.table_id} is not written by Delete")
-        purges = [d.id for d in deletes if d.table_id == IMAGES]
-        deletes = [d for d in deletes if d.table_id != IMAGES]
+        purges = [d.id for d in deletes if d.table_id == FILES]
+        deletes = [d for d in deletes if d.table_id != FILES]
         self._images(images)
         deletes = self._expand_source_deletes(deletes)
         deletes = self._expand_folder_deletes(deletes)
@@ -783,20 +794,20 @@ class _Batch:
         for start in range(0, len(hashes), 500):
             chunk = hashes[start:start + 500]
             found.update((bytes(h), i) for h, i in self.cur.execute(
-                f"SELECT hash, id FROM images WHERE hash IN ({', '.join('?' * len(chunk))})", chunk))
+                f"SELECT hash, id FROM files WHERE hash IN ({', '.join('?' * len(chunk))})", chunk))
         revived = self._revive([h for h in hashes if h not in found], sizes) if self.revive else {}
         found.update(revived)
         new = [h for h in hashes if h not in found]
-        ids = take_ids(self.cur, 'images', len(new))
-        self.cur.executemany("INSERT INTO images (id, hash, size, sequence) VALUES (?, ?, ?, ?)",
-                             [(i, h, sizes[h], self.seq) for i, h in zip(ids, new)])
+        ids = take_ids(self.cur, 'files', len(new))
+        self.cur.executemany("INSERT INTO files (id, kind, hash, size, sequence) VALUES (?, ?, ?, ?, ?)",
+                             [(i, KIND_IMAGE, h, sizes[h], self.seq) for i, h in zip(ids, new)])
         found.update(zip(new, ids))
         self.images_created = len(new)
         for h, placeholders in by_hash.items():
             for p in placeholders:
-                self.new_ids[(IMAGES, p)] = found[h]
-            self._image_hashes[found[h]] = h
-            self._stored[(IMAGES, found[h])] = {}
+                self.new_ids[(FILES, p)] = found[h]
+            self._file_hashes[found[h]] = h
+            self._stored[(FILES, found[h])] = {}
 
     def _revive(self, hashes: list[bytes], sizes: dict) -> dict[bytes, int]:
         """Purged images whose hash an `Image` names again: the newest one of each hash comes
@@ -805,27 +816,28 @@ class _Batch:
         out: dict[bytes, int] = {}
         for start in range(0, len(hashes), 500):
             chunk = [h.hex() for h in hashes[start:start + 500]]
-            for image_id, changes in self.cur.execute(
+            for file_id, changes in self.cur.execute(
                     "SELECT k1, changes FROM entity_log WHERE table_id = ? AND "
                     f"json_extract(changes, '$.hash') IN ({', '.join('?' * len(chunk))}) ORDER BY k1",
-                    (IMAGES, *chunk)).fetchall():
-                out[bytes.fromhex(json.loads(changes)['hash'])] = image_id
-        for h, image_id in out.items():
-            if (IMAGES, image_id) in self.after:
+                    (FILES, *chunk)).fetchall():
+                out[bytes.fromhex(json.loads(changes)['hash'])] = file_id
+        for h, file_id in out.items():
+            if (FILES, file_id) in self.after:
                 continue
             old = json.loads(self.cur.execute(
                 "SELECT changes FROM entity_log WHERE table_id = ? AND k1 = ? ORDER BY commit_id DESC "
-                "LIMIT 1", (IMAGES, image_id)).fetchone()[0])
-            self._log(IMAGES, image_id, 0, 0, OP_CREATE,
-                      changes={'hash': h.hex(), 'size': sizes.get(h) or old.get('size') or 0})
-            self.after[(IMAGES, image_id)] = {}
+                "LIMIT 1", (FILES, file_id)).fetchone()[0])
+            self._log(FILES, file_id, 0, 0, OP_CREATE,
+                      changes={'kind': old.get('kind', KIND_IMAGE), 'hash': h.hex(),
+                               'size': sizes.get(h) or old.get('size') or 0})
+            self.after[(FILES, file_id)] = {}
         return out
 
-    def _image_hash(self, image_id) -> bytes | None:
-        if image_id not in self._image_hashes:
-            row = self.cur.execute("SELECT hash FROM images WHERE id = ?", (image_id,)).fetchone()
-            self._image_hashes[image_id] = None if row is None else bytes(row[0])
-        return self._image_hashes[image_id]
+    def _image_hash(self, file_id) -> bytes | None:
+        if file_id not in self._file_hashes:
+            row = self.cur.execute("SELECT hash FROM files WHERE id = ?", (file_id,)).fetchone()
+            self._file_hashes[file_id] = None if row is None else bytes(row[0])
+        return self._file_hashes[file_id]
 
     # --- placeholders ----------------------------------------------------------------------
 
@@ -855,8 +867,8 @@ class _Batch:
         """The alive result row of a logged entity as a field dict, or None (an image: {})."""
         key = (table_id, row_id)
         if key not in self._stored:
-            if table_id == IMAGES:
-                row = self.cur.execute("SELECT 1 FROM images WHERE id = ?", (row_id,)).fetchone()
+            if table_id == FILES:
+                row = self.cur.execute("SELECT 1 FROM files WHERE id = ?", (row_id,)).fetchone()
                 self._stored[key] = None if row is None else {}
             else:
                 info = TABLES[table_id]
@@ -867,7 +879,7 @@ class _Batch:
                     k, stored = rows[0]
                     state = from_stored(info, stored)
                     if table_id == SUBIMAGES:
-                        state['image_id'] = k[0]
+                        state['file_id'] = k[0]
                     self._stored[key] = state
         return self._stored[key]
 
@@ -895,56 +907,68 @@ class _Batch:
     def _add_file_instances(self, deletes: list[Delete]) -> list[Delete]:
         """The instances whose every image entry has its file among the deleted files go with
         them (D24, 01 §3 deletes). An instance with an entry elsewhere stays whole."""
-        files = {d.id for d in deletes if d.table_id == FILES and _is_int(d.id)}
+        files = {d.id for d in deletes if d.table_id == FILE_PATHS and _is_int(d.id)}
         if not files:
             return deletes
         have = {(d.table_id, d.id) for d in deletes}
         candidates = [r[0] for r in self.cur.execute(
-            "SELECT DISTINCT instance_id FROM instance_images WHERE file_id IN "
+            "SELECT DISTINCT instance_id FROM instance_files WHERE path_id IN "
             "(SELECT value FROM json_each(?)) ORDER BY instance_id", (json.dumps(sorted(files)),))]
         out = []
         for i in candidates:
             state = self.stored(INSTANCES, i)
             if state is not None and (INSTANCES, i) not in have and \
-                    all(f in files for _img, f in state['images']):
+                    all(f in files for _img, f in state['files']):
                 out.append(Delete(INSTANCES, i))
         return deletes + out
 
     # --- purges (01 §3 deletes, purges) ----------------------------------------------------
 
-    def _image_used_after(self, image_id: int) -> bool:
-        """A file or an instance alive after this commit points to the image."""
-        for table_id, sql in ((FILES, "SELECT id FROM files WHERE image_id = ?"),
-                              (INSTANCES, "SELECT instance_id FROM instance_images WHERE image_id = ?")):
-            for (row_id,) in self.cur.execute(sql, (image_id,)).fetchall():
-                if image_id in _images_of(table_id, self.alive_after(table_id, row_id)):
+    def _images_used_by_after(self) -> set:
+        """Image ids the files and instances this commit writes use after it."""
+        used = set()
+        for (t, _r), state in self.after.items():
+            used |= _images_of(t, state)
+        return used
+
+    def _image_used_after(self, file_id: int, used: set) -> bool:
+        """A file or an instance alive after this commit points to the image. `used` is
+        _images_used_by_after(), computed once by the caller."""
+        if file_id in used:
+            return True
+        for table_id, sql in ((FILE_PATHS, "SELECT id FROM file_paths WHERE file_id = ?"),
+                              (INSTANCES, "SELECT instance_id FROM instance_files WHERE file_id = ?")):
+            for (row_id,) in self.cur.execute(sql, (file_id,)).fetchall():
+                if file_id in _images_of(table_id, self.alive_after(table_id, row_id)):
                     return True
-        return any(image_id in _images_of(t, state) for (t, _r), state in self.after.items())
+        return False
 
     def _orphans(self) -> list[int]:
         """Images used by the files and instances this commit deletes and by nothing after it."""
         images = set()
         for (t, row_id), state in self.after.items():
-            if t in (FILES, INSTANCES) and state is None:
+            if t in (FILE_PATHS, INSTANCES) and state is None:
                 images.update(_images_of(t, self.stored(t, row_id)))
-        return [i for i in sorted(images) if not self._image_used_after(i)]
+        used = self._images_used_by_after()
+        return [i for i in sorted(images) if not self._image_used_after(i, used)]
 
-    def _purge(self, image_ids) -> None:
+    def _purge(self, file_ids) -> None:
         """Log the purge of each alive image: op 3 with its hash (hex) and size, so an undo can
         re-insert the row (01 §3, history)."""
-        for image_id in image_ids:
-            _check_id(image_id, "image id")
-            if (IMAGES, image_id) in self.after:
+        used = self._images_used_by_after()   # the loop adds only FILES entries, which use no image
+        for file_id in file_ids:
+            _check_id(file_id, "image id")
+            if (FILES, file_id) in self.after:
                 continue   # named or purged by this commit already
-            row = self.cur.execute("SELECT hash, size FROM images WHERE id = ?", (image_id,)).fetchone()
+            row = self.cur.execute("SELECT hash, size, kind FROM files WHERE id = ?", (file_id,)).fetchone()
             if row is None:
                 continue   # purging what is not alive changes nothing
-            if self._image_used_after(image_id):
-                raise WriteError(f"image {image_id} is still used by a file or an instance")
-            self._log(IMAGES, image_id, 0, 0, OP_DELETE,
-                      changes={'hash': bytes(row[0]).hex(), 'size': row[1]})
-            self.after[(IMAGES, image_id)] = None
-            self._stored[(IMAGES, image_id)] = {}
+            if self._image_used_after(file_id, used):
+                raise WriteError(f"image {file_id} is still used by a file or an instance")
+            self._log(FILES, file_id, 0, 0, OP_DELETE,
+                      changes={'kind': row[2], 'hash': bytes(row[0]).hex(), 'size': row[1]})
+            self.after[(FILES, file_id)] = None
+            self._stored[(FILES, file_id)] = {}
 
     def _expand_folder_deletes(self, deletes: list[Delete]) -> list[Delete]:
         """A folder delete deletes its subfolders and their files, each its own log row and
@@ -959,11 +983,11 @@ class _Batch:
                 (json.dumps(frontier),)) if r[0] not in folders]
             folders.update(frontier)
         files = [r[0] for r in self.cur.execute(
-            "SELECT id FROM files WHERE folder_id IN (SELECT value FROM json_each(?)) ORDER BY id",
+            "SELECT id FROM file_paths WHERE folder_id IN (SELECT value FROM json_each(?)) ORDER BY id",
             (json.dumps(sorted(folders)),))]
         have = {(d.table_id, d.id) for d in deletes}
         extra = [Delete(FOLDERS, f) for f in sorted(folders) if (FOLDERS, f) not in have]
-        extra += [Delete(FILES, f) for f in files if (FILES, f) not in have]
+        extra += [Delete(FILE_PATHS, f) for f in files if (FILE_PATHS, f) not in have]
         return deletes + extra
 
     def _rows(self, rows: list[Row], deletes: list[Delete]) -> None:
@@ -976,8 +1000,8 @@ class _Batch:
             if merged.get(key) is _DELETED:
                 raise WriteError(f"table {w.table_id} row {row_id}: written after its delete")
             fields = dict(w.fields)
-            if w.table_id == INSTANCES and 'images' in fields and fields['images'] is None:
-                fields['images'] = []   # no list is the empty list
+            if w.table_id == INSTANCES and 'files' in fields and fields['files'] is None:
+                fields['files'] = []   # no list is the empty list
             observed = OBSERVED_FIELDS.get(w.table_id, {})
             seen = {f: fields.pop(f) for f in list(fields) if f in observed}
             if seen:
@@ -997,7 +1021,7 @@ class _Batch:
             if fields is _DELETED:
                 if current is not None:   # deleting what is not alive changes nothing
                     _check_not_reserved(table_id, row_id)
-                    self._log_row(table_id, row_id, OP_DELETE, image_id=current.get('image_id'))
+                    self._log_row(table_id, row_id, OP_DELETE, file_id=current.get('file_id'))
                     self.after[(table_id, row_id)] = None
             elif current is None:
                 _check_not_reserved(table_id, row_id)
@@ -1013,8 +1037,8 @@ class _Batch:
                 self._check_row(table_id, row_id, state)
 
     def _mapped_field(self, table_id: int, name: str, value):
-        if (table_id, name) == (INSTANCES, 'images') and isinstance(value, (list, tuple)):
-            return [[self._real_id(IMAGES, p[0]), self._real_id(FILES, p[1])]
+        if (table_id, name) == (INSTANCES, 'files') and isinstance(value, (list, tuple)):
+            return [[self._real_id(FILES, p[0]), self._real_id(FILE_PATHS, p[1])]
                     if isinstance(p, (list, tuple)) and len(p) == 2 else p for p in value]
         if (table_id, name) in _REFERENCES:
             return self._real_id(_REFERENCES[(table_id, name)], value)
@@ -1028,10 +1052,10 @@ class _Batch:
             raise WriteError(f"property {row_id}: system key {fields['system_key']!r} belongs to "
                              "a system property created with the file")
         if not fresh:
-            if table_id == SUBIMAGES:   # key (image_id, id)
-                has_log = fields.get('image_id') is not None and self.cur.execute(
+            if table_id == SUBIMAGES:   # key (file_id, id)
+                has_log = fields.get('file_id') is not None and self.cur.execute(
                     "SELECT 1 FROM entity_log WHERE table_id = ? AND k1 = ? AND k2 = ? LIMIT 1",
-                    (table_id, fields['image_id'], row_id)).fetchone()
+                    (table_id, fields['file_id'], row_id)).fetchone()
             else:
                 has_log = self.cur.execute(
                     "SELECT 1 FROM entity_log WHERE table_id = ? AND k1 = ? LIMIT 1",
@@ -1044,19 +1068,19 @@ class _Batch:
                                  "an id reserved with reserve_ids")
         if table_id == INSTANCES and fields.get('key') is None:
             fields = {**fields, 'key': str(row_id)}   # D8
-        if table_id == FILES and fields.get('created_at') is None:
+        if table_id == FILE_PATHS and fields.get('created_at') is None:
             fields = {**fields, 'created_at': now_ms()}
         for f in _REQUIRED.get(table_id, ()):
             if fields.get(f) is None:
                 raise WriteError(f"{table} {row_id}: {f} is required")
         state = dict.fromkeys(TABLES[table_id].fields)
         state.update(fields)
-        if table_id == INSTANCES and state['images'] is None:
-            state['images'] = []
+        if table_id == INSTANCES and state['files'] is None:
+            state['files'] = []
         logged = {f: v for f, v in fields.items() if v is not None}
         if table_id == SUBIMAGES:
-            logged.pop('image_id', None)   # k1 of the key
-        self._log_row(table_id, row_id, OP_CREATE, changes=logged, image_id=fields.get('image_id'))
+            logged.pop('file_id', None)   # k1 of the key
+        self._log_row(table_id, row_id, OP_CREATE, changes=logged, file_id=fields.get('file_id'))
         self.after[(table_id, row_id)] = state
 
     def _update(self, table_id: int, row_id: int, current: dict, fields: dict) -> None:
@@ -1085,7 +1109,7 @@ class _Batch:
                 raise WriteError(f"property {row_id}: its tag list cannot change")
         if table_id == TAGS and 'list_id' in diff and current['list_id'] is not None:
             raise WriteError(f"{table} {row_id}: a tag cannot move to another tag list")
-        if table_id == FILES and 'folder_id' in diff:
+        if table_id == FILE_PATHS and 'folder_id' in diff:
             old, new = self.alive_after(FOLDERS, current['folder_id']), self.alive_after(FOLDERS, diff['folder_id'])
             if old is not None and new is not None and old['source_id'] != new['source_id']:
                 raise WriteError(f"file {row_id}: a file cannot move to another file source")
@@ -1103,13 +1127,13 @@ class _Batch:
             # every image must be alive; a file hint is checked when the pair is new (an old
             # hint may name a deleted file, 01 §3 deletes, references)
             old = self.stored(INSTANCES, row_id) if (INSTANCES, row_id) not in self._fresh else None
-            old_pairs = {tuple(p) for p in (old or {}).get('images') or []}
-            for image_id, file_id in state['images'] or []:
-                if self.alive_after(IMAGES, image_id) is None:
-                    raise WriteError(f"instance {row_id}: image {image_id} is not an alive image")
-                if file_id is not None and (image_id, file_id) not in old_pairs \
-                        and self.alive_after(FILES, file_id) is None:
-                    raise WriteError(f"instance {row_id}: file {file_id} is not an alive file")
+            old_pairs = {tuple(p) for p in (old or {}).get('files') or []}
+            for file_id, path_id in state['files'] or []:
+                if self.alive_after(FILES, file_id) is None:
+                    raise WriteError(f"instance {row_id}: image {file_id} is not an alive image")
+                if path_id is not None and (file_id, path_id) not in old_pairs \
+                        and self.alive_after(FILE_PATHS, path_id) is None:
+                    raise WriteError(f"instance {row_id}: file {path_id} is not an alive file")
 
     def _check_row(self, table_id: int, row_id: int, state: dict) -> None:
         if table_id == SUBIMAGES:
@@ -1328,10 +1352,10 @@ class _Batch:
 
     # --- log rows and observed state -------------------------------------------------------
 
-    def _log_row(self, table_id, row_id, op, changes=None, image_id=None) -> None:
-        """The log row of a `Row` entity: key `(id)`, `(image_id, id)` for a subimage."""
+    def _log_row(self, table_id, row_id, op, changes=None, file_id=None) -> None:
+        """The log row of a `Row` entity: key `(id)`, `(file_id, id)` for a subimage."""
         if table_id == SUBIMAGES:
-            self._log(table_id, image_id, row_id, 0, op, changes=changes)
+            self._log(table_id, file_id, row_id, 0, op, changes=changes)
         else:
             self._log(table_id, row_id, 0, 0, op, changes=changes)
 
@@ -1353,10 +1377,10 @@ def _images_of(table_id: int, state) -> set:
     """Image ids a file or instance state uses."""
     if state is None:
         return set()
-    if table_id == FILES:
-        return {state['image_id']} if state.get('image_id') is not None else set()
+    if table_id == FILE_PATHS:
+        return {state['file_id']} if state.get('file_id') is not None else set()
     if table_id == INSTANCES:
-        return {p[0] for p in state.get('images') or []}
+        return {p[0] for p in state.get('files') or []}
     return set()
 
 
@@ -1373,8 +1397,8 @@ def _check_level(pid: int, prop: dict, level) -> str:
     if key in SET_SYSTEM_KEYS:
         if SET_SYSTEM_KEYS[key][1] != level:
             raise WriteError(f"property {pid}: {key!r} takes {SET_SYSTEM_KEYS[key][1]} cells only")
-    elif key is not None and prop['mode'] == MODE_IMAGE and level != LEVEL_IMAGE:
-        raise WriteError(f"property {pid}: the image system property {key!r} takes image cells only")
+    elif key is not None and prop['mode'] == MODE_FILE and level != LEVEL_FILE:
+        raise WriteError(f"property {pid}: the image system property {key!r} takes file cells only")
     return level
 
 
@@ -1396,13 +1420,13 @@ def _same_field(a, b) -> bool:
 
 
 def _check_pairs(table: str, name: str, value) -> None:
-    """An instance's `images`: a list of [image_id, file_id or None], an image at most once."""
+    """An instance's `images`: a list of [file_id, path_id or None], an image at most once."""
     if not isinstance(value, list):
-        raise WriteError(f"{table}.{name}: expected a list of [image_id, file_id] pairs, got {value!r}")
+        raise WriteError(f"{table}.{name}: expected a list of [file_id, path_id] pairs, got {value!r}")
     seen = set()
     for p in value:
         if not isinstance(p, list) or len(p) != 2:
-            raise WriteError(f"{table}.{name}: expected an [image_id, file_id] pair, got {p!r}")
+            raise WriteError(f"{table}.{name}: expected an [file_id, path_id] pair, got {p!r}")
         _check_id(p[0], f"{table}.{name} image id")
         if p[1] is not None:
             _check_id(p[1], f"{table}.{name} file id")

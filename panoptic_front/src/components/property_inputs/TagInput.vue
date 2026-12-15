@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useRowEntryStore } from '@/data/composables/useRows'
 
 /**
  * Base Input to select tags
@@ -10,10 +11,9 @@ import TagBadge from '@/components/tagtree/TagBadge.vue';
 import { computed, ref } from 'vue';
 import { Property, Tag, PropertyType } from '@/data/models';
 import { useDataStore } from '@/data/stores/dataStore';
-import { useInstanceStore } from '@/data/stores/instanceStore';
 
 const data = useDataStore()
-const instanceStore = useInstanceStore()
+const instanceStore = useRowEntryStore()
 
 const props = defineProps<{
     property: Property,

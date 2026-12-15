@@ -181,7 +181,8 @@ class ProjectData(ProjectReader):
                    level: str | None = None) -> m.CommitResult:
         """Set the values of one property: ``{instance_id | sha1 | file_id: value}`` depending
         on the property mode. For tag properties a value is the full list of tag ids.
-        With ``level`` ('instance' | 'image' | 'subimage') rows are layout ids of that level."""
+        With ``level`` ('instance' | 'file' | 'subimage'; 'image' = 'file') rows are layout ids
+        of that level."""
         if level is not None:
             return self._layout_write(lambda unit, r: unit.add_values(
                 l5.value_changes(r, property_id, values, level, pending=unit.pending_properties())),
@@ -197,6 +198,21 @@ class ProjectData(ProjectReader):
         else:
             raise ValueError(f"Property {property_id} has mode {prop.mode!r}")
         return self.commit(c, group_id=group_id)
+
+    def set_file_values(self, property_id: int, values: dict, group_id: int | None = None) -> m.CommitResult:
+        """Write {file id: value} for a file (mode 'sha1') property, in the current write unit
+        (one commit). None clears a cell; a tag cell is the full list of tag ids. Raises
+        KeyError for an unknown file id."""
+        sha1s = self.file_sha1s(list(values)) if values else {}
+        missing = set(values) - set(sha1s)
+        if missing:
+            raise KeyError(f"Unknown file ids: {sorted(missing)}")
+        prop = self.property(property_id)
+        if prop is None:
+            raise KeyError(f"Property {property_id} not found")
+        if prop.mode != 'sha1':
+            raise ValueError(f"Property {property_id} has mode {prop.mode!r}, not 'sha1'")
+        return self.set_values(property_id, {sha1s[f]: v for f, v in values.items()}, group_id=group_id)
 
     # ------------------------------------------------------------------
     # data.db writes — layout 5 (09 §5.2, `layout3.plugin_api`): subimages, tags by row id,

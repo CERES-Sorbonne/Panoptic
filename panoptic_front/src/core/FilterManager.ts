@@ -1,7 +1,8 @@
 import { useActionStore } from "@/data/stores/actionStore";
 import { apiCallActions } from "@/data/api/projectApi";
 import { propertyDefault } from "@/data/lib/builders";
-import { useColumnStore } from "@/data/stores/columnStore";
+import { RowKind, RowStore, rowStore } from "@/data/stores/columnStore";
+import { isSkippedFilter } from "@/data/lib/rowIndex";
 import { deletedID, ActionContext, ExecuteActionPayload, FolderIndex, GroupScoreList, PropertyIndex, PropertyType, TagIndex, TextQuery } from "@/data/models";
 import { EventEmitter, isTag, objValues } from "@/utils/utils";
 import { reactive, toRefs } from "vue";
@@ -202,16 +203,16 @@ function isEmpty(value: any) {
 
 type TagCache = Map<number, Set<number>[]>
 
+
 // Applies a single leaf filter in-place (AND semantics: clears failing bits).
 // Dates are converted to epoch numbers for fast numeric comparison.
 // Strings are lowercased once per call (filter value) and per slot (slot value).
 // Tag sets are read from tagCache — built once per filter() call to avoid
 // reconstructing Set<allChildren> on every invocation.
 function applyLeafFilterMaskAnd(
-    filter: Filter, slots: Int32Array, mask: Uint8Array,
+    col: RowStore, filter: Filter, slots: Int32Array, mask: Uint8Array,
     properties: PropertyIndex, tags: TagIndex, tagCache: TagCache
 ): void {
-    const col = useColumnStore()
     const property = properties[filter.propertyId]
     const operatorFunc = operatorMap[filter.operator]
     const n = slots.length
@@ -223,21 +224,26 @@ function applyLeafFilterMaskAnd(
     // number compares — only the filter value needs Date parsing (once, below). This
     // removes the per-slot `new Date(raw)` allocation the old date path incurred.
     if (property.type !== PropertyType.string) {
-        const buf = col.getRawBuffer(propId)
-        if (buf instanceof Float64Array) {
+        const { buf: raw, index } = col.rawColumn(propId)
+        if (raw instanceof Float64Array) {
+            // Values in slot order of `slots`; a view (instance rows reading a file column)
+            // goes through its cover index, an uncovered slot reads undefined → NaN (empty).
+            const buf = new Float64Array(n)
+            if (index) for (let i = 0; i < n; i++) buf[i] = raw[index[slots[i]]] ?? NaN
+            else for (let i = 0; i < n; i++) buf[i] = raw[slots[i]]
             const op = filter.operator
-            if (op === FilterOperator.isSet)  { for (let i = 0; i < n; i++) { if (mask[i] && isNaN(buf[slots[i]])) mask[i] = 0 }; return }
-            if (op === FilterOperator.notSet) { for (let i = 0; i < n; i++) { if (mask[i] && !isNaN(buf[slots[i]])) mask[i] = 0 }; return }
+            if (op === FilterOperator.isSet)  { for (let i = 0; i < n; i++) { if (mask[i] && isNaN(buf[i])) mask[i] = 0 }; return }
+            if (op === FilterOperator.notSet) { for (let i = 0; i < n; i++) { if (mask[i] && !isNaN(buf[i])) mask[i] = 0 }; return }
             // For value operators, undefined filter value means "pass everything"
             if (filter.value == null) return
             const b = property.type === PropertyType.date ? +new Date(filter.value as any) : Number(filter.value)
             if (isNaN(b)) return
-            if (op === FilterOperator.lower)   { for (let i = 0; i < n; i++) { if (mask[i] && (isNaN(buf[slots[i]]) || buf[slots[i]] >= b)) mask[i] = 0 }; return }
-            if (op === FilterOperator.leq)     { for (let i = 0; i < n; i++) { if (mask[i] && (isNaN(buf[slots[i]]) || buf[slots[i]] >  b)) mask[i] = 0 }; return }
-            if (op === FilterOperator.greater) { for (let i = 0; i < n; i++) { if (mask[i] && (isNaN(buf[slots[i]]) || buf[slots[i]] <= b)) mask[i] = 0 }; return }
-            if (op === FilterOperator.geq)     { for (let i = 0; i < n; i++) { if (mask[i] && (isNaN(buf[slots[i]]) || buf[slots[i]] <  b)) mask[i] = 0 }; return }
-            if (op === FilterOperator.equal)   { for (let i = 0; i < n; i++) { if (mask[i] && buf[slots[i]] !== b) mask[i] = 0 }; return }
-            if (op === FilterOperator.equalNot){ for (let i = 0; i < n; i++) { if (mask[i] && buf[slots[i]] === b) mask[i] = 0 }; return }
+            if (op === FilterOperator.lower)   { for (let i = 0; i < n; i++) { if (mask[i] && (isNaN(buf[i]) || buf[i] >= b)) mask[i] = 0 }; return }
+            if (op === FilterOperator.leq)     { for (let i = 0; i < n; i++) { if (mask[i] && (isNaN(buf[i]) || buf[i] >  b)) mask[i] = 0 }; return }
+            if (op === FilterOperator.greater) { for (let i = 0; i < n; i++) { if (mask[i] && (isNaN(buf[i]) || buf[i] <= b)) mask[i] = 0 }; return }
+            if (op === FilterOperator.geq)     { for (let i = 0; i < n; i++) { if (mask[i] && (isNaN(buf[i]) || buf[i] <  b)) mask[i] = 0 }; return }
+            if (op === FilterOperator.equal)   { for (let i = 0; i < n; i++) { if (mask[i] && buf[i] !== b) mask[i] = 0 }; return }
+            if (op === FilterOperator.equalNot){ for (let i = 0; i < n; i++) { if (mask[i] && buf[i] === b) mask[i] = 0 }; return }
         }
     }
 
@@ -265,17 +271,18 @@ function applyLeafFilterMaskAnd(
 // AND group: each child filter narrows the mask — no intermediate arrays.
 // OR group: collects passes across children using a todoMask to skip already-passed slots.
 function applyGroupFilterMask(
-    group: FilterGroup, slots: Int32Array, mask: Uint8Array,
+    col: RowStore, group: FilterGroup, slots: Int32Array, mask: Uint8Array,
     properties: PropertyIndex, tags: TagIndex, tagCache: TagCache
 ): void {
-    if (!group.filters.length) return
+    const filters = group.filters.filter(f => !isSkippedFilter(col.rowKind, f, properties))
+    if (!filters.length) return
 
     if (group.groupOperator === FilterOperator.and) {
-        for (const f of group.filters) {
+        for (const f of filters) {
             if (f.isGroup)
-                applyGroupFilterMask(f as FilterGroup, slots, mask, properties, tags, tagCache)
+                applyGroupFilterMask(col, f as FilterGroup, slots, mask, properties, tags, tagCache)
             else
-                applyLeafFilterMaskAnd(f as Filter, slots, mask, properties, tags, tagCache)
+                applyLeafFilterMaskAnd(col, f as Filter, slots, mask, properties, tags, tagCache)
         }
         return
     }
@@ -287,16 +294,16 @@ function applyGroupFilterMask(
     const todoMask = new Uint8Array(mask)  // copy of parent-active slots
     mask.fill(0)                            // nothing passes yet
 
-    for (const f of group.filters) {
+    for (const f of filters) {
         let hasTodo = false
         for (let i = 0; i < n; i++) if (todoMask[i]) { hasTodo = true; break }
         if (!hasTodo) break
 
         const workMask = new Uint8Array(todoMask)
         if (f.isGroup)
-            applyGroupFilterMask(f as FilterGroup, slots, workMask, properties, tags, tagCache)
+            applyGroupFilterMask(col, f as FilterGroup, slots, workMask, properties, tags, tagCache)
         else
-            applyLeafFilterMaskAnd(f as Filter, slots, workMask, properties, tags, tagCache)
+            applyLeafFilterMaskAnd(col, f as Filter, slots, workMask, properties, tags, tagCache)
 
         for (let i = 0; i < n; i++) {
             if (workMask[i]) { mask[i] = 1; todoMask[i] = 0 }
@@ -320,10 +327,9 @@ function extractFromMask(slots: Int32Array, mask: Uint8Array): { valid: Int32Arr
 // ── Text / regex / plugin query (mask-based) ───────────────────────────────
 
 function filterByTextMask(
-    slots: Int32Array, mask: Uint8Array, queryText: string,
+    col: RowStore, slots: Int32Array, mask: Uint8Array, queryText: string,
     textProps: any[], tagProps: any[], tags: TagIndex
 ): void {
-    const col = useColumnStore()
     const query = queryText.toLocaleLowerCase()
     const n = slots.length
     for (let i = 0; i < n; i++) {
@@ -347,10 +353,9 @@ function filterByTextMask(
 }
 
 function filterByRegexMask(
-    slots: Int32Array, mask: Uint8Array, queryText: string,
+    col: RowStore, slots: Int32Array, mask: Uint8Array, queryText: string,
     textProps: any[], tagProps: any[], tags: TagIndex
 ): void {
-    const col = useColumnStore()
     let regex: RegExp
     try { regex = new RegExp(queryText, 'i') }
     catch (e) { console.error('Invalid regex pattern:', e); return }
@@ -377,9 +382,8 @@ function filterByRegexMask(
 
 // Returns the result's scores (instanceId -> score) when the plugin sent any.
 async function filterByPluginMask(
-    slots: Int32Array, mask: Uint8Array, fnc: string, ctx: ActionContext
+    col: RowStore, slots: Int32Array, mask: Uint8Array, fnc: string, ctx: ActionContext
 ): Promise<GroupScoreList | undefined> {
-    const col = useColumnStore()
     const sha1PropId = col.systemProps.SHA1
     const ids = col.instanceIds()
     const activeInstanceIds: number[] = []
@@ -389,7 +393,14 @@ async function filterByPluginMask(
     // Build the payload from a clone: `ctx` is `state.query.ctx`, which is
     // reactive. Mutating it here would retrigger CollectionManager's deep watch
     // on filterManager.state and loop the recompute endlessly.
-    const payloadCtx = { ...ctx, instanceIds: activeInstanceIds }
+    // File rows send their ids as file ids (the backend fills sha1s from them).
+    // Subimage rows send their ids; the backend searches their files (the result is matched
+    // back by hash).
+    const payloadCtx = col.rowKind === 'file'
+        ? { ...ctx, instanceIds: [], fileIds: activeInstanceIds }
+        : col.rowKind === 'subimage'
+        ? { ...ctx, instanceIds: [], subimageIds: activeInstanceIds }
+        : { ...ctx, instanceIds: activeInstanceIds }
     const result = await apiCallActions({ function: fnc, context: payloadCtx } as ExecuteActionPayload)
     if (!result?.groups?.length) return
     const group = result.groups[0]
@@ -430,7 +441,7 @@ function isPluginQuery(query: TextQuery | undefined): boolean {
 }
 
 async function filterQueryMask(
-    slots: Int32Array, mask: Uint8Array, query: TextQuery,
+    col: RowStore, slots: Int32Array, mask: Uint8Array, query: TextQuery,
     properties: PropertyIndex, tags: TagIndex
 ): Promise<GroupScoreList | undefined> {
     if (!query?.text) return
@@ -439,9 +450,9 @@ async function filterQueryMask(
     const textProps = props.filter(p => fullTextTypes.has(p.type))
     const tagProps  = props.filter(p => isTag(p.type))
 
-    if (query.type === 'text')  { filterByTextMask(slots, mask, query.text, textProps, tagProps, tags); return }
-    if (query.type === 'regex') { filterByRegexMask(slots, mask, query.text, textProps, tagProps, tags); return }
-    if (query.ctx && actions.index[query.type]) return await filterByPluginMask(slots, mask, query.type, query.ctx)
+    if (query.type === 'text')  { filterByTextMask(col, slots, mask, query.text, textProps, tagProps, tags); return }
+    if (query.type === 'regex') { filterByRegexMask(col, slots, mask, query.text, textProps, tagProps, tags); return }
+    if (query.ctx && actions.index[query.type]) return await filterByPluginMask(col, slots, mask, query.type, query.ctx)
 }
 
 // ── FilterManager ──────────────────────────────────────────────────────────
@@ -469,6 +480,10 @@ export class FilterManager {
     // undefined = not yet computed; null = no folder property exists.
     private _folderPropId: number | null | undefined = undefined
 
+    // Which rows the slots name (columnStore RowKind). Set by the CollectionManager.
+    rowKind: RowKind = 'instance'
+    get col(): RowStore { return rowStore(this.rowKind) }
+
     constructor(ctx: FilterContext, state?: FilterState) {
         this.ctx = ctx
         this.lastFilterId = null
@@ -492,6 +507,7 @@ export class FilterManager {
         const ids = new Set<number>()
         const collect = (group: FilterGroup) => {
             for (const f of group.filters) {
+                if (isSkippedFilter(this.rowKind, f, this.ctx.properties)) continue
                 if (f.isGroup) collect(f as FilterGroup)
                 else ids.add((f as Filter).propertyId)
             }
@@ -505,7 +521,7 @@ export class FilterManager {
     }
 
     private async _ensureColumns(): Promise<void> {
-        const col = useColumnStore()
+        const col = this.col
         const filterCols = this.getRequiredColumns()
         // Text and regex scan every text and tag column. A plugin query only matches the
         // backend's answer against sha1s: loading the text columns for it held the request back
@@ -552,7 +568,7 @@ export class FilterManager {
     // Incremental update: re-filters only the dirty subset, splices into result.
     async updateSelection(instanceIds: Set<number>) {
 
-        const col = useColumnStore()
+        const col = this.col
 
         const dirtySlots = new Set<number>()
         for (const id of instanceIds) {
@@ -602,12 +618,12 @@ export class FilterManager {
         try {
             await this._ensureColumns()
             scores = query?.text
-                ? await filterQueryMask(slots, mask, query, this.ctx.properties, this.ctx.tags)
+                ? await filterQueryMask(this.col, slots, mask, query, this.ctx.properties, this.ctx.tags)
                 : undefined
         } finally {
             if (searching) this.queryStatus.running--
         }
-        const col = useColumnStore()
+        const col = this.col
         if (full || !this.scores) this.scores = scores
         else if (scores) Object.assign(this.scores.valueIndex, scores.valueIndex)
 
@@ -622,7 +638,7 @@ export class FilterManager {
         }
 
         const tagCache = this.buildTagCache()
-        applyGroupFilterMask(this.state.filter, slots, mask, this.ctx.properties, this.ctx.tags, tagCache)
+        applyGroupFilterMask(col, this.state.filter, slots, mask, this.ctx.properties, this.ctx.tags, tagCache)
 
         return extractFromMask(slots, mask)
     }

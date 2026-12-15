@@ -1,4 +1,4 @@
-"""data.db layout 5 (module name kept from layout 3): schema, settings, open / create / refuse, transactions.
+"""data.db layout 6 (module name kept from layout 3): schema, settings, open / create / refuse, transactions.
 
 The source of truth is opti/01-sqlite-layout.md: §1 (platform requirements), §3 (file
 settings, connection settings, tables). `DDL` below is the SQL block of §3 copied verbatim.
@@ -15,7 +15,10 @@ from pathlib import Path
 
 from panoptic.core.databases.layout3 import table_ids
 
-LAYOUT_VERSION = 5
+LAYOUT_VERSION = 6
+# Layout 5 is layout 6 under the old names (images, files, instance_images, image_values…):
+# opened files of version 5 are renamed in place (`upgrade_5_to_6`).
+PREVIOUS_LAYOUT_VERSION = 5
 MIN_SQLITE_VERSION = (3, 37, 0)
 
 # Set once, when the file is created. `page_size` must come before the first table and before
@@ -37,72 +40,73 @@ CONNECTION_PRAGMAS = (
 
 # 01 §3, "Tables", verbatim.
 DDL = """\
--- Identity: image (content), file (location), instance (sample). Note 03.
+-- Identity: file (content), path (location), instance (sample). Note 03.
 -- AUTOINCREMENT on every table whose ids other rows or the engine refer to: an id is never
 -- reused, so it can be the engine slot (note 05 §2) and an undo can re-insert a row with its
 -- old id.
 
-CREATE TABLE images (
+CREATE TABLE files (
   id   INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind INTEGER NOT NULL,              -- 1 image. Other content types are appended later
   hash BLOB NOT NULL UNIQUE,          -- first byte names the hash algorithm, then the digest
   size INTEGER NOT NULL,              -- bytes
   sequence INTEGER NOT NULL
 ) STRICT;
-CREATE INDEX images_seq ON images(sequence);
+CREATE INDEX files_seq ON files(sequence);
 
-CREATE TABLE files (
+CREATE TABLE file_paths (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   folder_id INTEGER NOT NULL,         -- → folders.id
-  image_id  INTEGER NOT NULL,         -- → images.id
+  file_id  INTEGER NOT NULL,         -- → files.id
   name  TEXT NOT NULL,
   size  INTEGER NOT NULL,             -- size and mtime as of the last hash
   mtime INTEGER NOT NULL,             -- unix ms
   created_at INTEGER NOT NULL,        -- unix ms, when a scan added it
-  status INTEGER NOT NULL,            -- 0 present, 1 missing. The file is also missing when
+  status INTEGER NOT NULL,            -- 0 present, 1 missing. The path is also missing when
                                       -- any parent folder is
   status_scan_id INTEGER,             -- → scans.id, the scan or failed read that set the status
   added_scan_id  INTEGER,             -- → scans.id, the scan that found it as new
   sequence INTEGER NOT NULL
 ) STRICT;
-CREATE UNIQUE INDEX files_location ON files(folder_id, name);   -- the rescan join
-CREATE INDEX files_image   ON files(image_id);
-CREATE INDEX files_added   ON files(added_scan_id);              -- the report's new list
-CREATE  INDEX files_missing ON files(folder_id) WHERE status = 1; -- the report's missing list
-CREATE INDEX files_seq     ON files(sequence);
+CREATE UNIQUE INDEX file_paths_location ON file_paths(folder_id, name);   -- the rescan join
+CREATE INDEX file_paths_file ON file_paths(file_id);
+CREATE INDEX file_paths_added   ON file_paths(added_scan_id);              -- the report's new list
+CREATE  INDEX file_paths_missing ON file_paths(folder_id) WHERE status = 1; -- the report's missing list
+CREATE INDEX file_paths_seq     ON file_paths(sequence);
 
 CREATE TABLE instances (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   key TEXT NOT NULL UNIQUE,           -- the user's id, one key space per project
-  sequence INTEGER NOT NULL           -- also stamped when its image list changes
+  sequence INTEGER NOT NULL           -- also stamped when its file list changes
 ) STRICT;
 CREATE INDEX instances_seq ON instances(sequence);
 
--- The images of an instance, in the order the UI shows them. Owned by the instance: written
+-- The files of an instance, in the order the UI shows them. Owned by the instance: written
 -- whole with it and synced through its `sequence` (§3 notes), so no sequence of its own.
 -- No rows: the instance was never resolved to a picture.
-CREATE TABLE instance_images (
+CREATE TABLE instance_files (
   instance_id INTEGER NOT NULL,       -- → instances.id
   position    INTEGER NOT NULL,       -- 0, 1, 2… with no gap: the official order
-  image_id    INTEGER NOT NULL,       -- → images.id, the truth
-  file_id     INTEGER,                -- → files.id, a location hint for this image. NULL: no file
+  file_id    INTEGER NOT NULL,       -- → files.id, the truth
+  path_id     INTEGER,                -- → file_paths.id, a location hint for this file. NULL: no path
   PRIMARY KEY (instance_id, position)
 ) STRICT, WITHOUT ROWID;
-CREATE UNIQUE INDEX instance_images_image ON instance_images(image_id, instance_id);
-                                      -- re-pointing on a content change; an image once per instance
-CREATE INDEX instance_images_file ON instance_images(file_id) WHERE file_id IS NOT NULL;
-                                      -- re-pointing when a file goes
+CREATE UNIQUE INDEX instance_files_file ON instance_files(file_id, instance_id);
+                                      -- re-pointing on a content change; a file once per instance
+CREATE INDEX instance_files_path ON instance_files(path_id) WHERE path_id IS NOT NULL;
+                                      -- re-pointing when a path goes
 
--- Subimages: rectangles of an image, each an entity with its own id (§3 notes). They take the
--- image properties: their values are in subimage_values / subimage_tag_values. Written through
+-- Subimages: rectangles of an image file, each an entity with its own id (§3 notes). They take the
+-- file properties: their values are in subimage_values / subimage_tag_values. Written through
 -- commits, logged, undoable. A project with no subimage has empty subimage tables.
 CREATE TABLE subimages (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  image_id INTEGER NOT NULL,          -- → images.id, the parent image. Never changes
+  file_id INTEGER NOT NULL,          -- → files.id, the parent file (kind image). Never changes
   x0 INTEGER NOT NULL, y0 INTEGER NOT NULL, -- 0..10000, 1/10000 of the EXIF-rotated frame (§3 notes)
   x1 INTEGER NOT NULL, y1 INTEGER NOT NULL,
   sequence INTEGER NOT NULL
 ) STRICT;
-CREATE INDEX subimages_image ON subimages(image_id);         -- an image's subimages: overlays, purge
+CREATE INDEX subimages_file ON subimages(file_id);         -- a file's subimages: overlays, purge
 CREATE INDEX subimages_seq   ON subimages(sequence);
 
 -- Locations. A folder stores a name and a parent, not a path: a move or relink is one row.
@@ -120,7 +124,7 @@ CREATE TABLE folders (
   source_id INTEGER NOT NULL,         -- → file_sources.id
   parent INTEGER,                     -- → folders.id. NULL: the source's root folder
   name TEXT NOT NULL,                 -- '' for the root. Path = root_url + names down from the root
-  status INTEGER NOT NULL,            -- 0 present, 1 missing. Its subfolders and files are missing too
+  status INTEGER NOT NULL,            -- 0 present, 1 missing. Its subfolders and paths are missing too
   status_scan_id INTEGER,             -- → scans.id
   sequence INTEGER NOT NULL
 ) STRICT;
@@ -141,14 +145,14 @@ CREATE TABLE scans (
   sequence INTEGER NOT NULL
 ) STRICT;
 
--- Changed files (same location, new hash) waiting for a choice. Rebuilt for its scope by each
--- rescan of files, which writes a `scans` row in the same transaction. No AUTOINCREMENT:
+-- Changed paths (same location, new hash) waiting for a choice. Rebuilt for its scope by each
+-- rescan of files (mode 1), which writes a `scans` row in the same transaction. No AUTOINCREMENT:
 -- nothing refers to a pending change by id across rebuilds.
 CREATE TABLE pending_changes (
   id INTEGER PRIMARY KEY,
   scan_id INTEGER NOT NULL,           -- → scans.id
-  file_id INTEGER NOT NULL,           -- → files.id, already pointing to the new image
-  old_image_id INTEGER NOT NULL,      -- → images.id, the image before the change
+  path_id INTEGER NOT NULL,           -- → file_paths.id, already pointing to the new file
+  old_file_id INTEGER NOT NULL,      -- → files.id, the file before the change
   decision INTEGER,                   -- NULL open, 0 values follow, 1 new picture
   sequence INTEGER NOT NULL
 ) STRICT;
@@ -162,7 +166,7 @@ CREATE TABLE property_groups (
 CREATE TABLE properties (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   dtype TEXT,                         -- the property type (§4)
-  mode TEXT,                          -- 'image' (images and subimages) or 'instance'
+  mode TEXT,                          -- 'file' (files and subimages) or 'instance'
   name TEXT, access TEXT,
   tag_list_id INTEGER,                -- → tag_lists.id, for tag, multi_tags, weighted_multi_tags
   system_key TEXT,                    -- set for a system property (width, height, EXIF, sets…)
@@ -182,7 +186,7 @@ CREATE TABLE tags (
 ) STRICT;
 
 -- History (§7, and §6 for the entity_log options) and the sequence counter.
--- Row 0 is the baseline (§7 rule 11): inserted when the file is created, with source
+-- Row 0 is the baseline (§7 rule 11): inserted when data.db is created, with source
 -- 'baseline', active 1, redoable 0, undoable 0, author NULL. The three set properties and
 -- their tag lists (§3 notes, sets) are created in the same transaction, logged under commit 0.
 CREATE TABLE commits (
@@ -224,17 +228,17 @@ CREATE TABLE baseline (               -- one row: how far commit 0 reaches (§7 
 ) STRICT;
 INSERT INTO baseline (horizon, pending) VALUES (0, NULL);
 
--- User values, live rows only, on images, instances and subimages (no user file values,
+-- User values, live rows only, on files, instances and subimages (no user path values,
 -- note 03 §6). Property first in the key: one column = one contiguous range of one B-tree.
--- An 'image' property has its image cells in image_* and its subimage cells in subimage_*.
-CREATE TABLE image_values (
+-- A 'file' property has its file cells in file_* and its subimage cells in subimage_*.
+CREATE TABLE file_values (
   property_id INTEGER NOT NULL,       -- → properties.id
-  image_id    INTEGER NOT NULL,       -- → images.id
+  file_id    INTEGER NOT NULL,       -- → files.id
   value       ANY NOT NULL,           -- native INTEGER | REAL | TEXT (§4)
   sequence    INTEGER NOT NULL,
-  PRIMARY KEY (property_id, image_id)
+  PRIMARY KEY (property_id, file_id)
 ) STRICT, WITHOUT ROWID;
-CREATE INDEX image_values_seq ON image_values(sequence);
+CREATE INDEX file_values_seq ON file_values(sequence);
 
 CREATE TABLE instance_values (
   property_id INTEGER NOT NULL,
@@ -246,7 +250,7 @@ CREATE TABLE instance_values (
 CREATE INDEX instance_values_seq ON instance_values(sequence);
 
 CREATE TABLE subimage_values (
-  property_id INTEGER NOT NULL,       -- → properties.id, an 'image' property
+  property_id INTEGER NOT NULL,       -- → properties.id, a 'file' property
   subimage_id INTEGER NOT NULL,       -- → subimages.id
   value       ANY NOT NULL,
   sequence    INTEGER NOT NULL,
@@ -257,16 +261,16 @@ CREATE INDEX subimage_values_seq ON subimage_values(sequence);
 -- multi_tags, weighted_multi_tags and sets: one row per (entity, tag), property first. A `tag`
 -- cell holds one tag: it is a plain value (the tag id) in the value tables above (§4).
 -- The `tag_id` index serves tag deletes and set members (§3 notes, sets).
-CREATE TABLE image_tag_values (
+CREATE TABLE file_tag_values (
   property_id INTEGER NOT NULL,
-  image_id    INTEGER NOT NULL,       -- → images.id
+  file_id    INTEGER NOT NULL,       -- → files.id
   tag_id      INTEGER NOT NULL,       -- → tags.id
   sequence    INTEGER NOT NULL,
   weight      REAL,                   -- 0..1 for weighted_multi_tags, NULL for multi_tags
-  PRIMARY KEY (property_id, image_id, tag_id)
+  PRIMARY KEY (property_id, file_id, tag_id)
 ) STRICT, WITHOUT ROWID;
-CREATE INDEX image_tag_values_tag ON image_tag_values(tag_id);
-CREATE INDEX image_tag_values_seq ON image_tag_values(sequence);
+CREATE INDEX file_tag_values_tag ON file_tag_values(tag_id);
+CREATE INDEX file_tag_values_seq ON file_tag_values(sequence);
 
 CREATE TABLE instance_tag_values (
   property_id INTEGER NOT NULL,
@@ -313,7 +317,7 @@ BASELINE_COMMIT_SQL = (
 # property's name and its tag list's name.
 SET_PROPERTY_NAMES = {
     table_ids.SYSTEM_KEY_INSTANCE_SETS: 'Instance sets',
-    table_ids.SYSTEM_KEY_IMAGE_SETS: 'Image sets',
+    table_ids.SYSTEM_KEY_FILE_SETS: 'Image sets',
     table_ids.SYSTEM_KEY_SUBIMAGE_SETS: 'Subimage sets',
 }
 
@@ -485,6 +489,8 @@ def open_data_db(path, *, create: bool = True, readonly: bool = False,
     - `user_version` = `LAYOUT_VERSION`: opened.
     - `user_version` 0 and no schema object: a new file, created when `create` is true and the
       connection is not read-only.
+    - `user_version` 5 (the same layout under its old names): renamed in place to 6 first
+      (`upgrade_5_to_6`), unless the connection is read-only.
     - anything else: `LayoutVersionError` (a v2 file has `user_version` 0 and tables).
 
     `create=False` never makes a file: a missing file raises `sqlite3.OperationalError`.
@@ -506,6 +512,9 @@ def open_data_db(path, *, create: bool = True, readonly: bool = False,
         version, has_tables = _layout_state(conn)
         if version == 0 and not has_tables and create and not readonly:
             _create(conn, sets=sets)
+            version, has_tables = _layout_state(conn)
+        if version == PREVIOUS_LAYOUT_VERSION and not readonly:
+            upgrade_5_to_6(conn)
             version, has_tables = _layout_state(conn)
         if version != LAYOUT_VERSION:
             raise LayoutVersionError(path, version, has_tables)
@@ -634,3 +643,107 @@ def read_transaction(conn: sqlite3.Connection):
         if conn.in_transaction:
             conn.execute("ROLLBACK")
         cur.close()
+
+
+# --- user_version 5 -> 6: the rename of opti/sql-changes.md §6 step 1 ----------------------------
+
+# (old table, new table, [(old column, new column), …]) in the order they run: `files` frees its
+# name before `images` takes it; within a table, a column frees its name before another takes it.
+_RENAMES_5_TO_6 = (
+    ('files', 'file_paths', [('image_id', 'file_id')]),
+    ('instance_images', 'instance_files', [('file_id', 'path_id'), ('image_id', 'file_id')]),
+    ('subimages', 'subimages', [('image_id', 'file_id')]),
+    ('pending_changes', 'pending_changes', [('file_id', 'path_id'), ('old_image_id', 'old_file_id')]),
+    ('image_values', 'file_values', [('image_id', 'file_id')]),
+    ('image_tag_values', 'file_tag_values', [('image_id', 'file_id')]),
+)
+# Logged field renames in `entity_log.changes`, per table id.
+_LOG_FIELD_RENAMES_5_TO_6 = {
+    table_ids.INSTANCES: {'images': 'files'},
+    table_ids.FILE_PATHS: {'image_id': 'file_id'},
+}
+
+
+def upgrade_5_to_6(conn: sqlite3.Connection) -> None:
+    """Rename a layout 5 data.db to the names of layout 6 in place, in one transaction.
+
+    Tables and columns by ALTER TABLE RENAME, indexes dropped and made again under their new
+    names, `images` rebuilt as `files` with `kind` = 1 (a STRICT table cannot take a NOT NULL
+    column without a default, and the new file has none), its ids and AUTOINCREMENT counter
+    kept. Stored names: `properties.mode` 'image' → 'file', `system_key` 'image_sets' →
+    'file_sets'. The log is rewritten to the new field names: instance `images` → `files`,
+    path `image_id` → `file_id`, file purges get `kind`: 1 first, property rows the new mode
+    and system key. Nothing else changes: ids, sequences, table ids and tombstones stay.
+    """
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        version = conn.execute("PRAGMA user_version").fetchone()[0]
+        if version == PREVIOUS_LAYOUT_VERSION:
+            _rename_5_to_6(conn)
+            conn.execute(f"PRAGMA user_version = {LAYOUT_VERSION}")
+        conn.execute("COMMIT")
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+
+
+def _rename_5_to_6(conn: sqlite3.Connection) -> None:
+    tables = [old for old, _new, _cols in _RENAMES_5_TO_6] + ['images']
+    for (name,) in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL AND tbl_name IN "
+            "(SELECT value FROM json_each(?))", (json.dumps(tables),)).fetchall():
+        conn.execute(f"DROP INDEX {name}")
+    for old, new, columns in _RENAMES_5_TO_6:
+        if old != new:
+            conn.execute(f"ALTER TABLE {old} RENAME TO {new}")
+        for a, b in columns:
+            conn.execute(f"ALTER TABLE {new} RENAME COLUMN {a} TO {b}")
+    row = conn.execute("SELECT seq FROM sqlite_sequence WHERE name = 'images'").fetchone()
+    conn.execute("ALTER TABLE images RENAME TO images_v5")
+    statements = ddl_statements()
+    conn.execute(next(s for s in statements if s.lstrip().startswith('CREATE TABLE files (')
+                      or '\nCREATE TABLE files (' in s))
+    conn.execute("INSERT INTO files (id, kind, hash, size, sequence) "
+                 f"SELECT id, {table_ids.KIND_IMAGE}, hash, size, sequence FROM images_v5")
+    conn.execute("DROP TABLE images_v5")   # and its sqlite_sequence row
+    if row is not None:   # the INSERT above made a row from the ids alive; purged ids count too
+        conn.execute("DELETE FROM sqlite_sequence WHERE name = 'files'")
+        conn.execute("INSERT INTO sqlite_sequence (name, seq) VALUES ('files', ?)", (row[0],))
+    have = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'index'")}
+    for statement in statements:
+        bare = ' '.join(line for line in statement.splitlines() if not line.lstrip().startswith('--'))
+        words = bare.split()
+        if 'INDEX' in words[:3] and words[words.index('INDEX') + 1] not in have:
+            conn.execute(statement)
+    conn.execute("UPDATE properties SET mode = ? WHERE mode = ?",
+                 (table_ids.MODE_FILE, table_ids.MODE_IMAGE_V5))
+    conn.execute("UPDATE properties SET system_key = ? WHERE system_key = ?",
+                 (table_ids.SYSTEM_KEY_FILE_SETS, table_ids.SYSTEM_KEY_IMAGE_SETS_V5))
+    _rewrite_log_5_to_6(conn)
+
+
+def _rewrite_log_5_to_6(conn: sqlite3.Connection) -> None:
+    ids = (table_ids.INSTANCES, table_ids.FILE_PATHS, table_ids.FILES, table_ids.PROPERTIES)
+    rows = conn.execute(
+        "SELECT table_id, k1, k2, k3, commit_id, changes FROM entity_log WHERE changes IS NOT NULL "
+        f"AND table_id IN {ids}").fetchall()
+    updates = []
+    for table_id, k1, k2, k3, commit_id, text in rows:
+        changes = json.loads(text)
+        if table_id == table_ids.FILES:
+            new = {'kind': table_ids.KIND_IMAGE, **changes} if 'kind' not in changes else changes
+        elif table_id == table_ids.PROPERTIES:
+            new = dict(changes)
+            if new.get('mode') == table_ids.MODE_IMAGE_V5:
+                new['mode'] = table_ids.MODE_FILE
+            if new.get('system_key') == table_ids.SYSTEM_KEY_IMAGE_SETS_V5:
+                new['system_key'] = table_ids.SYSTEM_KEY_FILE_SETS
+        else:
+            names = _LOG_FIELD_RENAMES_5_TO_6[table_id]
+            new = {names.get(k, k): v for k, v in changes.items()}
+        if new != changes or list(new) != list(changes):
+            updates.append((json.dumps(new, separators=(',', ':'), ensure_ascii=False),
+                            table_id, k1, k2, k3, commit_id))
+    conn.executemany("UPDATE entity_log SET changes = ? WHERE table_id = ? AND k1 = ? AND k2 = ? "
+                     "AND k3 = ? AND commit_id = ?", updates)

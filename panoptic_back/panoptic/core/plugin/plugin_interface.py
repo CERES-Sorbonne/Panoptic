@@ -85,6 +85,7 @@ class PluginProjectInterface:
         register_folder_delete: Callable,
         on_commit: Callable[[], None] | None = None,
         register_vector_type_delete: Callable | None = None,
+        register_new_files: Callable | None = None,
     ):
         self._name         = plugin_name
         self.base_path     = Path(base_path)
@@ -97,6 +98,7 @@ class PluginProjectInterface:
         self._reg_delete   = register_folder_delete
         self._on_commit    = on_commit
         self._reg_vector_type_delete = register_vector_type_delete
+        self._reg_new_files = register_new_files
         # Serializes this plugin's ensure_* and tag-creating writes across its threads
         self.__lock = _plugin_lock(self._project_path, plugin_name)
 
@@ -211,8 +213,71 @@ class PluginProjectInterface:
         return sorted(self.get_instances(id=list(order)), key=lambda inst: order[inst.id])
 
     def sha1s_of(self, ctx: ActionContext) -> List[str]:
-        """Unique non-empty sha1s of instances_of(ctx), in first-seen order."""
-        return list(dict.fromkeys(i.sha1 for i in self.instances_of(ctx) if i.sha1))
+        """Unique sha1s an action was called on, in first-seen order: those of
+        `ctx.file_ids` when given, else of the selected instances, else of every file (not
+        only the files with an instance: a scan makes no instance)."""
+        if ctx.file_ids:
+            hashes = self.file_sha1s(ctx.file_ids)
+            return list(dict.fromkeys(hashes[f] for f in ctx.file_ids if f in hashes))
+        if ctx.instance_ids:
+            return list(dict.fromkeys(i.sha1 for i in self.instances_of(ctx) if i.sha1))
+        hashes = self.file_sha1s()
+        return [hashes[f] for f in sorted(hashes)]
+
+    # Files: the content, one per hash (`files.id`). A scan makes files and no instance, so
+    # a compute over the project's images (vectors, clustering, ...) walks files.
+
+    def list_files(self, ids: Iterable[int] | None = None,
+                   folder_id: int | None = None) -> list[dict]:
+        """Files by id: `{file_id, sha1, kind, size, path_ids, paths}` (hex sha1, full
+        paths, present ones first). `ids`: only these files; `folder_id`: files with a path
+        in that folder or under it. Files with no instance are listed."""
+        with self.__reader() as r:
+            return l5.read_files(r, None if ids is None else list(ids), folder_id)
+
+    def file_sha1s(self, file_ids: Iterable[int] | None = None) -> dict[int, str]:
+        """{file id: hex sha1} (all files when None)."""
+        with self.__reader() as r:
+            return r.file_hashes(None if file_ids is None else list(file_ids))
+
+    def file_ids_of(self, sha1s: Iterable[str]) -> dict[str, int]:
+        """{hex sha1: file id} for the hashes that have a file."""
+        with self.__reader() as r:
+            return r.file_ids(list(sha1s))
+
+    def files_of(self, ctx: ActionContext) -> list[int]:
+        """File ids an action was called on: `ctx.file_ids`, else the cover files of
+        `ctx.instance_ids` (in selection order, distinct), else every file."""
+        if ctx.file_ids:
+            return list(dict.fromkeys(ctx.file_ids))
+        with self.__reader() as r:
+            if ctx.instance_ids:
+                return l5.cover_files(r, list(dict.fromkeys(ctx.instance_ids)))
+            return [fid for (fid,) in r.conn.execute("SELECT id FROM files ORDER BY id")]
+
+    def file_values(self, property_id: int, file_ids: Iterable[int] | None = None) -> dict:
+        """{file id: value} of a file (API mode 'sha1') property; a tag cell is a list of tag
+        ids. Same as cell_values(property_id, 'file', file_ids)."""
+        return self.cell_values(property_id, 'file', file_ids)
+
+    def set_file_values(self, property_id: int, values: Mapping[int, Any], *,
+                        tag_color: int | Callable[[str], int] | None = None) -> Commit | None:
+        """Write {file id: value} for a file property in one commit (same value rules as
+        set_sha1_values_many: None clears, tag labels make new tags). See set_file_values_many."""
+        return self.set_file_values_many({property_id: values}, tag_color=tag_color)
+
+    def set_file_values_many(self, values: Mapping[int, Mapping[int, Any]], *,
+                             tag_color: int | Callable[[str], int] | None = None) -> Commit | None:
+        """Write {property_id: {file id: value}} for file properties, all in one undoable
+        commit (joining the action call's unit). Raises KeyError for an unknown file id."""
+        wanted = {fid for cells in values.values() for fid in cells}
+        sha1s = self.file_sha1s(wanted) if wanted else {}
+        missing = wanted - set(sha1s)
+        if missing:
+            raise KeyError(f'Unknown file ids: {sorted(missing)}')
+        return self.set_sha1_values_many(
+            {pid: {sha1s[fid]: v for fid, v in cells.items()} for pid, cells in values.items()},
+            tag_color=tag_color)
 
     def get_instances_under_folder(self, folder_id: int | None) -> List[Instance]:
         """Instances of the files in a folder and all its sub-folders. None means all."""
@@ -450,8 +515,8 @@ class PluginProjectInterface:
 
     # ------------------------------------------------------------------
     # Layout 5: subimages, cells by row id, weighted tags, sets (09 §5, `plugin_api`)
-    # Rows are named by id; `level` is 'instance' | 'image' | 'subimage' (None: the
-    # property's first level); subimage coordinates are fractions 0..1. Each write is one
+    # Rows are named by id; `level` is 'instance' | 'file' | 'subimage' (None: the
+    # property's first level; 'image' is accepted for 'file'); subimage coordinates are fractions 0..1. Each write is one
     # commit (joining the action call's group, D4), undone as one.
     # ------------------------------------------------------------------
 
@@ -472,15 +537,18 @@ class PluginProjectInterface:
             return w._api_commit(w.writer.commit(self._name, None, changes, group_id=gid))
         return self.__write(fn, None)
 
-    def subimages(self, image_ids: Iterable[int] | None = None,
-                  ids: Iterable[int] | None = None) -> list[dict]:
-        """Subimage rows {id, image_id, x0, y0, x1, y1} (fractions 0..1), by id."""
+    def subimages(self, file_ids: Iterable[int] | None = None,
+                  ids: Iterable[int] | None = None, *, image_ids: Iterable[int] | None = None) -> list[dict]:
+        """Subimage rows {id, file_id, x0, y0, x1, y1} (fractions 0..1), by id. `image_id`
+        repeats `file_id`, and `image_ids=` is accepted for `file_ids=` (older names)."""
+        if file_ids is None:
+            file_ids = image_ids
         with self.__reader() as r:
-            return l5.read_subimages(r, None if image_ids is None else list(image_ids),
+            return l5.read_subimages(r, None if file_ids is None else list(file_ids),
                                      None if ids is None else list(ids))
 
     def create_subimages(self, rects: Iterable[tuple]) -> list[int]:
-        """Create subimages from (image_id, x0, y0, x1, y1), coordinates as fractions 0..1 of
+        """Create subimages from (file_id, x0, y0, x1, y1), coordinates as fractions 0..1 of
         the EXIF-rotated frame (rounded to 1/10000). Returns the new ids, in order."""
         rects = list(rects)
         if not rects:
@@ -508,7 +576,7 @@ class PluginProjectInterface:
     def set_values(self, property_id: int, values: Mapping, *, level: str | None = None) -> Commit | None:
         """Write {row: value} for one property in one commit; None clears a cell.
 
-        With `level`, rows are instance / image / subimage ids. Without it, the legacy keys:
+        With `level`, rows are instance / file / subimage ids. Without it, the legacy keys:
         sha1 for a sha1-mode property, instance id for an id-mode one (set_sha1_values /
         set_instance_values)."""
         if level is None:
@@ -533,7 +601,7 @@ class PluginProjectInterface:
             lambda r, w: l5.value_changes(r, property_id, tags, level, {'weighted_multi_tags'}))
 
     def sets(self, kind: str) -> dict[str, int]:
-        """{set name: set id} of a kind ('instance' | 'image' | 'subimage')."""
+        """{set name: set id} of a kind ('instance' | 'file' | 'subimage'; 'image' = 'file')."""
         with self.__reader() as r:
             return l5.read_sets(r, kind)
 
@@ -738,6 +806,13 @@ class PluginProjectInterface:
 
     def on_import_complete(self, callback: Callable[[int | None], None]) -> None:
         self._reg_import_complete(callback)
+
+    def on_new_files(self, callback: Callable[[list[int]], None]) -> None:
+        """callback(file_ids) after an import made new files (ids of the files that did not
+        exist before it, ascending). Called after on_import_complete; not called when the
+        import made no new file."""
+        if self._reg_new_files:
+            self._reg_new_files(callback)
 
     def on_folder_delete(self, callback: Callable[[List[Folder]], None]) -> None:
         self._reg_delete(callback)

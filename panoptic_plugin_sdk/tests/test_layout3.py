@@ -62,7 +62,7 @@ def test_vendored_layout3_matches_the_backend():
 
 
 def test_new_project_is_layout3_with_system_properties(project):
-    assert raw(project, "PRAGMA user_version") == [(5,)]   # layout 5
+    assert raw(project, "PRAGMA user_version") == [(6,)]   # layout 6
     d = ProjectData('MyPlugin', project)
     try:
         keys = {p.system_key for p in d.get_properties() if p.system_key}
@@ -91,7 +91,7 @@ def test_unit_is_one_commit_and_answers_from_its_buffer(data, project):
         # the tables do not show the unit's writes yet: one inactive commit, log only
         assert data.property(prop.id) is not None and data.get_properties(id=prop.id) == []
         assert plugin_commits(project) == [(unit.commit_id, 0, 0, 'alice')]
-        assert raw(project, "SELECT COUNT(*) FROM image_values WHERE property_id = ?", (prop.id,)) == [(0,)]
+        assert raw(project, "SELECT COUNT(*) FROM file_values WHERE property_id = ?", (prop.id,)) == [(0,)]
     cid = unit.commit_id
     assert plugin_commits(project) == [(cid, 1, 1, 'alice')]
     assert raw(project, "SELECT COUNT(DISTINCT commit_id) FROM entity_log WHERE commit_id = ?", (cid,)) == [(1,)]
@@ -257,7 +257,7 @@ def test_backend_project_read_and_written_by_the_sdk(ref_project):
 # layout 5 plugin API: subimages, weighted tags, sets (09 §5)
 
 def test_subimages_weighted_tags_and_sets_in_one_unit(data, project):
-    img1, img2 = [r[0] for r in raw(project, "SELECT id FROM images ORDER BY id LIMIT 2")]
+    img1, img2 = [r[0] for r in raw(project, "SELECT id FROM files ORDER BY id LIMIT 2")]
     with data.write_unit(author='bob'):
         det = data.add_property('det', 'weighted_multi_tags', 'sha1')
         cat = data.add_tag(det.id, 'cat').id
@@ -289,7 +289,7 @@ def test_subimages_weighted_tags_and_sets_in_one_unit(data, project):
 
 
 def test_sub_sets_and_row_edits_in_a_unit(data, project):
-    img1, img2 = [r[0] for r in raw(project, "SELECT id FROM images ORDER BY id LIMIT 2")]
+    img1, img2 = [r[0] for r in raw(project, "SELECT id FROM files ORDER BY id LIMIT 2")]
     with data.write_unit(author='bob'):
         subs = data.create_subimages([(img1, 0, 0, 0.5, 0.5), (img2, 0, 0, 1, 1)])
         top = data.ensure_set('subimage', 'top')

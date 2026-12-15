@@ -36,13 +36,16 @@ class GenerateAtlasTask(Task):
         self.max_workers = min(os.cpu_count() or 4, 10)
 
     def start(self):
-        instances = self._project.get_instances()
-        sha1s     = list({i.sha1 for i in instances})
+        # every file, with or without an instance (a scan creates no instance)
+        from panoptic.core.databases.layout3 import file_reads
+        with self._project._data_reader() as reader:
+            hashes = file_reads.file_rows(reader)['hashes']
+        sha1s = list(dict.fromkeys(h for h in hashes if h))
         self.state.total = len(sha1s)
         self._notify()
 
         if not sha1s:
-            logger.info('No instances — skipping atlas generation')
+            logger.info('No files — skipping atlas generation')
             return
 
         atlas_dir = self._project.folder / 'atlas'

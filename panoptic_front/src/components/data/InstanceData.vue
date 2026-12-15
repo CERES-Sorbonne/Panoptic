@@ -11,10 +11,9 @@
        </InstanceData>
 -->
 <script setup lang="ts">
+import { useRowColumnStore, useRowEntryStore } from '@/data/composables/useRows'
 defineOptions({ inheritAttrs: false })
 import { reactive, getCurrentInstance, onUnmounted, watch } from 'vue'
-import { useColumnStore } from '@/data/stores/columnStore'
-import { useInstanceStore } from '@/data/stores/instanceStore'
 import { usePanopticStore } from '@/data/stores/panopticStore'
 import { useDataStore } from '@/data/stores/dataStore'
 
@@ -23,9 +22,9 @@ const props = defineProps<{
     propIds:      number[]
 }>()
 
-const columnStore   = useColumnStore()
+const columnStore   = useRowColumnStore()
 const data          = useDataStore()
-const instanceStore = useInstanceStore()
+const instanceStore = useRowEntryStore()
 const panoptic      = usePanopticStore()
 const uid           = String(getCurrentInstance()!.uid)
 

@@ -168,14 +168,20 @@ export const apiGetFileSources = async () => {
     return keysToCamel(res.data)
 }
 
-export const apiGetTagCounts = async (propertyId?: number) => {
-    const params = propertyId !== undefined ? { property_id: propertyId } : {}
+/** Tag counts. Instance level (default): instance and file cells, `instance_count` +
+ *  `sha1_count`; file / subimage level: `count`, rows of that level holding the tag. */
+export type TagCount = { tag_id: number; instance_count?: number; sha1_count?: number; count?: number }
+
+export const apiGetTagCounts = async (propertyId?: number, level: RowLevel = 'instance') => {
+    const params: Record<string, any> = propertyId !== undefined ? { property_id: propertyId } : {}
+    if (level !== 'instance') params.level = level
     const res = await projectApi.get('/tags/counts', { params })
-    return res.data as { tag_id: number; instance_count: number; sha1_count: number }[]
+    return res.data as TagCount[]
 }
 
-export const apiGetFolderCounts = async () => {
-    const res = await projectApi.get('/folders/counts')
+/** Rows of the level under each folder, parents included. */
+export const apiGetFolderCounts = async (level: RowLevel = 'instance') => {
+    const res = await projectApi.get('/folders/counts', { params: level !== 'instance' ? { level } : {} })
     return res.data as Record<string, number>
 }
 
@@ -246,8 +252,12 @@ export async function apiConfirmImport(params) {
     return keysToCamel(res.data) as { taskId: string }
 }
 
-export const apiExportProperties = async (name?: string, images?: number[], key?: string, properties?: number[], exportImages = false) => {
-    let res = await projectApi.post('/export', { name, images, properties, exportImages, key })
+export const apiExportProperties = async (name?: string, images?: number[], key?: string, properties?: number[], exportImages = false,
+    opts?: { level?: 'instance' | 'file'; fileIds?: number[]; fileIdColumn?: boolean }) => {
+    await projectApi.post('/export', {
+        name, images, properties, export_images: exportImages, key,
+        level: opts?.level ?? 'instance', file_ids: opts?.fileIds, file_id_column: opts?.fileIdColumn ?? false,
+    })
 }
 
 export async function apiReImportFolder(folderId: number) {
@@ -603,12 +613,181 @@ export async function apiGenerateAtlas() {
 
 export async function apiGetDelta(
     since: number,
-    opts?: { fullPropIds?: number[]; pointPropIds?: number[]; instanceIds?: number[] }
-): Promise<LoadResult> {
+    opts?: { fullPropIds?: number[]; pointPropIds?: number[]; instanceIds?: number[]; files?: boolean; levels?: RowLevel[] }
+): Promise<LoadResult & { fileDelta?: FileDelta, levelDeltas?: Partial<Record<RowLevel, LevelDelta>> }> {
     const params: Record<string, string> = { since: String(since) }
+    if (opts?.files) params.files = 'true'
+    if (opts?.levels?.length) params.levels = opts.levels.join(',')
     if (opts?.fullPropIds?.length)  params.full_prop_ids  = opts.fullPropIds.join(',')
     if (opts?.pointPropIds?.length) params.point_prop_ids = opts.pointPropIds.join(',')
     if (opts?.instanceIds?.length)  params.instance_ids   = opts.instanceIds.join(',')
     const res = await projectApi.get('/delta', { params })
-    return keysToCamel(res.data) as LoadResult
+    return keysToCamel(res.data) as LoadResult & { fileDelta?: FileDelta, levelDeltas?: Partial<Record<RowLevel, LevelDelta>> }
+}
+// ---------------------------------------------------------------------------
+// Files by id (opti/sql-changes.md §6 step 2). Here a file is the storage file (one per
+// hash, `files.id`), not a path: the instance routes' `fileId` is a path id. A file property
+// has mode 'sha1'. The file row store (columnStore RowKind 'file') reads them.
+// ---------------------------------------------------------------------------
+
+export type FileBaseBatch = {
+    ids: number[]
+    hashes: (string | null)[]
+    sizes: number[]
+    kinds: number[]
+    /** per file: its path ids, present paths first */
+    pathIds: number[][]
+    /** per file: its full paths, same order as pathIds */
+    paths: (string | null)[][]
+    /** first line only */
+    total?: number
+}
+
+export type FileColumnBatch = {
+    fileColumns: { propertyId: number, ids: number[], values: string[] }[]
+    state: { counterFileValue?: number, maxFileValue?: number }
+}
+
+export type FileDelta = {
+    ids?: number[]
+    hashes?: (string | null)[]
+    sizes?: number[]
+    kinds?: number[]
+    pathIds?: number[][]
+    paths?: (string | null)[][]
+    emptyFiles?: number[]
+    emptyPaths?: number[]
+    values?: { propertyId: number, ids: number[], values: string[] }[]
+    emptyValues?: { propertyId: number, fileId: number }[]
+}
+
+export type LevelCounts = {
+    instances: number
+    files: number
+    paths: number
+    filesWithInstance: number
+    subimages?: number
+}
+
+export type FileValueWrite = { propertyId: number, fileId: number, value: any }
+
+function _projectUrl(path: string) {
+    const projectId = usePanopticStore().connectionState?.connectedProject
+    return `${(import.meta as any).env.VITE_API_ROUTE}/projects/${projectId}${path}`
+}
+
+/** Every file, with or without an instance. */
+export async function apiStreamFileBase(callback: (batch: FileBaseBatch) => void | Promise<void>) {
+    await _streamNdjson<FileBaseBatch>(_projectUrl('/files/base'), callback)
+}
+
+/** Values of a file property keyed by file id; values are JSON strings. */
+export async function apiStreamFileColumn(propId: number, callback: (batch: FileColumnBatch) => void | Promise<void>) {
+    await _streamNdjson<FileColumnBatch>(_projectUrl(`/files/column/${propId}`), callback)
+}
+
+/** {fileId: {propId: value}}; instance properties are skipped. */
+/** Values of some rows of a level (the visible ones): `{row id: {prop id: value}}`. */
+export async function apiGetRowValues(level: RowLevel, ids: number[], propIds: number[]): Promise<Record<number, Record<number, any>>> {
+    const res = await projectApi.post(`/rows/${level}/values`, { ids, prop_ids: propIds })
+    return res.data
+}
+
+/** Some rows of a level, in the /rows/{level}/base shape (a file's paths, a subimage's file and
+ *  rectangle). Unknown ids are left out. */
+export async function apiGetRows(level: RowLevel, ids: number[]): Promise<RowBaseBatch> {
+    const res = await projectApi.post(`/rows/${level}/rows`, { ids })
+    return keysToCamel(res.data) as RowBaseBatch
+}
+
+export async function apiGetFileValues(fileIds: number[], propIds: number[]): Promise<Record<number, Record<number, any>>> {
+    const res = await projectApi.post('/files/values', { ids: fileIds, prop_ids: propIds })
+    return res.data
+}
+
+/** One undoable commit; a null value clears the cell, a tag value is a list of tag ids. */
+export async function apiSetFileValues(values: FileValueWrite[]): Promise<{ ok: boolean, written: number }> {
+    const res = await projectApi.post('/commit/file_values', {
+        values: values.map(v => ({ property_id: v.propertyId, file_id: v.fileId, value: v.value }))
+    })
+    return res.data
+}
+
+/** The delta since a sequence with its file part (`fileDelta`); the other fields as apiGetDelta. */
+export async function apiGetDeltaWithFiles(since: number): Promise<LoadResult & { fileDelta?: FileDelta }> {
+    const res = await projectApi.get('/delta', { params: { since: String(since), files: 'true' } })
+    return keysToCamel(res.data) as LoadResult & { fileDelta?: FileDelta }
+}
+
+export async function apiGetLevelCounts(): Promise<LevelCounts> {
+    const res = await projectApi.get('/counts')
+    return keysToCamel(res.data) as LevelCounts
+}
+
+/** One new instance per file, cover = that file; one undoable commit. Returns the new ids. */
+export async function apiCreateInstancesFromFiles(fileIds: number[]): Promise<{ ids: number[] }> {
+    const res = await projectApi.post('/instances/create', { file_ids: fileIds })
+    return keysToCamel(res.data)
+}
+
+// ---------------------------------------------------------------------------
+// Rows by level (opti/sql-changes.md §7 step 2): one set of routes for instance, file and
+// subimage rows. `parents` is the index to the level above: an instance's cover file (storage
+// file id), a subimage's file; files have none.
+// ---------------------------------------------------------------------------
+
+export type RowLevel = 'instance' | 'file' | 'subimage'
+
+export type RowBaseBatch = {
+    ids: number[]
+    /** instance: cover file id; subimage: file id; absent for files */
+    parents?: (number | null)[]
+    /** instance: cover hash; file: its hash; subimage: its file's hash */
+    hashes: (string | null)[]
+    /** instance: the cover's path id (number | null); file: every path id of the file */
+    pathIds?: (number | null)[] | number[][]
+    /** instance: the cover's full path; file: every full path of the file */
+    paths?: (string | null)[] | (string | null)[][]
+    /** file only */
+    sizes?: number[]
+    kinds?: number[]
+    /** subimage only: the rectangle, fractions 0..1 of the EXIF-rotated frame */
+    x0?: number[]; y0?: number[]; x1?: number[]; y1?: number[]
+    /** first line only */
+    total?: number
+    level?: RowLevel
+}
+
+export type RowColumnBatch = {
+    propertyId: number
+    ids: number[]
+    /** JSON strings */
+    values: string[]
+    /** first line only */
+    total?: number
+}
+
+export type LevelDelta = Omit<RowBaseBatch, 'total' | 'level'> & {
+    removed: number[]
+    values: { propertyId: number, ids: number[], values: string[] }[]
+    emptyValues: { propertyId: number, id: number }[]
+}
+
+export type RowValueWrite = { propertyId: number, id: number, value: any }
+
+export async function apiStreamRowsBase(level: RowLevel, callback: (batch: RowBaseBatch) => void | Promise<void>) {
+    await _streamNdjson<RowBaseBatch>(_projectUrl(`/rows/${level}/base`), callback)
+}
+
+/** Values of a property keyed by row id of the level (HTTP 400: no cells at that level). */
+export async function apiStreamRowsColumn(level: RowLevel, propId: number, callback: (batch: RowColumnBatch) => void | Promise<void>) {
+    await _streamNdjson<RowColumnBatch>(_projectUrl(`/rows/${level}/column/${propId}`), callback)
+}
+
+/** One undoable commit; a null value clears the cell, a tag value is a list of tag ids. */
+export async function apiSetRowValues(level: RowLevel, values: RowValueWrite[]): Promise<{ ok: boolean, written: number }> {
+    const res = await projectApi.post(`/commit/rows/${level}/values`, {
+        values: values.map(v => ({ property_id: v.propertyId, id: v.id, value: v.value }))
+    })
+    return res.data
 }

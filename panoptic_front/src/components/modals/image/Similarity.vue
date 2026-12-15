@@ -8,7 +8,8 @@
 // the version/emit contract to be observed by hand.)
 import { ActionResult, Instance, ScoreInterval } from '@/data/models';
 import { SelectedImages } from '@/core/GroupManager';
-import { useColumnStore } from '@/data/stores/columnStore';
+import { useRowColumnStore, useRowKind } from '@/data/composables/useRows';
+import { levelContext } from '@/core/group/convertGroupResult';
 import { computed, markRaw, nextTick, onMounted, Reactive, reactive, ref, shallowRef, watch } from 'vue';
 import { watchDebounced } from '@vueuse/core';
 import wTT from '@/components/tooltips/withToolTip.vue'
@@ -25,6 +26,10 @@ const actions = useActionStore()
 const data = useDataStore()
 const project = useProjectStore()
 const tabStore = useTabStore()
+// Instance or file rows (the modal provides the level): the query names the shown row at
+// that level and the sha1 results land on that level's rows.
+const rowKind = useRowKind()
+const col = useRowColumnStore()
 
 type ScoreMeta = { min: number, max: number, maxIsBest: boolean, description: string }
 
@@ -87,7 +92,6 @@ const properties = computed(() => Object.keys(props.visibleProperties).map(k => 
 // result sets.
 function processResult(res: ActionResult) {
     if (!res || !res.groups || !res.groups.length) return
-    const col = useColumnStore()
     const group = res.groups[0]
     const hasScores = !!group.scores
 
@@ -146,8 +150,7 @@ function processResult(res: ActionResult) {
 async function setSimilar() {
     if (!actions.hasSimilaryFunction) return
     const func = actions.defaultActions['similar']
-    const ctx = actions.getContext(func)
-    ctx.instanceIds = [props.image.id]
+    const ctx = levelContext(rowKind, [props.image.id], actions.getContext(func))
     const res = await actions.getSimilarImages(ctx)
     processResult(res)
 }
@@ -178,7 +181,6 @@ function updateResults() {
     // Collapse to one cell per sha1, keeping the (score-ordered) first slot as the
     // representative. `piles` carries the instances each cell stands for, so selecting a
     // cell selects them all and the count badge shows how many.
-    const col = useColumnStore()
     const ids = col.instanceIds()
     const sha1s = col.sha1s()
     const list: Instance[] = []
@@ -231,7 +233,6 @@ function toggleFilter() {
 // ── Select all ──────────────────────────────────────────────────────────────
 // The panel selects in the global namespace (as the similarity GroupManager did), so the
 // modal's paint/stamp actions keep seeing the same selection.
-const col = useColumnStore()
 const allSelected = computed(() => {
     col.selectionTick()
     const ids = allIds.value

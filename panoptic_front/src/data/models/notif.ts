@@ -48,9 +48,25 @@ export interface UploadConfirm {
     key: string
     colToProperty: { [key: number]: Property }
     errors: { [key: number]: UploadError }
+    /** read-only columns (system properties), not imported: column index → name */
+    ignored?: { [key: number]: string }
+}
+
+/** What a key id import changes (verify step) */
+export interface ImportPreview {
+    updated: number
+    created: number
+    /** Images of the new instances after their first (rows repeating a new id) */
+    attached?: number
+    written: number
+    cleared: number
+    failed: number
+    /** [row, column name] */
+    conflicts: [number, string][]
 }
 
 export interface ImportVerify {
-    missingRows: number[]
-    newInstancesCount: number[]
+    /** [row, key, reason] */
+    missingRows: [number, string, string][]
+    preview?: ImportPreview
 }

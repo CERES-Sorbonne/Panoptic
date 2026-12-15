@@ -45,8 +45,8 @@ def expected(name: str) -> dict:
 
 def _l3_mode(p: dict) -> str:
     if p['system_key']:
-        return 'image' if p['system_key'] in IMAGE_SYSTEM else 'instance'
-    return 'image' if p['mode'] == 'sha1' else 'instance'
+        return 'file' if p['system_key'] in IMAGE_SYSTEM else 'instance'
+    return 'file' if p['mode'] == 'sha1' else 'instance'
 
 
 def _sha1_ok(s) -> bool:
@@ -131,7 +131,7 @@ def _write_structure(conn, v2, built: Built) -> dict:
             images[sha1] = len(images) + 1
     next_source = max([s[0] for s in sources], default=0)
     with write_transaction(conn) as (cur, seq):
-        cur.executemany("INSERT INTO images (id, hash, size, sequence) VALUES (?, ?, 0, ?)",
+        cur.executemany("INSERT INTO files (kind, id, hash, size, sequence) VALUES (1, ?, ?, 0, ?)",
                         [(i, codec.hash_from_hex(h), seq) for h, i in images.items()])
         source_of_root = {}
         for sid, dtype, name, root_url, metadata, sync in sources:
@@ -164,15 +164,15 @@ def _write_structure(conn, v2, built: Built) -> dict:
             [(fid, source_of_root[root_of(fid)], parent, '' if parent is None else fname, seq)
              for fid, _sid, _path, fname, parent in folders])
         cur.executemany(
-            "INSERT INTO files (id, folder_id, image_id, name, size, mtime, created_at, status, "
+            "INSERT INTO file_paths (id, folder_id, file_id, name, size, mtime, created_at, status, "
             "status_scan_id, added_scan_id, sequence) VALUES (?, ?, ?, ?, 0, ?, ?, 0, NULL, NULL, ?)",
             [(fid, folder_id, images[sha1], fname, _ms_from_local(created), _ms_from_local(created), seq)
              for fid, fname, folder_id, sha1, created in files if sha1 in images])
         cur.executemany("INSERT INTO instances (id, key, sequence) VALUES (?, ?, ?)",
                         [(iid, str(iid), seq) for iid, _file_id, _sha1 in instances])
         cur.executemany(
-            "INSERT INTO instance_images (instance_id, position, image_id, file_id) VALUES (?, 0, ?, ?)",
-            [(iid, images[sha1], file_id or None) for iid, file_id, sha1 in instances if sha1 in images])
+            "INSERT INTO instance_files (instance_id, position, file_id, path_id) VALUES (?, 0, ?, ?)",
+            [(iid, images[sha1], path_id or None) for iid, path_id, sha1 in instances if sha1 in images])
     return images
 
 
@@ -186,10 +186,10 @@ def _write_values(w: Writer, v2, built: Built, props: list, images: dict) -> Non
     # image system values: from the first file of each image (inventory §2.15)
     for sha1, width, height, fmt in v2.execute(
             "SELECT sha1, width, height, format FROM files ORDER BY id").fetchall():
-        image_id = images.get(sha1)
+        file_id = images.get(sha1)
         for key, v in (('width', width), ('height', height), ('format', fmt)):
-            if image_id is not None and v is not None and key in system:
-                values.setdefault((system[key], image_id), v)
+            if file_id is not None and v is not None and key in system:
+                values.setdefault((system[key], file_id), v)
     for iid_text, cells in exp['instance_values'].items():
         iid = int(iid_text)
         for pid_text, v in cells.items():
@@ -202,12 +202,12 @@ def _write_values(w: Writer, v2, built: Built, props: list, images: dict) -> Non
             if dtype not in TAG_DTYPES and not _native_ok(dtype, v):
                 built.skipped.add((iid, p['id']))
                 continue
-            if _l3_mode(p) == 'image':
-                image_id = instance_image.get(iid)
-                if image_id is None:
+            if _l3_mode(p) == 'file':
+                file_id = instance_image.get(iid)
+                if file_id is None:
                     built.skipped.add((iid, p['id']))
                     continue
-                values[(p['id'], image_id)] = v
+                values[(p['id'], file_id)] = v
             else:
                 values[(p['id'], iid)] = v
     if values:

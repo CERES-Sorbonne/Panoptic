@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from panoptic.core.databases.layout3 import codec
 from panoptic.core.databases.layout3.schema import read_transaction
 from panoptic.core.databases.layout3.table_ids import (
-    FILE_SOURCES, IMAGE_TAG_VALUES, IMAGE_VALUES, INSTANCE_TAG_VALUES, INSTANCE_VALUES,
+    FILE_SOURCES, FILE_TAG_VALUES, FILE_VALUES, INSTANCE_TAG_VALUES, INSTANCE_VALUES,
     INSTANCES, MODE_LEVELS, PROPERTIES, PROPERTY_GROUPS, SET_SYSTEM_KEYS,
     SUBIMAGE_TAG_VALUES, SUBIMAGE_VALUES, TABLES, TAG_TABLE_IDS, TAGS, TAG_LISTS, value_table_id,
 )
@@ -39,13 +39,13 @@ SCHEMA_TABLES = {PROPERTIES: 'properties', PROPERTY_GROUPS: 'property_groups', T
 
 _PROPERTY_COLUMNS = ('id', 'dtype', 'mode', 'name', 'access', 'tag_list_id', 'system_key',
                      'property_group_id', 'sequence')
-_FILE_COLUMNS = ('id', 'folder_id', 'image_id', 'name', 'size', 'mtime', 'created_at', 'status',
+_PATH_COLUMNS = ('id', 'folder_id', 'file_id', 'name', 'size', 'mtime', 'created_at', 'status',
                  'status_scan_id', 'added_scan_id', 'sequence')
 _INSTANCE_COLUMNS = ('id', 'key', 'sequence')
-_SUBIMAGE_COLUMNS = ('id', 'image_id', 'x0', 'y0', 'x1', 'y1', 'sequence')
+_SUBIMAGE_COLUMNS = ('id', 'file_id', 'x0', 'y0', 'x1', 'y1', 'sequence')
 _FOLDER_COLUMNS = ('id', 'source_id', 'parent', 'name', 'status', 'status_scan_id', 'sequence')
 _SOURCE_COLUMNS = ('id', 'dtype', 'name', 'root_url', 'excludes', 'metadata', 'sequence')
-_IMAGE_COLUMNS = ('id', 'hash', 'size', 'sequence')
+_FILE_COLUMNS = ('id', 'kind', 'hash', 'size', 'sequence')
 
 # Above this many cells of one property, a delta reads the property's whole range instead of
 # one key lookup per cell.
@@ -76,18 +76,18 @@ class Column:
 
 
 @dataclass
-class InstanceImages:
+class InstanceFiles:
     """The instance → images map as a CSR (01 §3 notes, instances): the images of
-    `instance_ids[k]` are `image_ids[offsets[k]:offsets[k + 1]]`, in `position` order, with
-    their file hints in `file_ids`. Instances with an empty list are not in it."""
+    `instance_ids[k]` are `file_ids[offsets[k]:offsets[k + 1]]`, in `position` order, with
+    their file hints in `path_ids`. Instances with an empty list are not in it."""
     instance_ids: list = field(default_factory=list)
     offsets: list = field(default_factory=lambda: [0])
-    image_ids: list = field(default_factory=list)
     file_ids: list = field(default_factory=list)
+    path_ids: list = field(default_factory=list)
 
     def lists(self) -> dict[int, list[tuple]]:
-        """instance id → [(image_id, file_id), …] in position order."""
-        o, im, fi = self.offsets, self.image_ids, self.file_ids
+        """instance id → [(file_id, path_id), …] in position order."""
+        o, im, fi = self.offsets, self.file_ids, self.path_ids
         return {iid: list(zip(im[o[k]:o[k + 1]], fi[o[k]:o[k + 1]]))
                 for k, iid in enumerate(self.instance_ids)}
 
@@ -108,7 +108,7 @@ class Changes:
     # (table_id, property_id, row_id) -> the cell now: tag ids, or (tag id, weight) when weighted
     tag_cells: dict = field(default_factory=dict)
     images: list = field(default_factory=list)       # rows with sequence > since (dicts)
-    instances: list = field(default_factory=list)    # each with its whole `images` list (rule 3)
+    instances: list = field(default_factory=list)    # each with its whole `files` list (rule 3)
     # instance id -> its list now, re-read whole; None for an instance deleted in the window
     instance_lists: dict = field(default_factory=dict)
     subimages: list = field(default_factory=list)    # rows with sequence > since; deletes are table 8 tombstones
@@ -199,8 +199,8 @@ class Reader:
         """Every cell of one property at one level: one range read of its table (01 §1
         operation 1, note 05 §5.2).
 
-        `level` is the row level: None = the mode's first (instances, or images for an 'image'
-        property); `LEVEL_SUBIMAGE` reads an 'image' property's subimage cells. `rows`
+        `level` is the row level: None = the mode's first (instances, or files for a 'file'
+        property); `LEVEL_SUBIMAGE` reads a 'file' property's subimage cells. `rows`
         restricts the read to these row ids of that level.
         """
         with self.snapshot():
@@ -277,67 +277,67 @@ class Reader:
 
     # --- identity ------------------------------------------------------------------------------
 
-    def instance_images(self, ids=None) -> InstanceImages:
-        """The instance → images map: one scan of `instance_images` in key order, so each
+    def instance_files(self, ids=None) -> InstanceFiles:
+        """The instance → images map: one scan of `instance_files` in key order, so each
         instance's images come in `position` order (01 §3 notes, instances)."""
-        sql = "SELECT instance_id, image_id, file_id FROM instance_images"
+        sql = "SELECT instance_id, file_id, path_id FROM instance_files"
         params = ()
         if ids is not None:
             sql += " WHERE instance_id IN (SELECT value FROM json_each(?))"
             params = (_ids_json(ids),)
-        out = InstanceImages()
+        out = InstanceFiles()
         last = None
-        for iid, image_id, file_id in self.conn.execute(sql + " ORDER BY instance_id, position", params):
+        for iid, file_id, path_id in self.conn.execute(sql + " ORDER BY instance_id, position", params):
             if iid != last:
                 if last is not None:
-                    out.offsets.append(len(out.image_ids))
+                    out.offsets.append(len(out.file_ids))
                 out.instance_ids.append(iid)
                 last = iid
-            out.image_ids.append(image_id)
             out.file_ids.append(file_id)
+            out.path_ids.append(path_id)
         if last is not None:
-            out.offsets.append(len(out.image_ids))
+            out.offsets.append(len(out.file_ids))
         return out
 
     def _attach_lists(self, rows: list[dict]) -> list[dict]:
-        """Give each instance row its `images` list, [(image_id, file_id), …] by position."""
+        """Give each instance row its `files` list, [(file_id, path_id), …] by position."""
         if rows:
-            lists = self.instance_images([r['id'] for r in rows]).lists()
+            lists = self.instance_files([r['id'] for r in rows]).lists()
             for r in rows:
-                r['images'] = lists.get(r['id'], [])
+                r['files'] = lists.get(r['id'], [])
         return rows
 
     # --- subimages -----------------------------------------------------------------------------
 
-    def subimages(self, ids=None, image_ids=None) -> list[dict]:
-        """Subimage rows (id, image_id, x0..y1 in 1/10000, sequence), by id."""
+    def subimages(self, ids=None, file_ids=None) -> list[dict]:
+        """Subimage rows (id, file_id, x0..y1 in 1/10000, sequence), by id."""
         where, params = [], []
         if ids is not None:
             where.append("id IN (SELECT value FROM json_each(?))")
             params.append(_ids_json(ids))
-        if image_ids is not None:
-            where.append("image_id IN (SELECT value FROM json_each(?))")
-            params.append(_ids_json(image_ids))
+        if file_ids is not None:
+            where.append("file_id IN (SELECT value FROM json_each(?))")
+            params.append(_ids_json(file_ids))
         sql = f"SELECT {', '.join(_SUBIMAGE_COLUMNS)} FROM subimages"
         if where:
             sql += " WHERE " + " AND ".join(where)
         return _dicts(_SUBIMAGE_COLUMNS, self.conn.execute(sql + " ORDER BY id", params))
 
-    def image_subimages(self, image_ids=None) -> dict[int, list[int]]:
-        """image id → its subimage ids, ascending (index `subimages_image`)."""
-        sql, params = "SELECT image_id, id FROM subimages", ()
-        if image_ids is not None:
-            sql += " WHERE image_id IN (SELECT value FROM json_each(?))"
-            params = (_ids_json(image_ids),)
+    def image_subimages(self, file_ids=None) -> dict[int, list[int]]:
+        """image id → its subimage ids, ascending (index `subimages_file`)."""
+        sql, params = "SELECT file_id, id FROM subimages", ()
+        if file_ids is not None:
+            sql += " WHERE file_id IN (SELECT value FROM json_each(?))"
+            params = (_ids_json(file_ids),)
         out: dict[int, list[int]] = {}
-        for image_id, sid in self.conn.execute(sql + " ORDER BY image_id, id", params):
-            out.setdefault(image_id, []).append(sid)
+        for file_id, sid in self.conn.execute(sql + " ORDER BY file_id, id", params):
+            out.setdefault(file_id, []).append(sid)
         return out
 
     # --- sets ----------------------------------------------------------------------------------
 
     def set_properties(self) -> dict[str, dict]:
-        """system_key (`instance_sets`, `image_sets`, `subimage_sets`) → its property row
+        """system_key (`instance_sets`, `file_sets`, `subimage_sets`) → its property row
         (01 §3 notes, sets). Found by system key, never by id."""
         keys = list(SET_SYSTEM_KEYS)
         rows = self.conn.execute(
@@ -376,21 +376,21 @@ class Reader:
                     todo.append(c)
         return out
 
-    def image_hashes(self, ids=None) -> dict[int, str]:
+    def file_hashes(self, ids=None) -> dict[int, str]:
         """Image id → hex sha1 (D9). Hashes of another algorithm are left out."""
         if ids is None:
-            rows = self.conn.execute("SELECT id, hash FROM images")
+            rows = self.conn.execute("SELECT id, hash FROM files")
         else:
             rows = self.conn.execute(
-                "SELECT id, hash FROM images WHERE id IN (SELECT value FROM json_each(?))",
+                "SELECT id, hash FROM files WHERE id IN (SELECT value FROM json_each(?))",
                 (_ids_json(ids),))
         out = {}
-        for image_id, blob in rows:
+        for file_id, blob in rows:
             if len(blob) == 21 and blob[0] == codec.HASH_SHA1:
-                out[image_id] = blob[1:].hex()
+                out[file_id] = blob[1:].hex()
         return out
 
-    def image_ids(self, hexes) -> dict[str, int]:
+    def file_ids(self, hexes) -> dict[str, int]:
         """Hex sha1 → image id, for the hashes that have an image row."""
         hexes = list(dict.fromkeys(hexes))
         out = {}
@@ -398,9 +398,9 @@ class Reader:
             chunk = hexes[start:start + 500]
             blobs = [codec.hash_from_hex(h) for h in chunk]
             marks = ', '.join('?' * len(blobs))
-            for blob, image_id in self.conn.execute(
-                    f"SELECT hash, id FROM images WHERE hash IN ({marks})", blobs):
-                out[bytes(blob)[1:].hex()] = image_id
+            for blob, file_id in self.conn.execute(
+                    f"SELECT hash, id FROM files WHERE hash IN ({marks})", blobs):
+                out[bytes(blob)[1:].hex()] = file_id
         return out
 
     # --- structure -----------------------------------------------------------------------------
@@ -456,22 +456,22 @@ class Reader:
         if folder_ids is not None:
             where.append("folder_id IN (SELECT value FROM json_each(?))")
             params.append(_ids_json(folder_ids))
-        sql = f"SELECT {', '.join(_FILE_COLUMNS)} FROM files"
+        sql = f"SELECT {', '.join(_PATH_COLUMNS)} FROM file_paths"
         if where:
             sql += " WHERE " + " AND ".join(where)
-        return _dicts(_FILE_COLUMNS, self.conn.execute(sql + " ORDER BY id", params))
+        return _dicts(_PATH_COLUMNS, self.conn.execute(sql + " ORDER BY id", params))
 
-    def instances(self, ids=None, file_ids=None) -> list[dict]:
-        """Instance rows, each with `images`: [(image_id, file_id), …] in position order."""
+    def instances(self, ids=None, path_ids=None) -> list[dict]:
+        """Instance rows, each with `files`: [(file_id, path_id), …] in position order."""
         where, params = [], []
         if ids is not None:
             where.append("id IN (SELECT value FROM json_each(?))")
             params.append(_ids_json(ids))
-        if file_ids is not None:
+        if path_ids is not None:
             # any entry of the list with one of these file hints
-            where.append("id IN (SELECT instance_id FROM instance_images "
-                         "WHERE file_id IN (SELECT value FROM json_each(?)))")
-            params.append(_ids_json(file_ids))
+            where.append("id IN (SELECT instance_id FROM instance_files "
+                         "WHERE path_id IN (SELECT value FROM json_each(?)))")
+            params.append(_ids_json(path_ids))
         sql = f"SELECT {', '.join(_INSTANCE_COLUMNS)} FROM instances"
         if where:
             sql += " WHERE " + " AND ".join(where)
@@ -490,29 +490,29 @@ class Reader:
             ch.tombstones = self.conn.execute(
                 "SELECT table_id, k1, k2, k3, sequence FROM tombstones WHERE sequence > ? "
                 "ORDER BY sequence", (since,)).fetchall()
-            for table_id in (INSTANCE_VALUES, IMAGE_VALUES, SUBIMAGE_VALUES):
+            for table_id in (INSTANCE_VALUES, FILE_VALUES, SUBIMAGE_VALUES):
                 info = TABLES[table_id]
                 ch.values[table_id] = self.conn.execute(
                     f"SELECT property_id, {info.keys[1]}, value, sequence FROM {info.table} "
                     "WHERE sequence > ?", (since,)).fetchall()
-            for table_id in (INSTANCE_TAG_VALUES, IMAGE_TAG_VALUES, SUBIMAGE_TAG_VALUES):
+            for table_id in (INSTANCE_TAG_VALUES, FILE_TAG_VALUES, SUBIMAGE_TAG_VALUES):
                 info = TABLES[table_id]
                 ch.tag_rows[table_id] = self.conn.execute(
                     f"SELECT property_id, {info.keys[1]}, tag_id, weight, sequence FROM {info.table} "
                     "WHERE sequence > ?", (since,)).fetchall()
             ch.tag_cells = self._touched_tag_cells(ch)
-            ch.images = _dicts(_IMAGE_COLUMNS, self.conn.execute(
-                f"SELECT {', '.join(_IMAGE_COLUMNS)} FROM images WHERE sequence > ?", (since,)))
+            ch.images = _dicts(_FILE_COLUMNS, self.conn.execute(
+                f"SELECT {', '.join(_FILE_COLUMNS)} FROM files WHERE sequence > ?", (since,)))
             # readers rule 3: a newer instance row means its whole list is re-read
             ch.instances = self._attach_lists(_dicts(_INSTANCE_COLUMNS, self.conn.execute(
                 f"SELECT {', '.join(_INSTANCE_COLUMNS)} FROM instances WHERE sequence > ?", (since,))))
             ch.instance_lists = {k1: None for table_id, k1, _k2, _k3, _s in ch.tombstones
                                  if table_id == INSTANCES}
-            ch.instance_lists.update({r['id']: r['images'] for r in ch.instances})
+            ch.instance_lists.update({r['id']: r['files'] for r in ch.instances})
             ch.subimages = _dicts(_SUBIMAGE_COLUMNS, self.conn.execute(
                 f"SELECT {', '.join(_SUBIMAGE_COLUMNS)} FROM subimages WHERE sequence > ?", (since,)))
-            ch.files = _dicts(_FILE_COLUMNS, self.conn.execute(
-                f"SELECT {', '.join(_FILE_COLUMNS)} FROM files WHERE sequence > ?", (since,)))
+            ch.files = _dicts(_PATH_COLUMNS, self.conn.execute(
+                f"SELECT {', '.join(_PATH_COLUMNS)} FROM file_paths WHERE sequence > ?", (since,)))
             ch.folders = _dicts(_FOLDER_COLUMNS, self.conn.execute(
                 f"SELECT {', '.join(_FOLDER_COLUMNS)} FROM folders WHERE sequence > ?", (since,)))
             ch.small = self._small_tables(since, {t[0] for t in ch.tombstones})

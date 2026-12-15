@@ -7,6 +7,9 @@ import { SortDirection } from '@/core/SortManager';
 import wTT from '../tooltips/withToolTip.vue';
 import { PropertyType } from '@/data/models';
 import GroupOptionDropdown from '../dropdowns/GroupOptionDropdown.vue';
+import Dropdown from '../dropdowns/Dropdown.vue';
+import { VIEW_MODES } from '@/components/scrollers/types';
+import type { CardView } from '@/core/group/types';
 import { useDataStore } from '@/data/stores/dataStore';
 
 const data = useDataStore()
@@ -30,6 +33,19 @@ function setDirection(propertyId: number, value: SortDirection) {
 
 function setSortType(propertyId: number, value: GroupSortType) {
     props.manager.setGroupOption(propertyId, {type: value})
+}
+
+// Only the last level can be drawn as cards: its groups become packed images in the grid of
+// the level above, as a cover or a mosaic. null = headers again. The CollectionManager rebuilds
+// the tree when the header levels change.
+function setCardView(propertyId: number, view: CardView | null) {
+    if (view) props.manager.setGroupOption(propertyId, { cardView: view })
+    props.manager.setCards(propertyId, view !== null)
+}
+
+function cardIcon(option: GroupOption) {
+    if (!option.cards) return 'bi-stack'
+    return VIEW_MODES.find(m => m.mode === (option.cardView ?? 'single'))?.icon ?? 'bi-stack'
 }
 
 function updateGroupOption(propertyId: number, option: GroupOption) {
@@ -80,6 +96,27 @@ const groups = computed(() => {
                     <i class="bi bi-arrow-down bbw" @click="setDirection(group.property.id, SortDirection.Ascending)"></i>
                 </wTT>
                 <div v-if="group.property.type == PropertyType.date" class="bbw"><GroupOptionDropdown :option="group.option" @change="e => updateGroupOption(group.property.id, e)"/></div>
+                <!-- Only the last level can be cards: headers, or one packed image per group. -->
+                <Dropdown v-if="index == groups.length - 1" placement="bottom-start">
+                    <template #button>
+                        <wTT message="main.menu.sort.group_cards_tooltip">
+                            <i class="bi bbw" :class="[cardIcon(group.option), { 'selected-mode': group.option.cards }]"></i>
+                        </wTT>
+                    </template>
+                    <template #popup="{ hide }">
+                        <div class="mode-menu">
+                            <div class="mode-option" :class="{ selected: !group.option.cards }"
+                                @click="setCardView(group.property.id, null); hide()">
+                                <i class="bi bi-list-nested"></i><span>{{ $t('main.menu.sort.group_headers_mode') }}</span>
+                            </div>
+                            <div v-for="m in VIEW_MODES" :key="m.mode" class="mode-option"
+                                :class="{ selected: group.option.cards && (group.option.cardView ?? 'single') === m.mode }"
+                                @click="setCardView(group.property.id, m.mode); hide()">
+                                <i class="bi" :class="m.icon"></i><span>{{ $t('main.group.' + m.label) }}</span>
+                            </div>
+                        </div>
+                    </template>
+                </Dropdown>
             </template>
             <i v-if="props.isLoading" class="spinner-grow spinner-grow-sm loading ms-1"></i>
         </div>
@@ -123,5 +160,33 @@ const groups = computed(() => {
 
 .bbw:hover {
     background-color: rgb(240, 240, 240);
+}
+
+.selected-mode {
+    color: var(--primary);
+}
+
+.mode-menu {
+    padding: 3px;
+}
+
+.mode-option {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 10px 4px 8px;
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+    white-space: nowrap;
+    color: var(--text-secondary);
+}
+
+.mode-option:hover {
+    background-color: var(--hover-bg);
+    color: var(--text-primary);
+}
+
+.mode-option.selected {
+    color: var(--primary);
 }
 </style>

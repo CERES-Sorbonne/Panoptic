@@ -29,13 +29,13 @@ active row is a purge, alive otherwise, re-inserted from the hash and size of it
 it comes back (`_resolve_images`). An image with no log row is content: its row is never touched
 here.
 
-An instance's logged field `images` is its whole ordered list of `[image_id, file_id]` pairs:
-resolving an instance writes its `instances` row and rewrites its `instance_images` rows
+An instance's logged field `images` is its whole ordered list of `[file_id, path_id]` pairs:
+resolving an instance writes its `instances` row and rewrites its `instance_files` rows
 (positions 0..n-1), stamped through `instances.sequence`. A tag row's state is `(weight,)`:
 NULL for `multi_tags`, a REAL for `weighted_multi_tags` (normalized by the property's dtype).
 
 Structure (step 4): a file needs its folder alive, a folder its parent and its source, a file
-and every image of an instance their image, and the unique indexes (`files_location`, `folders_location`,
+and every image of an instance their image, and the unique indexes (`file_paths_location`, `folders_location`,
 `folders_root`, `instances.key`, `images.hash`) must hold. A pass whose result breaks one of these raises `ConflictError`, and the caller's
 transaction writes nothing (`_check_structure`). The observed columns of files and folders are
 never written here.
@@ -46,8 +46,9 @@ from itertools import groupby
 from panoptic.core.databases.layout3 import codec
 from panoptic.core.databases.layout3.errors import ConflictError
 from panoptic.core.databases.layout3.table_ids import (
-    SUBIMAGES, SUBIMAGE_TAG_VALUES, SUBIMAGE_VALUES, FILES, FILE_SOURCES, FOLDERS, IMAGES, IMAGE_TAG_VALUES,
-    IMAGE_VALUES, INSTANCES, INSTANCE_TAG_VALUES, INSTANCE_VALUES, LEVEL_IMAGE, LEVEL_INSTANCE, LEVEL_SUBIMAGE, LogKind, MODE_IMAGE,
+    KIND_IMAGE, SUBIMAGES, SUBIMAGE_TAG_VALUES, SUBIMAGE_VALUES, FILE_PATHS, FILE_SOURCES, FOLDERS, FILES,
+    FILE_TAG_VALUES,
+    FILE_VALUES, INSTANCES, INSTANCE_TAG_VALUES, INSTANCE_VALUES, LEVEL_FILE, LEVEL_INSTANCE, LEVEL_SUBIMAGE, LogKind, MODE_FILE,
     MODE_INSTANCE, OBSERVED_DEFAULTS, OP_CREATE, OP_DELETE, OP_UPDATE, PROPERTIES,
     PROPERTY_GROUPS, SET_TAG_LIST_IDS, TABLES, TAGS, TAG_LISTS, TAG_ROW_DTYPES, TAG_TABLE_IDS, TableInfo,
 )
@@ -55,35 +56,35 @@ from panoptic.core.databases.layout3.table_ids import (
 # Owners before the rows they own: tag lists own tags; properties and tags own value rows;
 # images own their value rows and subimages; instances and subimages own their value rows. Sources, folders, files and instances come in that order so that the structure
 # check and the instance references see their final state.
-RESOLVE_ORDER = (TAG_LISTS, PROPERTY_GROUPS, PROPERTIES, TAGS, IMAGES,
-                 FILE_SOURCES, FOLDERS, FILES, INSTANCES, SUBIMAGES,
-                 INSTANCE_VALUES, IMAGE_VALUES, SUBIMAGE_VALUES,
-                 INSTANCE_TAG_VALUES, IMAGE_TAG_VALUES, SUBIMAGE_TAG_VALUES)
+RESOLVE_ORDER = (TAG_LISTS, PROPERTY_GROUPS, PROPERTIES, TAGS, FILES,
+                 FILE_SOURCES, FOLDERS, FILE_PATHS, INSTANCES, SUBIMAGES,
+                 INSTANCE_VALUES, FILE_VALUES, SUBIMAGE_VALUES,
+                 INSTANCE_TAG_VALUES, FILE_TAG_VALUES, SUBIMAGE_TAG_VALUES)
 
 # The value and tag tables a property's rows can live in.
-PROPERTY_ROW_TABLES = (INSTANCE_VALUES, IMAGE_VALUES, SUBIMAGE_VALUES,
-                       INSTANCE_TAG_VALUES, IMAGE_TAG_VALUES, SUBIMAGE_TAG_VALUES)
+PROPERTY_ROW_TABLES = (INSTANCE_VALUES, FILE_VALUES, SUBIMAGE_VALUES,
+                       INSTANCE_TAG_VALUES, FILE_TAG_VALUES, SUBIMAGE_TAG_VALUES)
 
 # The mode a property must have for its rows to live in each table.
 TABLE_MODE = {INSTANCE_VALUES: MODE_INSTANCE, INSTANCE_TAG_VALUES: MODE_INSTANCE,
-              IMAGE_VALUES: MODE_IMAGE, IMAGE_TAG_VALUES: MODE_IMAGE,
-              SUBIMAGE_VALUES: MODE_IMAGE, SUBIMAGE_TAG_VALUES: MODE_IMAGE}
+              FILE_VALUES: MODE_FILE, FILE_TAG_VALUES: MODE_FILE,
+              SUBIMAGE_VALUES: MODE_FILE, SUBIMAGE_TAG_VALUES: MODE_FILE}
 
 # The row owner of each value table (k2): an instance, an image or a subimage.
 ROW_OWNER = {INSTANCE_VALUES: INSTANCES, INSTANCE_TAG_VALUES: INSTANCES,
-             IMAGE_VALUES: IMAGES, IMAGE_TAG_VALUES: IMAGES,
+             FILE_VALUES: FILES, FILE_TAG_VALUES: FILES,
              SUBIMAGE_VALUES: SUBIMAGES, SUBIMAGE_TAG_VALUES: SUBIMAGES}
 
 # The value and tag tables of each row level, and the property mode whose cells they hold.
 MODE_TABLES = {LEVEL_INSTANCE: (INSTANCE_VALUES, INSTANCE_TAG_VALUES),
-               LEVEL_IMAGE: (IMAGE_VALUES, IMAGE_TAG_VALUES),
+               LEVEL_FILE: (FILE_VALUES, FILE_TAG_VALUES),
                LEVEL_SUBIMAGE: (SUBIMAGE_VALUES, SUBIMAGE_TAG_VALUES)}
-_LEVEL_MODE = {LEVEL_INSTANCE: MODE_INSTANCE, LEVEL_IMAGE: MODE_IMAGE, LEVEL_SUBIMAGE: MODE_IMAGE}
+_LEVEL_MODE = {LEVEL_INSTANCE: MODE_INSTANCE, LEVEL_FILE: MODE_FILE, LEVEL_SUBIMAGE: MODE_FILE}
 
 # Tables whose result rows hold observed columns or unique keys besides the id: upserted with
 # `ON CONFLICT (id) DO UPDATE` (never `INSERT OR REPLACE`, which would reset the observed
 # columns and silently delete a row holding the same unique key).
-STRUCTURE_TABLES = (FILE_SOURCES, FOLDERS, FILES, INSTANCES)
+STRUCTURE_TABLES = (FILE_SOURCES, FOLDERS, FILE_PATHS, INSTANCES)
 
 PENDING_TABLE = 'temp.resolve_pending'
 _PENDING_DDL = (
@@ -97,9 +98,9 @@ IDS_TABLE = 'temp.resolve_ids'
 
 # JSON-encoded columns of the result tables (`changes` holds them as plain JSON values).
 # An instance's `images` is not a column: its stored form is this JSON text, built from the
-# `instance_images` rows (`instance_lists`).
+# `instance_files` rows (`instance_lists`).
 JSON_FIELDS = {(TAGS, 'parents'), (FILE_SOURCES, 'excludes'), (FILE_SOURCES, 'metadata'),
-               (INSTANCES, 'images')}
+               (INSTANCES, 'files')}
 # BLOB columns, held in `changes` as hex text (JSON has no bytes). None since layout 5 (the
 # box region key is gone); kept for the codepaths that honour it.
 HEX_FIELDS: set = set()
@@ -158,7 +159,7 @@ def _logged_fields(info: TableInfo, changes) -> dict:
 
 def value_columns(info: TableInfo) -> tuple[str, ...]:
     """Columns of the result table besides the key and `sequence`. An instance's `images` is
-    not among them: it is its `instance_images` rows."""
+    not among them: it is its `instance_files` rows."""
     if info.log is LogKind.VALUE:
         return ('value',)
     if info.log is LogKind.TAG_ROW:
@@ -174,15 +175,15 @@ def images_json(images) -> str:
 
 
 def instance_lists(cur, ids) -> dict[int, list]:
-    """instance id -> its `[[image_id, file_id], ...]` in position order (empty when none)."""
+    """instance id -> its `[[file_id, path_id], ...]` in position order (empty when none)."""
     ids = list(ids)
     out = {i: [] for i in ids}
     for start in range(0, len(ids), 500):
         chunk = ids[start:start + 500]
-        for iid, image_id, file_id in cur.execute(
-                "SELECT instance_id, image_id, file_id FROM instance_images WHERE instance_id IN "
+        for iid, file_id, path_id in cur.execute(
+                "SELECT instance_id, file_id, path_id FROM instance_files WHERE instance_id IN "
                 f"({', '.join('?' * len(chunk))}) ORDER BY instance_id, position", chunk):
-            out[iid].append([image_id, file_id])
+            out[iid].append([file_id, path_id])
     return out
 
 
@@ -203,7 +204,7 @@ def read_stored(cur, info: TableInfo, where: str, params) -> dict:
 def _to_column(table_id: int, name: str, v):
     if v is None:
         return None
-    if (table_id, name) == (INSTANCES, 'images'):
+    if (table_id, name) == (INSTANCES, 'files'):
         return images_json(v)
     if (table_id, name) in JSON_FIELDS:
         return json.dumps(v, separators=(',', ':'), ensure_ascii=False)
@@ -252,13 +253,13 @@ def normalize_weight(dtype, state):
 
 
 def drop_gone_images(state, gone):
-    """An instance whose list names images removed for good (`gone(image_id)`) keeps the
+    """An instance whose list names images removed for good (`gone(file_id)`) keeps the
     others, positions closed up."""
-    images = state.get('images') or []
+    images = state.get('files') or []
     kept = [list(p) for p in images if not gone(p[0])]
     if len(kept) == len(images):
         return state
-    return {**state, 'images': kept}
+    return {**state, 'files': kept}
 
 
 def kind_matches(table_id: int, dtype, mode) -> bool:
@@ -296,18 +297,18 @@ class _Owners:
         """The instance, image or subimage a pending value row hangs off is alive."""
         return row_id in self._rows
 
-    def image_alive(self, image_id) -> bool:
-        if image_id not in self._images:
-            self._images[image_id] = self.cur.execute(
-                "SELECT 1 FROM images WHERE id = ?", (image_id,)).fetchone() is not None
-        return self._images[image_id]
+    def image_alive(self, file_id) -> bool:
+        if file_id not in self._images:
+            self._images[file_id] = self.cur.execute(
+                "SELECT 1 FROM files WHERE id = ?", (file_id,)).fetchone() is not None
+        return self._images[file_id]
 
-    def image_gone(self, image_id) -> bool:
+    def image_gone(self, file_id) -> bool:
         """An image removed for good: no row and no log row (compaction folded its purge). A
         purged image still has its purge row."""
-        return not self.image_alive(image_id) and self.cur.execute(
+        return not self.image_alive(file_id) and self.cur.execute(
             "SELECT 1 FROM entity_log WHERE table_id = ? AND k1 = ? LIMIT 1",
-            (IMAGES, image_id)).fetchone() is None
+            (FILES, file_id)).fetchone() is None
 
     def property(self, pid):
         """`(dtype, mode)` of an alive property, else None."""
@@ -360,8 +361,8 @@ def _tag_alive(owners, table_id, key, state):
 
 
 _ALIVE = {
-    INSTANCE_VALUES: _value_alive, IMAGE_VALUES: _value_alive, SUBIMAGE_VALUES: _value_alive,
-    INSTANCE_TAG_VALUES: _tag_row_alive, IMAGE_TAG_VALUES: _tag_row_alive,
+    INSTANCE_VALUES: _value_alive, FILE_VALUES: _value_alive, SUBIMAGE_VALUES: _value_alive,
+    INSTANCE_TAG_VALUES: _tag_row_alive, FILE_TAG_VALUES: _tag_row_alive,
     SUBIMAGE_TAG_VALUES: _tag_row_alive,
     TAGS: _tag_alive, SUBIMAGES: _subimage_alive,
 }
@@ -370,12 +371,12 @@ _ALIVE = {
 # A resolved state adjusted before it is stored: `adjust(owners, key, state) -> state`.
 # An instance's list drops an image with no row and no log row (none, or one compaction
 # removed). A reference to a purged image that can come back is refused by the
-# structure check instead. `file_id` is a hint, kept as it is even when its file is deleted or
+# structure check instead. `path_id` is a hint, kept as it is even when its file is deleted or
 # removed by compaction (01 §3, deletes, references).
 
 def _instance_adjust(owners, key, state):
-    if state.get('images') is None:
-        state = {**state, 'images': []}
+    if state.get('files') is None:
+        state = {**state, 'files': []}
     return drop_gone_images(state, owners.image_gone)
 
 
@@ -384,7 +385,7 @@ def _tag_row_adjust(owners, key, state):
 
 
 _ADJUST = {INSTANCES: _instance_adjust, INSTANCE_TAG_VALUES: _tag_row_adjust,
-           IMAGE_TAG_VALUES: _tag_row_adjust, SUBIMAGE_TAG_VALUES: _tag_row_adjust}
+           FILE_TAG_VALUES: _tag_row_adjust, SUBIMAGE_TAG_VALUES: _tag_row_adjust}
 
 
 # Whether a stored row that goes away is covered by a dead owner's tombstone:
@@ -413,9 +414,9 @@ def _tag_owner_dead(owners, table_id, key, stored):
 
 
 _OWNER_DEAD = {
-    INSTANCE_VALUES: _value_owner_dead, IMAGE_VALUES: _value_owner_dead,
+    INSTANCE_VALUES: _value_owner_dead, FILE_VALUES: _value_owner_dead,
     SUBIMAGE_VALUES: _value_owner_dead,
-    INSTANCE_TAG_VALUES: _tag_row_owner_dead, IMAGE_TAG_VALUES: _tag_row_owner_dead,
+    INSTANCE_TAG_VALUES: _tag_row_owner_dead, FILE_TAG_VALUES: _tag_row_owner_dead,
     SUBIMAGE_TAG_VALUES: _tag_row_owner_dead,
     TAGS: _tag_owner_dead, SUBIMAGES: _subimage_owner_dead,
 }
@@ -470,7 +471,7 @@ class Resolver:
 
     def run(self) -> dict:
         for table_id in RESOLVE_ORDER:
-            if table_id == IMAGES:
+            if table_id == FILES:
                 self._resolve_images()
             else:
                 self._resolve_table(table_id)
@@ -529,49 +530,49 @@ class Resolver:
             "CROSS JOIN entity_log e ON e.table_id = p.table_id AND e.k1 = p.k1 "
             "AND e.k2 = p.k2 AND e.k3 = p.k3 "
             "CROSS JOIN commits c ON c.id = e.commit_id "
-            "WHERE p.table_id = ? ORDER BY p.k1, e.commit_id", (IMAGES,)).fetchall()
+            "WHERE p.table_id = ? ORDER BY p.k1, e.commit_id", (FILES,)).fetchall()
         if not rows:
             return
         logged = {}
-        for image_id, group in groupby(rows, key=lambda r: r[0]):
+        for file_id, group in groupby(rows, key=lambda r: r[0]):
             group = list(group)
             data = json.loads(group[-1][1] or '{}')
             ops = [op for _i, _c, active, op in group if active]
-            logged[image_id] = (bool(ops) and ops[-1] == OP_DELETE, data.get('hash'),
-                                data.get('size') or 0)
+            logged[file_id] = (bool(ops) and ops[-1] == OP_DELETE, data.get('hash'),
+                               data.get('size') or 0, data.get('kind', KIND_IMAGE))
         self._fill_ids(logged)
         stored = {r[0] for r in self.cur.execute(
-            f"SELECT i.id FROM {IDS_TABLE} t CROSS JOIN images i ON i.id = t.id")}
-        died = [i for i, (dead, _h, _s) in logged.items() if dead and i in stored]
-        born = [(i, h, size) for i, (dead, h, size) in logged.items()
+            f"SELECT i.id FROM {IDS_TABLE} t CROSS JOIN files i ON i.id = t.id")}
+        died = [i for i, (dead, _h, _s, _k) in logged.items() if dead and i in stored]
+        born = [(i, h, size, kind) for i, (dead, h, size, kind) in logged.items()
                 if not dead and i not in stored and h is not None]
         if died:
-            self.cur.executemany("DELETE FROM images WHERE id = ?", [(i,) for i in died])
+            self.cur.executemany("DELETE FROM files WHERE id = ?", [(i,) for i in died])
             self.cur.executemany(
                 "INSERT INTO tombstones (table_id, k1, k2, k3, sequence) VALUES (?, ?, 0, 0, ?)",
-                [(IMAGES, i, self.seq) for i in died])
+                [(FILES, i, self.seq) for i in died])
         if born:
-            # `images.hash` is unique: an alive image holding the same hash makes this an
+            # `files.hash` is unique: an alive file holding the same hash makes this an
             # IntegrityError, which the writer turns into a ConflictError
-            self.cur.executemany("INSERT INTO images (id, hash, size, sequence) VALUES (?, ?, ?, ?)",
-                                 [(i, bytes.fromhex(h), size, self.seq) for i, h, size in born])
+            self.cur.executemany("INSERT INTO files (id, kind, hash, size, sequence) VALUES (?, ?, ?, ?, ?)",
+                                 [(i, kind, bytes.fromhex(h), size, self.seq) for i, h, size, kind in born])
         self.counts['deletes'] += len(died)
         self.counts['tombstones'] += len(died)
         self.counts['upserts'] += len(born)
-        self.structure[IMAGES] = ([((i, 0, 0), None) for i in died],
-                                  [((i, 0, 0), None) for i, _h, _s in born], [])
+        self.structure[FILES] = ([((i, 0, 0), None) for i in died],
+                                  [((i, 0, 0), None) for i, _h, _s, _k in born], [])
         if died:
             subimages = [r[0] for r in self.cur.execute(
-                "SELECT id FROM subimages WHERE image_id IN (SELECT value FROM json_each(?))",
+                "SELECT id FROM subimages WHERE file_id IN (SELECT value FROM json_each(?))",
                 (json.dumps(died),)).fetchall()]
             self._rows_gone(LEVEL_SUBIMAGE, subimages)
-            self._delete_owned('subimages', "image_id IN (SELECT value FROM json_each(?))",
+            self._delete_owned('subimages', "file_id IN (SELECT value FROM json_each(?))",
                                (json.dumps(died),))
-            self._rows_gone(LEVEL_IMAGE, died)
+            self._rows_gone(LEVEL_FILE, died)
         if born:
-            ids = [i for i, _h, _s in born]
-            self._rows_back(LEVEL_IMAGE, ids)
-            # the subimages of an image: one range (8, image_id) of the log (01 §3, purged
+            ids = [i for i, _h, _s, _k in born]
+            self._rows_back(LEVEL_FILE, ids)
+            # the subimages of an image: one range (8, file_id) of the log (01 §3, purged
             # images and subimages); their values follow when they are born
             self._fill_ids(ids)
             self._add_from_log(f"table_id = ? AND k1 IN (SELECT id FROM {IDS_TABLE})", (SUBIMAGES,))
@@ -618,11 +619,11 @@ class Resolver:
             # the list is part of the instance: rewritten whole, gone with it (01 §3 notes)
             if deletes:
                 self._fill_ids([key[0] for key in deletes])
-                self._delete_owned('instance_images', f"instance_id IN (SELECT id FROM {IDS_TABLE})", ())
-            self.cur.executemany("DELETE FROM instance_images WHERE instance_id = ?",
+                self._delete_owned('instance_files', f"instance_id IN (SELECT id FROM {IDS_TABLE})", ())
+            self.cur.executemany("DELETE FROM instance_files WHERE instance_id = ?",
                                  [(key[0],) for key, _new in upserts])
             self.cur.executemany(
-                "INSERT INTO instance_images (instance_id, position, image_id, file_id) VALUES (?, ?, ?, ?)",
+                "INSERT INTO instance_files (instance_id, position, file_id, path_id) VALUES (?, ?, ?, ?)",
                 [(key[0], pos, img, f) for key, new in upserts
                  for pos, (img, f) in enumerate(json.loads(new[1]))])
             upserts = [(key, new[:1]) for key, new in upserts]
@@ -788,24 +789,24 @@ class Resolver:
                 parent = row[1]
         for iid in ids(INSTANCES, 'alive'):
             row = self.cur.execute(
-                "SELECT image_id FROM instance_images WHERE instance_id = ? AND image_id NOT IN "
-                "(SELECT id FROM images) LIMIT 1", (iid,)).fetchone()
+                "SELECT file_id FROM instance_files WHERE instance_id = ? AND file_id NOT IN "
+                "(SELECT id FROM files) LIMIT 1", (iid,)).fetchone()
             if row is not None:
                 raise ConflictError(f"instance {iid}: its image {row[0]} is purged")
-        for image_id in ids(IMAGES, 'died'):
-            if exists("SELECT 1 FROM files WHERE image_id = ? LIMIT 1", (image_id,)) or \
-                    exists("SELECT 1 FROM instance_images WHERE image_id = ? LIMIT 1", (image_id,)):
-                raise ConflictError(f"image {image_id} would be purged while a file or an instance uses it")
-        for file_id in ids(FILES, 'alive'):
-            folder_id, image_id = self.cur.execute(
-                "SELECT folder_id, image_id FROM files WHERE id = ?", (file_id,)).fetchone()
+        for file_id in ids(FILES, 'died'):
+            if exists("SELECT 1 FROM file_paths WHERE file_id = ? LIMIT 1", (file_id,)) or \
+                    exists("SELECT 1 FROM instance_files WHERE file_id = ? LIMIT 1", (file_id,)):
+                raise ConflictError(f"image {file_id} would be purged while a file or an instance uses it")
+        for path_id in ids(FILE_PATHS, 'alive'):
+            folder_id, file_id = self.cur.execute(
+                "SELECT folder_id, file_id FROM file_paths WHERE id = ?", (path_id,)).fetchone()
             if not exists("SELECT 1 FROM folders WHERE id = ?", (folder_id,)):
-                raise ConflictError(f"file {file_id}: its folder {folder_id} is not alive")
-            if not exists("SELECT 1 FROM images WHERE id = ?", (image_id,)):
-                raise ConflictError(f"file {file_id}: its image {image_id} is not in the project")
+                raise ConflictError(f"file {path_id}: its folder {folder_id} is not alive")
+            if not exists("SELECT 1 FROM files WHERE id = ?", (file_id,)):
+                raise ConflictError(f"file {path_id}: its image {file_id} is not in the project")
         for fid in ids(FOLDERS, 'died'):
             if exists("SELECT 1 FROM folders WHERE parent = ? LIMIT 1", (fid,)) or \
-                    exists("SELECT 1 FROM files WHERE folder_id = ? LIMIT 1", (fid,)):
+                    exists("SELECT 1 FROM file_paths WHERE folder_id = ? LIMIT 1", (fid,)):
                 raise ConflictError(f"folder {fid} would go while it still holds folders or files")
         for sid in ids(FILE_SOURCES, 'died'):
             if exists("SELECT 1 FROM folders WHERE source_id = ? LIMIT 1", (sid,)):
@@ -846,7 +847,7 @@ class Resolver:
 
 def _value_tables(mode):
     """The value tables of a property mode (a `tag` cell is a plain value)."""
-    return {MODE_INSTANCE: (INSTANCE_VALUES,), MODE_IMAGE: (IMAGE_VALUES, SUBIMAGE_VALUES)}.get(mode, ())
+    return {MODE_INSTANCE: (INSTANCE_VALUES,), MODE_FILE: (FILE_VALUES, SUBIMAGE_VALUES)}.get(mode, ())
 
 
 _CASCADES = {

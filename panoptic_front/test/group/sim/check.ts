@@ -207,7 +207,7 @@ function checkPiles(w: World): Problem[] {
     const result = w.gm.result
     const sha1s = columnStub.sha1s()
 
-    if (!w.gm.state.sha1Mode) {
+    if (!w.gm.sha1Mode) {
         if (result.pileIndex.size) out.push(p('piles', `sha1Mode is off but ${result.pileIndex.size} pile entries remain`))
         return out
     }

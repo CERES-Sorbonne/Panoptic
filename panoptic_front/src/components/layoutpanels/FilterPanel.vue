@@ -3,7 +3,8 @@
 // group, sort. Rendered inside each ViewPanel (M4) and bound to that view's
 // collection, so split views can filter independently. The bind toggle shares /
 // splits the collection between the two views.
-import { computed, provide } from 'vue'
+import { computed, provide, watch } from 'vue'
+import { useDataStore } from '@/data/stores/dataStore'
 import { viewModalScopeKey } from '@/data/composables/viewModal'
 import TextSearchInput from '@/components/inputs/TextSearchInput.vue'
 import FilterForm from '@/components/forms/FilterForm.vue'
@@ -11,6 +12,7 @@ import GroupForm from '@/components/forms/GroupForm.vue'
 import SortForm from '@/components/forms/SortForm.vue'
 import ImageInstanceDropdown from '@/components/layoutpanels/ImageInstanceDropdown.vue'
 import { useCurrentTab } from '@/data/composables/useCurrentTab'
+import { rowKindKey } from '@/data/composables/useRows'
 import WithToolTip from '@/components/tooltips/withToolTip.vue'
 
 const props = defineProps<{ viewIndex: number }>()
@@ -19,6 +21,12 @@ provide(viewModalScopeKey, props.viewIndex)
 
 const tab = useCurrentTab()
 const collection = computed(() => tab.value?.collectionForView(props.viewIndex) ?? null)
+provide(rowKindKey, () => collection.value?.rowKind ?? 'instance')
+// Folder and tag counts follow the level of the first pane's collection.
+if (props.viewIndex === 0) {
+    const data = useDataStore()
+    watch(() => collection.value?.rowKind ?? 'instance', level => data.setCountsLevel(level), { immediate: true })
+}
 const splitView = computed(() => tab.value?.state.splitView ?? false)
 const bound = computed(() => tab.value?.isBound() ?? true)
 

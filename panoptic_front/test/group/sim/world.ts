@@ -77,7 +77,9 @@ export class World {
 
     /** Put both the model and the manager on `levels` (order included). */
     setGroupBy(levels: GroupLevel[]) {
-        for (const propId of [...this.gm.state.groupBy]) this.gm.delGroupOption(propId)
+        // The sha1 card level is the sha1 toggle's, not one of the model's levels: it stays,
+        // and setGroupOption puts the new levels above it.
+        for (const propId of [...this.gm.state.groupBy]) if (!this.gm.state.options[propId]?.cards) this.gm.delGroupOption(propId)
         this.model.groupBy = levels.map(l => ({ ...l }))
         for (const level of levels) {
             this.gm.setGroupOption(level.propId, {

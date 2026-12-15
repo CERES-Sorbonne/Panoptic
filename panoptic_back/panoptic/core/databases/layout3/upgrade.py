@@ -1,4 +1,4 @@
-"""Upgrade of a layout 3 data.db (`user_version` 3) to the current layout (5), in place.
+"""Upgrade of a layout 3 data.db (`user_version` 3) to the current layout (6), in place.
 
 Layout 3 files were written by the first Python port (one image per instance, box tables).
 `upgrade_project(folder)` (called by `migrate.migrate_project` for such a file) keeps a backup
@@ -22,7 +22,9 @@ The steps (opti/sql-changes.md §3 step 4):
 5. `weight REAL` on the three tag tables; the subimage tables with their indexes.
 6. The three set properties and their tag lists, under commit 0 with one new sequence
    (`schema.create_set_properties`), with ids above every property / tag list id ever used.
-7. `user_version = 5`, then the checks: the schema equals a new file's (`schema_signature`)
+7. The rename of layout 5 to 6 (`schema._rename_5_to_6`: images → files, files →
+   file_paths…): steps 1–6 build layout 5 under its old names, with the layout 5 DDL below.
+8. `user_version = 6`, then the checks: the schema equals a new file's (`schema_signature`)
    and the result tables are a replay of the log (`migrate_check.check_replay`).
 """
 import json
@@ -40,7 +42,8 @@ from panoptic.core.databases.layout3.migrate_build import MigrationError, Migrat
 from panoptic.core.databases.layout3.migrate_check import check_replay
 from panoptic.core.databases.layout3.migrate_source import KIND_LAYOUT3_V3, detect
 from panoptic.core.databases.layout3.schema import (
-    CONNECTION_PRAGMAS, LAYOUT_VERSION, check_sqlite_version, create_set_properties, ddl_statements,
+    CONNECTION_PRAGMAS, DDL, LAYOUT_VERSION, _rename_5_to_6, check_sqlite_version, create_set_properties,
+    ddl_statements,
 )
 from panoptic.core.databases.layout3.table_ids import (
     INSTANCES, OP_CREATE, OP_DELETE, PROPERTIES, SUBIMAGE_TAG_VALUES, SUBIMAGE_VALUES, SUBIMAGES,
@@ -56,6 +59,8 @@ BOX_TABLES = ('boxes', 'box_values', 'box_tag_values')
 BOX_TABLE_IDS = (SUBIMAGE_VALUES, SUBIMAGE_TAG_VALUES, SUBIMAGES)   # 6, 7, 8 meant boxes in layout 3
 TAG_TABLES = ('image_tag_values', 'instance_tag_values')            # subimage_tag_values is new
 NEW_TABLES = ('subimages', 'subimage_values', 'subimage_tag_values')
+_COUNTED_AFTER = ('commits', 'entity_log', 'instances', 'instance_files', 'files', 'properties',
+                  'tag_lists', 'tags', 'tombstones')
 _COUNTED = ('commits', 'entity_log', 'instances', 'instance_images', 'images', 'properties',
             'tag_lists', 'tags', 'tombstones', *BOX_TABLES)
 
@@ -136,6 +141,7 @@ def _upgrade(conn, report: MigrationReport) -> None:
         for statement in ddl_for(table):
             conn.execute(statement)
     _create_sets(conn, report)
+    _rename_5_to_6(conn)
     conn.execute(f"PRAGMA user_version = {LAYOUT_VERSION}")
     # checks, inside the transaction: a failure rolls everything back
     want, have = fresh_signature(), schema_signature(conn)
@@ -144,7 +150,7 @@ def _upgrade(conn, report: MigrationReport) -> None:
         raise MigrationError(f"the upgraded schema differs from a new file's: {diff[:20]}")
     report.verification['schema'] = {'objects': len(have)}
     report.verification['replay'] = check_replay(conn)
-    report.counts_after = _counts(conn, _COUNTED)
+    report.counts_after = _counts(conn, _COUNTED_AFTER)
 
 
 def _refuse_boxes(conn) -> None:
@@ -165,10 +171,36 @@ def _refuse_boxes(conn) -> None:
         raise MigrationError(f"data.db has a box property: it cannot be upgraded to layout {LAYOUT_VERSION}")
 
 
+# The tables layout 3 lacks, as layout 5 made them (before the rename to layout 6 names).
+# `instances`, `subimage_values` and `subimage_tag_values` are the same in both.
+LAYOUT5_DDL = """\
+CREATE TABLE instance_images (
+  instance_id INTEGER NOT NULL,
+  position    INTEGER NOT NULL,
+  image_id    INTEGER NOT NULL,
+  file_id     INTEGER,
+  PRIMARY KEY (instance_id, position)
+) STRICT, WITHOUT ROWID;
+CREATE UNIQUE INDEX instance_images_image ON instance_images(image_id, instance_id);
+CREATE INDEX instance_images_file ON instance_images(file_id) WHERE file_id IS NOT NULL;
+CREATE TABLE subimages (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  image_id INTEGER NOT NULL,
+  x0 INTEGER NOT NULL, y0 INTEGER NOT NULL,
+  x1 INTEGER NOT NULL, y1 INTEGER NOT NULL,
+  sequence INTEGER NOT NULL
+) STRICT;
+CREATE INDEX subimages_image ON subimages(image_id);
+CREATE INDEX subimages_seq   ON subimages(sequence);
+"""
+_LAYOUT5_TABLES = ('instance_images', 'subimages')
+
+
 def ddl_for(table: str) -> list[str]:
-    """The current DDL's CREATE TABLE and CREATE INDEX statements of `table`, in order."""
+    """The CREATE TABLE and CREATE INDEX statements of `table`, in order: from `LAYOUT5_DDL`
+    for the layout 5 tables the steps build under their old names, else the current DDL."""
     out = []
-    for statement in ddl_statements():
+    for statement in ddl_statements(LAYOUT5_DDL if table in _LAYOUT5_TABLES else DDL):
         bare = _normalize(statement)   # statements may start with comments
         m = _CREATE_TABLE.match(bare) or _CREATE_INDEX.match(bare)
         if m and m.group(1) == table:

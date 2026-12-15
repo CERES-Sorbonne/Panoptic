@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { ComputedRef, computed, inject, ref } from 'vue'
 import SelectCircle from '@/components/inputs/SelectCircle.vue'
-import { ClusterLine, GroupViewMode, MOSAIC_GRID, mosaicSlotCount } from '@/components/scrollers/types'
+import { ClusterLine, GroupViewMode, mosaicSlotCount } from '@/components/scrollers/types'
+import { MOSAIC_GAP, mosaicLayout } from '@/components/images/mosaicLayout'
 import { ClusterRequest, Group, GroupType } from '@/core/GroupManager'
 import type { GroupInspector } from '@/core/group/inspector'
 import { isNoValue } from '@/core/group/valueParser'
 import { firstSlots } from '@/core/group/groupSlots'
-import { useColumnStore } from '@/data/stores/columnStore'
+import { useRowColumnStore } from '@/data/composables/useRows'
 import { useDataStore } from '@/data/stores/dataStore'
 import CenteredImage from '@/components/images/CenteredImage.vue'
 import ActionButton2 from '@/components/actions/ActionButton2.vue'
@@ -21,7 +22,7 @@ import { clusterErrorText } from '@/core/group/ClusterManager'
 // per-line `size` reserved in ClusterScroller.computeLines.
 const INPUT_ROW = 26
 
-const columnStore = useColumnStore()
+const columnStore = useRowColumnStore()
 const data = useDataStore()
 const selectNamespace = inject<ComputedRef<string>>('selectNamespace', computed(() => 'global'))
 
@@ -44,52 +45,14 @@ const props = defineProps<{
     viewMode?: GroupViewMode
 }>()
 
-// Gap between the tiles of a mosaic card (the card's own background shows through).
-const MOSAIC_GAP = 2
-
-// The tiles of one mosaic card: the group's first images, laid out as an optional [big left half]
-// plus [the others gridded into the space left], the shape coming from the mode. Returns null
-// when there is no mosaic to draw (single mode, or a group with a single image) — such a card
-// falls back to the plain single-image layout.
-// Sizes are computed here, in px, so the tiles add up to EXACTLY the card box (the leftover
-// pixels of each floor go to the last column / row), as everywhere else in this view.
+// The tiles of one mosaic card (shared layout, see mosaicLayout). Null when there is no mosaic to
+// draw (single mode, or a group with a single image): such a card falls back to the plain
+// single-image layout.
 function mosaicTiles(group: Group, width: number) {
-    const grid = MOSAIC_GRID[props.viewMode ?? 'single'] ?? MOSAIC_GRID.single
-    if (!grid.cols || !grid.rows) return null
+    const mode = props.viewMode ?? 'single'
     // A closed, sub-clustered card holds no slots of its own: its images come from its leaves.
-    const slots = firstSlots(group, mosaicSlotCount(props.viewMode ?? 'single'))
-    if (slots.length < 2) return null
-
-    const h = props.imageSize
-    // With a large image the grid gets the right half; without one it spans the whole card.
-    const leftW = grid.big ? Math.floor((width - MOSAIC_GAP) / 2) : 0
-    const rightW = grid.big ? width - MOSAIC_GAP - leftW : width
-
-    // Shrink the grid to what the group actually has, so a small group fills its space instead
-    // of leaving holes: as many columns as fit its images, and only the rows it needs.
-    const rest = grid.big ? slots.length - 1 : slots.length
-    const cols = Math.min(grid.cols, rest)
-    const rows = Math.min(grid.rows, Math.ceil(rest / cols))
-
-    const rowBase = Math.floor((h - MOSAIC_GAP * (rows - 1)) / rows)
-    const rowLast = h - MOSAIC_GAP * (rows - 1) - rowBase * (rows - 1)
-
-    return {
-        big: grid.big ? { slot: slots[0], width: leftW, height: h } : null,
-        gridWidth: rightW,
-        tiles: (grid.big ? slots.slice(1) : slots).map((slot, i) => {
-            const c = i % cols, r = Math.floor(i / cols)
-            // A short last row shares the half between its own tiles, so it fills the width
-            // instead of leaving a hole beside it.
-            const inRow = r === rows - 1 ? rest - cols * r : cols
-            const base = Math.floor((rightW - MOSAIC_GAP * (inRow - 1)) / inRow)
-            return {
-                slot,
-                width: c === inRow - 1 ? rightW - MOSAIC_GAP * (inRow - 1) - base * (inRow - 1) : base,
-                height: r === rows - 1 ? rowLast : rowBase,
-            }
-        }),
-    }
+    const slots = firstSlots(group, mosaicSlotCount(mode))
+    return mosaicLayout(slots, slots.length, mode, width, props.imageSize)
 }
 
 const emits = defineEmits(['hover', 'unhover', 'scroll', 'select-cluster', 'reco', 'open-cluster', 'open-group', 'close-group', 'clear-clusters', 'assign-cluster-value', 'choose-target', 'create-target'])

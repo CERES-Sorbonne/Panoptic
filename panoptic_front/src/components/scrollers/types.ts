@@ -1,3 +1,4 @@
+import type { CardView } from '@/core/group/types'
 import { Group } from "@/core/GroupManager"
 import { Instance } from "@/data/models"
 
@@ -55,7 +56,7 @@ export type ScrollerPileLine = ImageLine
 // How a group card renders its images: one representative image, or a mosaic of the first few —
 // either one large image on the left half plus a grid on the right ('mosaic'), or a plain
 // uniform grid over the whole card ('mosaic-large').
-export type GroupViewMode = 'single' | 'mosaic' | 'mosaic-large'
+export type GroupViewMode = CardView
 
 // Each mosaic mode's grid (columns × rows) and whether a large image takes the left half, hence
 // how many images a card shows: (big ? 1 : 0) + cols * rows. Shared by the scroller (image
@@ -65,6 +66,13 @@ export const MOSAIC_GRID: Record<GroupViewMode, { big: boolean, cols: number, ro
     'mosaic': { big: true, cols: 1, rows: 2 },
     'mosaic-large': { big: false, cols: 3, rows: 3 },
 }
+
+// The modes as menus offer them: icon, and label key under main.group.
+export const VIEW_MODES: { mode: GroupViewMode, icon: string, label: string }[] = [
+    { mode: 'single', icon: 'bi-square', label: 'mode_single' },
+    { mode: 'mosaic', icon: 'bi-layout-sidebar-inset-reverse', label: 'mode_mosaic' },
+    { mode: 'mosaic-large', icon: 'bi-grid-3x3-gap', label: 'mode_mosaic_large' },
+]
 
 export function mosaicSlotCount(mode: GroupViewMode): number {
     const g = MOSAIC_GRID[mode] ?? MOSAIC_GRID.single

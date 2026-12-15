@@ -301,6 +301,8 @@ def get_delta(
     point_prop_ids: str | None = None,
     instance_ids: str | None = None,
     connection_id: str | None = None,
+    files: bool = False,
+    levels: str | None = None,
     project: Project = Depends(_dep),
 ):
     """Return all rows changed since `since` as a single StreamResult JSON response.
@@ -310,6 +312,11 @@ def get_delta(
     - point_prop_ids: return value changes only for the supplied instance_ids
     - instance_ids:   instance IDs used as the filter for point_prop_ids
 
+    `files=true` adds `file_delta` (models.stream_models.FileDelta): the files and file values
+    changed since, keyed by storage file id; the other fields are unchanged.
+    `levels=instance,file,subimage` adds `level_deltas`: `{level: {<base fields of
+    /rows/{level}/base>, removed, values, empty_values}}` (file_reads.level_delta).
+
     Asking `since=S` tells that the client applied everything up to S: the tombstones it has
     seen may be dropped (01 §7 readers rule 4, `Project.client_caught_up`).
     """
@@ -317,13 +324,26 @@ def get_delta(
         return [int(x) for x in s.split(',') if x] if s else None
 
     project.client_caught_up(connection_id, since)
-    with project._data_reader() as reader:
+    with project._data_reader() as reader, reader.snapshot():
         result = reader.delta_result(
             since,
             full_prop_ids=_parse(full_prop_ids),
             point_prop_ids=_parse(point_prop_ids),
             instance_ids=_parse(instance_ids),
         )
+        if files:
+            from panoptic.core.databases.layout3 import file_reads
+            # same snapshot: the raw delta again (delta_result does not hand it out)
+            raw = reader.get_delta(since, _parse(full_prop_ids), _parse(point_prop_ids),
+                                   _parse(instance_ids))
+            result.file_delta = file_reads.file_delta(reader, raw, since)
+        if levels:
+            from panoptic.core.databases.layout3 import file_reads
+            try:
+                result.level_deltas = file_reads.levels_delta(
+                    reader, [x for x in levels.split(',') if x], since)
+            except file_reads.LevelError as e:
+                raise HTTPException(400, str(e))
     return Response(content=msgspec.json.encode(result), media_type='application/json')
 
 
@@ -380,8 +400,17 @@ def get_tags(project: Project = Depends(_dep)):
 
 
 @project_router.get('/tags/counts')
-def get_tag_counts(property_id: int | None = None, project: Project = Depends(_dep)):
-    return project.get_tag_counts(property_id=property_id)
+def get_tag_counts(property_id: int | None = None, level: str = 'instance',
+                   project: Project = Depends(_dep)):
+    """instance (default): `[{tag_id, instance_count, sha1_count}]`; `level=file|subimage`:
+    `[{tag_id, count}]`, rows of that level holding each tag."""
+    from panoptic.core.databases.layout3 import file_reads
+    if level == 'instance':
+        return project.get_tag_counts(property_id=property_id)
+    if level not in file_reads.LEVELS:
+        raise HTTPException(400, f'Unknown level {level!r}')
+    with project._data_reader() as reader:
+        return file_reads.tag_counts(reader, level, property_id)
 
 
 @project_router.get('/allocate/tags')
@@ -407,8 +436,15 @@ def get_file_sources(project: Project = Depends(_dep)):
 
 
 @project_router.get('/folders/counts')
-def get_folder_counts(project: Project = Depends(_dep)):
-    return project.count_instances_per_folder()
+def get_folder_counts(level: str = 'instance', project: Project = Depends(_dep)):
+    """`{folder_id: rows under it}` of the level (instance by default), parents included."""
+    from panoptic.core.databases.layout3 import file_reads
+    if level == 'instance':
+        return project.count_instances_per_folder()
+    if level not in file_reads.LEVELS:
+        raise HTTPException(400, f'Unknown level {level!r}')
+    with project._data_reader() as reader:
+        return file_reads.folder_counts(reader, level)
 
 
 class _PathRequest(BaseModel):
@@ -643,6 +679,274 @@ def stream_instances_base(project: Project = Depends(_dep)):
                 yield msgspec.json.encode(line) + b'\n'
 
     return StreamingResponse(_generate(), media_type='application/x-ndjson')
+
+
+# ---------------------------------------------------------------------------
+# Files by id (opti/sql-changes.md §6 step 2). Here `file_id` is the storage file (one per
+# hash, `files.id`), not a path as in the instance routes; a file property has API mode 'sha1'.
+# ---------------------------------------------------------------------------
+
+@project_router.get('/files/base')
+def stream_files_base(project: Project = Depends(_dep)):
+    """Every file (with or without an instance) as batched NDJSON.
+
+    Each line: {"ids", "hashes", "sizes", "kinds", "path_ids", "paths"}, same length;
+    path_ids[i] / paths[i] are lists (present paths first). `total` on the first line.
+    """
+    from panoptic.core.databases.layout3 import file_reads
+
+    def _generate():
+        with project._data_reader() as reader:
+            for line in file_reads.files_base_lines(reader, _STREAM_BATCH):
+                yield msgspec.json.encode(line) + b'\n'
+
+    return StreamingResponse(_generate(), media_type='application/x-ndjson')
+
+
+@project_router.get('/files/column/{prop_id}')
+def get_file_column(prop_id: int, project: Project = Depends(_dep)):
+    """Values of a file property keyed by file id, as batched NDJSON.
+
+    Each line: {"file_columns": [{"property_id", "ids", "values"}], "state":
+    {counter_file_value, max_file_value}}; values are JSON strings. 404 for an unknown
+    property, 400 for an instance property.
+    """
+    from panoptic.core.databases.layout3 import file_reads
+
+    with project._data_reader() as reader:
+        try:
+            lines = [msgspec.json.encode(line) + b'\n'
+                     for line in file_reads.file_column_lines(reader, prop_id, _STREAM_BATCH)]
+        except KeyError:
+            raise HTTPException(404, f'Property {prop_id} not found')
+        except file_reads.FileLevelError as e:
+            raise HTTPException(400, str(e))
+    return StreamingResponse(iter(lines), media_type='application/x-ndjson')
+
+
+class FileValuesRequest(BaseModel):
+    ids: list[int]
+    prop_ids: list[int]
+
+
+@project_router.post('/files/values')
+def get_file_values_batch(body: FileValuesRequest, project: Project = Depends(_dep)):
+    """{file_id: {prop_id: value}} for some files and file properties (instance ones skipped)."""
+    from panoptic.core.databases.layout3 import file_reads
+
+    with project._data_reader() as reader:
+        result = file_reads.file_values(reader, body.ids, body.prop_ids)
+    return Response(content=orjson.dumps(result, option=orjson.OPT_NON_STR_KEYS),
+                    media_type='application/json')
+
+
+class _FileValueIn(BaseModel):
+    property_id: int
+    file_id: int
+    value: Any = None
+
+
+class FileValuesWriteRequest(BaseModel):
+    values: list[_FileValueIn]
+
+
+@project_router.post('/commit/file_values')
+def write_file_values(req: FileValuesWriteRequest, project: Project = Depends(_dep), user_id: str = None):
+    """Set values of file properties on file ids, in one undoable commit (as /commit/upsert's
+    image_values). `value` null clears the cell; a tag value is a list of tag ids. 400 for an
+    unknown file or an instance property, 403 for a read-only property."""
+    from panoptic.core.databases.entity_schema import OP_UPDATE
+
+    if not req.values:
+        return {'ok': True, 'written': 0}
+    existing = _readonly_guard(project, {v.property_id for v in req.values})
+    for pid in {v.property_id for v in req.values}:
+        p = existing.get(pid)
+        if p is None:
+            raise HTTPException(404, f'Property {pid} not found')
+        if p.mode != 'sha1':
+            raise HTTPException(400, f'Property {pid} is not a file property')
+    with project._data_reader() as reader:
+        hashes = reader.reader.file_hashes({v.file_id for v in req.values})
+    unknown = sorted({v.file_id for v in req.values} - set(hashes))
+    if unknown:
+        raise HTTPException(400, f'Unknown files: {unknown[:20]}')
+    upsert = UpsertCommit()
+    for v in req.values:
+        upsert.sha1_values.setdefault(v.property_id, []).append(
+            Sha1Value(property_id=v.property_id, sha1=hashes[v.file_id], value=v.value,
+                      commit_id=0, operation=OP_UPDATE))
+    with _write_errors():
+        project.apply_upsert_commit('ui', upsert, author=user_id)
+    return {'ok': True, 'written': len(req.values)}
+
+
+class CreateInstancesRequest(BaseModel):
+    file_ids: list[int]
+
+
+@project_router.post('/instances/create')
+def create_instances_from_files(req: CreateInstancesRequest, project: Project = Depends(_dep),
+                                user_id: str = None):
+    """One new instance per file id (in the given order, duplicates once), cover = that file,
+    with its first path (present first; none when the file has no path). One undoable commit.
+    Returns `{ids}`, the new instance ids in the same order. 400 for an unknown file."""
+    file_ids = list(dict.fromkeys(req.file_ids))
+    if not file_ids:
+        return {'ids': []}
+    with project._data_reader() as reader:
+        hashes = reader.reader.file_hashes(set(file_ids))
+        first: dict[int, int] = {}
+        for path_id, fid in reader.conn.execute(
+                "SELECT id, file_id FROM file_paths WHERE file_id IN (SELECT value FROM json_each(?)) "
+                "ORDER BY status, id", (orjson.dumps(file_ids).decode(),)):
+            first.setdefault(fid, path_id)
+    unknown = [f for f in file_ids if f not in hashes]
+    if unknown:
+        raise HTTPException(400, f'Unknown files: {unknown[:20]}')
+    ids = project.allocate_instances(len(file_ids))
+    if isinstance(ids, int):
+        ids = range(ids, ids + 1)
+    ids = list(ids)
+    commit = UpsertCommit()
+    for iid, fid in zip(ids, file_ids):
+        commit.instances[iid] = Instance(id=iid, file_id=first.get(fid), sha1=hashes[fid])
+    with _write_errors():
+        project.apply_upsert_commit('ui', commit, author=user_id)
+    return {'ids': ids}
+
+
+# ---------------------------------------------------------------------------
+# Rows by level (opti/sql-changes.md §7 step 2): one set of routes for instance, file and
+# subimage rows. Shapes in layout3/file_reads.py (`rows_base_lines`, `rows_column_lines`).
+# ---------------------------------------------------------------------------
+
+def _level(level: str) -> str:
+    from panoptic.core.databases.layout3 import file_reads
+    if level not in file_reads.LEVELS:
+        raise HTTPException(404, f'Unknown level {level!r}')
+    return level
+
+
+@project_router.get('/rows/{level}/base')
+def stream_rows_base(level: str, project: Project = Depends(_dep)):
+    """Rows of a level as batched NDJSON: `ids`, `parents` (instance: cover storage file id;
+    subimage: file id; none for files) and the level's extras; `total` and `level` on the
+    first line."""
+    from panoptic.core.databases.layout3 import file_reads
+    level = _level(level)
+
+    def _generate():
+        with project._data_reader() as reader:
+            for line in file_reads.rows_base_lines(reader, level, _STREAM_BATCH):
+                yield orjson.dumps(line) + b'\n'
+
+    return StreamingResponse(_generate(), media_type='application/x-ndjson')
+
+
+@project_router.get('/rows/{level}/column/{prop_id}')
+def get_rows_column(level: str, prop_id: int, project: Project = Depends(_dep)):
+    """Values of one property keyed by row id of the level, batched NDJSON lines
+    `{property_id, ids, values, total}` (values as JSON strings). 404 unknown property, 400 a
+    property with no cells at that level."""
+    from panoptic.core.databases.layout3 import file_reads
+    level = _level(level)
+    with project._data_reader() as reader:
+        try:
+            lines = [orjson.dumps(line) + b'\n'
+                     for line in file_reads.rows_column_lines(reader, level, prop_id, _STREAM_BATCH)]
+        except KeyError:
+            raise HTTPException(404, f'Property {prop_id} not found')
+        except file_reads.LevelError as e:
+            raise HTTPException(400, str(e))
+    return StreamingResponse(iter(lines), media_type='application/x-ndjson')
+
+
+class _RowValueIn(BaseModel):
+    property_id: int
+    id: int
+    value: Any = None
+
+
+class RowValuesWriteRequest(BaseModel):
+    values: list[_RowValueIn]
+
+
+class RowValuesReadRequest(BaseModel):
+    ids: list[int]
+    prop_ids: list[int]
+
+
+@project_router.post('/rows/{level}/values')
+def read_row_values(level: str, req: RowValuesReadRequest, project: Project = Depends(_dep)):
+    """`{row_id: {prop_id: value}}` of some rows of a level (the visible ones), so a large
+    level is not loaded whole column by column. Properties without cells at the level are
+    skipped; rows without a value are left out."""
+    from panoptic.core.databases.layout3 import file_reads
+    level = _level(level)
+    with project._data_reader() as reader:
+        return file_reads.level_values(reader, level, req.ids, req.prop_ids)
+
+
+class RowIdsRequest(BaseModel):
+    ids: list[int]
+
+
+@project_router.post('/rows/{level}/rows')
+def read_rows(level: str, req: RowIdsRequest, project: Project = Depends(_dep)):
+    """Some rows of a level in the `/rows/{level}/base` shape (one object, no `total`): a file's
+    paths, a subimage's file and rectangle, an instance's cover. Unknown ids are left out."""
+    from panoptic.core.databases.layout3 import file_reads
+    level = _level(level)
+    with project._data_reader() as reader:
+        return file_reads.level_rows(reader, level, sorted({int(i) for i in req.ids}))
+
+
+@project_router.post('/commit/rows/{level}/values')
+def write_row_values(level: str, req: RowValuesWriteRequest, project: Project = Depends(_dep),
+                     user_id: str = None):
+    """Set values on rows of a level in one undoable commit. `value` null clears the cell; a
+    tag value is a list of tag ids. 400 unknown row or a property with no cells at that level
+    (computed system properties included), 403 read-only, 404 unknown property."""
+    from panoptic.core.databases.layout3 import file_reads, plugin_api
+    level = _level(level)
+    if not req.values:
+        return {'ok': True, 'written': 0}
+    pids = {v.property_id for v in req.values}
+    existing = _readonly_guard(project, pids)
+    with project._data_reader() as reader:
+        for pid in sorted(pids):
+            if pid not in existing:
+                raise HTTPException(404, f'Property {pid} not found')
+            prop = reader._property(pid)
+            if prop is None or prop['system_key'] is not None or \
+                    not file_reads.property_applies(prop, level):
+                raise HTTPException(400, f'Property {pid} has no writable {level} cells')
+        ids = {v.id for v in req.values}
+        unknown = sorted(ids - file_reads.level_exists(reader, level, ids))
+    if unknown:
+        raise HTTPException(400, f'Unknown {level} rows: {unknown[:20]}')
+    cells: dict[int, dict] = {}
+    for v in req.values:
+        cells.setdefault(v.property_id, {})[v.id] = v.value
+
+    def build(r):
+        out = []
+        for pid, by_row in cells.items():
+            out += plugin_api.value_changes(r, pid, by_row, level)
+        return out
+    with _write_errors():
+        project.commit_changes(build, 'ui', author=user_id)
+    return {'ok': True, 'written': len(req.values)}
+
+
+@project_router.get('/counts')
+def get_level_counts(project: Project = Depends(_dep)):
+    """{instances, files, paths, files_with_instance, subimages}."""
+    from panoptic.core.databases.layout3 import file_reads
+
+    with project._data_reader() as reader:
+        return file_reads.level_counts(reader)
 
 
 # ---------------------------------------------------------------------------
@@ -1113,6 +1417,8 @@ def dismiss_finished_tasks(project: Project = Depends(_dep)):
 
 class ActionContextRequest(BaseModel):
     instance_ids: list[int] | None = None
+    file_ids: list[int] | None = None   # files (`files.id`) selected at the file level
+    subimage_ids: list[int] | None = None   # subimages selected at the subimage level
     group_name: str | None = None
     ui_inputs: dict = {}
 
@@ -1122,13 +1428,33 @@ class ExecuteActionRequest(BaseModel):
     context: ActionContextRequest = ActionContextRequest()
 
 
+def _fill_context_files(project: Project, ctx: ActionContext) -> None:
+    """Set `ctx.file_ids` (when not sent: the parent files of the selected subimages, else the
+    cover files of the selected instances) and
+    `ctx.sha1s` (their hex sha1, same order; files of another hash are left out)."""
+    from panoptic.core.databases.layout3 import plugin_api as l5
+    from panoptic.core.databases.layout3 import file_reads
+    if not ctx.file_ids and not ctx.instance_ids and not ctx.subimage_ids:
+        return
+    with project._data_reader() as a:
+        if not ctx.file_ids and ctx.subimage_ids:
+            ctx.file_ids = file_reads.subimage_files(a, ctx.subimage_ids)
+        elif not ctx.file_ids:
+            ctx.file_ids = l5.cover_files(a.reader, list(dict.fromkeys(ctx.instance_ids)))
+        hashes = a.reader.file_hashes(ctx.file_ids)
+    ctx.sha1s = [hashes[f] for f in ctx.file_ids if f in hashes]
+
+
 @project_router.post('/action_execute')
 def execute_action(req: ExecuteActionRequest, project: Project = Depends(_dep)):
     ctx = ActionContext(
         instance_ids=req.context.instance_ids,
+        file_ids=req.context.file_ids,
+        subimage_ids=req.context.subimage_ids,
         group_name=req.context.group_name,
         ui_inputs=req.context.ui_inputs,
     )
+    _fill_context_files(project, ctx)
     if req.function not in project.action.actions:
         raise HTTPException(404, f'Action {req.function!r} not found')
     result = project.action.call(req.function, ctx)
@@ -1597,17 +1923,17 @@ def delete_empty_clones_route(project: Project = Depends(_dep)):
 # ---------------------------------------------------------------------------
 
 class _ImportParseRequest(BaseModel):
-    fusion: str = 'first'
     relative: bool = False
     properties: dict[str, Any] = {}
     exclude: list[int] = []
+    ignore_empty: bool = False      # key id: an empty cell keeps the value instead of clearing it
 
 
 class _ImportConfirmRequest(BaseModel):
     exclude: list[int] = []
     properties: dict[str, Any] = {}   # col_index_str → {id, name, dtype, mode}
-    fusion: str = 'first'
     relative: bool = False
+    ignore_empty: bool = False
 
 
 @project_router.post('/import/upload')   # TODO: needs testing
@@ -1619,8 +1945,9 @@ async def import_upload(file: UploadFile, project: Project = Depends(_dep)):
 
 @project_router.post('/import/parse')   # TODO: needs testing
 def import_parse(req: _ImportParseRequest, project: Project = Depends(_dep)):
-    """Map CSV rows to existing instance IDs."""
-    return project.importer.verify_mapping(relative=req.relative, fusion=req.fusion)
+    """Map CSV rows to instances; with key id, also preview what the import changes."""
+    return project.importer.verify_mapping(relative=req.relative, ignore_empty=req.ignore_empty,
+                                           exclude=req.exclude, properties=req.properties)
 
 
 @project_router.post('/import/confirm')   # TODO: needs testing
@@ -1629,6 +1956,7 @@ def import_confirm(req: _ImportConfirmRequest, project: Project = Depends(_dep))
     task = project.importer.start_import(
         exclude=req.exclude,
         properties=req.properties,
+        ignore_empty=req.ignore_empty,
     )
     return {'task_id': task.id}
 
@@ -1655,11 +1983,16 @@ class _ExportRequest(BaseModel):
     properties: list[int] = []
     export_images: bool = False
     key: str = 'id'
+    level: str = 'instance'                # 'file': one row per file, key file_id
+    file_ids: list[int] | None = None      # level file: files to export; None = all
+    file_id_column: bool = False           # level instance: add the cover file's id
 
 
 @project_router.post('/export')   # TODO: needs testing
 def export_route(req: _ExportRequest, project: Project = Depends(_dep)):
     import subprocess, sys
+    if req.level not in ('instance', 'file'):
+        raise HTTPException(400, f'Unknown export level {req.level!r}')
     export_path = project.exporter.export_data(
         path=str(project.folder),
         name=req.name,
@@ -1667,6 +2000,9 @@ def export_route(req: _ExportRequest, project: Project = Depends(_dep)):
         properties=req.properties,
         copy_images=req.export_images,
         key=req.key,
+        level=req.level,
+        file_ids=req.file_ids,
+        file_id_column=req.file_id_column,
     )
     # Try to reveal the folder in the file manager (best-effort, non-blocking)
     try:

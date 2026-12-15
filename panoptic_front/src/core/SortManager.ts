@@ -9,7 +9,8 @@
  */
 
 import { useDataStore } from "@/data/stores/dataStore"
-import { useColumnStore } from "@/data/stores/columnStore"
+import { RowKind, RowStore, rowStore } from "@/data/stores/columnStore"
+import { propertyApplies } from "@/data/lib/rowIndex"
 import { deletedID, FolderIndex, GroupScoreList, PropertyIndex, Property } from "@/data/models"
 import { PropertyType } from "@/data/models"
 import { EventEmitter } from "@/utils/utils"
@@ -95,7 +96,7 @@ function isNumericSortProp(p: Property): boolean {
 
 function numericSortValue(
     slot: number, p: Property,
-    col: ReturnType<typeof useColumnStore>, folders: FolderIndex
+    col: RowStore, folders: FolderIndex
 ): number {
     const raw = col.readSlot(p.id, slot)
     const parser = sortParser[p.type]
@@ -107,7 +108,7 @@ function numericSortValue(
 
 function stringSortValue(
     slot: number, p: Property,
-    col: ReturnType<typeof useColumnStore>, folders: FolderIndex
+    col: RowStore, folders: FolderIndex
 ): string {
     const raw = col.readSlot(p.id, slot)
     // Tag columns store number[] (tag IDs); resolve to the first tag's label.
@@ -121,21 +122,20 @@ function stringSortValue(
 }
 
 // Build fresh slot-indexed column arrays for all slots in the input.
-// Allocates typed arrays of size maxSlot+1; useColumnStore() is hoisted
+// Allocates typed arrays of size maxSlot+1; the row store is read
 // once per call instead of once per slot.
 function buildSortCols(
-    slots: Int32Array, properties: Property[], maxSlot: number, folders: FolderIndex
+    col: RowStore, slots: Int32Array, properties: Property[], maxSlot: number, folders: FolderIndex
 ): SortCols {
-    const col = useColumnStore()
     return properties.map(p => {
         if (isNumericSortProp(p)) {
             const arr = new Float64Array(maxSlot + 1)
             // Fast path: for plain numeric columns (number, _width, _height, _id, color)
             // read directly from the Float64Array buffer — avoids readSlot + sortParser overhead.
-            const raw = col.getRawBuffer(p.id)
+            const { buf: raw, index } = col.rawColumn(p.id)
             if (raw instanceof Float64Array) {
                 for (let i = 0; i < slots.length; i++) {
-                    const v = raw[slots[i]]
+                    const v = index ? (raw[index[slots[i]]] ?? NaN) : raw[slots[i]]
                     arr[slots[i]] = isNaN(v) ? Number.NEGATIVE_INFINITY : v
                 }
                 return arr
@@ -156,9 +156,8 @@ function buildSortCols(
 // Refresh column values for a subset of slots after a data change.
 // Only touches the dirty slots; everything else in cols remains valid.
 function updateSortCols(
-    cols: SortCols, slots: number[], properties: Property[], maxSlot: number, folders: FolderIndex
+    col: RowStore, cols: SortCols, slots: number[], properties: Property[], maxSlot: number, folders: FolderIndex
 ): void {
-    const col = useColumnStore()
     for (let k = 0; k < properties.length; k++) {
         const p = properties[k]
         const arr = cols[k]
@@ -310,8 +309,8 @@ function mergeInsertSorted(
 
 // Slot-indexed score column for a search's scores. It sorts before every property, best
 // score first; images without a score go last.
-function buildScoreCol(slots: ArrayLike<number>, maxSlot: number, scores: GroupScoreList): Float64Array {
-    const ids = useColumnStore().instanceIds()
+function buildScoreCol(col: RowStore, slots: ArrayLike<number>, maxSlot: number, scores: GroupScoreList): Float64Array {
+    const ids = col.instanceIds()
     const missing = scores.maxIsBest ? Number.NEGATIVE_INFINITY : Number.POSITIVE_INFINITY
     const arr = new Float64Array(maxSlot + 1).fill(missing)
     for (let i = 0; i < slots.length; i++) {
@@ -345,9 +344,19 @@ export class SortManager {
         const scores = this.scoreSource()
         if (!scores) return { cols, orders }
         return {
-            cols: [buildScoreCol(slots, maxSlot, scores), ...cols],
+            cols: [buildScoreCol(this.col, slots, maxSlot, scores), ...cols],
             orders: [scores.maxIsBest ? -1 : 1, ...orders],
         }
+    }
+
+    // Which rows the slots name (columnStore RowKind). Set by the CollectionManager.
+    rowKind: RowKind = 'instance'
+    get col(): RowStore { return rowStore(this.rowKind) }
+
+    // The sorted properties these rows have; a saved sort on a property they lack is skipped.
+    get sortBy(): number[] {
+        const props = useDataStore().properties
+        return this.state.sortBy.filter(id => propertyApplies(this.rowKind, props[id]?.mode, props[id]?.systemKey))
     }
 
     constructor(state?: SortState) {
@@ -364,11 +373,11 @@ export class SortManager {
     // ── Column requirements ────────────────────────────────────────────────
 
     getRequiredColumns(): number[] {
-        return [...this.state.sortBy]
+        return [...this.sortBy]
     }
 
     private async _ensureColumns(): Promise<void> {
-        const col = useColumnStore()
+        const col = this.col
         await Promise.all(this.getRequiredColumns().map(id => col.requireFullColumn(id)))
     }
 
@@ -383,8 +392,8 @@ export class SortManager {
         await this._ensureColumns()
 
         const data = useDataStore()
-        const properties = this.state.sortBy.map(id => data.properties[id])
-        const orders = this.state.sortBy.map(id =>
+        const properties = this.sortBy.map(id => data.properties[id])
+        const orders = this.sortBy.map(id =>
             this.state.options[id].direction === SortDirection.Ascending ? 1 : -1)
 
         // Single pass to find max slot for typed-array allocation
@@ -392,7 +401,7 @@ export class SortManager {
         for (let i = 0; i < slots.length; i++) if (slots[i] > maxSlot) maxSlot = slots[i]
 
         // Build and cache slot-indexed columns (one sequential pass per property)
-        this._sortCols = buildSortCols(slots, properties, maxSlot, data.folders)
+        this._sortCols = buildSortCols(this.col, slots, properties, maxSlot, data.folders)
         this._sortColsMaxSlot = maxSlot
 
         // Sort using packed-key native sort (no JS comparator — pure C++ TimSort).
@@ -425,10 +434,10 @@ export class SortManager {
     // Converts to slots once, then operates entirely on slot indices.
     updateSelection(updated: Set<number>, removed: Set<number>): SortResult {
 
-        const col = useColumnStore()
+        const col = this.col
         const data = useDataStore()
-        const properties = this.state.sortBy.map(id => data.properties[id])
-        const orders = this.state.sortBy.map(id =>
+        const properties = this.sortBy.map(id => data.properties[id])
+        const orders = this.sortBy.map(id =>
             this.state.options[id].direction === SortDirection.Ascending ? 1 : -1)
 
         const updatedSlots = new Set<number>()
@@ -458,11 +467,11 @@ export class SortManager {
             let j = 0
             for (let i = 0; i < this.result.slots.length; i++) allSlots[j++] = this.result.slots[i]
             for (const s of updatedSlots) allSlots[j++] = s
-            this._sortCols = buildSortCols(allSlots, properties, maxSlot, data.folders)
+            this._sortCols = buildSortCols(this.col, allSlots, properties, maxSlot, data.folders)
             this._sortColsMaxSlot = maxSlot
         } else {
             // Refresh only the dirty slots in the cached columns — O(N × P)
-            updateSortCols(this._sortCols, [...updatedSlots], properties, this._sortColsMaxSlot, data.folders)
+            updateSortCols(this.col, this._sortCols, [...updatedSlots], properties, this._sortColsMaxSlot, data.folders)
         }
 
         // Score column over the kept + updated slots (scores are per instance, so rebuilt whole).

@@ -95,12 +95,12 @@ watch(() => props.tab.collection.filterManager.state.query, getLocalQuery)
 
         <div class="ms-3 d-flex align-items-center">
             <wTT message="main.menu.instance_mode_tooltip">
-                <div class="tool-sm" :class="{ selected: !props.tab.collection.groupState.sha1Mode }" @click="updateSha1Mode(false)">
+                <div class="tool-sm" :class="{ selected: !props.tab.collection.sha1Mode }" @click="updateSha1Mode(false)">
                     <i class="bi bi-image"></i>
                 </div>
             </wTT>
             <wTT message="main.menu.image_mode_tooltip">
-                <div class="tool-sm" :class="{ selected: props.tab.collection.groupState.sha1Mode }" @click="updateSha1Mode(true)">
+                <div class="tool-sm" :class="{ selected: props.tab.collection.sha1Mode }" @click="updateSha1Mode(true)">
                     <i class="bi bi-images"></i>
                 </div>
             </wTT>

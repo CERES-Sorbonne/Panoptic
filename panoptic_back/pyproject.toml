@@ -106,7 +106,7 @@ exclude = [
 dev = [
     "torch",
     "torchvision",
-    "transformers>=5",
+    "transformers>=5.19",
     "accelerate",
     "faiss-cpu>=1.12",
     "scikit-learn",

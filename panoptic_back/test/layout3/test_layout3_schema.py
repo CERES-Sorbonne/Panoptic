@@ -1,4 +1,4 @@
-"""data.db layout 5: schema, settings, open / create / refuse, transactions, the set properties
+"""data.db layout 6: schema, settings, open / create / refuse, transactions, the set properties
 created with the file (layout3_plan.md step 2, sql-changes.md step 1)."""
 import json
 import hashlib
@@ -19,37 +19,37 @@ SPEC = Path(__file__).resolve().parents[3] / 'opti' / '01-sqlite-layout.md'
 V2_FULL = Path(__file__).resolve().parents[1] / 'data' / 'layout3' / 'v2' / 'full' / 'data.db'
 
 TABLES = {
-    'images', 'files', 'instances', 'instance_images', 'subimages', 'file_sources', 'folders',
+    'files', 'file_paths', 'instances', 'instance_files', 'subimages', 'file_sources', 'folders',
     'scans', 'pending_changes', 'property_groups', 'properties', 'tag_lists', 'tags', 'commits',
-    'entity_log', 'sequence', 'baseline', 'image_values', 'instance_values', 'subimage_values',
-    'image_tag_values', 'instance_tag_values', 'subimage_tag_values', 'tombstones',
+    'entity_log', 'sequence', 'baseline', 'file_values', 'instance_values', 'subimage_values',
+    'file_tag_values', 'instance_tag_values', 'subimage_tag_values', 'tombstones',
 }
 WITHOUT_ROWID = {
-    'entity_log', 'instance_images', 'image_values', 'instance_values', 'subimage_values',
-    'image_tag_values', 'instance_tag_values', 'subimage_tag_values',
+    'entity_log', 'instance_files', 'file_values', 'instance_values', 'subimage_values',
+    'file_tag_values', 'instance_tag_values', 'subimage_tag_values',
 }
 INDEXES = {  # name: (table, columns, unique, partial)
-    'images_seq': ('images', ['sequence'], False, False),
-    'files_location': ('files', ['folder_id', 'name'], True, False),
-    'files_image': ('files', ['image_id'], False, False),
-    'files_added': ('files', ['added_scan_id'], False, False),
-    'files_missing': ('files', ['folder_id'], False, True),
     'files_seq': ('files', ['sequence'], False, False),
+    'file_paths_location': ('file_paths', ['folder_id', 'name'], True, False),
+    'file_paths_file': ('file_paths', ['file_id'], False, False),
+    'file_paths_added': ('file_paths', ['added_scan_id'], False, False),
+    'file_paths_missing': ('file_paths', ['folder_id'], False, True),
+    'file_paths_seq': ('file_paths', ['sequence'], False, False),
     'instances_seq': ('instances', ['sequence'], False, False),
-    'instance_images_image': ('instance_images', ['image_id', 'instance_id'], True, False),
-    'instance_images_file': ('instance_images', ['file_id'], False, True),
-    'subimages_image': ('subimages', ['image_id'], False, False),
+    'instance_files_file': ('instance_files', ['file_id', 'instance_id'], True, False),
+    'instance_files_path': ('instance_files', ['path_id'], False, True),
+    'subimages_file': ('subimages', ['file_id'], False, False),
     'subimages_seq': ('subimages', ['sequence'], False, False),
     'folders_location': ('folders', ['parent', 'name'], True, False),
     'folders_root': ('folders', ['source_id'], True, True),
     'folders_seq': ('folders', ['sequence'], False, False),
     'entity_log_commit': ('entity_log', ['commit_id'], False, False),
     'entity_log_tag': ('entity_log', ['k3'], False, True),
-    'image_values_seq': ('image_values', ['sequence'], False, False),
+    'file_values_seq': ('file_values', ['sequence'], False, False),
     'instance_values_seq': ('instance_values', ['sequence'], False, False),
     'subimage_values_seq': ('subimage_values', ['sequence'], False, False),
-    'image_tag_values_tag': ('image_tag_values', ['tag_id'], False, False),
-    'image_tag_values_seq': ('image_tag_values', ['sequence'], False, False),
+    'file_tag_values_tag': ('file_tag_values', ['tag_id'], False, False),
+    'file_tag_values_seq': ('file_tag_values', ['sequence'], False, False),
     'instance_tag_values_tag': ('instance_tag_values', ['tag_id'], False, False),
     'instance_tag_values_seq': ('instance_tag_values', ['sequence'], False, False),
     'subimage_tag_values_tag': ('subimage_tag_values', ['tag_id'], False, False),
@@ -125,13 +125,13 @@ def test_indexes(conn):
     # images.hash UNIQUE and instances.key UNIQUE are the two automatic indexes
     auto = conn.execute("SELECT tbl_name FROM sqlite_master WHERE type = 'index' "
                         "AND name LIKE 'sqlite_autoindex_%'").fetchall()
-    assert sorted(t for (t,) in auto) == ['images', 'instances']
+    assert sorted(t for (t,) in auto) == ['files', 'instances']
 
 
 def test_autoincrement_tables(conn):
     sql = dict(conn.execute("SELECT name, sql FROM sqlite_master WHERE type = 'table'"))
     auto = {name for name, s in sql.items() if s and 'AUTOINCREMENT' in s}
-    assert auto == {'images', 'files', 'instances', 'subimages', 'file_sources', 'folders', 'scans',
+    assert auto == {'files', 'file_paths', 'instances', 'subimages', 'file_sources', 'folders', 'scans',
                     'property_groups', 'properties', 'tag_lists', 'tags', 'commits'}
 
 
@@ -156,7 +156,7 @@ def test_seed_rows(conn):
 
 def test_strict_refuses_wrong_types_and_any_keeps_them(conn):
     with pytest.raises(sqlite3.IntegrityError):
-        conn.execute("INSERT INTO images (hash, size, sequence) VALUES (x'01', 'big', 1)")
+        conn.execute("INSERT INTO files (kind, hash, size, sequence) VALUES (1, x'01', 'big', 1)")
     for v in (12, 1.5, '12', 'text'):
         conn.execute("INSERT OR REPLACE INTO instance_values VALUES (1, 1, ?, 1)", (v,))
         assert conn.execute("SELECT value, typeof(value) FROM instance_values").fetchone() == \
@@ -175,7 +175,7 @@ def test_entity_log_and_tombstone_key_defaults(conn):
 # Columns of a CHANGES table that are not logged: observed state (01 §3 notes), plus
 # files.created_at, which the history table of §3 does not list either (open point, step 4).
 NOT_LOGGED = {
-    'files': {'size', 'mtime', 'created_at', 'status', 'status_scan_id', 'added_scan_id'},
+    'file_paths': {'size', 'mtime', 'created_at', 'status', 'status_scan_id', 'added_scan_id'},
     'folders': {'status', 'status_scan_id'},
 }
 
@@ -184,19 +184,19 @@ def test_table_ids_match_the_schema(conn):
     assert set(table_ids.TABLES) == {1, 2, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 20, 21, 22, 23}
     assert not set(table_ids.TABLES) & table_ids.UNUSED_TABLE_IDS
     assert set(table_ids.TABLE_IDS) == TABLES - {
-        'instance_images', 'scans', 'pending_changes', 'commits', 'entity_log', 'sequence', 'baseline', 'tombstones'}
+        'instance_files', 'scans', 'pending_changes', 'commits', 'entity_log', 'sequence', 'baseline', 'tombstones'}
     for info in table_ids.TABLES.values():
         cols = {r[1] for r in conn.execute(f"PRAGMA table_info({info.table})")}
         assert set(info.keys) <= cols, info.table
         if info.log is table_ids.LogKind.CHANGES:
             assert not set(info.fields) & set(info.keys), info.table
-            if info.id == table_ids.INSTANCES:   # `images` is the instance_images rows
-                assert info.fields == ('key', 'images') and cols == {'id', 'key', 'sequence'}
+            if info.id == table_ids.INSTANCES:   # `files` is the instance_files rows
+                assert info.fields == ('key', 'files') and cols == {'id', 'key', 'sequence'}
                 continue
             assert set(info.fields) | set(info.keys) | {'sequence'} | NOT_LOGGED.get(info.table, set()) \
                 == cols, info.table
         elif info.log is table_ids.LogKind.PURGE:
-            assert info.fields == ('hash', 'size')
+            assert info.fields == ('kind', 'hash', 'size')
         else:
             assert info.fields == ()
     for owner, owned in table_ids.OWNS.items():
@@ -207,14 +207,14 @@ def test_table_ids_match_the_schema(conn):
 
 def test_logged_fields_per_spec():
     t = table_ids.TABLES
-    assert t[table_ids.INSTANCES].fields == ('key', 'images')
+    assert t[table_ids.INSTANCES].fields == ('key', 'files')
     # created_at is logged too: a deviation from 01, layout3_plan.md step 4
-    assert t[table_ids.FILES].fields == ('folder_id', 'image_id', 'name', 'created_at')
+    assert t[table_ids.FILE_PATHS].fields == ('folder_id', 'file_id', 'name', 'created_at')
     assert t[table_ids.FOLDERS].fields == ('source_id', 'parent', 'name')
     assert t[table_ids.FILE_SOURCES].fields == ('dtype', 'name', 'root_url', 'excludes', 'metadata')
     assert t[table_ids.SUBIMAGES].fields == ('x0', 'y0', 'x1', 'y1')
-    assert t[table_ids.SUBIMAGES].keys == ('image_id', 'id')
-    assert t[table_ids.SUBIMAGES].key_parts({'image_id': 4, 'id': 9}) == (4, 9, 0)
+    assert t[table_ids.SUBIMAGES].keys == ('file_id', 'id')
+    assert t[table_ids.SUBIMAGES].key_parts({'file_id': 4, 'id': 9}) == (4, 9, 0)
     assert (table_ids.SUBIMAGE_VALUES, table_ids.SUBIMAGE_TAG_VALUES, table_ids.SUBIMAGES) == (6, 7, 8)
     assert t[6].table == 'subimage_values' and t[7].table == 'subimage_tag_values'
     assert t[7].keys == ('property_id', 'subimage_id', 'tag_id')
@@ -233,31 +233,31 @@ def test_logged_fields_per_spec():
 
 def test_ownership():
     owns = {o: {(x.table_id, x.column, x.only) for x in xs} for o, xs in table_ids.OWNS.items()}
-    assert (table_ids.SUBIMAGES, 'image_id', None) in owns[table_ids.IMAGES]
+    assert (table_ids.SUBIMAGES, 'file_id', None) in owns[table_ids.FILES]
     assert owns[table_ids.SUBIMAGES] == {(6, 'subimage_id', None), (7, 'subimage_id', None)}
     assert {t for t, _c, _o in owns[table_ids.PROPERTIES]} == {1, 2, 4, 5, 6, 7}
     assert table_ids.SUBIMAGES not in {t for xs in owns.values() for t, c, _o in xs if c == 'property_id'}
     assert {t for t, c, _o in owns[table_ids.TAGS]} == {1, 2, 4, 5, 6, 7}
     assert table_ids.ROW_OWNER_TABLE == {1: 10, 4: 10, 2: 14, 5: 14, 6: 8, 7: 8}
-    assert table_ids.MODES == {'image', 'instance'}
-    assert table_ids.MODE_LEVELS['image'] == ('image', 'subimage')
+    assert table_ids.MODES == {'file', 'instance'}
+    assert table_ids.MODE_LEVELS['file'] == ('file', 'subimage')
     assert not hasattr(table_ids, 'MODE_BOX')
     assert table_ids.DTYPE_WEIGHTED_MULTI_TAGS == 'weighted_multi_tags'
     assert table_ids.SET_SYSTEM_KEYS == {'instance_sets': ('instance', 'instance'),
-                                         'image_sets': ('image', 'image'),
-                                         'subimage_sets': ('image', 'subimage')}
+                                         'file_sets': ('file', 'file'),
+                                         'subimage_sets': ('file', 'subimage')}
 
 
 def test_value_table_id():
     v = table_ids.value_table_id
-    assert v('instance', 'text') == 1 and v('image', 'number') == 2
-    assert v('image', 'date', 'subimage') == 6 and v('image', 'date', 'image') == 2
-    assert v('instance', 'tag') == 1 and v('image', 'tag') == 2 and v('image', 'tag', 'subimage') == 6
-    assert v('instance', 'multi_tags') == 4 and v('image', 'multi_tags') == 5
-    assert v('image', 'multi_tags', 'subimage') == 7
-    assert v('instance', 'weighted_multi_tags') == 4 and v('image', 'weighted_multi_tags') == 5
-    assert v('image', 'weighted_multi_tags', 'subimage') == 7
-    for mode, level in (('box', None), ('sha1', None), ('instance', 'subimage'), ('instance', 'image')):
+    assert v('instance', 'text') == 1 and v('file', 'number') == 2
+    assert v('file', 'date', 'subimage') == 6 and v('file', 'date', 'file') == 2
+    assert v('instance', 'tag') == 1 and v('file', 'tag') == 2 and v('file', 'tag', 'subimage') == 6
+    assert v('instance', 'multi_tags') == 4 and v('file', 'multi_tags') == 5
+    assert v('file', 'multi_tags', 'subimage') == 7
+    assert v('instance', 'weighted_multi_tags') == 4 and v('file', 'weighted_multi_tags') == 5
+    assert v('file', 'weighted_multi_tags', 'subimage') == 7
+    for mode, level in (('box', None), ('sha1', None), ('instance', 'subimage'), ('instance', 'file')):
         with pytest.raises(ValueError):
             v(mode, 'text', level)
 
@@ -265,7 +265,7 @@ def test_value_table_id():
 # ---------------------------------------------------------------------------------------------
 # set properties created with the file (01 §3 notes, sets)
 
-SET_KEYS = {'instance_sets': 'instance', 'image_sets': 'image', 'subimage_sets': 'image'}
+SET_KEYS = {'instance_sets': 'instance', 'file_sets': 'file', 'subimage_sets': 'file'}
 
 
 def test_set_properties_created_with_the_file(conn):
@@ -337,7 +337,7 @@ def test_file_and_connection_settings(conn, db_path):
 
     assert pragma(conn, 'page_size') == 8192
     assert pragma(conn, 'journal_mode') == 'wal'
-    assert pragma(conn, 'user_version') == 5
+    assert pragma(conn, 'user_version') == 6
     assert pragma(conn, 'synchronous') == 1   # NORMAL
     assert pragma(conn, 'busy_timeout') == 5000
     assert pragma(conn, 'mmap_size') == 1073741824
@@ -350,7 +350,7 @@ def test_file_and_connection_settings(conn, db_path):
     plain = sqlite3.connect(db_path)
     assert pragma(plain, 'page_size') == 8192
     assert pragma(plain, 'journal_mode') == 'wal'
-    assert pragma(plain, 'user_version') == 5
+    assert pragma(plain, 'user_version') == 6
     plain.close()
 
 
@@ -397,7 +397,7 @@ def test_empty_file_without_create(tmp_path):
         assert (e.value.found, e.value.has_tables) == (0, False)
     assert path.stat().st_size == 0
     c = open_data_db(path)  # an empty file is a new file
-    assert c.execute("PRAGMA user_version").fetchone() == (5,)
+    assert c.execute("PRAGMA user_version").fetchone() == (6,)
     assert c.execute("PRAGMA page_size").fetchone() == (8192,)
     c.close()
 
@@ -625,3 +625,63 @@ def test_a_reserved_id_held_by_another_row_is_refused(conn):
     conn.execute("UPDATE sqlite_sequence SET seq = 20 WHERE name = 'properties'")
     with pytest.raises(schema.LayoutError, match='migration to layout 5 not available yet'):
         schema.ensure_system_rows(conn)
+
+
+# --- user_version 5 -> 6 (opti/sql-changes.md §6 step 1) ------------------------------------------
+
+V5 = Path(__file__).resolve().parents[1] / 'data' / 'layout3' / 'v5' / 'data.db'
+
+
+@pytest.fixture
+def v5_path(tmp_path):
+    path = tmp_path / 'data.db'
+    shutil.copy(V5, path)
+    return path
+
+
+def test_a_layout_5_file_is_renamed_in_place_at_open(v5_path):
+    from panoptic.core.databases.layout3.migrate_check import check_replay
+    from panoptic.core.databases.layout3.upgrade import fresh_signature, schema_signature
+    before = sqlite3.connect(v5_path)
+    counts = {t: before.execute(f"SELECT count(*) FROM {t}").fetchone()[0]
+              for t in ('images', 'files', 'instance_images', 'image_values', 'image_tag_values',
+                        'subimages', 'entity_log', 'tombstones')}
+    seqs = dict(before.execute("SELECT name, seq FROM sqlite_sequence"))
+    before.close()
+    conn = open_data_db(v5_path)
+    assert conn.execute("PRAGMA user_version").fetchone() == (6,)
+    want, have = fresh_signature(), schema_signature(conn)
+    assert sorted(k for k in want.keys() | have.keys() if want.get(k) != have.get(k)) == []
+    after = {t: conn.execute(f"SELECT count(*) FROM {t}").fetchone()[0]
+             for t in ('files', 'file_paths', 'instance_files', 'file_values', 'file_tag_values',
+                       'subimages', 'entity_log', 'tombstones')}
+    assert list(after.values()) == list(counts.values())
+    new_seqs = dict(conn.execute("SELECT name, seq FROM sqlite_sequence"))
+    assert new_seqs['files'] == seqs['images'] and new_seqs['file_paths'] == seqs['files']
+    assert conn.execute("SELECT DISTINCT kind FROM files").fetchall() == [(1,)]
+    assert conn.execute("SELECT path_id, old_file_id FROM pending_changes").fetchall() == [(1, 1)]
+    # stored names and log fields follow
+    assert conn.execute("SELECT count(*) FROM properties WHERE mode = 'image' OR system_key = 'image_sets'"
+                        ).fetchone() == (0,)
+    assert conn.execute("SELECT mode FROM properties WHERE system_key = 'file_sets'").fetchone() == ('file',)
+    logs = {(t, k1): json.loads(c) for t, k1, c in conn.execute(
+        "SELECT table_id, k1, changes FROM entity_log WHERE changes IS NOT NULL")}
+    assert logs[(table_ids.INSTANCES, 1)] == {'key': 'k1', 'files': [[1, 1], [2, None]]}
+    assert logs[(table_ids.FILE_PATHS, 1)]['file_id'] == 1
+    assert list(logs[(table_ids.FILES, 3)]) == ['kind', 'hash', 'size']
+    assert check_replay(conn)['rows'] > 0
+    # the file works: undo the purge (file 3 comes back with its kind), redo it
+    from panoptic.core.databases.layout3.writer import Writer
+    w = Writer(conn)
+    w.undo('a')
+    assert conn.execute("SELECT id, kind, size FROM files WHERE id = 3").fetchone() == (3, 1, 30)
+    w.redo('a')
+    assert conn.execute("SELECT count(*) FROM files WHERE id = 3").fetchone() == (0,)
+    conn.close()
+    open_data_db(v5_path).close()   # a second open finds layout 6
+
+
+def test_a_layout_5_file_is_refused_read_only(v5_path):
+    with pytest.raises(LayoutVersionError) as e:
+        open_data_db(v5_path, readonly=True)
+    assert e.value.found == 5

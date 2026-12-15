@@ -8,6 +8,7 @@
 // panels block; the panels resize among themselves and can be collapsed to their
 // header. Each panel has its own selection namespace so selecting in one panel
 // doesn't affect the others or the global selection.
+import { useRowColumnStore, useRowEntryStore, useRowKind } from '@/data/composables/useRows'
 import { computed, onBeforeUnmount, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import CenteredImage from '@/components/images/CenteredImage.vue'
 import ActionButton2 from '@/components/actions/ActionButton2.vue'
@@ -24,13 +25,16 @@ import {
 } from '@/data/models'
 import { useActionStore } from '@/data/stores/actionStore'
 import { useDataStore } from '@/data/stores/dataStore'
-import { useColumnStore } from '@/data/stores/columnStore'
-import { convertSearchGroupResult, sortGroupByScore } from '@/core/group/convertGroupResult'
+import { convertSearchGroupResult, levelContext, sortGroupByScore } from '@/core/group/convertGroupResult'
 import { apiGetUIData, apiSetUIData } from '@/data/api/projectApi'
 
 const data = useDataStore()
 const actions = useActionStore()
-const col = useColumnStore()
+const col = useRowColumnStore()
+// Rows of the collection's level (opti/sql-changes.md §7 step 4): instance, file or subimage.
+// Ids below are of that level; the view is rebuilt when the level changes.
+const rowKind = useRowKind()
+const entries = useRowEntryStore()
 
 const props = defineProps<{
     tab: TabManager
@@ -107,7 +111,7 @@ const blacklistIds = computed<number[]>(() => Array.from(blacklist))
 
 const hero = computed<Instance | null>(() => {
     const id = queueIds.value[0]
-    return id != undefined ? data.instances[id] : null
+    return id != undefined ? (entries.instanceData[id] as Instance ?? null) : null
 })
 
 // ---- Instance lists feeding the three panels ---------------------------------
@@ -119,7 +123,7 @@ const hero = computed<Instance | null>(() => {
 // dropping it. Dropping it would empty the panels and, worse, empty the
 // similarity context sent to the backend.
 function toInstances(ids: number[]): Instance[] {
-    return ids.map(id => (data.instances[id] ?? { id, imageUrl: '' }) as Instance)
+    return ids.map(id => (entries.instanceData[id] ?? { id, imageUrl: '', rowKind }) as Instance)
 }
 
 const queueInstances = computed(() => toInstances(queueIds.value))
@@ -159,7 +163,7 @@ const groupInstances = computed<Instance[]>(() => toInstances(groupIds.value))
 async function applySimilarResult(res: ActionResult) {
     if (!res || !res.groups) return
 
-    let searchGroup = convertSearchGroupResult(res.groups)[0]
+    let searchGroup = convertSearchGroupResult(res.groups, rowKind)[0]
     if (!searchGroup) return
 
     const ids = col.instanceIds()
@@ -169,7 +173,7 @@ async function applySimilarResult(res: ActionResult) {
         )
         searchGroup.slots = searchGroup.slots.filter(s => valid.has(ids[s]))
     }
-    if (searchGroup.scores) sortGroupByScore(searchGroup)
+    if (searchGroup.scores) sortGroupByScore(searchGroup, rowKind)
     searchResult.value = searchGroup
 
     // The group's defining property values (walked up the tree) — applied on accept.
@@ -191,11 +195,10 @@ async function getReco() {
     if (!actions.hasSimilaryFunction) return
 
     const func = actions.defaultActions['similar']
-    const ctx = actions.getContext(func)
     // An empty list means "the whole project" to the backend, which then ignores
     // every sha1 and returns nothing — never call with an empty context.
-    ctx.instanceIds = groupIds.value
-    if (!ctx.instanceIds.length) return
+    if (!groupIds.value.length) return
+    const ctx = levelContext(rowKind, groupIds.value, actions.getContext(func))
     const res = await actions.getSimilarImages(ctx)
     await applySimilarResult(res)
 }
@@ -219,6 +222,24 @@ function valueOf(image: Instance, propertyId: number): any {
     return slot !== undefined ? col.readSlot(propertyId, slot) : undefined
 }
 
+// Writes of accept / remove. Instance rows: instance values and by-sha1 file values. File and
+// subimage rows: the rows' own values (`instanceId` is then a file / subimage id); an
+// instance property does not apply there and is skipped.
+async function writeValues(instanceValues: InstancePropertyValue[], imageValues: ImagePropertyValue[]) {
+    if (rowKind === 'instance') return data.setPropertyValues(instanceValues, imageValues)
+    const byProp = new Map<number, { ids: number[], values: any[] }>()
+    for (const v of instanceValues) {
+        if (data.properties[v.propertyId]?.mode == PropertyMode.id) continue
+        if (!byProp.has(v.propertyId)) byProp.set(v.propertyId, { ids: [], values: [] })
+        byProp.get(v.propertyId)!.ids.push(v.instanceId)
+        byProp.get(v.propertyId)!.values.push(v.value)
+    }
+    for (const [pid, { ids, values }] of byProp) {
+        if (rowKind === 'file') await data.setFileValues(pid, ids, values)
+        else await data.setSubimageValues(pid, ids, values)
+    }
+}
+
 async function acceptRecommend(images: Instance[]) {
     if (!images.length) return
     const imageValues: ImagePropertyValue[] = []
@@ -238,7 +259,7 @@ async function acceptRecommend(images: Instance[]) {
             } else if (prop.type == PropertyType.tag) {
                 value = [value]
             }
-            if (prop.mode == PropertyMode.id) {
+            if (prop.mode == PropertyMode.id || rowKind !== 'instance') {
                 instanceValues.push({ instanceId: image.id, propertyId: prop.id, value })
             } else {
                 const sha1 = sha1Of(image)
@@ -249,7 +270,7 @@ async function acceptRecommend(images: Instance[]) {
             }
         })
     })
-    if (instanceValues.length || imageValues.length) await data.setPropertyValues(instanceValues, imageValues)
+    if (instanceValues.length || imageValues.length) await writeValues(instanceValues, imageValues)
     // The images now match the group; keep them out of the queue without
     // blacklisting them (they belong to the group now).
     images.forEach(image => matchingIds(image).forEach(id => accepted.add(id)))
@@ -297,18 +318,18 @@ async function removeFromGroup(images: Instance[]) {
                 const cur = valueOf(image, v.propertyId) ?? []
                 value = cur.filter((t: any) => t !== v.value)
             }
-            if (prop.mode == PropertyMode.id) {
+            if (prop.mode == PropertyMode.id || rowKind !== 'instance') {
                 instanceValues.push({ instanceId: image.id, propertyId: prop.id, value })
             } else {
                 imageValues.push({ propertyId: prop.id, sha1: sha1Of(image), value })
             }
         })
     })
-    await data.setPropertyValues(instanceValues, imageValues)
+    await writeValues(instanceValues, imageValues)
 }
 
 function selectedInstances(ns: string): Instance[] {
-    return col.getSelectedIds(ns).map(id => data.instances[id]).filter(Boolean) as Instance[]
+    return toInstances(col.getSelectedIds(ns))
 }
 
 async function acceptSelected() {

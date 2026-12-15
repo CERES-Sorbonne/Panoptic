@@ -1,9 +1,9 @@
 import { defineStore } from 'pinia'
 import { computed, markRaw, reactive, shallowRef } from 'vue'
 import { deletedID, ImageValuesArray, InstanceValuesArray, FileValuesArray, LoadResult } from '../models'
-import { projectApi } from '../api/projectApi'
+import { apiGetRowValues, projectApi } from '../api/projectApi'
 import { SERVER_PREFIX } from '../api/panopticApi'
-import { useColumnStore } from './columnStore'
+import { RowKind, rowStore } from './columnStore'
 import { usePanopticStore } from './panopticStore'
 import { useDataStore } from './dataStore' // <-- Imported to access property definitions
 
@@ -16,6 +16,10 @@ export interface InstanceEntry {
     properties: Record<number, any>
     propertyStatus: Record<number, PropertyValueStatus>
     selected: boolean
+    /** 'file' / 'subimage' for an entry of those row stores: `id` is then a file / subimage id. */
+    rowKind?: RowKind
+    /** Subimage entries: the rectangle shown, fractions of the EXIF-rotated frame of `sha1`. */
+    crop?: { x0: number, y0: number, x1: number, y1: number }
 
     width?: number
     height?: number
@@ -29,8 +33,19 @@ export function emptyInstanceEntry(id: number): InstanceEntry {
 
 type Registration = { instanceIds: number[]; propIds: number[] }
 
-export const useInstanceStore = defineStore('instanceStore', () => {
-    const columnStore = useColumnStore()
+// The display entries of one row store (see columnStore RowKind). Instance and file entries
+// live in two stores because their ids overlap.
+function createEntryStore(rowKind: RowKind) {
+    const columnStore = rowStore(rowKind)
+    const valuesRoute = rowKind === 'file' ? '/files/values' : '/instances/values'
+
+    // Values of (ids x propIds), `{id: {propId: value}}`, for the registered (visible) rows.
+    // Subimage rows read /rows/subimage/values, so a large set is not loaded column by column.
+    async function fetchValues(ids: number[], propIds: number[]): Promise<Record<number, Record<number, any>>> {
+        if (rowKind === 'subimage') return apiGetRowValues('subimage', ids, propIds)
+        const { data } = await projectApi.post(valuesRoute, { ids, prop_ids: propIds })
+        return data
+    }
     const dataStore = useDataStore() // <-- Initialized dataStore
 
     const instanceData = reactive<Record<number, InstanceEntry>>({})
@@ -96,6 +111,8 @@ export const useInstanceStore = defineStore('instanceStore', () => {
             propertyStatus: {},
             selected: slot !== undefined ? columnStore.isSelected(slot) : false,
         }
+        if (rowKind !== 'instance') entry.rowKind = rowKind
+        if (rowKind === 'subimage' && slot !== undefined) entry.crop = columnStore.cropOf(slot) ?? undefined
 
         // 2. Direct root key value assignment
         const propertiesList = dataStore?.properties
@@ -103,7 +120,9 @@ export const useInstanceStore = defineStore('instanceStore', () => {
             : []
         for (const prop of propertiesList) {
             if (prop && prop.systemKey) {
-                entry[prop.systemKey] = dataStore.getSysField(id, prop.systemKey)
+                entry[prop.systemKey] = slot !== undefined && columnStore.isFetched(prop.id, slot)
+                    ? columnStore.readSlot(prop.id, slot)
+                    : (rowKind !== 'instance' ? undefined : dataStore.getSysField(id, prop.systemKey))
             }
         }
         instanceData[id] = entry
@@ -117,6 +136,9 @@ export const useInstanceStore = defineStore('instanceStore', () => {
     }
 
     function register(key: string, instanceIds: number[], propIds: number[], projectId: string) {
+        // A view remounted on a level switch can name, for one frame, slots of the previous
+        // level's result that this store does not have (no id): skip them.
+        if (instanceIds.some(id => id == null)) instanceIds = instanceIds.filter(id => id != null)
         const previous = registrations.get(key)
         if (previous && sameIds(previous.instanceIds, instanceIds) && sameIds(previous.propIds, propIds)) {
             // A rebuilt window often names the same instances (a refresh, a rebuild in place): the
@@ -185,11 +207,7 @@ export const useInstanceStore = defineStore('instanceStore', () => {
 
             tasks.push((async () => {
                 try {
-                    const { data } = await projectApi.post('/instances/values', {
-                        ids: requestIds,
-                        prop_ids: group.propIds,
-                    })
-                    applyFetchedValues(data)
+                    applyFetchedValues(await fetchValues(requestIds, group.propIds))
                     // Mark every requested pair fetched — including ones absent from the
                     // response (= confirmed empty), so we never re-request them on a whim.
                     for (const id of requestIds)
@@ -294,6 +312,29 @@ export const useInstanceStore = defineStore('instanceStore', () => {
         }
     }
 
+    /** File entries: values of a file delta, by file id (JSON strings), and its clears. */
+    function importFileRowValues(chunks: { propertyId: number, ids: number[], values: any[] }[] | undefined,
+                                 empties: { propertyId: number, fileId: number }[] | undefined) {
+        for (const chunk of chunks ?? []) {
+            const prop = dataStore.properties?.[chunk.propertyId]
+            for (let i = 0; i < chunk.ids.length; i++) {
+                const entry = instanceData[chunk.ids[i]]
+                if (!entry) continue
+                const v = chunk.values[i]
+                const value = typeof v === 'string' ? JSON.parse(v) : v
+                entry.properties[chunk.propertyId] = value
+                entry.propertyStatus[chunk.propertyId] = 'confirmed'
+                if (prop?.systemKey) entry[prop.systemKey] = value
+            }
+        }
+        for (const e of empties ?? []) {
+            const entry = instanceData[e.fileId]
+            if (!entry) continue
+            delete entry.properties[e.propertyId]
+            delete entry.propertyStatus[e.propertyId]
+        }
+    }
+
     // --- optimistic UI writes ---
 
     // Write a value locally (before/independent of backend confirmation) and tag its status.
@@ -328,11 +369,7 @@ export const useInstanceStore = defineStore('instanceStore', () => {
 
         for (const id of missingIds) for (const pid of propIds) addPair(inFlight, id, pid)
         try {
-            const { data } = await projectApi.post('/instances/values', {
-                ids: missingIds,
-                prop_ids: propIds,
-            })
-            applyFetchedValues(data)
+            applyFetchedValues(await fetchValues(missingIds, propIds))
             for (const id of missingIds) for (const pid of propIds) addPair(fetched, id, pid)
         } finally {
             for (const id of missingIds) for (const pid of propIds) delPair(inFlight, id, pid)
@@ -340,6 +377,9 @@ export const useInstanceStore = defineStore('instanceStore', () => {
     }
 
     function updateFromLoadResult(result: LoadResult) {
+        // File and subimage entries follow their level delta (importFileRowValues): the ids
+        // here are instance ids.
+        if (rowKind !== 'instance') return
         const activeProps = new Set<number>()
         for (const reg of registrations.values())
             for (const pid of reg.propIds) activeProps.add(pid)
@@ -370,10 +410,24 @@ export const useInstanceStore = defineStore('instanceStore', () => {
         register,
         unregister,
         updateFromLoadResult,
+        importFileRowValues,
+        rowKind,
         setLocalValue,
         markConfirmed,
         markError,
         ensureValues,
         clear,
     }
-})
+}
+
+export const useInstanceStore = defineStore('instanceStore', () => createEntryStore('instance'))
+export const useFileEntryStore = defineStore('fileEntryStore', () => createEntryStore('file'))
+export const useSubimageEntryStore = defineStore('subimageEntryStore', () => createEntryStore('subimage'))
+export type EntryStore = ReturnType<typeof useInstanceStore>
+
+/** The entry store of a row kind. */
+export function entryStore(kind: RowKind | undefined): EntryStore {
+    if (kind === 'file') return useFileEntryStore() as unknown as EntryStore
+    if (kind === 'subimage') return useSubimageEntryStore() as unknown as EntryStore
+    return useInstanceStore() as unknown as EntryStore
+}

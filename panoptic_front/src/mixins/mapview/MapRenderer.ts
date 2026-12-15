@@ -15,7 +15,7 @@ import { isCellTool } from './GridBrush'
 import { GridRegionsLayer, type RegionGrid } from './GridRegionsLayer'
 import { TimeAxisLayer, type TimeAxisGrid } from './TimeAxisLayer'
 import { deepCopy, EventEmitter } from '@/utils/utils'
-import { useColumnStore } from '@/data/stores/columnStore'
+import { RowStore, useColumnStore } from '@/data/stores/columnStore'
 
 // Side of the square a thumbnail always fits in, in world units (its largest size, at low zoom).
 export function imageWorldSize(imageSize: number) {
@@ -23,6 +23,8 @@ export function imageWorldSize(imageSize: number) {
 }
 
 export class MapRenderer {
+    /** Rows of the view's level (instance, file or subimage): a hovered point resolves to one. */
+    rows: RowStore | null = null
     private container: HTMLElement
     private scene: THREE.Scene
     private camera!: THREE.OrthographicCamera
@@ -271,7 +273,7 @@ export class MapRenderer {
         this.hoveredPoint = foundPoint
 
         if (foundPoint) {
-            const instanceId = useColumnStore().getInstancesBySha1(foundPoint.sha1)[0]
+            const instanceId = foundPoint.id ?? (this.rows ?? useColumnStore()).getInstancesBySha1(foundPoint.sha1)[0]
             if (!this.hoverPreview) {
                 this.hdLayer.unhover()
                 this.hoverPointLayer.unhover()

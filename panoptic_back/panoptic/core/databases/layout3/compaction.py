@@ -33,16 +33,16 @@ from panoptic.core.databases.layout3 import codec
 from panoptic.core.databases.layout3.resolver import ROW_OWNER, fold, kind_matches
 from panoptic.core.databases.layout3.writer import OPEN_PLUGIN_COMMITS
 from panoptic.core.databases.layout3.table_ids import (
-    SUBIMAGES, SUBIMAGE_TAG_VALUES, SUBIMAGE_VALUES, FILES, FILE_SOURCES, FOLDERS, IMAGES, IMAGE_TAG_VALUES,
-    IMAGE_VALUES, INSTANCES, INSTANCE_TAG_VALUES, INSTANCE_VALUES, LogKind, OP_CREATE, OP_DELETE,
+    SUBIMAGES, SUBIMAGE_TAG_VALUES, SUBIMAGE_VALUES, FILE_PATHS, FILE_SOURCES, FOLDERS, FILES, FILE_TAG_VALUES,
+    FILE_VALUES, INSTANCES, INSTANCE_TAG_VALUES, INSTANCE_VALUES, LogKind, OP_CREATE, OP_DELETE,
     PROPERTIES, PROPERTY_GROUPS, TABLES, TAGS, TAG_LISTS, TAG_TABLE_IDS, VALUE_TABLE_IDS,
 )
 
 # Owners before the rows they own (rule 11: 8 and 20-23 before what they own).
-FOLD_ORDER = (TAG_LISTS, PROPERTY_GROUPS, PROPERTIES, TAGS, IMAGES,
-              FILE_SOURCES, FOLDERS, FILES, INSTANCES, SUBIMAGES,
-              INSTANCE_VALUES, IMAGE_VALUES, SUBIMAGE_VALUES,
-              INSTANCE_TAG_VALUES, IMAGE_TAG_VALUES, SUBIMAGE_TAG_VALUES)
+FOLD_ORDER = (TAG_LISTS, PROPERTY_GROUPS, PROPERTIES, TAGS, FILES,
+              FILE_SOURCES, FOLDERS, FILE_PATHS, INSTANCES, SUBIMAGES,
+              INSTANCE_VALUES, FILE_VALUES, SUBIMAGE_VALUES,
+              INSTANCE_TAG_VALUES, FILE_TAG_VALUES, SUBIMAGE_TAG_VALUES)
 
 BATCH = 5000   # entities per fold transaction
 
@@ -191,7 +191,7 @@ def _fold(cur, table_id: int, keys, h: int, active: dict) -> list[str]:
         "SELECT b.k1, b.k2, b.k3, e.commit_id, e.op, e.value, e.changes FROM temp.compact_batch b "
         "CROSS JOIN entity_log e ON e.table_id = b.table_id AND e.k1 = b.k1 AND e.k2 = b.k2 "
         "AND e.k3 = b.k3 WHERE e.commit_id <= ? ORDER BY b.k1, b.k2, b.k3, e.commit_id", (h,))
-    if table_id == IMAGES:
+    if table_id == FILES:
         return _fold_images(cur, keys, rows.fetchall(), h, active)
     at_h = _AtH(cur, h, active)
     folded = []
@@ -229,21 +229,21 @@ def _fold_images(cur, keys, rows, h: int, active: dict) -> list[str]:
             continue
         changes = group[-1][6]
         above = cur.execute("SELECT 1 FROM entity_log WHERE table_id = ? AND k1 = ? AND k2 = ? "
-                            "AND k3 = ? AND commit_id > ? LIMIT 1", (IMAGES, *key, h)).fetchone()
+                            "AND k3 = ? AND commit_id > ? LIMIT 1", (FILES, *key, h)).fetchone()
         if above:
-            keep.append((IMAGES, *key, 0, OP_DELETE, None, changes))
+            keep.append((FILES, *key, 0, OP_DELETE, None, changes))
         else:
             erased_hashes.add(json.loads(changes)['hash'])
     cur.executemany("DELETE FROM entity_log WHERE table_id = ? AND k1 = ? AND k2 = ? AND k3 = ? "
-                    "AND commit_id <= ?", [(IMAGES, *k, h) for k in keys])
+                    "AND commit_id <= ?", [(FILES, *k, h) for k in keys])
     cur.executemany("INSERT INTO entity_log (table_id, k1, k2, k3, commit_id, op, value, changes) "
                     "VALUES (?, ?, ?, ?, ?, ?, ?, ?)", keep)
     erased = []
     for hx in sorted(erased_hashes):
-        if cur.execute("SELECT 1 FROM images WHERE hash = ?", (bytes.fromhex(hx),)).fetchone():
+        if cur.execute("SELECT 1 FROM files WHERE hash = ?", (bytes.fromhex(hx),)).fetchone():
             continue
         if cur.execute("SELECT 1 FROM entity_log WHERE table_id = ? AND json_extract(changes, '$.hash') = ? "
-                       "LIMIT 1", (IMAGES, hx)).fetchone():
+                       "LIMIT 1", (FILES, hx)).fetchone():
             continue
         erased.append(codec.hex_from_hash(bytes.fromhex(hx)))
     return erased
@@ -271,22 +271,22 @@ class _AtH:
                                                       if self.active.get(cid)])
         return self._states[k]
 
-    def image(self, image_id) -> bool:
+    def image(self, file_id) -> bool:
         """An image is alive at H unless its last active log row at or below H is a purge.
         Images fold before the rows they own, so an image erased at H has no row and no log row
         left, and one purged at H with rows above keeps a commit-0 purge row."""
-        if image_id not in self._images:
+        if file_id not in self._images:
             rows = self.cur.execute(
                 "SELECT commit_id, op FROM entity_log WHERE table_id = ? AND k1 = ? AND k2 = 0 "
-                "AND k3 = 0 ORDER BY commit_id", (IMAGES, image_id)).fetchall()
+                "AND k3 = 0 ORDER BY commit_id", (FILES, file_id)).fetchall()
             ops = [op for cid, op in rows if cid <= self.h and self.active.get(cid)]
             if ops and ops[-1] == OP_DELETE:
                 alive = False
             else:
                 alive = bool(rows) or self.cur.execute(
-                    "SELECT 1 FROM images WHERE id = ?", (image_id,)).fetchone() is not None
-            self._images[image_id] = alive
-        return self._images[image_id]
+                    "SELECT 1 FROM files WHERE id = ?", (file_id,)).fetchone() is not None
+            self._images[file_id] = alive
+        return self._images[file_id]
 
     def prop(self, pid):
         return self.state(PROPERTIES, (pid, 0, 0))
@@ -299,16 +299,16 @@ class _AtH:
         """A subimage is alive at H when created and not deleted at H, and its image is alive
         at H. Its image id is k1 of its log key (or of its row)."""
         if subimage_id not in self._subimage_images:
-            row = self.cur.execute("SELECT image_id FROM subimages WHERE id = ?", (subimage_id,)).fetchone()
+            row = self.cur.execute("SELECT file_id FROM subimages WHERE id = ?", (subimage_id,)).fetchone()
             if row is None:   # a dead subimage: its image is only in its log key
                 row = self.cur.execute("SELECT k1 FROM entity_log WHERE table_id = ? AND k2 = ? LIMIT 1",
                                        (SUBIMAGES, subimage_id)).fetchone()
             self._subimage_images[subimage_id] = None if row is None else row[0]
-        image_id = self._subimage_images[subimage_id]
-        if image_id is None:
+        file_id = self._subimage_images[subimage_id]
+        if file_id is None:
             return False
-        s = self.state(SUBIMAGES, (image_id, subimage_id, 0))
-        return s is not None and self.alive(SUBIMAGES, (image_id, subimage_id, 0), s)
+        s = self.state(SUBIMAGES, (file_id, subimage_id, 0))
+        return s is not None and self.alive(SUBIMAGES, (file_id, subimage_id, 0), s)
 
     def alive(self, table_id: int, key: tuple, state) -> bool:
         if table_id == TAGS:
@@ -322,7 +322,7 @@ class _AtH:
             owner = ROW_OWNER[table_id]
             if owner == INSTANCES and self.state(INSTANCES, (key[1], 0, 0)) is None:
                 return False
-            if owner == IMAGES and not self.image(key[1]):
+            if owner == FILES and not self.image(key[1]):
                 return False
             if owner == SUBIMAGES and not self.subimage(key[1]):
                 return False

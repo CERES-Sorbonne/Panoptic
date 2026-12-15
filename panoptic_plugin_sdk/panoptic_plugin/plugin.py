@@ -8,6 +8,7 @@ connects to the backend, and calls the hooks:
     on_start()                 project opened, params loaded: load models, warm caches
     on_project_open(info)      after on_start, with the project info sent by the backend
     on_import_complete(root_folder_id)
+    on_new_files(file_ids)     after an import that made new files
     on_folder_delete(folders)
     on_params_changed(old, new)
     on_stop()                  release resources; tasks were already asked to stop
@@ -181,6 +182,10 @@ class Plugin:
 
     def on_import_complete(self, root_folder_id: int | None) -> None:
         """An import finished. ``None`` means everything may be new."""
+
+    def on_new_files(self, file_ids: list[int]) -> None:
+        """An import made new files (content ids, ascending), after on_import_complete. A scan
+        makes no instance: compute on files (``project.list_files(ids=file_ids)``)."""
 
     def on_folder_delete(self, folders: list[Folder]) -> None:
         """Folders (and their files / instances) were deleted."""

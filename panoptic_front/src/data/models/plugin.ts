@@ -83,6 +83,12 @@ export interface ActionParam {
 
 export interface ActionContext {
     instanceIds?: number[]
+    /** storage file ids (file rows); the backend fills them from instanceIds when absent */
+    fileIds?: number[]
+    /** subimage ids (subimage rows); the backend fills fileIds with their files */
+    subimageIds?: number[]
+    /** front only: the level the ids above were taken from (default instance) */
+    rowKind?: 'instance' | 'file' | 'subimage'
     propertyIds?: number[]
     groupName?: string
     file?: string

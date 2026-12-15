@@ -4,6 +4,7 @@
 // when a tree grouping is active, or cluster cards once clustered — fed the collection's own
 // groupManager directly (no clone / no rootedAt). A right-side inspector can open up to two
 // groups for drag-between editing.
+import { useRowColumnStore } from '@/data/composables/useRows'
 import { onMounted, onUnmounted, computed, watch, ref, nextTick } from 'vue'
 import ClusterScroller from '@/components/scrollers/cluster/ClusterScroller.vue'
 import SplitLayout from '@/layouts/SplitLayout.vue'
@@ -14,14 +15,13 @@ import { isNoValue } from '@/core/group/valueParser'
 import { CollectionManager } from '@/core/CollectionManager'
 import { TabManager } from '@/core/TabManager'
 import { ClusterOptions, Instance, ModalId, Property, PropertyType } from '@/data/models'
-import { GroupViewMode } from '@/components/scrollers/types'
+import { GroupViewMode, VIEW_MODES } from '@/components/scrollers/types'
 import { isTag } from '@/utils/utils'
-import { useColumnStore } from '@/data/stores/columnStore'
 import { useDataStore } from '@/data/stores/dataStore'
 import { useModalStore } from '@/data/stores/modalStore'
 import WithToolTip from '@/components/tooltips/withToolTip.vue'
 
-const col = useColumnStore()
+const col = useRowColumnStore()
 const data = useDataStore()
 const modals = useModalStore()
 
@@ -46,12 +46,11 @@ const detailHeight = computed(() => Math.max(0, props.height))
 // ---- Toolbar --------------------------------------------------------------------------------
 // How a group's images are rendered inside its card: one representative image, or a mosaic of
 // several (two densities). Purely a display mode.
-const viewMode = ref<GroupViewMode>('single')
-const VIEW_MODES: { mode: GroupViewMode, icon: string, label: string }[] = [
-    { mode: 'single', icon: 'bi-square', label: 'mode_single' },
-    { mode: 'mosaic', icon: 'bi-layout-sidebar-inset-reverse', label: 'mode_mosaic' },
-    { mode: 'mosaic-large', icon: 'bi-grid-3x3-gap', label: 'mode_mosaic_large' },
-]
+// Saved with the view's cluster options, so it survives closing the panel.
+const viewMode = computed<GroupViewMode>({
+    get: () => props.clusterOptions.viewMode ?? 'single',
+    set: (mode) => { props.clusterOptions.viewMode = mode },
+})
 
 // What the toolbar counts. `groups` = the cards currently on screen (walking the tree the way
 // the scroller does: a closed group stands in for its subtree), `leafClusters` = cluster groups
@@ -230,7 +229,8 @@ function clusterInstances(groupId: number) {
     if (!g) return [] as Instance[]
     const ids = col.instanceIds()
     const sha1s = col.sha1s()
-    return groupSlots(g).map(slot => ({ id: ids[slot], sha1: sha1s[slot] } as any as Instance))
+    // rowKind routes the writes of file / subimage rows to their own values
+    return groupSlots(g).map(slot => ({ id: ids[slot], sha1: sha1s[slot], rowKind: col.rowKind } as any as Instance))
 }
 
 // From the per-card typed property input (ClusterPropertyInput): the value is already typed
@@ -318,6 +318,7 @@ function instancesForGroup(gid: number): Instance[] {
     return groupSlots(g).map(slot => ({
         id: ids[slot],
         imageUrl: data.baseImgUrl + 'by_size/' + sha1s[slot],
+        rowKind: col.rowKind,
     }))
 }
 
@@ -374,7 +375,7 @@ async function onPaneAdd(idx: number, payload: { instance: Instance, index: numb
         if (targetPropertyId.value != null) {
             const pid = targetPropertyId.value
             const sha1s = col.sha1s()
-            const img = { id: payload.instance.id, sha1: sha1s[slot] } as any as Instance
+            const img = { id: payload.instance.id, sha1: sha1s[slot], rowKind: col.rowKind } as any as Instance
             const target = groupTargetValue(targetGid)
             await data.setPropertyValue(pid, img, target.has ? target.value : undefined)
         }

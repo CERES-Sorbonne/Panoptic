@@ -69,11 +69,13 @@ def create_project(path: str | Path, name: str | None = None) -> Path:
     return path
 
 
-def add_images(path: str | Path, images: list[tuple[str, str, str]], source_dtype: str = 'local') -> list[m.Instance]:
-    """Add ``(folder_path, file_name, sha1)`` images as an import would: one ``import`` commit
-    of file sources, folders, files and instances, ids reserved in data.db. ``sha1`` is a
-    40-hex digest. Each new folder path is the root of a file source (D21: one root per source;
-    the empty default local source takes the first). Returns the new instances."""
+def add_images(path: str | Path, images: list[tuple[str, str, str]], source_dtype: str = 'local',
+               instances: bool = True) -> list[m.Instance]:
+    """Add ``(folder_path, file_name, sha1)`` images: one ``import`` commit of file sources,
+    folders, files and (with ``instances``, one per path) instances, ids reserved in data.db.
+    ``sha1`` is a 40-hex digest. Each new folder path is the root of a file source (D21: one
+    root per source; the empty default local source takes the first). A real scan makes no
+    instance: ``instances=False`` builds such a project. Returns the new instances."""
     path = Path(path)
     conn = open_data_db(path / 'data.db', create=False)
     try:
@@ -81,7 +83,7 @@ def add_images(path: str | Path, images: list[tuple[str, str, str]], source_dtyp
         adapter = w.adapter
         folders = {f.path: f.id for f in adapter.get_folders()}
         free = [x.id for x in adapter.get_file_sources(dtype=source_dtype) if not x.root_url]
-        sources, new_folders, files, instances = [], [], [], []
+        sources, new_folders, files = [], [], []
         for folder_path, _name, _sha1 in images:
             if folder_path in folders:
                 continue
@@ -95,13 +97,15 @@ def add_images(path: str | Path, images: list[tuple[str, str, str]], source_dtyp
             new_folders.append(m.Folder(id=folders[folder_path], source_id=source_id, path=folder_path,
                                         name=Path(folder_path).name, parent=None))
         file_ids = w.allocate('files', len(images)) if images else []
-        instance_ids = w.allocate('instances', len(images)) if images else []
-        for (folder_path, name, sha1), fid, iid in zip(images, file_ids, instance_ids):
+        instance_ids = w.allocate('instances', len(images)) if images and instances else []
+        made = []
+        for k, ((folder_path, name, sha1), fid) in enumerate(zip(images, file_ids)):
             files.append(m.File(id=fid, name=name, folder_id=folders[folder_path], sha1=sha1, width=10,
                                 height=10, format='jpeg'))
-            instances.append(m.Instance(id=iid, file_id=fid, sha1=sha1))
-        w.add_structural(file_sources=sources, folders=new_folders, files=files, instances=instances)
-        return instances
+            if instances:
+                made.append(m.Instance(id=instance_ids[k], file_id=fid, sha1=sha1))
+        w.add_structural(file_sources=sources, folders=new_folders, files=files, instances=made)
+        return made
     finally:
         conn.close()
 

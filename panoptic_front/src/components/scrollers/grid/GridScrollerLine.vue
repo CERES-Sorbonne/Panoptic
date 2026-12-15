@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useRowColumnStore } from '@/data/composables/useRows'
 import { computed } from 'vue';
 import { type Property } from '@/data/models'
 import { PileRowLine, type GroupLine, type RowLine, type ScrollerLine } from '@/components/scrollers/types'
@@ -8,7 +9,6 @@ import RowLineVue from './RowLine.vue';
 import { SelectedImages } from '@/core/GroupManager'
 import type { GroupInspector } from '@/core/group/inspector'
 import { TabManager } from '@/core/TabManager';
-import { useColumnStore } from '@/data/stores/columnStore';
 
 
 const props = defineProps<{
@@ -30,7 +30,7 @@ const emits = defineEmits({
     'toggle:group': Object
 })
 
-const columnStore = useColumnStore()
+const columnStore = useRowColumnStore()
 
 const selected = computed(() => {
     columnStore.selectionVersion  // reactive dep on global selection (step 2)

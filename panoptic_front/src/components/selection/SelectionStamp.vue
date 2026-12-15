@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useRowEntryStore } from '@/data/composables/useRows'
 import { computed } from 'vue';
 import StampDropdown from '../inputs/StampDropdown.vue';
 import wTT from '../tooltips/withToolTip.vue'
@@ -9,6 +10,7 @@ import { useTabStore } from '@/data/stores/tabStore';
 import WithToolTip from '../tooltips/withToolTip.vue';
 import { useModalStore } from '@/data/stores/modalStore';
 import { ModalId } from '@/data/models';
+const rowEntries = useRowEntryStore()
 
 const data = useDataStore()
 const modals = useModalStore()
@@ -23,7 +25,7 @@ const props = defineProps({
 // A function, not a computed: the list is only needed when a stamp or action runs. A
 // computed would read data.instances for every selected id and re-run each time a scroller
 // adds an entry there (~300ms per scroll step with 500k selected).
-const images = () => (props.selectedImagesIds ?? []).map(id => data.instances[id] ?? ({ id } as any))
+const images = () => (props.selectedImagesIds ?? []).map(id => rowEntries.instanceData[id] ?? ({ id } as any))
 const count = computed(() => props.selectedImagesIds?.length ?? 0)
 
 const emits = defineEmits(['remove:selected', 'stamped'])

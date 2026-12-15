@@ -264,6 +264,8 @@ class PluginRuntime:
         params = params or {}
         if method == 'event.import_complete':
             await self._run_hook('on_import_complete', params.get('root_folder_id'))
+        elif method == 'event.new_files':
+            await self._run_hook('on_new_files', list(params.get('file_ids') or []))
         elif method == 'event.folder_delete':
             folders = [from_dict(Folder, f) for f in params.get('folders') or []]
             await self._run_hook('on_folder_delete', folders)
@@ -337,7 +339,9 @@ class PluginRuntime:
             raise RpcError(P.ACTION_NOT_FOUND, f'Action {action_id!r} not found')
         fn, desc = found
         raw = params.get('context') or {}
-        ctx = ActionContext(instance_ids=raw.get('instance_ids'), group_name=raw.get('group_name'),
+        ctx = ActionContext(instance_ids=raw.get('instance_ids'), file_ids=raw.get('file_ids'),
+                            subimage_ids=raw.get('subimage_ids'),
+                            sha1s=raw.get('sha1s'), group_name=raw.get('group_name'),
                             ui_inputs=raw.get('ui_inputs') or {}, user_id=raw.get('user_id'),
                             cancelled=threading.Event())
         try:

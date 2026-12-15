@@ -13,7 +13,7 @@ from panoptic.core.databases.layout3.reader import Reader, ReaderError, drop_tom
 from panoptic.core.databases.layout3.schema import open_data_db, write_transaction
 from panoptic.core.databases.layout3.table_ids import (
     SET_PROPERTY_IDS, SYSTEM_PROPERTY_IDS, SYSTEM_PROPERTY_ROWS,
-    IMAGE_VALUES, INSTANCE_TAG_VALUES, INSTANCE_VALUES, PROPERTIES, TAGS, TAG_LISTS,
+    FILE_VALUES, INSTANCE_TAG_VALUES, INSTANCE_VALUES, PROPERTIES, TAGS, TAG_LISTS,
 )
 from panoptic.core.databases.layout3.writer import Delete, Row, Value
 
@@ -37,7 +37,7 @@ def test_scalar_columns_are_native_per_dtype(db):
     assert [type(v) for v in col.values] == [int, float]
     assert r.load_column(db.TEXT).values == ['']          # '' is a value (05 §3.2)
     date = r.load_column(db.DATE)
-    assert (date.mode, date.ids, date.values) == ('image', [2], [codec.parse_date('2024-05-03T14:00:00.250Z')])
+    assert (date.mode, date.ids, date.values) == ('file', [2], [codec.parse_date('2024-05-03T14:00:00.250Z')])
 
 
 def test_tag_and_multi_tags_columns(db):
@@ -49,7 +49,7 @@ def test_tag_and_multi_tags_columns(db):
     assert tags.values == [[db.A3], sorted([db.A1, db.A2])]
     assert (r.load_column(db.MONO).ids, r.load_column(db.MONO).values) == ([2], [db.M2])
     img = r.load_column(db.IMG_TAGS)
-    assert (img.mode, img.ids, img.values) == ('image', [4], [[db.I1, db.I2]])
+    assert (img.mode, img.ids, img.values) == ('file', [4], [[db.I1, db.I2]])
 
 
 def test_column_subset_of_rows(db):
@@ -104,22 +104,22 @@ def test_column_of_unknown_or_dead_property_is_refused(db):
 def test_instance_image_map_and_hashes(db):
     r = Reader(db.conn)
     db.conn.execute("INSERT INTO instances (id, key, sequence) VALUES (9, 'clone', 9), (10, 'none', 9)")
-    db.conn.execute("INSERT INTO instance_images VALUES (9, 1, 3, NULL), (9, 0, 1, NULL)")
+    db.conn.execute("INSERT INTO instance_files VALUES (9, 1, 3, NULL), (9, 0, 1, NULL)")
     # Db makes instances 1..8 on images 1..8; 9 holds images 1 then 3; 10 has no list
-    m = r.instance_images()
+    m = r.instance_files()
     assert m.instance_ids == [*range(1, 10)]
     assert m.offsets == [*range(0, 9), 10]
-    assert m.image_ids == [*range(1, 9), 1, 3]               # position order
+    assert m.file_ids == [*range(1, 9), 1, 3]               # position order
     assert m.lists()[9] == [(1, None), (3, None)] and 10 not in m.lists()
-    assert r.instance_images(ids=[9, 2]).lists() == {2: [(2, 2)], 9: [(1, None), (3, None)]}
-    assert r.instances(ids=[10])[0]['images'] == []
-    assert r.image_hashes([1, 3]) == {1: SHA[0], 3: SHA[2]}
-    assert r.image_ids([SHA[1], SHA[3], 'f' * 40]) == {SHA[1]: 2, SHA[3]: 4}
+    assert r.instance_files(ids=[9, 2]).lists() == {2: [(2, 2)], 9: [(1, None), (3, None)]}
+    assert r.instances(ids=[10])[0]['files'] == []
+    assert r.file_hashes([1, 3]) == {1: SHA[0], 3: SHA[2]}
+    assert r.file_ids([SHA[1], SHA[3], 'f' * 40]) == {SHA[1]: 2, SHA[3]: 4}
 
 
 def test_hash_of_another_algorithm_is_left_out(db):
-    db.conn.execute("INSERT INTO images (id, hash, size, sequence) VALUES (20, X'02AABB', 0, 1)")
-    assert 20 not in Reader(db.conn).image_hashes()
+    db.conn.execute("INSERT INTO files (kind, id, hash, size, sequence) VALUES (1, 20, X'02AABB', 0, 1)")
+    assert 20 not in Reader(db.conn).file_hashes()
 
 
 def test_schema_reads(db):
@@ -131,7 +131,7 @@ def test_schema_reads(db):
     assert tags[db.A2]['parents'] == [db.A1] and tags[db.A1]['parents'] == []
     # the three set lists (1-3) are created with the file (01 §3 notes, sets)
     assert set(r.tag_lists()) == {1, 2, 3, db.LIST_A, db.LIST_M, db.LIST_I}
-    assert set(r.set_properties()) == {'instance_sets', 'image_sets', 'subimage_sets'}
+    assert set(r.set_properties()) == {'instance_sets', 'file_sets', 'subimage_sets'}
     assert r.property_groups() == {}
 
 
@@ -157,8 +157,8 @@ def test_structure_reads_filter(db):
     r = Reader(db.conn)
     assert [f['id'] for f in r.files(folder_ids=[2])] == [2, 4]
     assert [f['id'] for f in r.files(ids=[3, 4], folder_ids=[1])] == [3]
-    assert [i['id'] for i in r.instances(file_ids=[2, 3])] == [2, 3]
-    assert r.instances(ids=[1])[0] == {'id': 1, 'key': '1', 'images': [(1, 1)],
+    assert [i['id'] for i in r.instances(path_ids=[2, 3])] == [2, 3]
+    assert r.instances(ids=[1])[0] == {'id': 1, 'key': '1', 'files': [(1, 1)],
                                        'sequence': r.instances(ids=[1])[0]['sequence']}
 
 
@@ -176,7 +176,7 @@ def test_changes_since_values_tombstones_and_tag_cells(db):
     assert sorted(t[:4] for t in ch.tombstones) == sorted([
         (INSTANCE_VALUES, db.NUM, 1, 0), (INSTANCE_TAG_VALUES, db.TAGS, 1, db.A1)])
     assert [v[:3] for v in ch.values[INSTANCE_VALUES]] == [(db.TEXT, 3, 'y')]
-    assert [v[:3] for v in ch.values[IMAGE_VALUES]] == [(db.IMG_MONO, 2, db.I1)]
+    assert [v[:3] for v in ch.values[FILE_VALUES]] == [(db.IMG_MONO, 2, db.I1)]
     # the multi_tags cell touched (a tombstone, no new row) comes whole
     assert ch.tag_cells == {(INSTANCE_TAG_VALUES, db.TAGS, 1): [db.A2]}
     assert ch.small == {}                  # no schema change in the window
@@ -201,18 +201,18 @@ def test_changes_since_structural_rows(db):
     r = Reader(db.conn)
     s = r.sequence()
     with write_transaction(db.conn) as (cur, seq):
-        cur.execute("INSERT INTO images (id, hash, size, sequence) VALUES (9, ?, 1, ?)",
+        cur.execute("INSERT INTO files (kind, id, hash, size, sequence) VALUES (1, 9, ?, 1, ?)",
                     (codec.hash_from_hex(SHA[8]), seq))
-        cur.execute("INSERT INTO files (id, folder_id, image_id, name, size, mtime, created_at, "
+        cur.execute("INSERT INTO file_paths (id, folder_id, file_id, name, size, mtime, created_at, "
                     "status, sequence) VALUES (9, 2, 9, 'n.jpg', 0, 0, 0, 0, ?)", (seq,))
         cur.execute("INSERT INTO instances (id, key, sequence) VALUES (9, '9', ?)", (seq,))
-        cur.execute("INSERT INTO instance_images VALUES (9, 0, 9, 9)")
+        cur.execute("INSERT INTO instance_files VALUES (9, 0, 9, 9)")
         cur.execute("UPDATE file_sources SET name = 'renamed', sequence = ? WHERE id = 1", (seq,))
     ch = r.changes_since(s)
     assert [x['id'] for x in ch.images] == [9]
     assert [x['id'] for x in ch.files] == [9]
     assert [x['id'] for x in ch.instances] == [9]
-    assert ch.instances[0]['images'] == [(9, 9)] and ch.instance_lists == {9: [(9, 9)]}
+    assert ch.instances[0]['files'] == [(9, 9)] and ch.instance_lists == {9: [(9, 9)]}
     assert ch.small['file_sources'][1]['name'] == 'renamed'
 
 
@@ -250,7 +250,7 @@ def test_changes_since_reads_one_snapshot_while_a_writer_commits(db, tmp_path, m
                                                   Value(db.TAGS, 2, [db.A1]),
                                                   Row(PROPERTIES, db.TEXT, {'name': 'late'})])
             with write_transaction(other.conn) as (cur, seq):
-                cur.execute("UPDATE instance_images SET file_id = NULL WHERE instance_id = 4")
+                cur.execute("UPDATE instance_files SET path_id = NULL WHERE instance_id = 4")
                 cur.execute("UPDATE instances SET sequence = ? WHERE id = 4", (seq,))
             wrote.append(c)
         return real(self, ch)

@@ -100,7 +100,8 @@ export function leaves(m: GroupManager): Group[] {
  * it. Returns the ways the current tree breaks it (empty = intact).
  */
 export function i2gProblems(m: GroupManager): string[] {
-    const ids = columnStub.instanceIds()
+    // The manager's own row store (instance or file rows).
+    const ids = m.result.col.instanceIds()
     const i2g = m.result.imageToGroups
     const expected = new Map<number, Set<number>>()
     for (const g of leaves(m)) {

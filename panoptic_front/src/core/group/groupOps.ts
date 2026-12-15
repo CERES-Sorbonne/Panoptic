@@ -10,7 +10,7 @@
  * (keeps the import graph a DAG). GroupManager exposes thin facade methods that delegate
  * here, so external callers keep using `manager.addCustomGroups(...)` etc.
  */
-import { useColumnStore } from "@/data/stores/columnStore";
+import type { RowStore } from "@/data/stores/columnStore";
 import { getTmpId } from "@/utils/utils";
 import { GroupOpsHost, Group, GroupType } from "./types";
 import type { ClusterContainer } from "./ClusterOverlay";
@@ -39,14 +39,13 @@ export { groupSlots } from "./groupSlots";
 // the sha1 pass off the whole tree; omitting it rebuilds the overlay from zero, which is what an
 // edit that drops every container needs.
 function finalise(host: GroupOpsHost, emit?: boolean, touched?: Iterable<Group>) {
-    host.applySha1Piles(touched)
+    host.applyPiles(touched)
     setOrder(host.result.root)
     host.buildOrdinalRanges()
     if (emit) host.emitResult()
 }
 
-function slotsOf(instanceIds: number[]): number[] {
-    const col = useColumnStore()
+function slotsOf(col: RowStore, instanceIds: number[]): number[] {
     const slots: number[] = []
     for (const id of instanceIds) {
         const s = col.slotMap.get(id)
@@ -135,7 +134,7 @@ export function moveImagesToGroup(host: GroupOpsHost, fromGroupId: number, toGro
     if (!from || !to || !instanceIds.length) return
 
     const overlay = host.overlay
-    const slots = slotsOf(instanceIds)
+    const slots = slotsOf(host.result.col, instanceIds)
     if (!slots.length) return
 
     const target = overlay.nodeOf(toGroupId)

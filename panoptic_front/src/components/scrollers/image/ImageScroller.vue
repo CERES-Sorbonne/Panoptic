@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useRowColumnStore } from '@/data/composables/useRows'
 // A groupless image scroller. Derived from tree/TreeScroller.vue but it takes a plain
 // Instance[] instead of a GroupManager and renders a flat, virtualized wall of images.
 //
@@ -13,7 +14,6 @@ import ImageCell from './ImageCell.vue';
 import draggableComponent from 'vuedraggable';
 import { Property, PropertyMode, ModalId, Instance } from '@/data/models';
 import { usePanopticStore } from '@/data/stores/panopticStore';
-import { useColumnStore } from '@/data/stores/columnStore';
 import InstanceData from '@/components/data/InstanceData.vue';
 import { keyState } from '@/data/composables/keyState';
 import VirtualScroller from '@/components/scrollers/virtual/VirtualScroller.vue';
@@ -22,7 +22,7 @@ import type { LayoutSource, LineRef } from '@/components/scrollers/virtual/scrol
 import type { ViewRange } from '@/components/scrollers/virtual/virtualView';
 
 const panoptic = usePanopticStore()
-const columnStore = useColumnStore()
+const columnStore = useRowColumnStore()
 
 const props = defineProps<{
     instances: Instance[],
@@ -67,7 +67,7 @@ function openInstance(instance: Instance) {
     if (props.onOpen) return props.onOpen(instance)
     const slot = columnStore.slotMap.get(instance.id)
     if (slot === undefined) return
-    panoptic.showModal(ModalId.IMAGE, { slot })
+    panoptic.showModal(ModalId.IMAGE, { slot, rowKind: columnStore.rowKind })
 }
 
 // Drag is live only when a group to exchange with was named AND the consumer didn't opt out.

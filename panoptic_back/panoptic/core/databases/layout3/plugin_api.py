@@ -1,34 +1,39 @@
-"""Layout 5 plugin API, shared part (09 §5): subimages, cells by row id and level, weighted
+"""Layout 6 plugin API, shared part (09 §5): subimages, cells by row id and level, weighted
 tags, sets. Used by the backend's in-process interface (`core/plugin/plugin_interface.py`)
 and by the SDK (`panoptic_plugin.project`, copied by tools/sync_layout3.py), so both take the
 same arguments and build the same writer changes.
 
 Conventions:
 
-- Rows are named by their layout id: instance, image or subimage id (never a sha1).
-- `level` is 'instance', 'image' or 'subimage'; None = the property's mode's first level
-  (instances for an 'instance' property, images for an 'image' property). Subimage cells
-  belong to the 'image' properties.
+- Rows are named by their layout id: instance, file or subimage id (never a sha1).
+- Files are the content (one per hash, `files.id`); instances are samples holding files.
+  A scan makes files only. `read_files` lists files, `cover_files` gives an instance's
+  first file.
+- `level` is 'instance', 'file' or 'subimage'; None = the property's mode's first level
+  (instances for an 'instance' property, files for a 'file' property). Subimage cells
+  belong to the 'file' properties. 'image' is accepted for 'file' (its name before the
+  user_version 6 rename), so plugins written against it keep working.
 - Subimage coordinates are fractions of the EXIF-rotated frame, 0..1, given and returned as
   `(x0, y0, x1, y1)`. Stored as integers in 1/10000 (`codec.coord_from_fraction`, rounded once
   at write; a read gives `stored / 10000`).
 - A weighted cell is a list of `(tag id, weight)`, weight in 0..1.
-- A set kind is 'instance', 'image' or 'subimage'; a set is a tag of the kind's set list,
+- A set kind is 'instance', 'file' (or 'image', same) or 'subimage'; a set is a tag of the kind's set list,
   membership a tag row of the kind's set property (01 §3 notes, sets).
 """
+import json
 import numbers
 
 from panoptic.core.databases.layout3 import codec
 from panoptic.core.databases.layout3.errors import WriteError
 from panoptic.core.databases.layout3.reader import Reader
 from panoptic.core.databases.layout3.table_ids import (
-    LEVEL_SUBIMAGE, MODE_LEVELS, SET_SYSTEM_KEYS, SUBIMAGES, SYSTEM_KEY_IMAGE_SETS,
+    LEVEL_FILE, LEVEL_IMAGE_ALIAS, LEVEL_SUBIMAGE, MODE_LEVELS, SET_SYSTEM_KEYS, SUBIMAGES, SYSTEM_KEY_FILE_SETS,
     SYSTEM_KEY_INSTANCE_SETS, SYSTEM_KEY_SUBIMAGE_SETS, TAGS,
 )
 from panoptic.core.databases.layout3.writer import Delete, Row, TagRow, Value
 
-SET_KINDS = {'instance': SYSTEM_KEY_INSTANCE_SETS, 'image': SYSTEM_KEY_IMAGE_SETS,
-             'subimage': SYSTEM_KEY_SUBIMAGE_SETS}
+SET_KINDS = {'instance': SYSTEM_KEY_INSTANCE_SETS, 'file': SYSTEM_KEY_FILE_SETS,
+             'image': SYSTEM_KEY_FILE_SETS, 'subimage': SYSTEM_KEY_SUBIMAGE_SETS}
 TAG_ROW_DTYPES = frozenset({codec.TAG, codec.MULTI_TAGS})
 
 
@@ -40,12 +45,12 @@ def rect(x0, y0, x1, y1) -> tuple:
 
 
 def subimage_rows(ids, rects) -> list:
-    """`Row` writes creating subimages `ids` (reserved ids) from `(image_id, x0, y0, x1, y1)`."""
+    """`Row` writes creating subimages `ids` (reserved ids) from `(file_id, x0, y0, x1, y1)`."""
     out = []
     for sid, r in zip(ids, rects):
-        image_id, *coords = r
+        file_id, *coords = r
         x0, y0, x1, y1 = rect(*coords)
-        out.append(Row(SUBIMAGES, sid, {'image_id': image_id, 'x0': x0, 'y0': y0, 'x1': x1, 'y1': y1}))
+        out.append(Row(SUBIMAGES, sid, {'file_id': file_id, 'x0': x0, 'y0': y0, 'x1': x1, 'y1': y1}))
     return out
 
 
@@ -53,12 +58,99 @@ def subimage_deletes(ids) -> list:
     return [Delete(SUBIMAGES, sid) for sid in dict.fromkeys(ids)]
 
 
-def read_subimages(reader: Reader, image_ids=None, ids=None) -> list[dict]:
-    """Subimage rows `{id, image_id, x0, y0, x1, y1}`, coordinates as fractions, by id."""
+def read_subimages(reader: Reader, file_ids=None, ids=None) -> list[dict]:
+    """Subimage rows `{id, file_id, x0, y0, x1, y1}`, coordinates as fractions, by id.
+    `image_id` repeats `file_id` (its name before the files rename), for older plugins."""
     m = codec.COORD_MAX
-    return [{'id': r['id'], 'image_id': r['image_id'], 'x0': r['x0'] / m, 'y0': r['y0'] / m,
+    return [{'id': r['id'], 'file_id': r['file_id'], 'image_id': r['file_id'], 'x0': r['x0'] / m, 'y0': r['y0'] / m,
              'x1': r['x1'] / m, 'y1': r['y1'] / m}
-            for r in reader.subimages(ids=ids, image_ids=image_ids)]
+            for r in reader.subimages(ids=ids, file_ids=file_ids)]
+
+
+# --- files -------------------------------------------------------------------------------------
+
+def folder_subtree(reader: Reader, root_folder_id: int) -> list[int]:
+    """`root_folder_id` and the ids of every folder under it."""
+    children: dict[int, list[int]] = {}
+    for fid, parent in reader.conn.execute("SELECT id, parent FROM folders"):
+        if parent is not None:
+            children.setdefault(parent, []).append(fid)
+    out, seen, todo = [root_folder_id], {root_folder_id}, [root_folder_id]
+    while todo:
+        for c in children.get(todo.pop(), ()):
+            if c not in seen:
+                seen.add(c)
+                out.append(c)
+                todo.append(c)
+    return out
+
+
+def read_files(reader: Reader, ids=None, folder_id=None) -> list[dict]:
+    """Files (the content, one per hash), by id: `{file_id, sha1, kind, size, path_ids,
+    paths}`. `sha1` is hex (None for another hash algorithm); `path_ids` / `paths` list the
+    file's paths (full paths), present ones first. `ids` keeps the given files;
+    `folder_id` the files with a path in that folder or under it. Files with no instance are
+    listed too."""
+    from .adapter import Adapter   # its path rule (IIIF names that are URLs)
+    with reader.snapshot():
+        file_ids = None if ids is None else {int(i) for i in ids}
+        path_rows = None
+        if folder_id is not None:
+            path_rows = reader.files(folder_ids=folder_subtree(reader, folder_id))
+            under = {p['file_id'] for p in path_rows}
+            file_ids = under if file_ids is None else file_ids & under
+        if file_ids is not None and not file_ids:
+            return []
+        hashes = reader.conn.execute(
+            "SELECT id, kind, hash, size FROM files ORDER BY id").fetchall() if file_ids is None else \
+            reader.conn.execute("SELECT id, kind, hash, size FROM files WHERE id IN "
+                                "(SELECT value FROM json_each(?)) ORDER BY id",
+                                (_ids_json(sorted(file_ids)),)).fetchall()
+        if file_ids is None:
+            path_rows = reader.files()
+        else:
+            path_rows = [r for r in reader.conn.execute(
+                "SELECT id FROM file_paths WHERE file_id IN (SELECT value FROM json_each(?))",
+                (_ids_json(sorted(file_ids)),))]
+            path_rows = reader.files(ids=[r[0] for r in path_rows]) if path_rows else []
+        sources = reader.file_sources()
+        folders = reader.folders(sources)
+    folder_paths = {fid: f['path'] for fid, f in folders.items()}
+    dtypes = {fid: (sources.get(f['source_id']) or {}).get('dtype') for fid, f in folders.items()}
+    by_file: dict[int, list[dict]] = {}
+    for p in path_rows:
+        by_file.setdefault(p['file_id'], []).append(p)
+    out = []
+    for fid, kind, blob, size in hashes:
+        blob = bytes(blob)
+        ps = sorted(by_file.get(fid, []), key=lambda p: (p['status'], p['id']))
+        out.append({'file_id': fid,
+                    'sha1': blob[1:].hex() if len(blob) == 21 and blob[0] == codec.HASH_SHA1 else None,
+                    'kind': kind, 'size': size, 'path_ids': [p['id'] for p in ps],
+                    'paths': [Adapter._file_path(p, folder_paths, dtypes) for p in ps]})
+    return out
+
+
+def _ids_json(ids) -> str:
+    return json.dumps([int(i) for i in ids])
+
+
+def cover_files(reader: Reader, instance_ids) -> list[int]:
+    """The cover file (first file) of each instance, distinct, in instance order."""
+    m = reader.instance_files(list(instance_ids))
+    covers = {iid: m.file_ids[m.offsets[k]] for k, iid in enumerate(m.instance_ids)
+              if m.offsets[k] < m.offsets[k + 1]}
+    return list(dict.fromkeys(covers[i] for i in instance_ids if i in covers))
+
+
+def max_file_id(reader: Reader) -> int:
+    """The highest file id in use (0 when there is none): files made later have higher ids."""
+    return reader.conn.execute("SELECT COALESCE(MAX(id), 0) FROM files").fetchone()[0]
+
+
+def files_after(reader: Reader, after_id: int) -> list[int]:
+    """Ids of the files made after file `after_id` (`max_file_id`), ascending."""
+    return [r[0] for r in reader.conn.execute("SELECT id FROM files WHERE id > ? ORDER BY id", (after_id,))]
 
 
 # --- cells -------------------------------------------------------------------------------------
@@ -73,6 +165,8 @@ def _prop(reader: Reader, pid: int, pending: dict | None = None) -> dict:
 def level_of(prop: dict, level) -> str:
     """The row level of a write or read on `prop` (None: the mode's first level)."""
     levels = MODE_LEVELS.get(prop['mode'], ())
+    if level == LEVEL_IMAGE_ALIAS:
+        level = LEVEL_FILE
     if level is None:
         return levels[0]
     if level not in levels:
@@ -171,5 +265,6 @@ def check_row_ids(ids) -> list:
 
 
 __all__ = ['SET_KINDS', 'LEVEL_SUBIMAGE', 'rect', 'subimage_rows', 'subimage_deletes',
-           'read_subimages', 'level_of', 'value_changes', 'read_values', 'set_property',
+           'read_subimages', 'folder_subtree', 'read_files', 'cover_files', 'max_file_id',
+           'files_after', 'level_of', 'value_changes', 'read_values', 'set_property',
            'read_sets', 'set_tag_row', 'membership_changes', 'read_members', 'check_row_ids']

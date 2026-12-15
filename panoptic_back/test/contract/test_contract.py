@@ -434,22 +434,44 @@ def test_05_import_folder(ctx):
     assert all(e[2]['project_id'] == c.api.project_id for e in c.sock.since(m, 'tasks'))
     dismiss_finished(c)
 
-    # build the id maps: instance / file ids depend on worker completion order
+    # a scan creates files and paths, no instance (opti/sql-changes.md §6 step 3)
+    _, lines, _ = c.api.stream_ndjson('/instances/base')
+    assert not lines or lines[0].get('total', 0) == 0, lines[:1]
+    c.golden.check('05_counts_after_scan', c.api.pget('/counts').json())
+
+    # path ids (the `file_id` of the instance routes) depend on worker completion order:
+    # build the map from /files/base
     folders = c.api.pget('/folders').json()
-    folder_path = {f['id']: f['path'] for f in folders}
-    _, lines, _ = c.api.stream_ndjson('/db_state_slim')
-    inst_by_path, file_by_path = {}, {}
+    _, lines, _ = c.api.stream_ndjson('/files/base')
+    file_by_path = {}
     for line in lines:
-        for inst in (line.get('chunk') or {}).get('instances') or []:
-            rel = os.path.relpath(os.path.join(folder_path[inst['folder_id']], inst['url']), c.images)
-            rel = Path(rel).as_posix()
-            inst_by_path[rel] = inst['id']
-            file_by_path[rel] = inst['file_id']
-            c.norm.inst_map[inst['id']] = f'<inst:{rel}>'
-            c.norm.file_map[inst['file_id']] = f'<file:{rel}>'
-    assert sorted(inst_by_path) == sorted(c.fixture['files'])
+        for pids, paths in zip(line.get('path_ids') or [], line.get('paths') or []):
+            for pid, p in zip(pids, paths):
+                rel = Path(os.path.relpath(p, c.images)).as_posix()
+                file_by_path[rel] = pid
+                c.norm.file_map[pid] = f'<file:{rel}>'
+    assert sorted(file_by_path) == sorted(c.fixture['files'])
+
+    # instances are created explicitly: one per path, through a CSV import with key `id`
+    rels = sorted(file_by_path)
+    inst_by_path = {rel: i + 1 for i, rel in enumerate(rels)}
+    content = 'id;path\n' + ''.join(f'{inst_by_path[rel]};{path_of(c, rel)}\n' for rel in rels)
+    r = c.api.ppost('/import/upload', files={'file': ('instances.csv', content.encode(), 'text/csv')})
+    assert r.status_code == 200, ''.join(r.json().get('traceback', [r.text]))[-1500:]
+    r = c.api.ppost('/import/parse', json={'relative': False})
+    assert r.status_code == 200, ''.join(r.json().get('traceback', [r.text]))[-1500:]
+    m = c.sock.mark()
+    r = c.api.ppost('/import/confirm', json={'exclude': [], 'properties': {}, 'relative': False})
+    assert r.status_code == 200, ''.join(r.json().get('traceback', [r.text]))[-1500:]
+    wait_tasks(c, m, {'ImportCsvTask'})
+    dismiss_finished(c)
+    _, lines, _ = c.api.stream_ndjson('/instances/base')
+    assert lines[0]['total'] == len(rels)
+    for rel, iid in inst_by_path.items():
+        c.norm.inst_map[iid] = f'<inst:{rel}>'
     c.data['inst_by_path'] = inst_by_path
     c.data['file_by_path'] = file_by_path
+    folder_path = {f['id']: f['path'] for f in folders}
     c.data['folder_by_path'] = {Path(os.path.relpath(p, c.images)).as_posix(): i for i, p in folder_path.items()}
     seq = c.api.pget('/init_state').json()['sequence']
     assert upd['sequence'] <= seq + 1
@@ -781,10 +803,10 @@ def test_11_csv_export_import(ctx):
     content += '/does/not/exist.png;lost;1;\n'
     r = c.api.ppost('/import/upload', files={'file': ('contract.csv', content.encode(), 'text/csv')})
     check(c, '11_import_upload', r)
-    r = c.api.ppost('/import/parse', json={'fusion': 'first', 'relative': True})
+    r = c.api.ppost('/import/parse', json={'relative': True})
     check(c, '11_import_parse', r)
     m = c.sock.mark()
-    r = c.api.ppost('/import/confirm', json={'exclude': [3], 'properties': {}, 'fusion': 'first', 'relative': True})
+    r = c.api.ppost('/import/confirm', json={'exclude': [3], 'properties': {}, 'relative': True})
     check(c, '11_import_confirm', r)
     tasks = wait_tasks(c, m, {'ImportCsvTask'})
     c.golden.check('11_import_tasks', c.norm(stable_tasks(c, tasks)))

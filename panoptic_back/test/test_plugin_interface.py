@@ -37,7 +37,7 @@ def test_plugin_writes_fire_on_commit(project, fired):
     sha1 = 'abc' + '0' * 37   # a 40-hex image the project knows (layout 3 refuses others)
     from panoptic.core.databases.layout3 import codec
     with project._data_writer() as w:
-        w.writer.add_images([(codec.hash_from_hex(sha1), 0)])
+        w.writer.add_files([(codec.hash_from_hex(sha1), 0)])
     plugin.apply_commit(DataCommit(sha1_values=[Sha1Value(property_id=prop.id, sha1=sha1, value=3)]))
     assert len(fired) == 2
 

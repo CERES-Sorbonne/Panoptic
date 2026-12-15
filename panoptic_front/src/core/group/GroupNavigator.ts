@@ -10,7 +10,6 @@
  * are the only navigation state that must outlive an individual iterator, so they
  * live here — not on the ephemeral, read-only GroupIterator.
  */
-import { useColumnStore } from "@/data/stores/columnStore";
 import { Group } from "./types";
 import { GroupIterator, ImageIterator } from "./GroupIterator";
 import { GroupResult } from "./GroupResult";
@@ -59,11 +58,11 @@ export class GroupNavigator {
     // Point this navigator at a custom selection namespace (creating its mask).
     setSelectionNamespace(ns: string) {
         this.selectionNamespace = ns
-        useColumnStore().ensureNamespace(ns)
+        this.result.col.ensureNamespace(ns)
     }
 
     clearSelection() {
-        useColumnStore().clearSelection(this.selectionNamespace)
+        this.result.col.clearSelection(this.selectionNamespace)
         this.clearLastSelected()
     }
 
@@ -78,20 +77,20 @@ export class GroupNavigator {
     selectImageIterator(iterator: ImageIterator, shift = false) {
         if (!iterator?.isValid) return
         if (shift) this._shiftSelect(iterator)
-        useColumnStore().select(iterator.slots, this.selectionNamespace)
+        this.result.col.select(iterator.slots, this.selectionNamespace)
         this.clearLastSelected()
         this.lastImage = iterator.clone()
     }
 
     unselectImageIterator(iterator: ImageIterator) {
         if (!iterator?.isValid) return
-        useColumnStore().deselect(iterator.slots, this.selectionNamespace)
+        this.result.col.deselect(iterator.slots, this.selectionNamespace)
         this.clearLastSelected()
     }
 
     toggleImageIterator(iterator: ImageIterator, shift = false) {
         if (!iterator?.isValid) return
-        const col = useColumnStore()
+        const col = this.result.col
         const selected = iterator.slots.every(s => col.isSelected(s, this.selectionNamespace))
         if (selected) this.unselectImageIterator(iterator)
         else this.selectImageIterator(iterator, shift)
@@ -113,26 +112,26 @@ export class GroupNavigator {
     private _shiftSelect(iterator: ImageIterator) {
         if (!this.lastImage?.isCurrent) return false
         const selected = this.lastImage.collectRange(iterator)
-        if (selected.length) { useColumnStore().select(selected, this.selectionNamespace); return true }
+        if (selected.length) { this.result.col.select(selected, this.selectionNamespace); return true }
         return false
     }
 
     private _shiftGroup(iterator: GroupIterator) {
         if (!this.lastGroup?.isCurrent) return false
         const selected = this.lastGroup.collectRange(iterator)
-        if (selected.length) { useColumnStore().select(selected, this.selectionNamespace); return true }
+        if (selected.length) { this.result.col.select(selected, this.selectionNamespace); return true }
         return false
     }
 
-    unselectImage(imageId: number) { useColumnStore().deselectIds([imageId], this.selectionNamespace) }
-    selectImage(imageId: number)   { useColumnStore().selectIds([imageId], this.selectionNamespace) }
+    unselectImage(imageId: number) { this.result.col.deselectIds([imageId], this.selectionNamespace) }
+    selectImage(imageId: number)   { this.result.col.selectIds([imageId], this.selectionNamespace) }
 
     selectImages(imageIds: number[]) {
-        useColumnStore().selectIds(imageIds, this.selectionNamespace)
+        this.result.col.selectIds(imageIds, this.selectionNamespace)
     }
 
     unselectImages(imageIds: number[]) {
-        useColumnStore().deselectIds(imageIds, this.selectionNamespace)
+        this.result.col.deselectIds(imageIds, this.selectionNamespace)
     }
 
     // Is every image of `group` selected in this navigator's namespace?
@@ -150,7 +149,7 @@ export class GroupNavigator {
     // images live in its children — so raw slots answered "not selected" for a card that shows
     // images, and the whole group-selection surface went with it.
     isGroupSelected(group: Group): boolean {
-        const col = useColumnStore()
+        const col = this.result.col
         col.selectionTick(this.selectionNamespace)
         const slots = group ? groupSlots(group) : undefined
         if (!slots?.length) return false
@@ -158,11 +157,11 @@ export class GroupNavigator {
     }
 
     selectGroup(group: Group) {
-        useColumnStore().select(groupSlots(group), this.selectionNamespace)
+        this.result.col.select(groupSlots(group), this.selectionNamespace)
     }
 
     unselectGroup(group: Group) {
-        useColumnStore().deselect(groupSlots(group), this.selectionNamespace)
+        this.result.col.deselect(groupSlots(group), this.selectionNamespace)
     }
 
     selectGroupIterator(iterator: GroupIterator, shift = false) {

@@ -2,7 +2,7 @@
 // Top toolbar root node — inserted into AppShellLayout's #toolbar slot.
 //   Left:   project title + settings + task progress + history
 //   Right:  current user + data load status + notifications + language, like TabNav.vue
-import { computed, provide } from 'vue'
+import { computed, provide, ref } from 'vue'
 import { viewModalScopeKey } from '@/data/composables/viewModal'
 import { useI18n } from 'vue-i18n'
 import { ModalId } from '@/data/models'
@@ -14,7 +14,10 @@ import TaskProgressBar from '@/components/dropdowns/TaskProgressBar.vue'
 import HistoryDropdown from '@/components/dropdowns/HistoryDropdown.vue'
 import ProfileDropdown from '@/components/dropdowns/ProfileDropdown.vue'
 import { useTabStore } from '@/data/stores/tabStore'
-import { useColumnStore } from '@/data/stores/columnStore'
+import { rowStore } from '@/data/stores/columnStore'
+import { rowKindKey } from '@/data/composables/useRows'
+import { useDataStore } from '@/data/stores/dataStore'
+import NumText from '@/components/utils/NumText.vue'
 import SelectionStamp from '../selection/SelectionStamp.vue'
 import TabPanel from './TabPanel.vue'
 
@@ -25,18 +28,35 @@ const { locale } = useI18n()
 const project = useProjectStore()
 const panoptic = usePanopticStore()
 const tab = useTabStore()
-const col = useColumnStore()
+const data = useDataStore()
+// The selection shown is the active collection's: instance rows or file rows.
+const rowKind = computed(() => tab.activeManager?.collection.rowKind ?? 'instance')
+provide(rowKindKey, () => rowKind.value)
+const col = computed(() => rowStore(rowKind.value))
 
 const langs = ['fr', 'en']
 
 const projectName = computed(() => project.state?.name ?? '')
 
 // Global selection ids, reactive via selectionVersion.
-const selectedImageIds = computed(() => { col.selectionVersion; return col.getSelectedIds() })
+const selectedImageIds = computed(() => { col.value.selectionVersion; return col.value.getSelectedIds() })
 const hasSelectedImages = computed(() => selectedImageIds.value.length)
 
 function clearSelection() {
     tab.activeManager?.collection.clearSelection()
+}
+
+// File rows: one new instance per selected file (cover = that file), in one undoable commit.
+const creating = ref(false)
+async function createInstances() {
+    if (creating.value) return
+    creating.value = true
+    try {
+        await data.createInstancesFromFiles([...selectedImageIds.value])
+        clearSelection()
+    } finally {
+        creating.value = false
+    }
 }
 
 function onChangeLang(event: Event) {
@@ -64,7 +84,13 @@ function onChangeLang(event: Event) {
         <!-- Right: current user + data load status + notifications + language -->
         <div class="bar-group" style="margin-left: auto;">
 
-            <SelectionStamp v-if="hasSelectedImages" style="font-size: 14px; margin-right: 4px;"
+            <wTT v-if="hasSelectedImages && rowKind === 'file'" message="main.rows.create_instances_tooltip">
+                <button class="create-btn" :disabled="creating" @click="createInstances">
+                    <i class="bi bi-plus-square me-1"></i>
+                    <span><NumText keypath="main.rows.create_instances" :values="{ count: selectedImageIds.length.toLocaleString() }" /></span>
+                </button>
+            </wTT>
+            <SelectionStamp v-if="hasSelectedImages" :key="rowKind" style="font-size: 14px; margin-right: 4px;"
                 :selected-images-ids="selectedImageIds" @remove:selected="clearSelection"
                 @stamped="clearSelection" />
             <TabPanel  class="me-1"/>
@@ -90,6 +116,24 @@ function onChangeLang(event: Event) {
 </template>
 
 <style scoped>
+.create-btn {
+    display: inline-flex;
+    align-items: center;
+    height: var(--bar-tool-height);
+    margin-right: 6px;
+    padding: 0 8px;
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-sm);
+    background: none;
+    color: var(--text-primary);
+    font-size: 13px;
+    white-space: nowrap;
+}
+
+.create-btn:hover {
+    background-color: var(--hover-bg);
+}
+
 .toolbar {
     --bar-tool-height: 28px;
     margin-top: 6px;

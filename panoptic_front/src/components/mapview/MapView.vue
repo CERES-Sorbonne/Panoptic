@@ -1,10 +1,11 @@
 <script setup lang="ts">
+import { useRowColumnStore } from '@/data/composables/useRows'
+import { rowStore } from '@/data/stores/columnStore'
 import { ref, shallowRef, reactive, onMounted, onUnmounted, watch, computed, toRaw } from 'vue'
 import { Colors, greyColor, ImageAtlas, Instance, MapOptions, PointData, PropertyType } from '@/data/models'
 import { useI18n } from 'vue-i18n'
 import { useDataStore } from '@/data/stores/dataStore'
 import { useMediaStore } from '@/data/stores/mediaStore'
-import { useColumnStore } from '@/data/stores/columnStore'
 import { generateColors, isTag } from '@/utils/utils'
 import { Group, GroupType } from '@/core/group/types'
 import { isNoValue } from '@/core/group/valueParser'
@@ -62,7 +63,7 @@ const PAINT_DESATURATE = 0.7
 
 const data = useDataStore()
 const media = useMediaStore()
-const columnStore = useColumnStore()
+const columnStore = useRowColumnStore()
 const { t } = useI18n()
 
 const props = defineProps<{
@@ -204,8 +205,18 @@ onUnmounted(() => zoomModal.hide(zoomOwner))
 // hovered image (and not at all during the find game).
 const zoomedId = computed(() => zoomModal.open && zoomModal.owner === zoomOwner ? zoomModal.image?.id : null)
 
-// The map is keyed by sha1 (one point per sha1); the tree by slot.
+// The map is keyed by sha1 (one point per sha1) or, for an instance map on instance rows, by
+// instance id (`pointsPerInstance`); the tree by slot.
 let sha1ToPoint: { [sha1: string]: PointData } = {}
+let keyToPoint = new Map<string | number, PointData>()
+let pointsPerInstance = false
+// The point drawing a slot: its instance's in an instance map, else its sha1's.
+function slotPoint(slot: number, perInstance = pointsPerInstance, byKey = keyToPoint,
+    bySha1 = sha1ToPoint): PointData | undefined {
+    if (perInstance) return byKey.get(columnStore.instanceIds()[slot])
+    const sha1 = columnStore.sha1s()[slot]
+    return sha1 ? bySha1[sha1] : undefined
+}
 // Display leaves of the current tree, with the colour they paint their points with. A ref (not a
 // plain let) since the group-list island reads it directly in the template.
 const leaves = shallowRef<{ id: number, name: string, value?: Group['meta']['propertyValues'][number], color: string, points: PointData[], clusterParentId?: number }[]>([])
@@ -229,7 +240,7 @@ let timeline: MapTimeline | null = null
 // The time axis is drawn along the bottom of the map (the HUDs move up to clear it).
 const hasTimeAxis = ref(false)
 // Index in `points` of each sha1's point.
-let pointIndex = new Map<string, number>()
+let pointIndex = new Map<string | number, number>()
 // For each point, the index in `leaves` of the group whose colour it takes (-1: none).
 let pointLeaf = new Int32Array(0)
 
@@ -413,7 +424,6 @@ const hasClusters = computed(() => leaves.value.some(l => l.clusterParentId != n
 
 function buildLeaves() {
     const groups = displayLeaves()
-    const sha1s = columnStore.sha1s()
     const colors = generateColors(groups.length)
 
     const res: { id: number, name: string, value?: Group['meta']['propertyValues'][number], color: string, points: PointData[], clusterParentId?: number }[] = []
@@ -421,7 +431,7 @@ function buildLeaves() {
         const color = leafColor(g, colors[index])
         const seen = new Set<PointData>()
         for (const slot of g.slots ?? []) {
-            const point = sha1ToPoint[sha1s[slot]]
+            const point = slotPoint(slot)
             if (point) seen.add(point)
         }
         if (seen.size) res.push({ id: g.id, name: leafName(g, index), value: g.name ? undefined : g.meta?.propertyValues?.[0], color, points: Array.from(seen), clusterParentId: clusterParentOf(g) })
@@ -463,7 +473,7 @@ function updateColors() {
         for (const point of ls[li].points) {
             point.border = borderWidth.value
             point.borderColor = ls[li].color
-            const i = pointIndex.get(point.sha1)
+            const i = pointIndex.get(point.key)
             if (i !== undefined) pointLeaf[i] = li
         }
     }
@@ -663,7 +673,7 @@ function applyLayout(pts: PointData[], mapId: number) {
         const size = imageWorldSize(props.imageSize)
         const cellPoint = new Int32Array(grid.cols * grid.rows).fill(-1)
         pts.forEach((p, i) => {
-            const cell = grid.cells.get(p.sha1)!
+            const cell = grid.cells.get(p.key)!
             cellPoint[cell] = i
             ;[p.x, p.y] = cellCenter(grid, cell, size)
         })
@@ -680,14 +690,16 @@ function applyLayout(pts: PointData[], mapId: number) {
 // Value of the time property for each point of the map ([sha1, x, y, ...]), NaN when it has none.
 // Several instances of one sha1 take the first value found.
 function mapTimes(mapData: any[], propId: number): Float64Array {
-    const raw = columnStore.getRawBuffer(propId) as Float64Array | undefined
-    const sha1s = columnStore.sha1s()
+    const { buf, index } = columnStore.rawColumn(propId)
+    const raw = buf as Float64Array | undefined
+    // keyed like the map: by sha1, or by instance id for an instance map on instance rows
+    const keys: ArrayLike<string | number> = pointsPerInstance ? columnStore.instanceIds() : columnStore.sha1s()
     const deleted = columnStore.deletedMask()
-    const bySha1 = new Map<string, number>()
+    const bySha1 = new Map<string | number, number>()
     if (raw) {
-        for (let s = 0; s < sha1s.length; s++) {
-            const sha1 = sha1s[s], v = raw[s]
-            if (sha1 && Number.isFinite(v) && !deleted[s] && !bySha1.has(sha1)) bySha1.set(sha1, v)
+        for (let s = 0; s < columnStore.slotCount(); s++) {
+            const key = keys[s], v = raw[index ? index[s] : s]
+            if (key != null && Number.isFinite(v) && !deleted[s] && !bySha1.has(key)) bySha1.set(key, v)
         }
     }
     const n = Math.floor(mapData.length / 3)
@@ -840,9 +852,13 @@ async function showMap(mapId: number, force = false) {
     }
     if (!media.maps[mapId].data) track(reactive({ done: false }), media.loadMapData(mapId))
     const timePropId = layout.value === 'timeline' ? timeProperty.value?.id : undefined
-    for (const propId of [widthPropId, heightPropId, timePropId]) {
-        if (propId === undefined || columnStore.fullColumnStatus[propId] === 'loaded') continue
-        track(reactive({ propId, done: false }), columnStore.requireFullColumn(propId))
+    // File and subimage rows (opti/sql-changes.md §7 step 4): a point's aspect is its file's,
+    // read from the file rows (a subimage sits at its file's point).
+    const files = rowStore('file')
+    const sizeStore = columnStore.rowKind === 'instance' ? columnStore : files
+    for (const [store, propId] of [[sizeStore, widthPropId], [sizeStore, heightPropId], [columnStore, timePropId]] as const) {
+        if (propId === undefined || store.fullColumnStatus[propId] === 'loaded') continue
+        track(reactive({ propId, done: false }), store.requireFullColumn(propId))
     }
     if (loads.length) {
         prepSteps.value = steps
@@ -862,7 +878,7 @@ async function showMap(mapId: number, force = false) {
         // Runs once the synchronous build below has finished.
         setTimeout(() => { if (token === showMapToken) prepSteps.value = null })
     }
-    if (token !== showMapToken) return
+    const sizeIds = [widthPropId, heightPropId]
 
     const values = media.maps[mapId].data
     const allSha1s = columnStore.sha1s()
@@ -884,18 +900,51 @@ async function showMap(mapId: number, force = false) {
         }
     }
 
+    // An instance map ([instance id, x, y, ...]) draws one point per instance, so an image with
+    // several instances shows several times. Only instance rows have those ids: on file or
+    // subimage rows its points fall back to one per image, through the instances' sha1.
+    const byInstance = media.maps[mapId].key === 'instance'
+    const perInstance = byInstance && columnStore.rowKind === 'instance'
+    const instanceRows = byInstance && !perInstance ? rowStore('instance') : null
+    const drawn = perInstance && slots ? new Set(slots) : null
+    const deleted = columnStore.deletedMask()
+
     const newSha1ToPoint: { [sha1: string]: PointData } = {}
-    const sha1ToIndex = new Map<string, number>()
+    const newKeyToPoint = new Map<string | number, PointData>()
+    const keyToIndex = new Map<string | number, number>()
     const res: PointData[] = []
     for (let i = 0; i < values.length; i += 3) {
-        const sha1 = values[i]
-        const instanceId = sha1ToId[sha1]
-        if (instanceId === undefined || sha1 in newSha1ToPoint) continue
+        const key = values[i]
+        let sha1: string, instanceId: number | undefined
+        if (perInstance) {
+            const slot = columnStore.slotMap.get(key)
+            if (slot === undefined || deleted[slot] || (drawn && !drawn.has(slot)) || keyToIndex.has(key)) continue
+            sha1 = allSha1s[slot]
+            instanceId = key
+            if (!sha1) continue
+        } else {
+            if (instanceRows) {
+                const slot = instanceRows.slotMap.get(key)
+                sha1 = slot === undefined ? null : instanceRows.sha1s()[slot]
+                if (!sha1) continue
+            } else sha1 = key
+            instanceId = sha1ToId[sha1]
+            if (instanceId === undefined || sha1 in newSha1ToPoint) continue
+        }
 
         // `Instance` (data.instances) carries no width/height — those are system columns,
         // read through the column store keyed by instance id.
-        const width = data.getSysField(instanceId, 'width')
-        const height = data.getSysField(instanceId, 'height')
+        let width, height
+        if (columnStore.rowKind === 'instance') {
+            width = data.getSysField(instanceId, 'width')
+            height = data.getSysField(instanceId, 'height')
+        } else {
+            const fslot = files.firstSlotOfSha1(sha1)
+            if (fslot !== undefined && sizeIds[0] !== undefined) {
+                width = files.readSlot(sizeIds[0], fslot)
+                height = files.readSlot(sizeIds[1], fslot)
+            }
+        }
         const ratio = (width && height) ? width / height : 1
 
         const p: PointData = {
@@ -913,24 +962,27 @@ async function showMap(mapId: number, force = false) {
             tintAlpha: 0.0,
             desaturate: 0.0,
             opacity: 1.0,
-            borderColor: defaultColor
+            borderColor: defaultColor,
+            key,
         }
-        sha1ToIndex.set(sha1, res.length)
+        keyToIndex.set(key, res.length)
         res.push(p)
-        newSha1ToPoint[sha1] = p
+        newKeyToPoint.set(key, p)
+        if (!(sha1 in newSha1ToPoint)) newSha1ToPoint[sha1] = p
     }
 
     const newPointOfSlot = new Int32Array(columnStore.slotCount()).fill(-1)
     const drawnSlots = slots ?? newPointOfSlot.keys()
     for (const slot of drawnSlots) {
-        const sha1 = allSha1s[slot]
-        const i = sha1 ? sha1ToIndex.get(sha1) : undefined
-        if (i !== undefined) newPointOfSlot[slot] = i
+        const point = slotPoint(slot, perInstance, newKeyToPoint, newSha1ToPoint)
+        if (point) newPointOfSlot[slot] = keyToIndex.get(point.key)!
     }
 
-    applyLayout(res, mapId)
     sha1ToPoint = newSha1ToPoint
-    pointIndex = sha1ToIndex
+    keyToPoint = newKeyToPoint
+    pointsPerInstance = perInstance
+    pointIndex = keyToIndex
+    applyLayout(res, mapId)
     pointOfSlot = newPointOfSlot
     points.value = res
     syncBrushGrid()
@@ -965,10 +1017,12 @@ async function showMap(mapId: number, force = false) {
 
 // ── Actions ───────────────────────────────────────────────────────────────────
 
-// A point stands for its sha1, so this takes every instance sharing it (sha1-pile rule).
+// A point stands for its sha1, so this takes every instance sharing it (sha1-pile rule); in an
+// instance map a point is its one instance.
 function selectPoints(selectedPoints: PointData[], remove: boolean) {
     const ids: number[] = []
     for (const point of selectedPoints) {
+        if (pointsPerInstance) { ids.push(point.id!); continue }
         const instanceIds = columnStore.getInstancesBySha1(point.sha1)
         if (instanceIds.length) ids.push(...instanceIds)
     }
@@ -1006,7 +1060,8 @@ async function paintPoints(selectedPoints: PointData[], remove: boolean) {
     for (const p of selectedPoints) paintPending.set(p, !remove)
     refreshPaint()
     try {
-        await paintTag(property.id, tag.id, selectedPoints.map(p => p.sha1), remove)
+        await paintTag(property.id, tag.id, selectedPoints.map(p => p.sha1), remove, columnStore,
+            pointsPerInstance ? new Set(selectedPoints.map(p => p.id!)) : undefined)
     } catch (e) {
         console.error('tag brush: commit failed', e)
     } finally {
@@ -1135,7 +1190,7 @@ function startSnake() {
     const size = imageWorldSize(props.imageSize)
     const images: Cell[] = []
     for (const p of points.value) {
-        const cell = grid.cells.get(p.sha1)
+        const cell = grid.cells.get(p.key)
         if (cell != null) images.push({ c: cell % grid.cols, r: Math.floor(cell / grid.cols) })
     }
     const view = renderer.value.getCameraRect()
@@ -1255,7 +1310,7 @@ function stopFind() {
 
 function onFindClick(point: PointData) {
     if (!findTarget.value) return
-    const hit = point.sha1 === findTarget.value.sha1
+    const hit = point.key === findTarget.value.key
     if (hit) {
         findScore.value++
         nextFindTarget()
@@ -1284,8 +1339,8 @@ function revealFindTarget() {
 // The target left the map (filter, map switch): draw another one.
 watch(points, (pts) => {
     if (!findTarget.value) return
-    const sha1 = findTarget.value.sha1
-    const same = pts.find(p => p.sha1 === sha1)
+    const key = findTarget.value.key
+    const same = pts.find(p => p.key === key)
     if (same) findTarget.value = same
     else nextFindTarget()
 })

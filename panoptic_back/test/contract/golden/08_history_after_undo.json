@@ -3,7 +3,7 @@
     "redo": [
       {
         "author": "default",
-        "id": 6,
+        "id": 7,
         "own": true,
         "source": "ui",
         "tags": 5,
@@ -14,7 +14,7 @@
     "undo": [
       {
         "author": "default",
-        "id": 5,
+        "id": 6,
         "own": true,
         "source": "ui",
         "tags": 0,

@@ -9,7 +9,7 @@ from panoptic.core.databases.layout3.adapter import Adapter
 from panoptic.core.databases.layout3.adapter_writes import ApiWriter, HiddenPropertyError
 from panoptic.core.databases.layout3.reader import Reader, ReaderError
 from panoptic.core.databases.layout3.table_ids import (
-    IMAGE_TAG_VALUES, INSTANCES, PROPERTIES, SUBIMAGES, SUBIMAGE_TAG_VALUES, SUBIMAGE_VALUES, TAGS,
+    FILE_TAG_VALUES, INSTANCES, PROPERTIES, SUBIMAGES, SUBIMAGE_TAG_VALUES, SUBIMAGE_VALUES, TAGS,
     TAG_LISTS,
 )
 from panoptic.core.databases.layout3.writer import Delete, Row, Value
@@ -22,9 +22,9 @@ def db(tmp_path):
     d.close()
 
 
-def weighted(db, mode='image'):
+def weighted(db, mode='file'):
     c = db.commit(Row(PROPERTIES, -1, {'dtype': 'weighted_multi_tags', 'mode': mode, 'name': 'w',
-                                       'tag_list_id': db.LIST_I if mode == 'image' else db.LIST_A}))
+                                       'tag_list_id': db.LIST_I if mode == 'file' else db.LIST_A}))
     return c.new_ids[(PROPERTIES, -1)]
 
 
@@ -37,10 +37,10 @@ def set_ids(r):
 
 def test_instance_lists_and_their_re_read_after_a_change(db):
     r = Reader(db.conn)
-    db.commit(Row(INSTANCES, 2, {'images': [[5, None], [2, None], [7, None]]}))
-    assert r.instance_images([2]).lists() == {2: [(5, None), (2, None), (7, None)]}
+    db.commit(Row(INSTANCES, 2, {'files': [[5, None], [2, None], [7, None]]}))
+    assert r.instance_files([2]).lists() == {2: [(5, None), (2, None), (7, None)]}
     s = r.sequence()
-    db.commit(Row(INSTANCES, 2, {'images': [[7, None], [5, None]]}))     # reorder and remove
+    db.commit(Row(INSTANCES, 2, {'files': [[7, None], [5, None]]}))     # reorder and remove
     ch = r.changes_since(s)
     assert [i['id'] for i in ch.instances] == [2]
     assert ch.instance_lists == {2: [(7, None), (5, None)]}                # the whole list, in order
@@ -55,12 +55,12 @@ def test_instance_lists_and_their_re_read_after_a_change(db):
 
 def test_the_api_image_of_an_instance_is_position_0(tmp_path):
     api = make_api(tmp_path / 'data.db')
-    api.w.writer.commit('t', None, [Row(INSTANCES, 1, {'images': [[3, 3], [1, 1]]})])
+    api.w.writer.commit('t', None, [Row(INSTANCES, 1, {'files': [[3, 3], [1, 1]]})])
     inst = {i.id: i for i in api.a.get_instances()}
     assert (inst[1].sha1, inst[1].file_id) == (SHA[2], 3)
     assert [i.id for i in api.a.get_instances(file_id=1)] == []           # file 1 is not position 0
     assert sorted(i.id for i in api.a.get_instances(file_id=3)) == [1, 3]
-    api.w.writer.commit('t', None, [Row(INSTANCES, 1, {'images': []})])
+    api.w.writer.commit('t', None, [Row(INSTANCES, 1, {'files': []})])
     inst = {i.id: i for i in api.a.get_instances()}
     assert (inst[1].sha1, inst[1].file_id) == (None, None)                # as before: no image
     api.conn.close()
@@ -74,16 +74,16 @@ def test_subimage_rows_columns_and_deltas(db):
     _c, s1 = add_sub(db, image=1)
     _c, s2 = add_sub(db, image=1, coords=(10, 10, 20, 20))
     _c, s3 = add_sub(db, image=3)
-    assert [x['id'] for x in r.subimages(image_ids=[1])] == [s1, s2]
+    assert [x['id'] for x in r.subimages(file_ids=[1])] == [s1, s2]
     assert r.subimages(ids=[s3])[0] | {'sequence': 0} == {
-        'id': s3, 'image_id': 3, 'x0': 0, 'y0': 0, 'x1': 100, 'y1': 200, 'sequence': 0}
+        'id': s3, 'file_id': 3, 'x0': 0, 'y0': 0, 'x1': 100, 'y1': 200, 'sequence': 0}
     assert r.image_subimages() == {1: [s1, s2], 3: [s3]}
     s = r.sequence()
     db.commit(Value(db.DATE, s1, '2024-01-01T00:00:00.000Z', level=SUB), Value(db.DATE, 1, '2020-01-01T00:00:00.000Z'),
               Value(db.IMG_TAGS, s2, [db.I1, db.I2], level=SUB))
     img = r.load_column(db.DATE)
     sub = r.load_column(db.DATE, level=SUB)
-    assert (img.level, img.ids, sub.level, sub.ids) == ('image', [1], 'subimage', [s1])
+    assert (img.level, img.ids, sub.level, sub.ids) == ('file', [1], 'subimage', [s1])
     assert r.load_column(db.IMG_TAGS, level=SUB).values == [[db.I1, db.I2]]
     assert r.load_column(db.IMG_TAGS).ids == []                            # separate cells
     with pytest.raises(ReaderError):
@@ -109,17 +109,17 @@ def test_weighted_load_and_delta(db):
     db.commit(Value(w, 1, [(db.I1, 0.25), (db.I2, 1.0)]), Value(w, 3, [(db.I2, 0.5)]))
     col = r.load_column(w)
     assert (col.ids, col.values) == ([1, 3], [[(db.I1, 0.25), (db.I2, 1.0)], [(db.I2, 0.5)]])
-    db.conn.execute("UPDATE image_tag_values SET weight = 3.0 WHERE property_id = ? AND image_id = 3", (w,))
+    db.conn.execute("UPDATE file_tag_values SET weight = 3.0 WHERE property_id = ? AND file_id = 3", (w,))
     col = r.load_column(w, count_skipped=True)
     assert (col.ids, col.skipped) == ([1], 1)                             # a bad weight is no value
     assert r.load_column(db.IMG_TAGS).values == []                         # multi_tags unchanged
     s = r.sequence()
     db.commit(Value(w, 1, [(db.I1, 0.75)]))                               # op 2 on I1, op 3 on I2
     ch = r.changes_since(s)
-    assert [x[:4] for x in ch.tag_rows[IMAGE_TAG_VALUES]] == [(w, 1, db.I1, 0.75)]
-    assert ch.tag_cells == {(IMAGE_TAG_VALUES, w, 1): [(db.I1, 0.75)]}
+    assert [x[:4] for x in ch.tag_rows[FILE_TAG_VALUES]] == [(w, 1, db.I1, 0.75)]
+    assert ch.tag_cells == {(FILE_TAG_VALUES, w, 1): [(db.I1, 0.75)]}
     db.commit(Value(db.IMG_TAGS, 2, [db.I1]))
-    assert r.changes_since(s + 1).tag_rows[IMAGE_TAG_VALUES][0][3] is None  # multi_tags: no weight
+    assert r.changes_since(s + 1).tag_rows[FILE_TAG_VALUES][0][3] is None  # multi_tags: no weight
 
 
 # ---------------------------------------------------------------------------------------------
@@ -128,21 +128,21 @@ def test_weighted_load_and_delta(db):
 def test_set_members_by_the_tag_index(db):
     r = Reader(db.conn)
     sets = set_ids(r)
-    (ip, il), (mp, ml), (sp, sl) = sets['instance_sets'], sets['image_sets'], sets['subimage_sets']
+    (ip, il), (mp, ml), (sp, sl) = sets['instance_sets'], sets['file_sets'], sets['subimage_sets']
     c = db.commit(Row(TAGS, -1, {'list_id': ml, 'value': 'run'}), Row(TAGS, -2, {'list_id': sl, 'value': 'faces'}),
                   Row(TAGS, -3, {'list_id': il, 'value': 'train'}), Row(TAGS, -4, {'list_id': ml, 'value': 'other'}))
     run, faces, train, other = (c.new_ids[(TAGS, -i)] for i in (1, 2, 3, 4))
     _c, sub = add_sub(db)
     db.commit(Value(mp, 4, [run]), Value(mp, 2, [run, other]), Value(sp, sub, [faces], level=SUB),
               Value(ip, 5, [train]))
-    assert r.set_members('image_sets', run) == [2, 4]
-    assert r.set_members('image_sets', other) == [2]
+    assert r.set_members('file_sets', run) == [2, 4]
+    assert r.set_members('file_sets', other) == [2]
     assert r.set_members('subimage_sets', faces) == [sub]
     assert r.set_members('instance_sets', train) == [5]
     with pytest.raises(ReaderError):
         r.set_members('tags', run)
     # one covering range of the tag_id index (01 §3 notes, sets)
-    for table, col in (('image_tag_values', 'image_id'), ('instance_tag_values', 'instance_id'),
+    for table, col in (('file_tag_values', 'file_id'), ('instance_tag_values', 'instance_id'),
                        ('subimage_tag_values', 'subimage_id')):
         plan = ' '.join(row[3] for row in db.conn.execute(
             f"EXPLAIN QUERY PLAN SELECT {col} FROM {table} WHERE tag_id = ? AND property_id = ?", (run, mp)))
@@ -159,15 +159,15 @@ def _hidden_setup(api):
     sets = set_ids(r)
     c = writer.commit('plugin', None, [
         Row(TAG_LISTS, -1, {'name': 'det'}),
-        Row(PROPERTIES, -1, {'dtype': 'weighted_multi_tags', 'mode': 'image', 'name': 'det',
+        Row(PROPERTIES, -1, {'dtype': 'weighted_multi_tags', 'mode': 'file', 'name': 'det',
                              'tag_list_id': -1}),
         Row(TAGS, -1, {'list_id': -1, 'value': 'cat'}),
-        Row(TAGS, -2, {'list_id': sets['image_sets'][1], 'value': 'run'}),
-        Row(SUBIMAGES, -1, {'image_id': 1, 'x0': 0, 'y0': 0, 'x1': 10, 'y1': 10}),
+        Row(TAGS, -2, {'list_id': sets['file_sets'][1], 'value': 'run'}),
+        Row(SUBIMAGES, -1, {'file_id': 1, 'x0': 0, 'y0': 0, 'x1': 10, 'y1': 10}),
     ])
     det, cat, run, sub = (c.new_ids[(PROPERTIES, -1)], c.new_ids[(TAGS, -1)], c.new_ids[(TAGS, -2)],
                           c.new_ids[(SUBIMAGES, -1)])
-    writer.commit('plugin', None, [Value(det, 1, [(cat, 0.9)]), Value(sets['image_sets'][0], 1, [run]),
+    writer.commit('plugin', None, [Value(det, 1, [(cat, 0.9)]), Value(sets['file_sets'][0], 1, [run]),
                                    Value(api.P['date'], sub, '2024-01-01T00:00:00.000Z', level=SUB),
                                    Value(det, sub, [(cat, 0.5)], level=SUB)])
     hidden_props = {det, *(p for p, _l in sets.values())}
@@ -205,7 +205,7 @@ def test_front_adapter_hides_sets_weighted_and_subimages(tmp_path):
 def test_front_writes_cannot_target_hidden_properties(tmp_path):
     api = make_api(tmp_path / 'data.db')
     det, cat, run, _sub, _hidden = _hidden_setup(api)
-    image_sets = set_ids(Reader(api.conn))['image_sets'][0]
+    image_sets = set_ids(Reader(api.conn))['file_sets'][0]
     for payload in (
             {'image_values': [{'property_id': det, 'sha1': SHA[1], 'value': [[cat, 0.5]]}]},
             {'image_values': [{'property_id': image_sets, 'sha1': SHA[1], 'value': [run]}]},

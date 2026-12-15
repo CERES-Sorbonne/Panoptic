@@ -77,6 +77,8 @@ invariant report, so every cluster test carries the I1–I5 checks for free.
 | **H2** scroller lines are made on demand from the tree (tree: ranges, grid: rows), in the old display order | `specs/h2_lineBuilding.ts` | `H2: ...`, `H2 grid: ...` |
 | **V1** ScrollLayout answers like a full line walk (offsets, locate, next/prev, measured lines), O(groups) at most | `specs/v1_scrollLayout.ts` | `V1: ...` |
 | **V2** the VirtualScroller slot pool: kept lines are not re-rendered, the top line stays put, paging, ranges | `specs/v2_virtualView.ts` | `V2: ...` |
+| **R1** a manager over file rows reads the file row store (columns, ids, selection), never the instance one with the same ids | `specs/r1_fileRows.ts` | `R1: ...` |
+| **R4** actions and clusters on the level: the context sends the ids of the level; a sha1 result maps back to rows of that level | `specs/r4_levelActions.ts` | `R4.1`, `R4.2` |
 | DEV invariants I1–I5 | `specs/invariants.ts` + `harness/hooks.ts` | `invariants: ...` |
 | the simulation, smoke-sized | `specs/sim_smoke.ts` | `sim: 3 runs x 50 ops ...` |
 

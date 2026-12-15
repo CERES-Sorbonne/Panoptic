@@ -10,7 +10,7 @@ from panoptic.core.databases.layout3.adapter_writes import ApiWriter
 from panoptic.core.databases.layout3.replay import replay, result_rows
 from panoptic.core.databases.layout3.schema import open_data_db, write_transaction
 from panoptic.core.databases.layout3.table_ids import (
-    FILES, FILE_SOURCES, FOLDERS, INSTANCES, PROPERTIES, TAGS, TAG_LISTS,
+    FILE_PATHS, FILE_SOURCES, FOLDERS, INSTANCES, PROPERTIES, TAGS, TAG_LISTS,
 )
 from panoptic.core.databases.layout3.writer import Delete, Image, Row, Value, Writer, stacks
 
@@ -45,21 +45,21 @@ class Db:
             Row(TAG_LISTS, -3, {'name': 'I'}),
             Row(PROPERTIES, -1, {'dtype': 'number', 'mode': 'instance', 'name': 'num'}),
             Row(PROPERTIES, -2, {'dtype': 'text', 'mode': 'instance', 'name': 'text'}),
-            Row(PROPERTIES, -3, {'dtype': 'date', 'mode': 'image', 'name': 'date'}),
+            Row(PROPERTIES, -3, {'dtype': 'date', 'mode': 'file', 'name': 'date'}),
             Row(PROPERTIES, -4, {'dtype': 'multi_tags', 'mode': 'instance', 'name': 'tags',
                                  'tag_list_id': -1}),
             Row(PROPERTIES, -5, {'dtype': 'tag', 'mode': 'instance', 'name': 'mono',
                                  'tag_list_id': -2}),
-            Row(PROPERTIES, -6, {'dtype': 'multi_tags', 'mode': 'image', 'name': 'img_tags',
+            Row(PROPERTIES, -6, {'dtype': 'multi_tags', 'mode': 'file', 'name': 'img_tags',
                                  'tag_list_id': -3}),
-            Row(PROPERTIES, -7, {'dtype': 'tag', 'mode': 'image', 'name': 'img_mono',
+            Row(PROPERTIES, -7, {'dtype': 'tag', 'mode': 'file', 'name': 'img_mono',
                                  'tag_list_id': -3}),
             *[Row(TAGS, -(i + 1), {'list_id': lst, 'value': name, 'parents': []})
               for i, (lst, name) in enumerate([(-1, 'a1'), (-1, 'a2'), (-1, 'a3'),
                                                (-2, 'm1'), (-2, 'm2'), (-2, 'm3'),
                                                (-3, 'i1'), (-3, 'i2')])],
             *[Image(-(i + 1), codec.hash_from_hex(SHA[i]), 10) for i in range(N_ROWS)],
-            *[Row(INSTANCES, -(i + 1), {'images': [[-(i + 1), None]]}) for i in range(N_ROWS)],
+            *[Row(INSTANCES, -(i + 1), {'files': [[-(i + 1), None]]}) for i in range(N_ROWS)],
         ])
         self.setup = c.id
         n = c.new_ids
@@ -114,7 +114,7 @@ class Db:
     def value(self, prop, row):
         """A scalar cell (instance or image, by the property's mode)."""
         mode = self.conn.execute("SELECT mode FROM properties WHERE id = ?", (prop,)).fetchone()
-        table, col = ('image_values', 'image_id') if mode and mode[0] == 'image' \
+        table, col = ('file_values', 'file_id') if mode and mode[0] == 'file' \
             else ('instance_values', 'instance_id')
         r = self.conn.execute(f"SELECT value FROM {table} WHERE property_id = ? AND {col} = ?",
                               (prop, row)).fetchone()
@@ -130,7 +130,7 @@ class Db:
 
     def image_tags(self, image=1, prop=None):
         return sorted(r[0] for r in self.conn.execute(
-            "SELECT tag_id FROM image_tag_values WHERE property_id = ? AND image_id = ?",
+            "SELECT tag_id FROM file_tag_values WHERE property_id = ? AND file_id = ?",
             (prop or self.IMG_TAGS, image)))
 
     def mono(self, instance=1):
@@ -219,12 +219,12 @@ def add_structure(conn, n_instances=4, sources=(('local', 'loc', '/data/photos')
                Row(FOLDERS, -2, {'source_id': -1, 'parent': -1, 'name': 'sub'})]
     for i in range(1, n_instances + 1):
         writes += [Image(-i, codec.hash_from_hex(SHA[i - 1]), 10),
-                   Row(FILES, -i, {'folder_id': -1 if i % 2 else -2, 'image_id': -i,
+                   Row(FILE_PATHS, -i, {'folder_id': -1 if i % 2 else -2, 'file_id': -i,
                                    'name': f'f{i}.jpg', 'created_at': 0})]
         if i in have:
-            writes.append(Row(INSTANCES, i, {'images': [[-i, -i]]}))
+            writes.append(Row(INSTANCES, i, {'files': [[-i, -i]]}))
         else:
-            writes.append(Row(INSTANCES, -i, {'images': [[-i, -i]]}))
+            writes.append(Row(INSTANCES, -i, {'files': [[-i, -i]]}))
     Writer(conn).commit('import', None, writes)
     return conn.execute("SELECT id FROM sequence").fetchone()[0]
 
