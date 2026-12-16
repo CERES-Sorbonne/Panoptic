@@ -585,6 +585,9 @@ class Project:
     def get_maps(self, **filters) -> List[Map]:
         return self._media.get_maps(**filters)
 
+    def list_maps(self) -> list[dict]:
+        return self._media.list_maps()
+
     def upsert_map(self, map_: Map):
         self._media.upsert_map(map_)
 

@@ -118,6 +118,11 @@ class MediaDB(SQLiteWriter):
     def get_maps(self, **filters) -> list[Map]:
         return MAP_SHEMA.get(self.conn, **filters)
 
+    def list_maps(self) -> list[dict]:
+        """Every map without its point data, which can weigh megabytes."""
+        cols = ['id', 'source', 'name', 'key', 'count']
+        return [dict(zip(cols, row)) for row in MAP_SHEMA.select(self.conn, cols)]
+
     def upsert_map(self, map_: Map) -> None:
         with self.transaction() as tx:
             MAP_SHEMA.upsert(tx, map_)

@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import { Instance, Property } from '@/data/models'
+import { computed } from 'vue'
+import { Instance, Property, SelectOption } from '@/data/models'
 import PointMapSelection from './PointMapSelection.vue'
 import AtlasDropdown from './AtlasDropdown.vue'
 import type { AtlasLoadProgress } from '@/mixins/mapview/AtlasLayerManager'
 import ActionButton2 from '../actions/ActionButton2.vue'
 import RangeInput from '../inputs/RangeInput.vue'
+import SelectDropdown from '../dropdowns/SelectDropdown.vue'
 import WithToolTip from '../tooltips/withToolTip.vue'
 import { useMediaStore } from '@/data/stores/mediaStore'
 
@@ -29,6 +31,7 @@ const props = defineProps<{
     // Properties the timeline can use for its axis; null outside the timeline, which hides the choice.
     timeProperties: Property[] | null
     timePropertyId: number | null
+    timelinePerDate: boolean
     // Atlas status, shown by the atlas dropdown.
     atlasLoad: AtlasLoadProgress | null
     mapMissing: number
@@ -45,8 +48,11 @@ const emits = defineEmits([
     'update:mapSpread',
     'update:scoreThreshold',
     'update:timePropertyId',
+    'update:timelinePerDate',
     'delete:map'
 ])
+
+const timeOptions = computed<SelectOption[]>(() => (props.timeProperties ?? []).map(p => ({ value: p.id, label: p.name })))
 
 function deleteMap() {
     if (props.selectedMap == null) return
@@ -109,13 +115,23 @@ async function updateMap(event) {
                 @update:model-value="emits('update:mapSpread', $event)" />
         </WithToolTip>
 
-        <WithToolTip v-if="props.hasMaps && props.timeProperties?.length" message="map.time_property" class="border-width-control d-flex align-items-center">
-            <i class="bi bi-clock-history" style="font-size: 13px;"></i>
-            <select class="time-select" :value="props.timePropertyId ?? ''"
-                @change="emits('update:timePropertyId', Number(($event.target as HTMLSelectElement).value))">
-                <option v-for="p in props.timeProperties" :key="p.id" :value="p.id">{{ p.name }}</option>
-            </select>
-        </WithToolTip>
+        <div v-if="props.hasMaps && props.timeProperties?.length" class="time-control">
+            <WithToolTip message="map.time_property">
+                <div class="time-property">
+                    <i class="bi bi-clock-history"></i>
+                    <SelectDropdown :options="timeOptions" :model-value="props.timePropertyId" :no-border="true"
+                        :teleport="true" :size="12" @update:model-value="emits('update:timePropertyId', Number($event))" />
+                </div>
+            </WithToolTip>
+            <span class="time-sep"></span>
+            <WithToolTip message="map.timeline_per_date_tooltip">
+                <label class="per-date">
+                    <input type="checkbox" :checked="props.timelinePerDate"
+                        @change="emits('update:timelinePerDate', ($event.target as HTMLInputElement).checked)" />
+                    {{ $t('map.timeline_per_date') }}
+                </label>
+            </WithToolTip>
+        </div>
 
         <WithToolTip v-if="props.hasMaps && props.scoreFilter" message="map.score_threshold" class="border-width-control d-flex align-items-center">
             <i class="bi bi-funnel me-1" style="font-size: 13px;"></i>
@@ -169,14 +185,44 @@ async function updateMap(event) {
     width: 90px;
 }
 
-.time-select {
-    max-width: 160px;
+.time-control {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 1px 6px;
+    background-color: var(--island-surface);
+    border-radius: var(--radius-sm);
     font-size: 12px;
     color: var(--text-primary);
-    background: var(--island-surface);
-    border: 1px solid var(--border-color);
-    border-radius: var(--radius-sm);
-    padding: 1px 4px;
+}
+
+.time-property {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 120px;
+    max-width: 200px;
+}
+
+.time-property > .bi {
+    color: var(--text-tertiary);
+    font-size: 13px;
+}
+
+.time-sep {
+    align-self: stretch;
+    width: 1px;
+    margin: 2px 0;
+    background-color: var(--border-color);
+}
+
+.per-date {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    margin: 0;
+    white-space: nowrap;
+    cursor: pointer;
 }
 
 .score-info {

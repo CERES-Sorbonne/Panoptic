@@ -101,6 +101,8 @@ export interface MapOptions {
     gridDensity?: number
     // Timeline layout: the date or number property along the horizontal axis.
     timePropertyId?: number | null
+    // Timeline layout: an image whose instances have several dates shows once per date.
+    timelinePerDate?: boolean
     // Outside the grid, factor on the projection's coordinates: more spreads the images apart.
     mapSpread?: number
     // During a similarity search, images under this score (0 to 1, 1 the best) are hidden.

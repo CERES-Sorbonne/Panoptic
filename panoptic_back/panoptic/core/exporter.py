@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import datetime
 import os
+import re
 import shutil
 from typing import Any, TYPE_CHECKING
 
@@ -24,6 +25,22 @@ _PROP_CHUNK = 200
 # property columns into one wide frame at once.
 _ROW_CHUNK = 500_000
 
+_UNSAFE_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+
+
+def _safe_name(name: str) -> str:
+    name = _UNSAFE_CHARS.sub('_', name or '').strip().strip('.')
+    return name[:120] or 'group'
+
+
+def _unique_name(name: str, used: set[str]) -> str:
+    candidate, n = name, 2
+    while candidate.lower() in used:
+        candidate = f'{name} ({n})'
+        n += 1
+    used.add(candidate.lower())
+    return candidate
+
 
 class Exporter:
     def __init__(self, project: 'Project'):
@@ -33,7 +50,8 @@ class Exporter:
                     instance_ids: list[int] | None = None,
                     properties: list[int] | None = None,
                     copy_images: bool = False,
-                    key: str = 'id') -> str:
+                    key: str = 'id',
+                    groups: list[tuple[str, list[int]]] | None = None) -> str:
         if not name:
             name = datetime.datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
 
@@ -43,16 +61,34 @@ class Exporter:
         os.makedirs(export_dir, exist_ok=True)
 
         with self.project._data_reader() as reader:
-            if properties:
-                csv_path = os.path.join(export_dir, 'data.csv')
-                self._write_csv(reader, csv_path, instance_ids, properties, key)
-
-            if copy_images:
-                img_dir = os.path.join(export_dir, 'images')
-                os.makedirs(img_dir, exist_ok=True)
-                self._copy_images(reader, instance_ids, img_dir)
+            if groups:
+                used: set[str] = set()
+                for group_name, group_ids in groups:
+                    if not group_ids:
+                        continue
+                    file_name = _unique_name(_safe_name(group_name), used)
+                    if copy_images:
+                        self._export_part(reader, os.path.join(export_dir, file_name), 'data.csv',
+                                          group_ids, properties, copy_images, key)
+                    elif properties:
+                        self._write_csv(reader, os.path.join(export_dir, f'{file_name}.csv'),
+                                        group_ids, properties, key)
+            else:
+                self._export_part(reader, export_dir, 'data.csv', instance_ids,
+                                  properties, copy_images, key)
 
         return export_dir
+
+    def _export_part(self, reader: 'DataReader', folder: str, csv_name: str,
+                     instance_ids: list[int] | None, properties: list[int] | None,
+                     copy_images: bool, key: str) -> None:
+        os.makedirs(folder, exist_ok=True)
+        if properties:
+            self._write_csv(reader, os.path.join(folder, csv_name), instance_ids, properties, key)
+        if copy_images:
+            img_dir = os.path.join(folder, 'images')
+            os.makedirs(img_dir, exist_ok=True)
+            self._copy_images(reader, instance_ids, img_dir)
 
     # ------------------------------------------------------------------
     # Internals
@@ -253,11 +289,16 @@ class Exporter:
         if not file_ids:
             return
 
+        from panoptic.core.databases.data.create import FOLDERS_SCHEMA
         file_map = {f.id: f for f in FILES_SCHEMA.get(reader.conn, id=file_ids)}
+        folder_paths = {f.id: f.path for f in FOLDERS_SCHEMA.get(reader.conn)}
         for file_id in file_ids:
             f = file_map.get(file_id)
-            if f and f.name and os.path.exists(f.name):
+            if not f or not f.name:
+                continue
+            src = os.path.join(folder_paths.get(f.folder_id, ''), f.name)
+            if os.path.exists(src):
                 try:
-                    shutil.copy(f.name, dest)
+                    shutil.copy(src, dest)
                 except Exception:
                     pass

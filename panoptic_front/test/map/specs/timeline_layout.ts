@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { computeTimeline, mapTimeline, timePosition, timeTicks } from '@/mixins/mapview/TimelineLayout'
+import { computeTimeline, dateKey, mapTimeline, timePosition, timeTicks } from '@/mixins/mapview/TimelineLayout'
 import { blobCloud, rng } from '../harness/data'
 import { invalidCells } from '../harness/metrics'
 
@@ -148,6 +148,17 @@ test('timeline: mapTimeline keys the cells by sha1', () => {
     assert.equal(tl.cells.size, 3)
     assert.equal(new Set(tl.cells.values()).size, 3)
     assert.ok(tl.cells.get('b')! % tl.cols >= tl.axis.undatedCol)
+})
+
+test('timeline: with entries, an image takes one cell per date', () => {
+    const data = ['a', 0, 1, 'b', 1, 0, 'c', 2, 2]
+    const tl = mapTimeline(data, [1900, 1950, 2000, NaN, 1901], 1.5, [0, 0, 0, 1, 2])
+    assert.deepEqual([...tl.cells.keys()], ['a@1900', 'a@1950', 'a@2000', 'b', 'c@1901'])
+    assert.equal(new Set(tl.cells.values()).size, 5)
+    const col = (k: string) => tl.cells.get(k)! % tl.cols
+    assert.ok(col('a@1900') <= col('c@1901') && col('c@1901') <= col('a@1950') && col('a@1950') <= col('a@2000'))
+    assert.ok(col('b') >= tl.axis.undatedCol)
+    assert.equal(dateKey('x', NaN), 'x')
 })
 
 test('ticks: numbers, coarse levels first, whole values for whole data', () => {

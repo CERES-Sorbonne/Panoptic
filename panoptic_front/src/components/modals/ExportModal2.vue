@@ -2,7 +2,9 @@
 
 import { ref, computed, reactive } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { ModalId, PropertyGroupId } from '@/data/models';
+import { ModalId, PropertyGroupId, PropertyType, PropertyValue } from '@/data/models';
+import { Group, GroupType } from '@/core/GroupManager';
+import { getGroupParents, isTag } from '@/utils/utils';
 import { sleep } from '@/utils/utils';
 import PropertyIcon from '../properties/PropertyIcon.vue';
 import { useDataStore } from '@/data/stores/dataStore';
@@ -22,13 +24,16 @@ const state = reactive({
     selection: 'all',
     key: 'id',
     properties: {},
-    exportImages: false
+    exportImages: false,
+    splitGroups: false
 })
 
 const modalElem = ref(null)
 const isLoading = ref(false)
 // Counted once on show: the filter result is a plain class, not reactive.
 const filteredCount = ref(0)
+// Leaf groups of the main tab when a grouping is active, read once on show.
+const leafGroups = ref<Group[]>([])
 
 const all = computed(() => properties.value.every(p => state.properties[p.id]))
 
@@ -103,7 +108,8 @@ function clear() {
         selection: 'all',
         key: 'id',
         properties: {},
-        exportImages: false
+        exportImages: false,
+        splitGroups: false
     })
 }
 
@@ -112,6 +118,7 @@ function show() {
     const properties = tabStore.getMainTab()?.getVisibleProperties() ?? []
     properties.forEach(p => state.properties[p.id] = true)
     filteredCount.value = tabStore.getMainTab()?.collection?.filterManager?.result?.slots?.length ?? 0
+    leafGroups.value = getLeafGroups(tabStore.getMainTab()?.collection?.groupManager?.result?.root)
     // state.properties[-1] = true
 }
 
@@ -121,6 +128,46 @@ function getFilteredIds() {
     if (!collection) return []
     const ids = col.instanceIds()
     return Array.from(collection.filterManager.result.slots).map(s => ids[s])
+}
+
+function getLeafGroups(root?: Group): Group[] {
+    if (!root?.children?.length) return []
+    const res: Group[] = []
+    const visit = (g: Group) => {
+        if (g.children?.length) g.children.forEach(visit)
+        else if (g.slots?.length) res.push(g)
+    }
+    visit(root)
+    return res
+}
+
+function formatValue(v: PropertyValue) {
+    const property = data.properties[v.propertyId]
+    const format = (x: any) => x instanceof Date ? x.toISOString().slice(0, 10) : String(x)
+    if (v.value === undefined || v.value === null || v.value === '') {
+        return t('modals.export.split_empty', { name: property?.name ?? '' })
+    }
+    if (property && isTag(property.type)) return data.tags[v.value]?.value ?? String(v.value)
+    if (property?.type == PropertyType.date && v.valueEnd) return `${format(v.value)}_${format(v.valueEnd)}`
+    return format(v.value)
+}
+
+function groupLabel(g: Group) {
+    return [...getGroupParents(g).reverse(), g]
+        .filter(p => p.type != GroupType.All)
+        .map(p => p.meta.propertyValues?.length
+            ? p.meta.propertyValues.map(formatValue).join(' - ')
+            : (p.name ?? 'Cluster ' + p.parentIdx))
+        .join(' - ')
+}
+
+// Groups hold only the filtered images: a 'selected' export keeps the selected ones of each group.
+function buildGroups() {
+    const ids = col.instanceIds()
+    const keep = state.selection == 'selected' ? new Set(col.getSelectedIds()) : undefined
+    return leafGroups.value
+        .map(g => ({ name: groupLabel(g), images: g.slots.map(s => ids[s]).filter(id => !keep || keep.has(id)) }))
+        .filter(g => g.images.length)
 }
 
 async function buildRequest() {
@@ -140,7 +187,8 @@ async function buildRequest() {
     isLoading.value = true
     await sleep(100)
     try {
-        await apiExportProperties(req.name, req.images, req.key, req.properties, req.exportImages)
+        const groups = state.splitGroups && leafGroups.value.length ? buildGroups() : undefined
+        await apiExportProperties(req.name, req.images, req.key, req.properties, req.exportImages, groups)
     } finally {
         isLoading.value = false
     }
@@ -235,6 +283,14 @@ async function buildRequest() {
                     <label class="field switch-row">
                         <span class="field-label mb-0">{{ $t('modals.export.export_images') }}</span>
                         <input type="checkbox" class="switch" v-model="state.exportImages" />
+                    </label>
+
+                    <label v-if="leafGroups.length" class="field switch-row">
+                        <span class="switch-text">
+                            <span class="field-label mb-0">{{ $t('modals.export.split_groups') }}</span>
+                            <span class="switch-hint">{{ $t(state.exportImages ? 'modals.export.split_groups_folders' : 'modals.export.split_groups_csv', { n: leafGroups.length }) }}</span>
+                        </span>
+                        <input type="checkbox" class="switch" v-model="state.splitGroups" />
                     </label>
 
                 </div>
@@ -498,6 +554,17 @@ async function buildRequest() {
 
 .switch:checked::after {
     transform: translateX(14px);
+}
+
+.switch-text {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.switch-hint {
+    font-size: 12px;
+    color: var(--text-tertiary);
 }
 
 /* --- footer --- */

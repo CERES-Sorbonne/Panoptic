@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted } from 'vue'
+import { computed, onMounted, onUnmounted } from 'vue'
 import router from '@/router'
 import AppShellLayout from '@/layouts/AppShellLayout.vue'
 import SidebarLayout from '@/layouts/SidebarLayout.vue'
@@ -13,6 +13,7 @@ import IslandPanel from '@/layouts/IslandPanel.vue'
 import FilterPanel from '@/components/layoutpanels/FilterPanel.vue'
 import ViewPanel from '@/components/layoutpanels/ViewPanel.vue'
 import TabProvider from '@/components/layoutpanels/TabProvider.vue'
+import { disposeIdleGLContexts } from '@/mixins/mapview/GLContextPool'
 import { useProjectStore } from '@/data/stores/projectStore'
 import { usePanopticStore } from '@/data/stores/panopticStore'
 import { useUiStore } from '@/data/stores/uiStore'
@@ -37,6 +38,9 @@ const panoptic = usePanopticStore()
 const uiStore = useUiStore()
 const tabStore = useTabStore()
 const leftCollapsed = computed(() => !uiStore.panelStates.leftPanelOpen && uiStore.panelStates.activeBottomPanel === null)
+
+// Map views keep their WebGL context (and atlas sheets) across tab switches, not past the project.
+onUnmounted(() => disposeIdleGLContexts())
 
 onMounted(async () => {
     console.log('[ProjectView] Mounted, checking if project is loaded')

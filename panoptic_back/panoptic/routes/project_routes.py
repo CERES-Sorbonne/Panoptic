@@ -1539,7 +1539,8 @@ def delete_tab(tab_id: str, project: Project = Depends(_dep)):
 
 @project_router.get('/list_maps')
 def list_maps(project: Project = Depends(_dep)):
-    return [_db_to_dict(m) for m in project.get_maps()]
+    # Metadata only: the client fetches a map's points with /map/{id} when it shows it
+    return project.list_maps()
 
 
 @project_router.get('/map/{map_id}')
@@ -1918,12 +1919,18 @@ async def import_tags(
 # Export
 # ---------------------------------------------------------------------------
 
+class _ExportGroup(BaseModel):
+    name: str
+    images: list[int]
+
+
 class _ExportRequest(BaseModel):
     name: str | None = None
     images: list[int] | None = None        # instance ids to export; None = all
     properties: list[int] = []
     export_images: bool = False
     key: str = 'id'
+    groups: list[_ExportGroup] | None = None   # one csv (or folder with images) per group
 
 
 @project_router.post('/export')   # TODO: needs testing
@@ -1936,6 +1943,7 @@ def export_route(req: _ExportRequest, project: Project = Depends(_dep)):
         properties=req.properties,
         copy_images=req.export_images,
         key=req.key,
+        groups=[(g.name, g.images) for g in req.groups] if req.groups else None,
     )
     # Try to reveal the folder in the file manager (best-effort, non-blocking)
     try:
