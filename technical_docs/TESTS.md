@@ -90,6 +90,11 @@ image→image et texte→image, et le chemin de calcul utilisé en prod (`forwar
 `tests/test_cluster_by_tags.py` : `cluster_by_tags` sans modèle (vecteurs factices), vérifie que
 chaque tag garde ses images quand une partie des vecteurs texte vient du cache.
 
+`tests/test_cluster_by_vocabulary.py` : `cluster_by_vocabulary` sans modèle (vecteurs factices) :
+lecture d'un CSV SKOS et d'un CSV de tags Panoptic, nettoyage des définitions, descente dans la
+hiérarchie avec arrêt quand deux sous-concepts sont trop proches, `start_from`, `max_depth`, et
+messages d'erreur (fichier absent, concept inconnu ou sans enfants).
+
 `tests/test_clustering.py` : kNN cosinus torch (comparé à un calcul exhaustif numpy, sur CPU) et
 action HDBSCAN `compute_density_clusters` (UMAP + HDBSCAN) sur des groupes synthétiques bien
 séparés, plafond de taille des clusters, rattachement des images non classées, très petites
