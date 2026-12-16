@@ -54,6 +54,7 @@ class LoadPluginTask(Task):
                 if not isinstance(e, Exception):
                     raise
                 logger.exception(f'Failed to load plugin {key.id!r}')
+                self._project.set_plugin_error(key.id, e)
             self._notify()
 
         self.state.running  = False

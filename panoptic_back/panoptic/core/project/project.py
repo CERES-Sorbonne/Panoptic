@@ -1,6 +1,7 @@
 import logging
 import sqlite3
 import threading
+import traceback
 from pathlib import Path
 from typing import Callable, List, Optional, Union
 
@@ -46,6 +47,8 @@ class Project:
         self.exporter     = Exporter(self)
 
         self._plugin_keys = plugin_keys or []
+        # Last load failure of each stopped plugin: (message, traceback lines)
+        self._plugin_errors: dict[str, tuple[str, list[str]]] = {}
 
         # Persistent media DB — opened once in start(), closed in close()
         # Used for writes; reads use thread-local connections via _media_read_conn()
@@ -697,6 +700,11 @@ class Project:
 
     def add_plugin(self, plugin) -> None:
         self.plugins.append(plugin)
+        self._plugin_errors.pop(plugin.name, None)
+
+    def set_plugin_error(self, name: str, error: BaseException) -> None:
+        tb = traceback.format_exception(type(error), error, error.__traceback__)
+        self._plugin_errors[name] = (f'{type(error).__name__}: {error}', tb)
 
     def get_plugin_keys(self) -> list[PluginKey]:
         """Plugins enabled for this project, running or not."""
@@ -712,9 +720,11 @@ class Project:
             if plugin is not None:
                 result.append(plugin.get_description())
             else:
+                error, tb = self._plugin_errors.get(key.id, (None, None))
                 result.append(PluginDescription(
                     name=key.id, path=key.install_path,
                     base_params=PluginBaseParamsDescription(), running=False,
+                    error=error, traceback=tb,
                 ))
         # Plugins loaded without a key (none in practice) still show
         result.extend(p.get_description() for p in loaded.values())
@@ -766,6 +776,7 @@ class Project:
         added = [k for k in keys if k.id not in {old.id for old in self._plugin_keys}]
         for key in removed:
             self.unload_plugin(key.id)
+            self._plugin_errors.pop(key.id, None)
         self._plugin_keys = list(keys)
         for key in added:
             self.load_plugin(key.id)

@@ -15,6 +15,7 @@
     "dialog:default",
     "allow-check-status",
     "allow-switch-db",
-    "allow-show-launcher"
+    "allow-show-launcher",
+    "allow-zoom"
   ]
 }

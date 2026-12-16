@@ -297,7 +297,7 @@ watch(() => [panoptic.isConnected, panoptic.projectsLoaded, panoptic.legacyScanL
                 </template>
             </div>
             <div class="flex-grow-1 d-flex flex-column overflow-hidden">
-                <div class="d-flex flex-column main-menu justify-content-center">
+                <div class="d-flex flex-column main-menu">
                     <div>
                         <div class="icon">
                             <PanopticIcon />
@@ -349,7 +349,7 @@ watch(() => [panoptic.isConnected, panoptic.projectsLoaded, panoptic.legacyScanL
                             </span>
                         </div>
                     </div>
-                    <div class="flex-grow-1 plugin-preview" style="overflow-y: auto;">
+                    <div class="plugin-preview plugin-list">
                         <PluginForm v-if="showPluginForm" @cancel="showPluginForm = false" ref="pluginFormElem" />
                         <div v-else>
                             <div v-for="plugin in panoptic.plugins" style="display: inline-block;">
@@ -408,6 +408,8 @@ watch(() => [panoptic.isConnected, panoptic.projectsLoaded, panoptic.legacyScanL
 .main-menu {
     flex: 1;
     min-height: 0;
+    /* small windows (desktop app): scroll instead of crushing the plugin list */
+    overflow-y: auto;
     /* background-color: white; */
     text-align: center;
     padding: 15px;
@@ -440,6 +442,10 @@ watch(() => [panoptic.isConnected, panoptic.projectsLoaded, panoptic.legacyScanL
     /* height: 100%; */
     width: 500px;
     margin: auto;
+}
+
+.plugin-list {
+    flex: 1 0 auto;
 }
 
 .add-btn {

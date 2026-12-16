@@ -59,3 +59,11 @@ def test_cuda_torch_without_uv_refuses_replacing_torch(env, monkeypatch, replace
     with pytest.raises(CudaTorchUpgradeError) as e:
         PluginInstaller._pip_upgrade_cmd('panopticml', 'panopticml>=1')
     assert e.value.torch == '2.5.1+cu118'
+
+
+def test_failed_install_command_reports_its_output():
+    script = "import sys; print('Collecting panopticml'); print('ERROR: No matching distribution'); sys.exit(1)"
+    with pytest.raises(plugin_installer.InstallCommandError) as exc:
+        plugin_installer._run([sys.executable, '-c', script])
+    assert 'exit status 1' in str(exc.value)
+    assert 'ERROR: No matching distribution' in str(exc.value)

@@ -81,8 +81,14 @@ async function load() {
         plugin.source = pipPath.value
         plugin.type = PluginType.PIP
     }
-    await panoptic.addPlugin(plugin)
-    isLoading.value = false
+    try {
+        await panoptic.addPlugin(plugin)
+    } catch {
+        // the error is already notified: keep the form to retry
+        return
+    } finally {
+        isLoading.value = false
+    }
     emits('cancel')
 }
 

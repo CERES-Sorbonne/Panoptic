@@ -79,3 +79,30 @@ def test_update_params_validates_and_saves_enums(project):
     with pytest.raises(ValidationError):
         plugin.update_params({'mode': 'unknown'})
     assert plugin.params.mode == Mode.slow
+
+
+def test_load_failure_is_reported_until_the_plugin_loads(project, tmp_path):
+    from panoptic.core.databases.panoptic.models import PluginKey
+    from panoptic.core.plugin.load_plugin_task import LoadPluginTask
+
+    plugin_dir = tmp_path / 'broken_plugin'
+    plugin_dir.mkdir()
+    init = plugin_dir / '__init__.py'
+    init.write_text("raise ImportError('No module named faiss')\n")
+    key = PluginKey(id='broken_plugin', install_path=str(plugin_dir), source_type='path', source_path=str(plugin_dir))
+    project._plugin_keys = [key]
+
+    LoadPluginTask(project, [key]).start()
+    [desc] = project.get_plugin_descriptions()
+    assert not desc.running
+    assert desc.error == 'ImportError: No module named faiss'
+    assert 'No module named faiss' in desc.traceback[-1]
+
+    init.write_text(
+        "from panoptic.core.plugin.plugin import APlugin\n"
+        "class Plugin(APlugin):\n"
+        "    pass\n"
+        "plugin_class = Plugin\n")
+    LoadPluginTask(project, [key]).start()
+    [desc] = project.get_plugin_descriptions()
+    assert desc.running and desc.error is None

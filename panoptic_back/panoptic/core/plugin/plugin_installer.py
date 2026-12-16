@@ -1,3 +1,4 @@
+import collections
 import json
 import os
 import re
@@ -42,6 +43,23 @@ def torch_version() -> str | None:
         return None
 
 
+class InstallCommandError(RuntimeError):
+    pass
+
+
+def _run(cmd: list[str], tail: int = 30) -> None:
+    """Run cmd, echoing its output; on failure raise with the last lines, so the UI can show them."""
+    process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                               text=True, encoding='utf-8', errors='replace')
+    last = collections.deque(maxlen=tail)
+    for line in process.stdout:
+        sys.stdout.write(line)
+        last.append(line.rstrip())
+    if process.wait() != 0:
+        output = '\n'.join(last)
+        raise InstallCommandError(f"{' '.join(map(str, cmd))} failed (exit status {process.returncode}):\n{output}")
+
+
 class PluginInstaller:
     """Handles filesystem operations for plugin install, reinstall, and removal.
 
@@ -69,7 +87,7 @@ class PluginInstaller:
         name = match.group()
         min_version = PIP_MIN_VERSIONS.get(name)
         requirement = f'{name}>={min_version}' if min_version and source == name else source
-        subprocess.check_call(self._pip_upgrade_cmd(name, requirement))
+        _run(self._pip_upgrade_cmd(name, requirement))
         dist = metadata.distribution(name)
         return str(Path(str(dist.locate_file(''))) / name)
 
@@ -145,7 +163,7 @@ class PluginInstaller:
     def _install_requirements(self, plugin_dir: Path) -> None:
         req = plugin_dir / 'requirements.txt'
         if req.exists():
-            subprocess.check_call(self._pip_install_cmd() + ['-r', str(req)])
+            _run(self._pip_install_cmd() + ['-r', str(req)])
 
     @classmethod
     def _pip_upgrade_cmd(cls, name: str, requirement: str) -> list[str]:
