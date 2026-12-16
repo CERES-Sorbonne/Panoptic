@@ -16,6 +16,7 @@ const COMMANDS: &[&str] = &[
     "switch_db",
     "open_backend_ui",
     "show_launcher",
+    "zoom",
     "frontend_log",
 ];
 

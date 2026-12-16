@@ -23,6 +23,7 @@
     "allow-switch-db",
     "allow-open-backend-ui",
     "allow-show-launcher",
+    "allow-zoom",
     "allow-frontend-log"
   ]
 }

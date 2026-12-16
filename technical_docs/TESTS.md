@@ -12,7 +12,8 @@ cd panoptic_back && python -m pytest test panoptic/core/task/tests
 - `panoptic/core/task/tests` contient les tests du cycle de vie des plugins.
 - Les écritures d'un plugin via `PluginProjectInterface` (`test_plugin_interface.py`) : elles
   préviennent les clients (callback de commit du projet), création de groupes de propriétés ; la mise à
-  jour des params d'un plugin (validation, `Enum` enregistrés en JSON puis rechargés).
+  jour des params d'un plugin (validation, `Enum` enregistrés en JSON puis rechargés) ; l'erreur de
+  chargement d'un plugin est transmise à l'UI (message + traceback) jusqu'à ce qu'il charge.
 - Les bases (`*_db.py`), le modèle undo / redo (`test_undo_redo.py`), la migration des anciens
   projets (`test_legacy_migration.py`, `test_conversion.py`), l'import de dossier et l'import / export
   CSV (`test_import_export.py`, sur les images et CSV de `test/data`).
@@ -21,7 +22,8 @@ cd panoptic_back && python -m pytest test panoptic/core/task/tests
   booléen reçu en texte (champ vidé, saisie en cours) est converti, ou garde sa valeur par défaut.
 - La commande de mise à jour d'un plugin pip (`test_plugin_installer.py`) : un torch CUDA passe par
   uv avec `--torch-backend=auto` pour rester CUDA, les autres cas gardent `pip install -U` ; sans uv,
-  la mise à jour est refusée si pip remplacerait un torch CUDA (rapport `--dry-run`).
+  la mise à jour est refusée si pip remplacerait un torch CUDA (rapport `--dry-run`). Une commande
+  d'installation en échec remonte la fin de sa sortie dans l'erreur.
 - L'option `--db` du CLI (`test_cli.py`) : fichier ou dossier, appliquée aussi aux sous-commandes.
 - Le fichier de configuration (`test_config.py`, `test_cli.py`) : priorités CLI > env > fichier, chemins
   relatifs au fichier, erreurs de validation, restriction `data_paths`

@@ -434,7 +434,8 @@ def get_db_state(project: Project = Depends(_dep)):
 
 @project_router.get('/project_state')
 def get_project_state(project: Project = Depends(_dep)):
-    plugins = [p.get_description().model_dump(by_alias=True) for p in project.plugins]
+    # stopped and failed plugins included, with their load error
+    plugins = [p.model_dump(by_alias=True) for p in project.get_plugin_descriptions()]
     tasks = [t.model_dump(mode='json') for t in project.get_task_states()]
     settings = ProjectSettings().model_dump(by_alias=True)
     return {

@@ -5,8 +5,8 @@
  */
 
 import { defineStore } from "pinia";
-import { computed, nextTick, reactive, ref } from "vue";
-import { ExecuteActionPayload, PluginDescription, ProjectSettings, ScoreInterval, StatusUpdate, UIDataKeys, UiState, ProjectState, TaskState } from "../models";
+import { computed, nextTick, reactive, ref, watch } from "vue";
+import { ExecuteActionPayload, NotifType, PluginDescription, ProjectSettings, ScoreInterval, StatusUpdate, UIDataKeys, UiState, ProjectState, TaskState } from "../models";
 import { apiUploadPropFile, apiGetPluginsInfo, apiSetPluginParams, apiStartPlugin, apiStopPlugin, apiStopTask, apiDismissTask, apiDismissFinishedTasks, apiGetActions, apiCallActions, apiSetSettings, apiGetUIData, apiSetUIData, apiGetProjectState } from "../api/projectApi";
 import { deepCopy } from "@/utils/utils";
 import { useDataStore } from "./dataStore";
@@ -16,6 +16,7 @@ import { useTabStore } from "./tabStore";
 import { useI18n } from 'vue-i18n';
 import { useActionStore } from "./actionStore";
 import { useUiStore } from "./uiStore";
+import { i18n } from "@/locales/i18n";
 
 console.log('[projectStore] Module loaded')
 
@@ -32,6 +33,20 @@ export const useProjectStore = defineStore('projectStore', () => {
     const showTutorial = ref(false)
     const state = ref<ProjectState>()
     const uiState = ref<UiState>()
+
+    // a load failure is notified once, until the plugin is started again
+    const notifiedPluginErrors = new Set<string>()
+    watch(() => state.value?.plugins, plugins => {
+        const failed = (plugins ?? []).filter(p => !p.running && p.error && !notifiedPluginErrors.has(p.name))
+        if (!failed.length) return
+        failed.forEach(p => notifiedPluginErrors.add(p.name))
+        usePanopticStore().notify(failed.map(p => ({
+            type: NotifType.ERROR,
+            name: i18n.global.t('plugin.load_failed', { name: p.name }),
+            message: p.error,
+            traceback: p.traceback,
+        })))
+    })
 
     const isImportingImages = computed(() => {
         if (!state.value.tasks) return false
@@ -97,6 +112,7 @@ export const useProjectStore = defineStore('projectStore', () => {
     function clear() {
         loaded.value = false
         state.value = undefined
+        notifiedPluginErrors.clear()
         uiState.value = undefined
 
 
@@ -218,6 +234,7 @@ export const useProjectStore = defineStore('projectStore', () => {
     }
 
     async function startPlugin(name: string) {
+        notifiedPluginErrors.delete(name)
         state.value.plugins = await apiStartPlugin(name)
     }
 

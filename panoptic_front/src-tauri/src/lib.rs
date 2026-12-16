@@ -14,6 +14,13 @@ struct BackendProcess(Mutex<Option<Child>>);
 /// URL of the embedded launcher, saved when the window switches to the backend's UI
 struct LauncherUrl(Mutex<Option<Url>>);
 
+/// Zoom of the whole interface, saved in the launcher config
+struct Zoom(Mutex<f64>);
+
+const ZOOM_STEP: f64 = 0.1;
+const ZOOM_MIN: f64 = 0.5;
+const ZOOM_MAX: f64 = 2.0;
+
 #[derive(Clone, serde::Serialize)]
 struct LogLine {
     line: String,
@@ -89,6 +96,19 @@ fn db_path_config_path() -> Result<PathBuf, String> {
 /// Same default as the backend (panoptic.main.get_db_path)
 fn default_db_path() -> Result<PathBuf, String> {
     Ok(home_dir()?.join(".panoptic").join("panoptic.db"))
+}
+
+fn zoom_config_path() -> Result<PathBuf, String> {
+    Ok(launcher_config_dir()?.join("zoom"))
+}
+
+fn saved_zoom() -> f64 {
+    zoom_config_path()
+        .ok()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|s| s.trim().parse::<f64>().ok())
+        .filter(|z| z.is_finite())
+        .map_or(1.0, |z| z.clamp(ZOOM_MIN, ZOOM_MAX))
 }
 
 fn chosen_db_path() -> Option<PathBuf> {
@@ -727,6 +747,30 @@ fn show_launcher(webview: Webview, launcher: tauri::State<LauncherUrl>) -> Resul
     webview.navigate(url).map_err(|e| e.to_string())
 }
 
+/// "in", "out", "reset", or "apply" (re-apply the saved level after a page load). Returns the level.
+#[tauri::command]
+fn zoom(webview: Webview, state: tauri::State<Zoom>, action: String) -> Result<f64, String> {
+    let mut level = state.0.lock().unwrap();
+    let new_level = match action.as_str() {
+        "in" => *level + ZOOM_STEP,
+        "out" => *level - ZOOM_STEP,
+        "reset" => 1.0,
+        "apply" => *level,
+        _ => return Err(format!("unknown zoom action {action:?}")),
+    };
+    let new_level = ((new_level * 100.0).round() / 100.0).clamp(ZOOM_MIN, ZOOM_MAX);
+    webview.set_zoom(new_level).map_err(|e| e.to_string())?;
+    if new_level != *level {
+        *level = new_level;
+        let path = zoom_config_path()?;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        std::fs::write(&path, new_level.to_string()).map_err(|e| e.to_string())?;
+    }
+    Ok(new_level)
+}
+
 #[tauri::command]
 fn frontend_log(message: String) {
     eprintln!("[webview] {message}");
@@ -758,8 +802,14 @@ fn kill_backend(app: &AppHandle) {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(
+            tauri::plugin::Builder::<tauri::Wry>::new("zoom-hotkeys")
+                .js_init_script(include_str!("zoom.js"))
+                .build(),
+        )
         .manage(BackendProcess(Mutex::new(None)))
         .manage(LauncherUrl(Mutex::new(None)))
+        .manage(Zoom(Mutex::new(saved_zoom())))
         .invoke_handler(tauri::generate_handler![
             check_status,
             check_update,
@@ -776,6 +826,7 @@ pub fn run() {
             switch_db,
             open_backend_ui,
             show_launcher,
+            zoom,
             frontend_log
         ])
         .setup(|app| {

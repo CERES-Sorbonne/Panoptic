@@ -101,7 +101,10 @@ watch(() => props.plugin, resetLocalParams, { immediate: true })
             </span>
         </div>
         <div v-if="props.plugin.description" class="text-secondary description">{{ props.plugin.description }}</div>
-        <div v-if="!props.plugin.running" class="text-secondary description mt-1">{{ $t('modals.settings.plugin_stopped_hint') }}</div>
+        <div v-if="!props.plugin.running && props.plugin.error" class="text-danger description mt-1 load-error">
+            <i class="bi bi-exclamation-triangle me-1" />{{ $t('plugin.load_failed', { name: props.plugin.name }) }}: {{ props.plugin.error }}
+        </div>
+        <div v-else-if="!props.plugin.running" class="text-secondary description mt-1">{{ $t('modals.settings.plugin_stopped_hint') }}</div>
 
         <template v-if="props.plugin.running">
             <SectionDivider class="mt-3">{{ $t('modals.settings.baseSettings') }}</SectionDivider>
@@ -155,6 +158,11 @@ watch(() => props.plugin, resetLocalParams, { immediate: true })
 .status,
 .description {
     font-size: 13px;
+}
+
+.load-error {
+    white-space: pre-line;
+    word-break: break-word;
 }
 
 .params-grid {

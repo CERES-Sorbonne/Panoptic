@@ -152,3 +152,6 @@ class PluginDescription(BaseModel):
     registered_functions: list[FunctionDescription] = []
     # False when the plugin is enabled for the project but stopped (or failed to load)
     running: bool = True
+    # Why the last load failed, for a stopped plugin
+    error: str | None = None
+    traceback: list[str] | None = None

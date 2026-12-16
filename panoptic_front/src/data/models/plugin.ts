@@ -41,6 +41,9 @@ export interface PluginDescription {
     defaults: PluginDefaultParams
     // False when the plugin is enabled for the project but stopped or failed to load
     running: boolean
+    // why the last load failed, for a stopped plugin
+    error?: string
+    traceback?: string[]
 }
 
 export interface PluginDefaultParams {
