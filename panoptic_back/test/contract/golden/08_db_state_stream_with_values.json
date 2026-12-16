@@ -717,7 +717,7 @@
         "max_image_value": 2,
         "max_instance": 30,
         "max_instance_value": 1,
-        "max_sequence": "<seq:+16>"
+        "max_sequence": "<seq:+12>"
       }
     }
   ],

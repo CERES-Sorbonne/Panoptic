@@ -333,9 +333,9 @@ selections, custom groups and instance hints hold. The new row only lived since 
   tombstone, then its insert at a later sequence. Deletes apply before sets (note 01 §3), so
   the slot is alive again (note 05 §6.2).
 - After undo, the disk still differs from the db, so the undone items are back in the report.
-- Purge cuts undo: a commit that names a purged image can no longer be undone, and the
-  history shows it as such (`commits.undoable = 0`). The same holds for every permanent
-  delete: instances and file sources (note 01 §3, deletes).
+- A purge is undone like any delete: the file comes back under its old id, with its values,
+  subimages and media. So do deleted instances and file sources (note 01 §3, deletes). Only
+  *erase deleted*, outside commits, makes a delete final (note 01 §7 rule 11).
 
 ### 6.5 Engine and delta readers
 

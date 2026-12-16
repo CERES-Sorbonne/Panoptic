@@ -72,7 +72,11 @@ const groups = computed(() => {
         <div class="chip-active bg d-flex flex-row m-0 p-0  align-items-center" v-if="selectedProperties.length">
             <template v-for="group, index in groups">
                 <i v-if="index > 0" class="bi bi-chevron-right smaller"></i>
-                <div class="bbw" @click="del(group.property.id)" id="remove-group-button">
+                <!-- The "image unique" level is pinned: not removable here (the mode menu takes it away). -->
+                <div v-if="props.manager.isLockedLevel(group.property.id)" class="locked-level">
+                    {{ group.property.name }}
+                </div>
+                <div v-else class="bbw" @click="del(group.property.id)" id="remove-group-button">
                     {{ group.property.name }}
                 </div>
                 <wTT v-if="group.option.type == GroupSortType.Size" message="main.menu.sort.group_order_nb_tooltip">
@@ -105,7 +109,7 @@ const groups = computed(() => {
                     </template>
                     <template #popup="{ hide }">
                         <div class="mode-menu">
-                            <div class="mode-option" :class="{ selected: !group.option.cards }"
+                            <div v-if="!props.manager.isLockedLevel(group.property.id)" class="mode-option" :class="{ selected: !group.option.cards }"
                                 @click="setCardView(group.property.id, null); hide()">
                                 <i class="bi bi-list-nested"></i><span>{{ $t('main.menu.sort.group_headers_mode') }}</span>
                             </div>
@@ -126,6 +130,11 @@ const groups = computed(() => {
 </template>
 
 <style scoped>
+.locked-level {
+    padding: 1px 3px;
+    cursor: default;
+}
+
 /* Same horizontal footprint as the filter's + (no side padding around it) */
 .tight-plus :deep(.p-1) {
     padding-left: 0 !important;

@@ -38,6 +38,9 @@ CONNECTION_PRAGMAS = (
     "PRAGMA synchronous = NORMAL",
     "PRAGMA mmap_size = 1073741824",
     "PRAGMA temp_store = MEMORY",
+    # 64 MiB of page cache (the default is 2 MiB): large writes (a folder delete, a tag list
+    # undo) touch the table and its indexes in scattered order and re-read evicted pages
+    "PRAGMA cache_size = -65536",
 )
 
 # 01 §3, "Tables", verbatim.
@@ -184,8 +187,24 @@ CREATE TABLE tags (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   list_id INTEGER,                    -- → tag_lists.id
   parents TEXT,                       -- JSON array of tag ids
-  value TEXT, color INTEGER, sequence INTEGER NOT NULL
+  value TEXT, color INTEGER, sequence INTEGER NOT NULL,
+  born INTEGER NOT NULL DEFAULT 0     -- sequence it was created or last came back at (a
+                                      -- rename keeps it): its cells are re-sent from there
 ) STRICT;
+-- Dead tags whose hidden rows `vacuum` removed: their rows come back from the log when they do.
+CREATE TABLE vacuumed_tags (tag_id INTEGER PRIMARY KEY) STRICT;
+-- What the resolver leaves out after an undo or redo (§3 notes, replay order): a folder, file
+-- or instance image alive by its own log that hangs on a folder, source or image not shown,
+-- and a tag parent link cut by the cycle rule. One row per link, so that the row is resolved
+-- again when its owner changes. Not logged: the log and the rules give it back.
+CREATE TABLE hidden_links (
+  owner_table INTEGER NOT NULL,       -- 12 folder, 13 source, 14 image, 22 tag (the cut parent)
+  owner_id    INTEGER NOT NULL,
+  table_id    INTEGER NOT NULL,       -- 10 instance, 11 file, 12 folder, 22 tag
+  id          INTEGER NOT NULL,
+  PRIMARY KEY (owner_table, owner_id, table_id, id)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX hidden_links_row ON hidden_links(table_id, id);
 
 -- History (§7, and §6 for the entity_log options) and the sequence counter.
 -- Row 0 is the baseline (§7 rule 11): inserted when data.db is created, with source
@@ -198,9 +217,12 @@ CREATE TABLE commits (
   timestamp INTEGER NOT NULL,         -- unix ms, UTC
   active INTEGER NOT NULL,            -- 0 once undone
   redoable INTEGER NOT NULL,          -- 1 while an undone commit can be redone; a new commit clears it
-  undoable INTEGER NOT NULL,          -- 0 for the baseline and while compaction folds it (§7 rule 11)
+  undoable INTEGER NOT NULL,          -- 1; 0 for the baseline and while compaction folds it (§7
+                                      -- rule 11); 2 for an open plugin commit (§7 rule 10)
   author TEXT                         -- the user
 ) STRICT;
+CREATE INDEX commits_undo ON commits(author, id) WHERE active = 1 AND undoable = 1;  -- undo's pick
+CREATE INDEX commits_redo ON commits(author, id) WHERE active = 0 AND redoable = 1;  -- redo, redo clear
 
 -- One row per entity a commit touched. The entity is (table_id, k1, k2, k3): the table ids
 -- and key order of the tombstones (§3, table ids). WITHOUT ROWID: the key is stored once.
@@ -220,6 +242,8 @@ CREATE TABLE entity_log (
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX entity_log_commit ON entity_log(commit_id);              -- a commit's rows: undo
 CREATE INDEX entity_log_tag    ON entity_log(k3) WHERE k3 > 0;        -- a tag's rows: tag undelete
+CREATE INDEX entity_log_hash   ON entity_log(json_extract(changes, '$.hash'))
+  WHERE table_id = 14;                                                 -- a purged file by hash: revive
 
 CREATE TABLE sequence (id INTEGER NOT NULL) STRICT;   -- one row: the last sequence handed out (§7)
 INSERT INTO sequence (id) VALUES (0);
@@ -520,6 +544,9 @@ def open_data_db(path, *, create: bool = True, readonly: bool = False,
             version, has_tables = _layout_state(conn)
         if version != LAYOUT_VERSION:
             raise LayoutVersionError(path, version, has_tables)
+        if not readonly:
+            add_tag_vacuum(conn)
+            add_missing(conn)
     except BaseException:
         conn.close()
         raise
@@ -690,6 +717,64 @@ def upgrade_5_to_6(conn: sqlite3.Connection) -> None:
         raise
 
 
+def add_tag_vacuum(conn: sqlite3.Connection) -> None:
+    """Give a layout 6 file made before them `tags.born` and `vacuumed_tags` (01 §3, hidden
+    rows), in place; a file that has them is left as it is."""
+    if any(r[1] == 'born' for r in conn.execute("PRAGMA table_info(tags)")):
+        return
+    own = not conn.in_transaction
+    if own:
+        conn.execute("BEGIN IMMEDIATE")
+    try:
+        if not any(r[1] == 'born' for r in conn.execute("PRAGMA table_info(tags)")):
+            conn.execute("ALTER TABLE tags ADD COLUMN born INTEGER NOT NULL DEFAULT 0")
+            conn.execute("CREATE TABLE IF NOT EXISTS vacuumed_tags (tag_id INTEGER PRIMARY KEY) STRICT")
+        if own:
+            conn.execute("COMMIT")
+    except BaseException:
+        if own and conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+
+
+def _missing(conn: sqlite3.Connection) -> list[str]:
+    """The `CREATE TABLE` and `CREATE INDEX` statements of the DDL whose table or index the file
+    lacks, in DDL order (a table before its indexes)."""
+    have = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type IN ('table', 'index')")}
+    out = []
+    for statement in ddl_statements():
+        bare = ' '.join(line for line in statement.splitlines() if not line.lstrip().startswith('--'))
+        words = bare.split()
+        kind = next((w for w in ('TABLE', 'INDEX') if w in words[:3]), None)
+        if kind is not None and words[words.index(kind) + 1] not in have:
+            out.append(statement)
+    return out
+
+
+def _create_missing(conn: sqlite3.Connection) -> None:
+    for statement in _missing(conn):
+        conn.execute(statement)
+
+
+def add_missing(conn: sqlite3.Connection) -> None:
+    """Give a layout 6 file made before them the tables and indexes the DDL added since
+    (`hidden_links`, `commits_undo`, `commits_redo`, `entity_log_hash`), in place; nothing is
+    written when none is missing."""
+    if not _missing(conn):
+        return
+    own = not conn.in_transaction
+    if own:
+        conn.execute("BEGIN IMMEDIATE")
+    try:
+        _create_missing(conn)
+        if own:
+            conn.execute("COMMIT")
+    except BaseException:
+        if own and conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+
+
 def _rename_5_to_6(conn: sqlite3.Connection) -> None:
     tables = [old for old, _new, _cols in _RENAMES_5_TO_6] + ['images']
     for (name,) in conn.execute(
@@ -712,12 +797,8 @@ def _rename_5_to_6(conn: sqlite3.Connection) -> None:
     if row is not None:   # the INSERT above made a row from the ids alive; purged ids count too
         conn.execute("DELETE FROM sqlite_sequence WHERE name = 'files'")
         conn.execute("INSERT INTO sqlite_sequence (name, seq) VALUES ('files', ?)", (row[0],))
-    have = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'index'")}
-    for statement in statements:
-        bare = ' '.join(line for line in statement.splitlines() if not line.lstrip().startswith('--'))
-        words = bare.split()
-        if 'INDEX' in words[:3] and words[words.index('INDEX') + 1] not in have:
-            conn.execute(statement)
+    add_tag_vacuum(conn)
+    _create_missing(conn)
     conn.execute("UPDATE properties SET mode = ? WHERE mode = ?",
                  (table_ids.MODE_FILE, table_ids.MODE_IMAGE_V5))
     conn.execute("UPDATE properties SET system_key = ? WHERE system_key = ?",

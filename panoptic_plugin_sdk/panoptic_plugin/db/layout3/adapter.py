@@ -46,10 +46,10 @@ from ._compat import SYSTEM_PROPERTY_MAP
 from . import codec
 from .reader import Reader
 from .table_ids import (
-    FILE_TAG_VALUES, FILE_VALUES, INSTANCES, INSTANCE_TAG_VALUES, INSTANCE_VALUES, MODE_FILE,
+    FILE_TAG_VALUES, FILE_VALUES, INSTANCES, KIND_IMAGE, INSTANCE_TAG_VALUES, INSTANCE_VALUES, MODE_FILE,
     MODE_INSTANCE, PROPERTIES, PROPERTY_GROUPS, SET_SYSTEM_KEYS, TAGS, TAG_LISTS,
 )
-from .writer import SYSTEM_DTYPES
+from .writer import SYSTEM_DTYPES, UNDOABLE_OPEN
 from ._compat import (
     FullInstance, ImageValuesColumn, InstanceValuesColumn, LoadState, StreamChunk, StreamResult,
 )
@@ -243,11 +243,12 @@ class Adapter:
 
     def get_commits_since(self, last_commit_id: int) -> list[Commit]:
         return [self._commit(r) for r in self.conn.execute(
-            f"{self._COMMIT_SQL} WHERE id > ? ORDER BY id", (last_commit_id,))]
+            f"{self._COMMIT_SQL} WHERE id > ? AND undoable <> {UNDOABLE_OPEN} ORDER BY id",
+            (last_commit_id,))]
 
     def get_commits(self, offset: int = None, limit: int = None, group_id: int = None) -> list[Commit]:
-        """Newest first; commit 0 (the baseline) is never listed."""
-        sql, params = f"{self._COMMIT_SQL} WHERE id > 0", []
+        """Newest first; commit 0 (the baseline) and open plugin commits are never listed."""
+        sql, params = f"{self._COMMIT_SQL} WHERE id > 0 AND undoable <> {UNDOABLE_OPEN}", []
         if group_id is not None:
             sql += " AND COALESCE(group_id, id) = ?"
             params.append(group_id)
@@ -512,11 +513,12 @@ class Adapter:
             instances = self._instances(rows)
         return _filtered(instances, filters)
 
-    def count_instance_images(self) -> int:
-        """Distinct API images of the instances (position 0; `get_image_stats`,
+    def count_image_files(self) -> int:
+        """Image files of the project, with or without an instance: a scan makes files and
+        no instance, and images and vectors are computed per file (`get_image_stats`,
         `get_vector_stats`)."""
         return self.conn.execute(
-            "SELECT COUNT(DISTINCT file_id) FROM instance_files WHERE position = 0").fetchone()[0]
+            "SELECT COUNT(*) FROM files WHERE kind = ?", (KIND_IMAGE,)).fetchone()[0]
 
     # --- value rows (v2 value structs) ---------------------------------------------------------
 
@@ -958,8 +960,11 @@ class Adapter:
                 if table_id in dead and k1 not in dead[table_id]:
                     dead[table_id].append(k1)
             last_p, last_g, last_t = (self._last_commits(t) for t in (PROPERTIES, PROPERTY_GROUPS, TAGS))
+            # a group or a parent tag back (or renamed) re-sends the rows naming it: readers
+            # hide a reference to a dead row, so the front lost it (opti/datadb-deletions.md §4 A)
+            groups_back = {gid for gid, g in schema.groups.items() if g['sequence'] > since}
             properties = [self.api_property(p, last_p.get(pid)) for pid, p in props.items()
-                          if p['sequence'] > since]
+                          if p['sequence'] > since or p['property_group_id'] in groups_back]
             # a property hidden now (dtype changed to weighted) leaves the front as a delete
             gone = [pid for pid in dead[PROPERTIES] if pid not in schema.hidden_properties]
             if not self.show_hidden:
@@ -971,8 +976,9 @@ class Adapter:
                       for gid, g in schema.groups.items() if g['sequence'] > since]
             groups += [PropertyGroup(id=gid, operation=OP_DELETED) for gid in dead[PROPERTY_GROUPS]
                        if gid not in schema.groups]
+            tags_back = {tid for tid, t in schema.tags.items() if t['sequence'] > since}
             tags = [self.api_tag(t, schema, last_t.get(tid)) for tid, t in schema.tags.items()
-                    if t['sequence'] > since]
+                    if t['sequence'] > since or tags_back.intersection(t['parents'] or ())]
             if not self.show_hidden:
                 # a property shown again (weighted → multi_tags) brings its whole tag list:
                 # the front dropped those tags when it was hidden (any later change of a

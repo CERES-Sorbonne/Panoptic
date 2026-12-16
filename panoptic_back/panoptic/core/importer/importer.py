@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import csv
 import io
+import json
 import os
 import uuid
 from array import array
@@ -761,6 +762,13 @@ def _created_counts(creates: dict[int, Instance]) -> tuple[int, int]:
     return n, len(creates) - n
 
 
+def _existing(conn, table: str, ids) -> set[int]:
+    """The ids of ``ids`` that ``table`` has (alive rows)."""
+    return {r[0] for r in conn.execute(
+        f"SELECT id FROM {table} WHERE id IN (SELECT value FROM json_each(?))",
+        (json.dumps(sorted(ids)),))}
+
+
 def _new_instances(creates: dict[int, Instance]) -> tuple[dict[int, Instance], dict[int, list]]:
     """The instances to create from ``creates`` (row → Instance, a row per image): each id's
     first row, and the images of the ids with several, in row order ((sha1, path id))."""
@@ -875,6 +883,9 @@ class CsvImport:
     Key path: each image gets the first non-empty value of its rows. Keys id and file_id: the
     CSV is compared with the DB first (_plan_id_import) and only the changes are written; an
     empty cell clears the value unless ``ignore_empty``.
+
+    The rows were mapped by verify_mapping, maybe long before: the rows the project changed
+    under since are skipped first (_skip_stale_rows, ``skipped``).
     """
 
     def __init__(self, project: 'Project', file_path: str, props: dict[int, ImportProp],
@@ -893,6 +904,7 @@ class CsvImport:
         self.ignore_empty  = ignore_empty
         self.delete_file   = delete_file     # the CSV is an upload, delete it once done
         self.plan: _IdPlan | None = None     # key id: set by run
+        self.skipped: dict[int, str] = {}    # row -> why it was skipped (verify_mapping's reasons)
 
     @property
     def n_rows(self) -> int:
@@ -918,6 +930,7 @@ class CsvImport:
         if not props and not self.creates:
             print("[import] no columns to import — aborting")
             return
+        self._skip_stale_rows()
 
         print(f"[import] importing {self.n_rows:,} rows, columns: "
               f"{[f'{p.name}[{p.dtype}]/{p.mode}' for p in props.values()]}")
@@ -941,9 +954,8 @@ class CsvImport:
                                         self.row_sha1, self.sha1s, set(self.creates),
                                         self.ignore_empty)
             if self.creates:
-                # the instances take the ids of the CSV: move the id counter past them first,
-                # so no allocation hands them out (and the writer accepts them)
-                project.reserve_instance_ids_through(max(i.id for i in self.creates.values()))
+                # the instances take the ids of the CSV (the writer moves the id counter past
+                # them, so no allocation hands them out)
                 first, images = _new_instances(self.creates)
                 instances = list(first.values())
                 for start in range(0, len(instances), _COMMIT_VALUES):
@@ -987,6 +999,68 @@ class CsvImport:
                 yield done, failed
 
         print(f"[import] done — {written:,} values written, {failed:,} cells failed to parse")
+
+    def _skip_stale_rows(self) -> None:
+        """Skip the rows the project changed under since verify_mapping, which the writer
+        would refuse with the whole commit holding them. A skipped row gets the reason
+        verify_mapping would give it now (``skipped``):
+
+        - an instance deleted since: ``deleted``;
+        - a new id taken since: ``deleted`` (deleted, or its creation undone), ``key_taken``
+          (another instance has it as its key); an id created since (the same CSV imported
+          meanwhile) is no longer created, the row writes to that instance;
+        - an image purged since: ``file_not_found`` (key id: only the row's image values are
+          dropped, unless the row creates its instance with that image).
+
+        A file path deleted since is no longer given to the instance the row creates.
+        """
+        with self.project._data_reader() as reader, reader.snapshot():
+            conn = reader.conn
+            images = reader.reader.file_ids(self.sha1s)
+            gone = {i for i, h in enumerate(self.sha1s) if h not in images}
+            alive = logged = keyed = paths = set()
+            if self.key == 'id':
+                ids = {n for n in self.row_ids if n != _NO_INSTANCE}
+                new = {i.id for i in self.creates.values()}
+                alive = _existing(conn, 'instances', ids)
+                logged = {n for n in new - alive if conn.execute(
+                    "SELECT 1 FROM entity_log WHERE table_id = ? AND k1 = ? LIMIT 1",
+                    (INSTANCES, n)).fetchone()}
+                keyed = {n for n in new - alive if conn.execute(
+                    "SELECT 1 FROM instances WHERE key = ?", (str(n),)).fetchone()}
+                paths = _existing(conn, 'file_paths',
+                                  {i.file_id for i in self.creates.values() if i.file_id})
+        for row, n in enumerate(self.row_ids):
+            if n == _NO_INSTANCE:
+                continue
+            if self.key != 'id':   # n is the row's image
+                if n in gone:
+                    self._skip(row, _MISSING_FILE_NOT_FOUND)
+                continue
+            inst = self.creates.get(row)
+            if inst is not None and n in alive:
+                del self.creates[row]
+            elif inst is not None:
+                if n in logged:
+                    self._skip(row, _MISSING_DELETED)
+                elif n in keyed:
+                    self._skip(row, _MISSING_KEY_TAKEN)
+                elif self.row_sha1[row] in gone:
+                    self._skip(row, _MISSING_FILE_NOT_FOUND)
+                elif inst.file_id and inst.file_id not in paths:
+                    self.creates[row] = Instance(id=n, file_id=None, sha1=inst.sha1)
+                continue
+            if n not in alive:
+                self._skip(row, _MISSING_DELETED)
+            elif self.row_sha1[row] in gone:
+                self.row_sha1[row] = -1
+        if self.skipped:
+            print(f"[import] {len(self.skipped):,} rows skipped: changed since verify_mapping")
+
+    def _skip(self, row: int, reason: str) -> None:
+        self.row_ids[row] = _NO_INSTANCE
+        self.creates.pop(row, None)
+        self.skipped[row] = reason
 
     def _build_commit(self, start: int, batch: list[list[str]], columns: list[tuple],
                       tag_cache: dict[int, dict[str, int]],

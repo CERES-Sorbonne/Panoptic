@@ -32,7 +32,7 @@ from .table_ids import (
     LEVEL_FILE, LEVEL_IMAGE_ALIAS, LEVEL_SUBIMAGE, MODE_LEVELS, SET_SYSTEM_KEYS, SUBIMAGES, SYSTEM_KEY_FILE_SETS,
     SYSTEM_KEY_INSTANCE_SETS, SYSTEM_KEY_SUBIMAGE_SETS, TAGS,
 )
-from .writer import Delete, Row, TagRow, Value
+from .writer import Create, Delete, TagRow, Value
 
 SET_KINDS = {'instance': SYSTEM_KEY_INSTANCE_SETS, 'file': SYSTEM_KEY_FILE_SETS,
              'image': SYSTEM_KEY_FILE_SETS, 'subimage': SYSTEM_KEY_SUBIMAGE_SETS}
@@ -47,12 +47,12 @@ def rect(x0, y0, x1, y1) -> tuple:
 
 
 def subimage_rows(ids, rects) -> list:
-    """`Row` writes creating subimages `ids` (reserved ids) from `(file_id, x0, y0, x1, y1)`."""
+    """`Create` writes of subimages `ids` (reserved ids) from `(file_id, x0, y0, x1, y1)`."""
     out = []
     for sid, r in zip(ids, rects):
         file_id, *coords = r
         x0, y0, x1, y1 = rect(*coords)
-        out.append(Row(SUBIMAGES, sid, {'file_id': file_id, 'x0': x0, 'y0': y0, 'x1': x1, 'y1': y1}))
+        out.append(Create(SUBIMAGES, sid, {'file_id': file_id, 'x0': x0, 'y0': y0, 'x1': x1, 'y1': y1}))
     return out
 
 
@@ -229,13 +229,13 @@ def read_sets(reader: Reader, kind: str) -> dict[str, int]:
     return out
 
 
-def set_tag_row(reader: Reader, kind: str, tag_id: int, name: str, parent: int | None = None) -> Row:
-    """The `Row` creating set `name` of `kind` under reserved tag id `tag_id`, a sub-set of
+def set_tag_row(reader: Reader, kind: str, tag_id: int, name: str, parent: int | None = None) -> Create:
+    """The `Create` of set `name` of `kind` under reserved tag id `tag_id`, a sub-set of
     `parent` when given (the writer checks the tree)."""
     if not isinstance(name, str) or not name:
         raise ValueError("a set name is a non-empty string")
     list_id = set_property(reader, kind)['tag_list_id']
-    return Row(TAGS, tag_id, {'list_id': list_id, 'value': name, 'parents': [] if parent is None else [parent]})
+    return Create(TAGS, tag_id, {'list_id': list_id, 'value': name, 'parents': [] if parent is None else [parent]})
 
 
 def membership_changes(reader: Reader, kind: str, set_id: int, row_ids, add: bool,

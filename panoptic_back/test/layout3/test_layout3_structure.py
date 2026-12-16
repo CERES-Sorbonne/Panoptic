@@ -6,13 +6,13 @@ import random
 import pytest
 
 from layout3_harness import Db, SHA
-from panoptic.core.databases.layout3 import codec
+from panoptic.core.databases.layout3 import codec, placeholders
 from panoptic.core.databases.layout3.codec import ValueTypeError
 from panoptic.core.databases.layout3.errors import ConflictError, WriteError
 from panoptic.core.databases.layout3.table_ids import (
     SUBIMAGES, FILE_PATHS, FILE_SOURCES, FOLDERS, FILES, INSTANCES, PROPERTIES,
 )
-from panoptic.core.databases.layout3.writer import CommitGroup, Delete, Image, Row, Value
+from panoptic.core.databases.layout3.writer import CommitGroup, Delete, Image, Create, Update, Value
 
 H = ['%040x' % (0xabc000 + i) for i in range(40)]   # hashes of the imported images
 
@@ -41,20 +41,21 @@ def one(db, sql, *params):
 def import_tree(db, n=4, author='u1', root='/data/photos', source='import', group_id=None, values=True):
     """A source with root folder and subfolder 'sub', n images, files (half in 'sub') and
     instances with a NUM value each. Returns (commit, ids by kind)."""
-    w = [Row(FILE_SOURCES, -1, {'dtype': 'local', 'name': 'photos', 'root_url': root}),
-         Row(FOLDERS, -1, {'source_id': -1, 'parent': None, 'name': ''}),
-         Row(FOLDERS, -2, {'source_id': -1, 'parent': -1, 'name': 'sub'})]
+    w = [Create(FILE_SOURCES, -1, {'dtype': 'local', 'name': 'photos', 'root_url': root}),
+         Create(FOLDERS, -1, {'source_id': -1, 'parent': None, 'name': ''}),
+         Create(FOLDERS, -2, {'source_id': -1, 'parent': -1, 'name': 'sub'})]
     for i in range(1, n + 1):
-        w += [Image(-i, codec.hash_from_hex(H[i]), 100 + i),
-              Row(FILE_PATHS, -i, {'folder_id': -1 if i % 2 else -2, 'file_id': -i, 'name': f'p{i}.jpg',
-                              'size': 100 + i, 'mtime': 1000 + i}),
-              Row(INSTANCES, -i, {'files': [[-i, -i]]})]
+        h = codec.hash_from_hex(H[i])
+        w += [Image(h, 100 + i),
+              Create(FILE_PATHS, -i, {'folder_id': -1 if i % 2 else -2, 'file_id': h, 'name': f'p{i}.jpg',
+                                      'size': 100 + i, 'mtime': 1000 + i}),
+              Create(INSTANCES, -i, {'files': [[h, -i]]})]
         if values:
             w.append(Value(db.NUM, -i, i * 10))
     c = db.commit(*w, author=author, source=source, group_id=group_id)
     n_ = c.new_ids
     ids = {'source': n_[(FILE_SOURCES, -1)], 'root': n_[(FOLDERS, -1)], 'sub': n_[(FOLDERS, -2)],
-           'files': [n_[(FILES, -i)] for i in range(1, n + 1)],
+           'files': [c.image_ids[codec.hash_from_hex(H[i])] for i in range(1, n + 1)],
            'file_paths': [n_[(FILE_PATHS, -i)] for i in range(1, n + 1)],
            'instances': [n_[(INSTANCES, -i)] for i in range(1, n + 1)]}
     return c, ids
@@ -82,7 +83,7 @@ def test_import_logs_structure_and_undo_redo_round_trips(db):
                 *ids['instances'][:2])
     assert inst == [(ids['instances'][0], str(ids['instances'][0]), ids['files'][0], ids['file_paths'][0]),
                     (ids['instances'][1], str(ids['instances'][1]), ids['files'][1], ids['file_paths'][1])]
-    assert one(db, "SELECT size FROM file_paths WHERE id = ?", ids['file_paths'][0]) == 101   # observed, in the Row
+    assert one(db, "SELECT size FROM file_paths WHERE id = ?", ids['file_paths'][0]) == 101   # observed, in the Create
     seq = db.seq()
 
     assert [x.id for x in db.undo()] == [c.id]
@@ -108,11 +109,11 @@ def test_updates_of_each_structural_entity_undo_one_by_one(db):
     c, ids = import_tree(db)
     f1, f2 = ids['file_paths'][:2]
     steps = [
-        Row(FILE_PATHS, f1, {'name': 'renamed.jpg'}),
-        Row(FILE_PATHS, f1, {'folder_id': ids['sub']}),                         # a move
-        Row(FOLDERS, ids['sub'], {'name': 'sub2'}),
-        Row(FILE_SOURCES, ids['source'], {'root_url': '/moved/photos', 'metadata': {'k': [1]}}),
-        Row(INSTANCES, ids['instances'][0], {'files': [[ids['files'][1], None]], 'key': 'sample-1'}),
+        Update(FILE_PATHS, f1, {'name': 'renamed.jpg'}),
+        Update(FILE_PATHS, f1, {'folder_id': ids['sub']}),                         # a move
+        Update(FOLDERS, ids['sub'], {'name': 'sub2'}),
+        Update(FILE_SOURCES, ids['source'], {'root_url': '/moved/photos', 'metadata': {'k': [1]}}),
+        Update(INSTANCES, ids['instances'][0], {'files': [[ids['files'][1], None]], 'key': 'sample-1'}),
     ]
     before = []
     for w in steps:
@@ -136,23 +137,23 @@ def test_updates_of_each_structural_entity_undo_one_by_one(db):
 def test_structural_writes_are_checked(db):
     c, ids = import_tree(db)
     bad = [
-        [Row(FILE_PATHS, -1, {'folder_id': 999, 'file_id': ids['files'][0], 'name': 'x'})],   # dead folder
-        [Row(FILE_PATHS, -1, {'folder_id': ids['root'], 'file_id': 999, 'name': 'x'})],        # no image
-        [Row(FILE_PATHS, -1, {'folder_id': ids['root'], 'name': 'x'})],                         # image required
-        [Row(FOLDERS, -1, {'source_id': ids['source'], 'name': ''})],         # second root: unique
-        [Row(FILE_PATHS, -1, {'folder_id': ids['root'], 'file_id': ids['files'][0], 'name': 'p1.jpg'})],
-        [Row(INSTANCES, -1, {'key': str(ids['instances'][0])})],                           # key taken
-        [Row(INSTANCES, -1, {'files': [[999, None]]})],                                   # no image
-        [Row(INSTANCES, -1, {'files': [[ids['files'][0], None], [ids['files'][0], None]]})],  # twice
-        [Row(INSTANCES, -1, {'files': [[ids['files'][0], 999]]})],                       # no file
-        [Row(INSTANCES, -1, {'files': [ids['files'][0]]})],                              # not a pair
-        [Row(FOLDERS, ids['sub'], {'source_id': 99})],                                      # set once
-        [Row(FOLDERS, ids['root'], {'parent': ids['sub']})],                                # a cycle
+        [Create(FILE_PATHS, -1, {'folder_id': 999, 'file_id': ids['files'][0], 'name': 'x'})],   # dead folder
+        [Create(FILE_PATHS, -1, {'folder_id': ids['root'], 'file_id': 999, 'name': 'x'})],        # no image
+        [Create(FILE_PATHS, -1, {'folder_id': ids['root'], 'name': 'x'})],                         # image required
+        [Create(FOLDERS, -1, {'source_id': ids['source'], 'name': ''})],         # second root: unique
+        [Create(FILE_PATHS, -1, {'folder_id': ids['root'], 'file_id': ids['files'][0], 'name': 'p1.jpg'})],
+        [Create(INSTANCES, -1, {'key': str(ids['instances'][0])})],                           # key taken
+        [Create(INSTANCES, -1, {'files': [[999, None]]})],                                   # no image
+        [Create(INSTANCES, -1, {'files': [[ids['files'][0], None], [ids['files'][0], None]]})],  # twice
+        [Create(INSTANCES, -1, {'files': [[ids['files'][0], 999]]})],                       # no file
+        [Create(INSTANCES, -1, {'files': [ids['files'][0]]})],                              # not a pair
+        [Update(FOLDERS, ids['sub'], {'source_id': 99})],                                      # set once
+        [Update(FOLDERS, ids['root'], {'parent': ids['sub']})],                                # a cycle
         [Delete(FILES, ids['files'][0])],                                 # used: not purged
-        [Row(FILES, -1, {})],
+        [Create(FILES, -1, {})],
         [Value(db.NUM, 999, 1)],                                                            # no instance
-        [Row(FILE_SOURCES, -1, {'dtype': 'local'})],                                        # root_url
-        [Row(FILE_SOURCES, ids['source'], {'excludes': {1, 2}})],                           # not JSON
+        [Create(FILE_SOURCES, -1, {'dtype': 'local'})],                                        # root_url
+        [Update(FILE_SOURCES, ids['source'], {'excludes': {1, 2}})],                           # not JSON
     ]
     seq = db.seq()
     for writes in bad:
@@ -162,29 +163,133 @@ def test_structural_writes_are_checked(db):
     # a file cannot move to another source
     c2, ids2 = import_tree(db, n=1, root='/other')
     with pytest.raises(WriteError, match='another file source'):
-        db.commit(Row(FILE_PATHS, ids['file_paths'][0], {'folder_id': ids2['root']}))
+        db.commit(Update(FILE_PATHS, ids['file_paths'][0], {'folder_id': ids2['root']}))
 
 
-def test_a_flip_that_breaks_the_structure_is_refused(db):
+def test_a_flip_hides_what_hangs_on_what_it_removes(db):
+    """Replay order (01 §3 notes): u1's import is undone although u2 added a file in one of its
+    folders; u2's file is hidden while its folder is away, and comes back with it."""
     c, ids = import_tree(db, author='u1')
-    # u2 adds a file in u1's folder; u1's import can no longer be undone alone
-    c2 = db.commit(Image(-1, codec.hash_from_hex(H[30]), 1),
-                   Row(FILE_PATHS, -1, {'folder_id': ids['sub'], 'file_id': -1, 'name': 'late.jpg'}),
+    h = codec.hash_from_hex(H[30])
+    c2 = db.commit(Image(h, 1),
+                   Create(FILE_PATHS, -1, {'folder_id': ids['sub'], 'file_id': h, 'name': 'late.jpg'}),
                    author='u2')
-    seq = db.seq()
-    with pytest.raises(ConflictError, match='folder'):
-        db.undo('u1')
-    assert db.seq() == seq and one(db, "SELECT active FROM commits WHERE id = ?", c.id) == 1
-    db.undo('u2')
+    late = c2.new_ids[(FILE_PATHS, -1)]
+    # a write may not hide anything: a folder moved into its own subfolder is refused
+    deep = db.commit(Create(FOLDERS, -1, {'source_id': ids['source'], 'parent': ids['sub'], 'name': 'deep'}),
+                     author='u3').new_ids[(FOLDERS, -1)]
+    with pytest.raises(ConflictError, match='inside itself'):
+        db.commit(Update(FOLDERS, ids['sub'], {'parent': deep}), author='u3')
+    db.undo('u3')
     assert [x.id for x in db.undo('u1')] == [c.id]
-    # a location taken again while a deleted file is away: bringing it back is refused
+    assert rows(db, "SELECT id FROM folders") == [] and rows(db, "SELECT id FROM file_paths") == []
+    assert rows(db, "SELECT owner_table, owner_id, table_id, id FROM hidden_links") == \
+        [(FOLDERS, ids['sub'], FILE_PATHS, late)]
+    db.check()
     db.redo('u1')
+    assert one(db, "SELECT folder_id FROM file_paths WHERE id = ?", late) == ids['sub']
+    assert rows(db, "SELECT * FROM hidden_links") == []
+    db.check()
+    db.undo('u2')
+    # a location taken again while a deleted file is away: bringing it back is refused
     f1 = ids['file_paths'][0]
     d = db.commit(Delete(FILE_PATHS, f1), author='u1')
-    db.commit(Row(FILE_PATHS, -1, {'folder_id': ids['root'], 'file_id': ids['files'][0], 'name': 'p1.jpg'}),
+    db.commit(Create(FILE_PATHS, -1, {'folder_id': ids['root'], 'file_id': ids['files'][0], 'name': 'p1.jpg'}),
               author='u2')
     with pytest.raises(ConflictError):
         db.flip(d, False)
+
+
+def hidden_links(db):
+    return rows(db, "SELECT owner_table, owner_id, table_id, id FROM hidden_links ORDER BY 1, 2, 3, 4")
+
+
+def test_a_folder_cycle_from_flips_hides_its_folders_until_it_opens(db):
+    """Replay order: u1 moves `a` under `b` and undoes it, u2 moves `b` under `a`, u1 redoes.
+    No folder of the cycle reaches the root: both are hidden, with their files; undoing u2's
+    move opens the cycle and everything comes back."""
+    c, ids = import_tree(db, author='u0')
+    src, root = ids['source'], ids['root']
+    made = db.commit(Create(FOLDERS, -1, {'source_id': src, 'parent': root, 'name': 'a'}),
+                     Create(FOLDERS, -2, {'source_id': src, 'parent': root, 'name': 'b'}),
+                     Create(FILE_PATHS, -3, {'folder_id': -2, 'file_id': ids['files'][0], 'name': 'in_b.jpg'}),
+                     author='u0')
+    a, b, f = made.new_ids[(FOLDERS, -1)], made.new_ids[(FOLDERS, -2)], made.new_ids[(FILE_PATHS, -3)]
+    db.commit(Update(FOLDERS, a, {'parent': b}), author='u1')
+    db.undo('u1')
+    db.commit(Update(FOLDERS, b, {'parent': a}), author='u2')
+    db.redo('u1')
+    assert rows(db, "SELECT id FROM folders WHERE id IN (?, ?)", a, b) == []
+    assert rows(db, "SELECT id FROM file_paths WHERE id = ?", f) == []
+    # b hidden on a, a on b, the file on b
+    assert hidden_links(db) == [(FOLDERS, a, FOLDERS, b), (FOLDERS, b, FILE_PATHS, f), (FOLDERS, b, FOLDERS, a)]
+    db.check()
+    db.undo('u2')                                   # b back under the root: a under b
+    assert rows(db, "SELECT id, parent FROM folders WHERE id IN (?, ?) ORDER BY id", a, b) == [(a, b), (b, root)]
+    assert one(db, "SELECT folder_id FROM file_paths WHERE id = ?", f) == b
+    assert hidden_links(db) == []
+    db.check()
+
+
+def test_a_source_undone_under_another_authors_folder_hides_it(db):
+    made = db.commit(Create(FILE_SOURCES, -1, {'dtype': 'local', 'name': 's', 'root_url': '/s'}),
+                     Create(FOLDERS, -2, {'source_id': -1, 'parent': None, 'name': ''}), author='u1')
+    src, root = made.new_ids[(FILE_SOURCES, -1)], made.new_ids[(FOLDERS, -2)]
+    h = codec.hash_from_hex(H[31])
+    c2 = db.commit(Image(h, 1), Create(FOLDERS, -1, {'source_id': src, 'parent': root, 'name': 'x'}),
+                   Create(FILE_PATHS, -2, {'folder_id': -1, 'file_id': h, 'name': 'f.jpg'}), author='u2')
+    x, f = c2.new_ids[(FOLDERS, -1)], c2.new_ids[(FILE_PATHS, -2)]
+    db.undo('u1')
+    assert rows(db, "SELECT id FROM folders") == [] and rows(db, "SELECT id FROM file_paths") == []
+    assert hidden_links(db) == [(FOLDERS, root, FOLDERS, x), (FOLDERS, x, FILE_PATHS, f)]
+    db.check()
+    db.redo('u1')
+    assert rows(db, "SELECT id FROM folders ORDER BY id") == [(root,), (x,)]
+    assert rows(db, "SELECT id FROM file_paths") == [(f,)] and hidden_links(db) == []
+    db.check()
+    # the source alone: its root is hidden on it
+    db.commit(Delete(FILE_PATHS, f), Delete(FOLDERS, x), author='u2')
+    gone = db.commit(Delete(FOLDERS, root), author='u1')
+    db.commit(Delete(FILE_SOURCES, src), author='u1')
+    db.flip(gone, False)                            # the root again, under a dead source
+    assert rows(db, "SELECT id FROM folders") == [] and hidden_links(db) == [(FILE_SOURCES, src, FOLDERS, root)]
+    db.check()
+    db.undo('u1')                                   # the source back: its root shows
+    assert rows(db, "SELECT id FROM folders") == [(root,)] and hidden_links(db) == []
+    db.check()
+
+
+def test_a_purge_redone_under_another_authors_file_hides_it(db):
+    c, ids = import_tree(db, author='u1')
+    img = ids['files'][1]
+    r = db.writer.remove_files(path_ids=[ids['file_paths'][1]], author='u1')   # purges img
+    db.undo('u1')                                   # img back
+    late = db.commit(Create(FILE_PATHS, -1, {'folder_id': ids['root'], 'file_id': img, 'name': 'late.jpg'}),
+                     author='u2').new_ids[(FILE_PATHS, -1)]
+    db.redo('u1')                                   # the purge again: u2's file is hidden
+    assert one(db, "SELECT count(*) FROM files WHERE id = ?", img) == 0
+    assert rows(db, "SELECT id FROM file_paths WHERE id = ?", late) == []
+    assert (FILES, img, FILE_PATHS, late) in hidden_links(db)
+    db.check()
+    db.undo('u1')
+    assert one(db, "SELECT file_id FROM file_paths WHERE id = ?", late) == img
+    assert hidden_links(db) == []
+    db.check()
+
+
+def test_hidden_rows_survive_a_compaction(db):
+    from panoptic.core.databases.layout3 import compaction
+    c, ids = import_tree(db, author='u1')
+    h = codec.hash_from_hex(H[32])
+    c2 = db.commit(Image(h, 1),
+                   Create(FILE_PATHS, -1, {'folder_id': ids['sub'], 'file_id': h, 'name': 'late.jpg'}),
+                   author='u2')
+    late = c2.new_ids[(FILE_PATHS, -1)]
+    db.undo('u1')                                   # u2's file hidden
+    top = db.commit(Create(FILE_SOURCES, -1, {'dtype': 'local', 'name': 'other', 'root_url': '/o'}), author='u3')
+    compaction.compact(db.conn, top.id)
+    assert hidden_links(db) == [(FOLDERS, ids['sub'], FILE_PATHS, late)]
+    db.check()
 
 
 def test_observed_state_takes_a_sequence_and_no_commit(db):
@@ -201,7 +306,7 @@ def test_observed_state_takes_a_sequence_and_no_commit(db):
     with pytest.raises(WriteError):
         db.writer.observe(files={f1: {'name': 'x'}})                  # a logged field
     # a logged change leaves observed state alone
-    db.commit(Row(FILE_PATHS, f1, {'name': 'n.jpg'}))
+    db.commit(Update(FILE_PATHS, f1, {'name': 'n.jpg'}))
     db.undo()
     assert rows(db, "SELECT status, size FROM file_paths WHERE id = ?", f1) == [(1, 5)]
     # scans and pending changes: sequenced, no commit
@@ -222,14 +327,23 @@ def test_images_are_not_logged_and_found_by_hash(db):
 
 
 def test_an_import_in_batches_is_one_group(db):
-    g = CommitGroup(db.writer, 'import', 'u1')
-    c1 = g.commit([Row(FILE_SOURCES, -1, {'dtype': 'local', 'root_url': '/g'}),
-                   Row(FOLDERS, -1, {'source_id': -1, 'name': ''})])
+    group = CommitGroup(db.writer, 'import', 'u1')
+
+    class g:   # the group's commits, placeholders resolved
+        def commit(writes):
+            changes, new_ids = placeholders.resolve(db.conn, db.writer.reserve_ids, writes)
+            c = group.commit(changes)
+            c.new_ids = new_ids
+            return c
+
+    c1 = g.commit([Create(FILE_SOURCES, -1, {'dtype': 'local', 'root_url': '/g'}),
+                   Create(FOLDERS, -1, {'source_id': -1, 'name': ''})])
     root = c1.new_ids[(FOLDERS, -1)]
     for i in range(3):
-        g.commit([Image(-1, codec.hash_from_hex(H[i]), 1),
-                  Row(FILE_PATHS, -1, {'folder_id': root, 'file_id': -1, 'name': f'{i}.jpg'}),
-                  Row(INSTANCES, -1, {'files': [[-1, -1]]})])
+        h = codec.hash_from_hex(H[i])
+        g.commit([Image(h, 1),
+                  Create(FILE_PATHS, -1, {'folder_id': root, 'file_id': h, 'name': f'{i}.jpg'}),
+                  Create(INSTANCES, -1, {'files': [[h, -1]]})])
     assert len(db.undo('u1')) == 4
     assert one(db, "SELECT count(*) FROM file_paths") == 0 and one(db, "SELECT count(*) FROM file_sources") == 0
     assert len(db.redo('u1')) == 4
@@ -240,9 +354,10 @@ def test_an_import_in_batches_is_one_group(db):
 
 def test_folder_delete_logs_and_tombstones_each_subfolder_and_file(db):
     c, ids = import_tree(db, n=4)
-    deep = db.commit(Row(FOLDERS, -1, {'source_id': ids['source'], 'parent': ids['sub'], 'name': 'deep'}),
-                     Image(-1, codec.hash_from_hex(H[30]), 1),
-                     Row(FILE_PATHS, -1, {'folder_id': -1, 'file_id': -1, 'name': 'd.jpg'}))
+    deep = db.commit(Create(FOLDERS, -1, {'source_id': ids['source'], 'parent': ids['sub'], 'name': 'deep'}),
+                     Image(codec.hash_from_hex(H[30]), 1),
+                     Create(FILE_PATHS, -1, {'folder_id': -1, 'file_id': codec.hash_from_hex(H[30]),
+                                             'name': 'd.jpg'}))
     deep_id, deep_file = deep.new_ids[(FOLDERS, -1)], deep.new_ids[(FILE_PATHS, -1)]
     seq = db.seq()
     d = db.commit(Delete(FOLDERS, ids['sub']))
@@ -266,7 +381,7 @@ SUB = 'subimage'
 
 
 def add_sub(db, image=1, coords=(0, 0, 100, 200), author='u1'):
-    c = db.commit(Row(SUBIMAGES, -1, {'file_id': image, **dict(zip(('x0', 'y0', 'x1', 'y1'), coords))}),
+    c = db.commit(Create(SUBIMAGES, -1, {'file_id': image, **dict(zip(('x0', 'y0', 'x1', 'y1'), coords))}),
                   author=author)
     return c, c.new_ids[(SUBIMAGES, -1)]
 
@@ -280,12 +395,12 @@ def test_subimage_create_log_and_refused_update(db):
     seq = db.seq()
     for bad in ({'x1': 300}, {'file_id': 2}, {'x0': 0, 'y0': 0, 'x1': 100, 'y1': 200}):
         with pytest.raises(WriteError, match='not editable'):
-            db.commit(Row(SUBIMAGES, sub, bad))
+            db.commit(Update(SUBIMAGES, sub, bad))
     for coords in ((200, 0, 100, 200), (0, 0, 10001, 5), (0, -1, 5, 5), (0, 0, 1.5, 5)):
         with pytest.raises((WriteError, ValueTypeError)):
             add_sub(db, coords=coords)
     with pytest.raises(WriteError, match='file_id'):
-        db.commit(Row(SUBIMAGES, -1, {'x0': 0, 'y0': 0, 'x1': 1, 'y1': 1}))   # image required
+        db.commit(Create(SUBIMAGES, -1, {'x0': 0, 'y0': 0, 'x1': 1, 'y1': 1}))   # image required
     with pytest.raises(WriteError, match='alive'):
         add_sub(db, image=999)                                                 # no such image
     assert db.seq() == seq
@@ -311,9 +426,10 @@ def test_subimage_values_and_delete_with_undo(db):
         db.commit(Value(db.DATE, sub, '2024-01-02', level=SUB))   # a dead subimage holds no values
     db.undo()
     assert one(db, "SELECT value FROM subimage_values") == codec.parse_date('2024-01-01')
-    # a tag delete takes its subimage tag rows too
+    # a tag delete hides its subimage tag rows too (01 §3, hidden rows)
     db.commit(Delete(22, db.I1))
-    assert [r[0] for r in rows(db, "SELECT tag_id FROM subimage_tag_values")] == [db.I2]
+    assert [r[0] for r in rows(db, "SELECT tag_id FROM subimage_tag_values WHERE "
+                                   "tag_id IN (SELECT id FROM tags)")] == [db.I2]
     db.undo()
     # a property delete takes its subimage cells, its undo brings them back
     db.commit(Delete(PROPERTIES, db.DATE))
@@ -334,11 +450,11 @@ def test_subimage_levels(db):
     db.commit(Value(db.IMG_MONO, sub, db.I1, level=SUB))
     assert rows(db, "SELECT property_id, value FROM subimage_values") == [(db.IMG_MONO, db.I1)]
     db.commit(Delete(22, db.I1))
-    assert one(db, "SELECT count(*) FROM subimage_values") == 0
+    assert one(db, "SELECT count(*) FROM subimage_values WHERE value IN (SELECT id FROM tags)") == 0
     db.undo()
     assert rows(db, "SELECT property_id, value FROM subimage_values") == [(db.IMG_MONO, db.I1)]
     # tag <-> multi_tags moves the subimage cells too
-    db.commit(Row(PROPERTIES, db.IMG_MONO, {'dtype': 'multi_tags'}))
+    db.commit(Update(PROPERTIES, db.IMG_MONO, {'dtype': 'multi_tags'}))
     assert rows(db, "SELECT subimage_id, tag_id FROM subimage_tag_values WHERE property_id = ?",
                 db.IMG_MONO) == [(sub, db.I1)]
     db.undo()
@@ -346,7 +462,7 @@ def test_subimage_levels(db):
 
 
 def test_subimage_dead_owners(db):
-    p = db.commit(Row(PROPERTIES, -1, {'dtype': 'text', 'mode': 'file', 'name': 'who'}), author='u1')
+    p = db.commit(Create(PROPERTIES, -1, {'dtype': 'text', 'mode': 'file', 'name': 'who'}), author='u1')
     who = p.new_ids[(PROPERTIES, -1)]
     _c, sub = add_sub(db, author='u2')
     db.commit(Value(who, sub, 'x', level=SUB), author='u2')
@@ -484,7 +600,7 @@ def test_purge_is_a_commit_and_undo_brings_back_values_and_subimages(db):
 def test_a_purge_is_refused_while_an_instance_holds_the_image_anywhere_in_its_list(db):
     h = codec.hash_from_hex(H[35])
     img = db.writer.add_files([(h, 3)])[h]
-    db.commit(Row(INSTANCES, 2, {'files': [[2, None], [img, None]]}))
+    db.commit(Update(INSTANCES, 2, {'files': [[2, None], [img, None]]}))
     with pytest.raises(WriteError, match='used'):
         db.writer.purge_files([img])
     db.undo()
@@ -511,10 +627,11 @@ def test_a_scan_of_a_purged_picture_brings_the_old_image_back(db):
     r = db.writer.remove_files(path_ids=[ids['file_paths'][1]], author='u1')
     assert r.orphan_images == [img]
     # the picture is imported again: same image id, its value is back
-    again = db.commit(Image(-1, bytes(hsh), 5),
-                      Row(FILE_PATHS, -1, {'folder_id': ids['root'], 'file_id': -1, 'name': 'again.jpg'}),
-                      Row(INSTANCES, -1, {'files': [[-1, None]]}), author='u1')
-    assert again.new_ids[(FILES, -1)] == img
+    hsh = bytes(hsh)
+    again = db.commit(Image(hsh, 5),
+                      Create(FILE_PATHS, -1, {'folder_id': ids['root'], 'file_id': hsh, 'name': 'again.jpg'}),
+                      Create(INSTANCES, -1, {'files': [[hsh, None]]}), author='u1')
+    assert again.image_ids[hsh] == img
     assert db.value(db.DATE, img) == codec.parse_date('2024-02-02')
     db.check()
     db.undo('u1')                                  # the import: purged again
@@ -522,14 +639,19 @@ def test_a_scan_of_a_purged_picture_brings_the_old_image_back(db):
     db.check()
 
 
-def test_an_undo_breaking_image_references_is_refused(db):
+def test_a_redo_naming_a_purged_image_leaves_it_out(db):
     c, ids = import_tree(db, author='u1')
     img = ids['files'][1]
-    extra = db.commit(Row(INSTANCES, -1, {'files': [[img, None]]}), author='u2')
+    extra = db.commit(Create(INSTANCES, -1, {'files': [[img, None]]}), author='u2')
+    iid = extra.new_ids[(INSTANCES, -1)]
     db.undo('u2')                                  # the extra instance is undone
     db.writer.remove_files(path_ids=[ids['file_paths'][1]], author='u1')   # purges img
-    with pytest.raises(ConflictError):
-        db.redo('u2')                              # its instance would point to a purged image
+    db.redo('u2')                                  # its instance: alive, its purged image left out
+    assert one(db, "SELECT count(*) FROM instances WHERE id = ?", iid) == 1
+    assert rows(db, "SELECT file_id FROM instance_files WHERE instance_id = ?", iid) == []
+    db.check()
+    db.undo('u1')                                  # the purge: the image is back in its list
+    assert rows(db, "SELECT file_id FROM instance_files WHERE instance_id = ?", iid) == [(img,)]
     db.check()
 
 
@@ -538,7 +660,7 @@ def test_an_undo_breaking_image_references_is_refused(db):
 
 def test_remove_files_is_one_undoable_commit_with_instances_and_images(db):
     c, ids = import_tree(db, author='u1')
-    clone = db.commit(Row(INSTANCES, -1, {'files': [[ids['files'][1], ids['file_paths'][1]]]}),
+    clone = db.commit(Create(INSTANCES, -1, {'files': [[ids['files'][1], ids['file_paths'][1]]]}),
                       author='u1').new_ids[(INSTANCES, -1)]
     db.commit(Value(db.DATE, ids['files'][1], '2024-02-02'), author='u1')       # an image value
     db.commit(Value(db.NUM, clone, 7), author='u1')
@@ -577,46 +699,60 @@ def _random_structural_write(db, rng, who):
     images = alive('files')
     kind = rng.choice(['import', 'file', 'move', 'rename', 'del_file', 'del_folder', 'instance',
                        'repoint', 'reorder', 'value', 'sub', 'del_sub', 'sub_value', 'sub_tags',
-                       'del_prop'])
+                       'del_prop', 'folder', 'move_folder', 'move_folder'])
     if kind == 'import' or not folders:
         n = rng.randrange(1, 4)
         root = f'/r{rng.randrange(10 ** 6)}'
-        w = [Row(FILE_SOURCES, -1, {'dtype': 'local', 'root_url': root}),
-             Row(FOLDERS, -1, {'source_id': -1, 'name': ''}),
-             Row(FOLDERS, -2, {'source_id': -1, 'parent': -1, 'name': 's'})]
+        w = [Create(FILE_SOURCES, -1, {'dtype': 'local', 'root_url': root}),
+             Create(FOLDERS, -1, {'source_id': -1, 'name': ''}),
+             Create(FOLDERS, -2, {'source_id': -1, 'parent': -1, 'name': 's'})]
         for i in range(1, n + 1):
-            w += [Image(-i, codec.hash_from_hex(H[rng.randrange(40)]), 1),
-                  Row(FILE_PATHS, -i, {'folder_id': -rng.randrange(1, 3), 'file_id': -i, 'name': f'{i}.jpg'}),
-                  Row(INSTANCES, -i, {'files': [[-i, -i]]}), Value(db.NUM, -i, i)]
+            h = codec.hash_from_hex(H[rng.randrange(40)])
+            w += [Image(h, 1),
+                  Create(FILE_PATHS, -i, {'folder_id': -rng.randrange(1, 3), 'file_id': h, 'name': f'{i}.jpg'}),
+                  Create(INSTANCES, -i, {'files': [[h, -i]]}), Value(db.NUM, -i, i)]
         return w
     if kind == 'file':
-        return [Row(FILE_PATHS, -1, {'folder_id': rng.choice(folders), 'file_id': rng.choice(images),
+        return [Create(FILE_PATHS, -1, {'folder_id': rng.choice(folders), 'file_id': rng.choice(images),
                                 'name': f'f{rng.randrange(6)}.jpg'})]
     if kind == 'move' and files:
-        return [Row(FILE_PATHS, rng.choice(files), {'folder_id': rng.choice(folders)})]
+        return [Update(FILE_PATHS, rng.choice(files), {'folder_id': rng.choice(folders)})]
     if kind == 'rename' and folders:
-        return [Row(FOLDERS, rng.choice(folders), {'name': f'n{rng.randrange(4)}'})]
+        return [Update(FOLDERS, rng.choice(folders), {'name': f'n{rng.randrange(4)}'})]
+    if kind == 'folder':
+        parent = rng.choice(folders)
+        source = one(db, "SELECT source_id FROM folders WHERE id = ?", parent)
+        return [Create(FOLDERS, -1, {'source_id': source, 'parent': parent, 'name': f'd{rng.randrange(6)}'})]
+    if kind == 'move_folder':
+        # a folder under another of its source: a move into its own subtree is refused, one an
+        # undo or redo makes leaves a cycle (replay order)
+        moved = [r for r in rows(db, "SELECT id, source_id FROM folders WHERE parent IS NOT NULL")]
+        if moved:
+            fid, source = rng.choice(moved)
+            targets = [r[0] for r in rows(db, "SELECT id FROM folders WHERE source_id = ? AND id <> ?", source, fid)]
+            if targets:
+                return [Update(FOLDERS, fid, {'parent': rng.choice(targets)})]
     if kind == 'del_file' and files:
         return [Delete(FILE_PATHS, rng.choice(files))]
     if kind == 'del_folder':
         return [Delete(FOLDERS, rng.choice(folders))]
     if kind == 'instance':
         picked = rng.sample(images, min(len(images), rng.randrange(0, 4)))
-        return [Row(INSTANCES, -1, {'files': [[i, rng.choice(files + [None])] for i in picked]}),
+        return [Create(INSTANCES, -1, {'files': [[i, rng.choice(files + [None])] for i in picked]}),
                 Value(db.NUM, -1, rng.randrange(9))]
     if kind == 'repoint' and instances:
         picked = rng.sample(images, min(len(images), rng.randrange(1, 3)))
-        return [Row(INSTANCES, rng.choice(instances), {'files': [[i, None] for i in picked]})]
+        return [Update(INSTANCES, rng.choice(instances), {'files': [[i, None] for i in picked]})]
     if kind == 'reorder' and instances:
         iid = rng.choice(instances)
         lst = [list(r) for r in rows(db, "SELECT file_id, path_id FROM instance_files WHERE instance_id = ? "
                                          "ORDER BY position", iid)]
         rng.shuffle(lst)
-        return [Row(INSTANCES, iid, {'files': lst})]
+        return [Update(INSTANCES, iid, {'files': lst})]
     if kind == 'value' and instances:
         return [Value(db.NUM, rng.choice(instances), rng.choice([None, 1, 2]))]
     if kind == 'sub':
-        return [Row(SUBIMAGES, -1, {'file_id': rng.choice(images), 'x0': 0, 'y0': 0,
+        return [Create(SUBIMAGES, -1, {'file_id': rng.choice(images), 'x0': 0, 'y0': 0,
                                     'x1': rng.randrange(1, 9), 'y1': 5})]
     if kind == 'del_sub' and subs:
         return [Delete(SUBIMAGES, rng.choice(subs))]
@@ -634,7 +770,7 @@ def _random_structural_write(db, rng, who):
 def test_random_structural_history_matches_a_full_replay(tmp_path, seed):
     rng = random.Random(seed)
     db = Db(tmp_path / f's{seed}.db')
-    who = db.commit(Row(PROPERTIES, -1, {'dtype': 'text', 'mode': 'file', 'name': 'who'}),
+    who = db.commit(Create(PROPERTIES, -1, {'dtype': 'text', 'mode': 'file', 'name': 'who'}),
                     author=None).new_ids[(PROPERTIES, -1)]
     authors = ['u1', 'u2', None]
     try:

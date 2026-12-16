@@ -2,7 +2,7 @@
 
 import { ref, computed, reactive } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { ModalId, PropertyGroupId } from '@/data/models';
+import { ModalId, PropertyGroupId, isLocalProperty } from '@/data/models';
 import { sleep } from '@/utils/utils';
 import PropertyIcon from '../properties/PropertyIcon.vue';
 import { useDataStore } from '@/data/stores/dataStore';
@@ -48,7 +48,8 @@ const propertyGroups = computed(() => data.propertyTree
     .map(n => ({
         groupId: n.groupId,
         name: groupName(n.groupId),
-        properties: n.propertyIds.map(id => data.properties[id]).filter(Boolean)
+        // a property made up by the front (file_count) has nothing for the exporter to read
+        properties: n.propertyIds.filter(id => !isLocalProperty(id)).map(id => data.properties[id]).filter(Boolean)
             .filter(p => state.level === 'instance' || rowSource('file').applies(p))
     }))
     .filter(g => g.properties.length))

@@ -5,6 +5,7 @@ import { InstanceEntry } from '@/data/stores/instanceStore';
 import { useResizeObserver } from '@vueuse/core';
 import { computed, inject, ref, watch } from 'vue';
 import wTT from '@/components/tooltips/withToolTip.vue';
+import { rowStore } from '@/data/stores/columnStore';
 
 // The image alone, filling whatever space the open panels leave it.
 const props = defineProps<{
@@ -90,7 +91,25 @@ function onPointerUp() {
     dragging.value = false
 }
 
-watch(() => props.instance.id, resetZoom)
+// An instance with several images: which one is shown (0 = its cover).
+const rows = computed(() => rowStore(props.instance.rowKind ?? 'instance'))
+const hashes = computed(() => {
+    rows.value.imagesVersion
+    const slot = rows.value.slotMap.get(props.instance.id)
+    return slot === undefined ? [] : rows.value.imagesOf(slot)
+})
+const imageIndex = ref(0)
+const shownSha1 = computed(() => hashes.value.length > 1 ? hashes.value[imageIndex.value] : undefined)
+
+function showImage(i: number) {
+    const n = hashes.value.length
+    if (n < 2) return
+    imageIndex.value = (i + n) % n
+    resetZoom()
+}
+
+watch(() => props.instance.id, () => { imageIndex.value = 0; resetZoom() })
+watch(() => hashes.value.length, n => { if (imageIndex.value >= n) imageIndex.value = 0 })
 </script>
 
 <template>
@@ -100,13 +119,25 @@ watch(() => props.instance.id, resetZoom)
             @pointerdown="onPointerDown" @pointermove="onPointerMove" @pointerup="onPointerUp"
             @pointercancel="onPointerUp" @dragstart.prevent>
             <Zoomable :image="props.instance">
-                <CenteredImage :instance-id="props.instance.id" :width="boxWidth" :height="boxHeight" no-click />
+                <CenteredImage :instance-id="props.instance.id" :sha1="shownSha1" :width="boxWidth" :height="boxHeight" no-click />
             </Zoomable>
         </div>
         <template v-if="props.canNavigate">
             <div class="arrow left" @click="prevImage"><i class="bi bi-arrow-left"></i></div>
             <div class="arrow right" @click="nextImage"><i class="bi bi-arrow-right"></i></div>
         </template>
+        <div v-if="hashes.length > 1" class="instance-images d-flex align-items-center">
+            <wTT message="modals.image.prev_instance_image">
+                <div class="zoom-btn" @click="showImage(imageIndex - 1)"><i class="bi bi-chevron-left"></i></div>
+            </wTT>
+            <div v-for="(h, i) in hashes" :key="i" class="thumb" :class="{ active: i === imageIndex }" @click="showImage(i)">
+                <CenteredImage :instance-id="props.instance.id" :sha1="h" :width="36" :height="36" :cover="true" no-click />
+            </div>
+            <span class="num count">{{ imageIndex + 1 }}/{{ hashes.length }}</span>
+            <wTT message="modals.image.next_instance_image">
+                <div class="zoom-btn" @click="showImage(imageIndex + 1)"><i class="bi bi-chevron-right"></i></div>
+            </wTT>
+        </div>
         <div class="zoom-controls d-flex align-items-center">
             <wTT message="modals.image.zoom_out_tooltip">
                 <div class="zoom-btn" :class="{ disabled: zoom <= 1 }" @click="zoomTo(zoom / ZOOM_STEP)">
@@ -126,6 +157,39 @@ watch(() => props.instance.id, resetZoom)
 </template>
 
 <style scoped>
+.instance-images {
+    position: absolute;
+    top: 8px;
+    left: 50%;
+    transform: translateX(-50%);
+    gap: 4px;
+    padding: 3px 6px;
+    border-radius: 6px;
+    background-color: var(--bg-primary, white);
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.2);
+    z-index: 2;
+    max-width: 90%;
+    overflow-x: auto;
+}
+
+.instance-images .thumb {
+    flex: 0 0 auto;
+    border: 2px solid transparent;
+    border-radius: 3px;
+    overflow: hidden;
+    cursor: pointer;
+}
+
+.instance-images .thumb.active {
+    border-color: var(--primary, #0d6efd);
+}
+
+.instance-images .count {
+    font-size: 12px;
+    padding: 0 4px;
+    color: var(--text-secondary, grey);
+}
+
 .image-area {
     background-color: var(--bg-secondary);
     overflow: hidden;

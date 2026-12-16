@@ -2,7 +2,6 @@
 import { computed } from 'vue'
 import Dropdown from '@/components/dropdowns/Dropdown.vue'
 import wTT from '@/components/tooltips/withToolTip.vue'
-import NumText from '@/components/utils/NumText.vue'
 import { TabManager } from '@/core/TabManager';
 import { CollectionManager } from '@/core/CollectionManager';
 import { useDataStore } from '@/data/stores/dataStore'
@@ -41,6 +40,10 @@ const icon = computed(() => isFiles.value ? 'bi bi-file-earmark-image'
     : isSubimages.value ? 'bi bi-crop'
     : collection.value.sha1Mode ? 'bi bi-images' : 'bi bi-image')
 
+// The current mode's name, next to its icon.
+const label = computed(() => isFiles.value ? 'main.rows.files'
+    : isSubimages.value ? 'main.rows.subimages'
+    : collection.value.sha1Mode ? 'main.rows.stacked' : 'main.rows.instances')
 </script>
 
 <template>
@@ -48,7 +51,7 @@ const icon = computed(() => isFiles.value ? 'bi bi-file-earmark-image'
         <template #button>
             <wTT message="main.menu.image_instance_mode_tooltip">
                 <div class="bb">
-                    <i :class="icon"></i>
+                    <i :class="icon"></i><span class="mode-label">{{ $t(label) }}</span>
                 </div>
             </wTT>
         </template>
@@ -85,10 +88,6 @@ const icon = computed(() => isFiles.value ? 'bi bi-file-earmark-image'
                 >
                     <i class="bi bi-crop"></i><span>{{ $t('main.rows.subimages') }}</span>
                     <span v-if="counts" class="num count">{{ (counts.subimages ?? 0).toLocaleString() }}</span>
-                </div>
-                <div v-if="counts" class="counts-note">
-                    <NumText keypath="main.rows.files_with_instance"
-                        :values="{ count: counts.filesWithInstance.toLocaleString(), total: counts.files.toLocaleString() }" />
                 </div>
             </div>
         </template>
@@ -129,12 +128,8 @@ const icon = computed(() => isFiles.value ? 'bi bi-file-earmark-image'
     font-size: 12px;
 }
 
-.counts-note {
-    padding: 4px 10px 2px 8px;
-    border-top: 1px solid var(--border-color);
-    margin-top: 3px;
-    font-size: 12px;
-    color: var(--text-secondary);
+.mode-label {
+    margin-left: 6px;
     white-space: nowrap;
 }
 

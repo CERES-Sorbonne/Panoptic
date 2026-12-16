@@ -132,6 +132,30 @@ def test_deletes_are_undoable_commits(api):
     assert api.a.get_instances(id=2) == [] and api.P['cb'] not in {p.id for p in api.a.get_properties()}
 
 
+def test_one_delete_action_is_one_undo_step(api):
+    """Instances and schema rows deleted by one request are one commit: one undo brings back
+    all of them (`/commit/delete`, `DeleteCommit`)."""
+    def alice_commits():
+        return [r[0] for r in api.conn.execute("SELECT id FROM commits WHERE author = 'alice'")]
+
+    set_values(api, iv=[(api.P['num'], 1, 3)])
+    before = alice_commits()
+    assert api.w.delete({'empty_instances': [1], 'empty_properties': [api.P['text']],
+                         'empty_tags': [api.T['m1']]}, author='alice') == {'ok': True, 'reload': True}
+    assert len(alice_commits()) == len(before) + 1
+    api.w.apply_delete_commit('ui', DeleteCommit(instances={2}, properties={api.P['cb']}), author='alice')
+    assert len(alice_commits()) == len(before) + 2
+    api.w.undo('alice')
+    assert [i.id for i in api.a.get_instances(id=2)] == [2]
+    assert api.P['cb'] in {p.id for p in api.a.get_properties()}
+    api.w.undo('alice')
+    assert [i.id for i in api.a.get_instances(id=1)] == [1]
+    assert api.a.instance_values([1], [api.P['num']]) == {1: {api.P['num']: 3}}
+    assert {api.P['text']} <= {p.id for p in api.a.get_properties()}
+    assert api.T['m1'] in {t.id for t in api.a.get_tags()}
+    assert replay(api.conn) == result_rows(api.conn)
+
+
 def test_the_delta_names_deleted_instances(api):
     s = api.a.reader.sequence()
     api.w.delete_instances([1], author='alice')

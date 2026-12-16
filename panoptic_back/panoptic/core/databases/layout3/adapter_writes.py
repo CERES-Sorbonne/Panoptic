@@ -1,5 +1,5 @@
 """API adapter of data.db layout 3, write side: today's write payloads translated into step 3
-commits (`writer.Row` / `Value` / `Delete`), D2, D14, D15, D16.
+commits (`writer.Create` / `Update` / `Image` / `Value` / `Delete`), D2, D14, D15, D16.
 
 Inputs are what the routes and plugins hand over today:
 
@@ -11,8 +11,13 @@ Inputs are what the routes and plugins hand over today:
 
 Translation rules:
 
-- negative ids are the writer's placeholders, valid across the commit (a tag's parents and a
-  value may name a tag or a property created by the same commit);
+- a v2 row with `operation` 0 is an update (refused when the row is not alive); any other row
+  (`operation` 1 also marks the alive rows v2 reads return, and structural rows and the
+  front's body have none) is created when its id is a placeholder or not alive, else updated.
+  The writer refuses a create of an id ever used, deleted ones included;
+- negative ids are placeholders, valid across the commit (a tag's parents and a value may name
+  a tag or a property created by the same commit): `placeholders.resolve` gives them real ids
+  before the writer sees the commit;
 - an image is named by its hex sha1: it is looked up in `images` (unknown sha1 → refused);
 - API modes `'sha1'` / `'id'` become `image` / `instance`; a system property keeps its layout 3
   mode (width, height, format: image; the others: instance) whatever mode it is sent with;
@@ -46,7 +51,7 @@ deletes the instances of those files; deleting a source deletes its folders, fil
 instances; deleting instances deletes their values. The images left with no file and no
 instance are purged in the same commit, so one undo brings everything back. Each returns
 v2's `{'orphan_sha1s', 'orphan_file_ids'}` plus `commit_id`: `orphan_sha1s` are the hex sha1s
-of the images purged. Their media stays until compaction folds the purge.
+of the images purged. Their media stays until `erase_deleted` erases the purge.
 
 Refused, before anything is written: file-mode properties and file values (D7,
 `FileModeError`), values of the computed system properties, values sent in the wrong mode,
@@ -62,16 +67,20 @@ from panoptic.core.databases.data.models import (
     Commit as ApiCommit, DataCommit, DeleteCommit, File, FileSource, Folder, Instance, UpsertCommit,
 )
 from panoptic.core.databases.data.system_properties import SYSTEM_PROPERTY_MAP
-from panoptic.core.databases.layout3 import codec
+from panoptic.core.databases.layout3 import codec, placeholders
 from panoptic.core.databases.layout3.adapter import (
     COMPUTED_SYSTEM_KEYS, IMAGE_SYSTEM_KEYS, L3_MODE, OP_DELETED, TAG_DTYPES, Adapter,
     FileModeError, _Schema,
 )
 from panoptic.core.databases.layout3.table_ids import (
     FILE_PATHS, FILE_SOURCES, FOLDERS, FILES, INSTANCES, MODE_FILE, MODE_INSTANCE, PROPERTIES,
-    PROPERTY_GROUPS, TAGS, TAG_LISTS,
+    PROPERTY_GROUPS, TABLES, TAGS, TAG_LISTS,
 )
-from panoptic.core.databases.layout3.writer import Delete, Image, Row, Value, WriteError, Writer
+from panoptic.core.databases.layout3.writer import (
+    Create, Delete, Image, Update, Value, WriteError, Writer,
+)
+
+OP_UPDATED = 0   # v2 `operation` of an update row
 
 # dtypes whose property has a tag list (weighted ones: plugin path only)
 LIST_DTYPES = TAG_DTYPES | {codec.WEIGHTED_MULTI_TAGS}
@@ -124,6 +133,17 @@ def _is_int(v) -> bool:
     return isinstance(v, numbers.Integral) and not isinstance(v, bool)
 
 
+def _is_placeholder(v) -> bool:
+    return _is_int(v) and v < 0
+
+
+def _create_of(operation) -> bool | None:
+    """A v2 row's `operation` as a create flag: 0 is an update; anything else lets existence
+    decide (None), as 1 also marks every alive row the v2 reads return, and callers send those
+    back (`_ensure_system_properties`)."""
+    return False if operation == OP_UPDATED else None
+
+
 def _system_mode(system_key):
     """The layout 3 mode of a system property, None for a user property."""
     if system_key not in SYSTEM_PROPERTY_MAP:
@@ -139,14 +159,16 @@ class _Translation:
         self.reader = adapter.reader
         self.schema = _Schema(self.reader)   # every property: hidden ones are refused below
         self.show_hidden = adapter.show_hidden
-        self.rows: list[Row] = []
+        # (table id, id, fields, create): `create` True / False from the caller, None when the
+        # row's existence decides (`_row_writes`)
+        self.rows: list[tuple[int, int, dict, bool | None]] = []
         self.deletes: list[Delete] = []
         self.values: list[tuple] = []      # (kind, property id, instance id or sha1, value)
         self.after: dict[int, dict] = {}   # property id -> {dtype, mode, tag_list_id, system_key}
         self.tag_rank: dict[int, int] = {}   # new tag placeholder -> creation order
         self._next_list = 0
         self._deleted_props: set[int] = set()
-        self.images: dict[str, int] = {}     # hex sha1 -> image placeholder of this commit
+        self.images: dict[str, bytes] = {}   # hex sha1 -> hash of the images this commit names
         self.image_writes: list[Image] = []
         self.root_urls: dict[int, str] = {}
         self._source_rows = None
@@ -178,18 +200,21 @@ class _Translation:
 
     def _new_list(self, name) -> int:
         self._next_list -= 1
-        self.rows.append(Row(TAG_LISTS, self._next_list, {'name': name}))
+        self.rows.append((TAG_LISTS, self._next_list, {'name': name}, True))
         return self._next_list
 
-    def property(self, pid: int, fields: dict) -> None:
-        """Create or update a property. `fields` holds API fields to set (`dtype`, `mode`,
-        `name`, `access`, `system_key`, `property_group_id`); a missing field is kept."""
+    def property(self, pid: int, fields: dict, create: bool | None = None) -> None:
+        """Create or update a property (`create`: see `rows`). `fields` holds API fields to set
+        (`dtype`, `mode`, `name`, `access`, `system_key`, `property_group_id`); a missing field
+        is kept."""
         self._refuse_property(pid)
         if not self.show_hidden and fields.get('dtype') == codec.WEIGHTED_MULTI_TAGS:
             raise HiddenPropertyError(f"property {pid}: weighted_multi_tags is not writable from this API")
         current = self.schema.properties.get(pid)
         out = {f: fields[f] for f in ('dtype', 'name', 'access', 'system_key', 'property_group_id')
                if f in fields}
+        if current is not None and out.get('property_group_id', 0) is None and self._dead_group_of(pid):
+            del out['property_group_id']   # the caller saw no group: the hidden dead one stays
         system_key = out.get('system_key', current['system_key'] if current else None)
         fixed_mode = _system_mode(system_key)
         if fixed_mode is not None:
@@ -204,7 +229,7 @@ class _Translation:
             name = out.get('name', current['name'] if current else None)
             kind['tag_list_id'] = out['tag_list_id'] = self._new_list(name)
         self.after[pid] = kind
-        self.rows.append(Row(PROPERTIES, pid, out))
+        self.rows.append((PROPERTIES, pid, out, create))
 
     def delete_property(self, pid: int) -> None:
         self._refuse_property(pid)
@@ -213,8 +238,8 @@ class _Translation:
 
     # --- groups and tags -------------------------------------------------------------------
 
-    def group(self, gid: int, name) -> None:
-        self.rows.append(Row(PROPERTY_GROUPS, gid, {'name': name}))
+    def group(self, gid: int, name, create: bool | None = None) -> None:
+        self.rows.append((PROPERTY_GROUPS, gid, {'name': name}, create))
 
     def delete_group(self, gid: int) -> None:
         self.deletes.append(Delete(PROPERTY_GROUPS, gid))
@@ -232,17 +257,37 @@ class _Translation:
             kind = self.after[api_list_id]
         return kind['tag_list_id']
 
-    def tag(self, tid: int, api_list_id, fields: dict) -> None:
-        """Create or update a tag. `fields`: `parents`, `value`, `color` to set."""
+    def tag(self, tid: int, api_list_id, fields: dict, create: bool | None = None) -> None:
+        """Create or update a tag (`create`: see `rows`). `fields`: `parents`, `value`, `color`
+        to set."""
         self._refuse_tag(tid)
         out = dict(fields)
+        if 'parents' in out and tid in self.schema.tags:
+            # the caller never saw the dead parents (readers hide them): they stay
+            out['parents'] = list(out['parents']) + [p for p in self._dead_parents_of(tid)
+                                                     if p not in out['parents']]
         if api_list_id is not None:
             out['list_id'] = self._list_of(api_list_id)
         elif tid not in self.schema.tags:
             raise WriteError(f"tag {tid}: a new tag needs its property (list)")
         if _is_int(tid) and tid < 0 and tid not in self.tag_rank:
             self.tag_rank[tid] = len(self.tag_rank)
-        self.rows.append(Row(TAGS, tid, out))
+        self.rows.append((TAGS, tid, out, create))
+
+    # A reference to a dead schema row is hidden on read but kept in the row, so an undo of the
+    # delete brings the link back (opti/datadb-deletions.md §4 A). An update from a caller that
+    # saw the reference hidden must not erase it.
+
+    def _dead_group_of(self, pid: int) -> int | None:
+        row = self.reader.conn.execute(
+            "SELECT property_group_id FROM properties WHERE id = ? AND property_group_id IS NOT NULL "
+            "AND property_group_id NOT IN (SELECT id FROM property_groups)", (pid,)).fetchone()
+        return None if row is None else row[0]
+
+    def _dead_parents_of(self, tid: int) -> list[int]:
+        return [r[0] for r in self.reader.conn.execute(
+            "SELECT p.value FROM tags t, json_each(t.parents) p WHERE t.id = ? "
+            "AND p.value NOT IN (SELECT id FROM tags)", (tid,))]
 
     def delete_tag(self, tid: int) -> None:
         self._refuse_tag(tid)
@@ -265,14 +310,14 @@ class _Translation:
         elif s.id not in self._sources():
             fields['root_url'] = ''   # set by its root folder (D21)
         self.root_urls[s.id] = fields.get('root_url', self._sources().get(s.id, {}).get('root_url'))
-        self.rows.append(Row(FILE_SOURCES, s.id, fields))
+        self.rows.append((FILE_SOURCES, s.id, fields, None))
 
     def folder(self, f: Folder) -> None:
         if f.parent is None:
             name = ''
             root_url = self.root_urls.get(f.source_id, self._sources().get(f.source_id, {}).get('root_url'))
             if not root_url and f.path:
-                self.rows.append(Row(FILE_SOURCES, f.source_id, {'root_url': f.path}))
+                self.rows.append((FILE_SOURCES, f.source_id, {'root_url': f.path}, None))
                 self.root_urls[f.source_id] = f.path
         else:
             if f.parent not in self._siblings:
@@ -281,15 +326,15 @@ class _Translation:
             siblings = self._siblings[f.parent]
             name = unique_name(f.name or '', {n for i, n in siblings.items() if i != f.id})
             siblings[f.id] = name
-        self.rows.append(Row(FOLDERS, f.id, {'source_id': f.source_id, 'parent': f.parent,
-                                             'name': name}))
+        self.rows.append((FOLDERS, f.id, {'source_id': f.source_id, 'parent': f.parent,
+                                          'name': name}, None))
 
-    def _image(self, sha1: str, size: int = 0) -> int:
-        """The placeholder of the image of this hex sha1 (found or inserted by the writer;
-        `size` is used for a new image row, D9)."""
+    def _image(self, sha1: str, size: int = 0) -> bytes:
+        """The hash of the image of this hex sha1, which the writes name it by (found or
+        inserted by the writer; `size` is used for a new image row, D9)."""
         if sha1 not in self.images:
-            self.images[sha1] = -(len(self.images) + 1)
-            self.image_writes.append(Image(self.images[sha1], codec.hash_from_hex(sha1), size or 0))
+            self.images[sha1] = codec.hash_from_hex(sha1)
+            self.image_writes.append(Image(self.images[sha1], size or 0))
         return self.images[sha1]
 
     def file(self, f: File) -> None:
@@ -302,7 +347,7 @@ class _Translation:
                   'created_at': ms, 'mtime': ms}
         if size is not None:
             fields['size'] = size   # observed state (01 §3 notes), from the file on disk (D18)
-        self.rows.append(Row(FILE_PATHS, f.id, fields))
+        self.rows.append((FILE_PATHS, f.id, fields, None))
         for key in IMAGE_SYSTEM_KEYS:
             value = getattr(f, key, None)
             pid = self.schema.system.get(key)
@@ -320,7 +365,7 @@ class _Translation:
             fields = {'files': [[self._image(i.sha1), i.file_id or None]] if i.sha1 else []}
         if key is not None:
             fields['key'] = key
-        self.rows.append(Row(INSTANCES, i.id, fields))
+        self.rows.append((INSTANCES, i.id, fields, None))
 
     def structure(self, file_sources=(), folders=(), files=(), instances=(),
                   instance_images=None) -> None:
@@ -359,7 +404,7 @@ class _Translation:
     def _value_changes(self) -> list[Value]:
         sha1s = [key for kind, _p, key, _v in self.values if kind == 'image' and key not in self.images]
         images = self.reader.file_ids(sha1s) if sha1s else {}
-        images.update(self.images)   # images named by a file of this commit: their placeholder
+        images.update(self.images)   # images named by a file of this commit: their hash
         out = []
         for kind, pid, key, value in self.values:
             info = self._kind(pid)
@@ -403,24 +448,24 @@ class _Translation:
                     fields['dtype'] = p.dtype
                 if p.mode is not None:
                     fields['mode'] = p.mode
-                self.property(p.id, fields)
+                self.property(p.id, fields, _create_of(p.operation))
             else:
                 fields = {'dtype': p.dtype or codec.TEXT, 'mode': p.mode or 'sha1'}
                 fields.update({f: getattr(p, f) for f in ('name', 'access', 'system_key',
                                                          'property_group_id')
                                if getattr(p, f) is not None})
-                self.property(p.id, fields)
+                self.property(p.id, fields, _create_of(p.operation))
         for g in data.property_groups:
             if g.operation == OP_DELETED:
                 self.delete_group(g.id)
             else:
-                self.group(g.id, g.name)
+                self.group(g.id, g.name, _create_of(g.operation))
         for tag in data.tags:
             if tag.operation == OP_DELETED:
                 self.delete_tag(tag.id)
             else:
                 self.tag(tag.id, tag.list_id, {'parents': list(tag.parents or []), 'value': tag.value,
-                                            'color': tag.color})
+                                            'color': tag.color}, _create_of(tag.operation))
         for v in data.instance_values:
             self.value('instance', v.property_id, v.instance_id, v.value)
         for v in data.sha1_values:
@@ -440,7 +485,33 @@ class _Translation:
                       if qid not in self._deleted_props and q['tag_list_id'] == p['tag_list_id']]
             if not others:
                 self.deletes.append(Delete(TAG_LISTS, p['tag_list_id']))
-        return [*self.image_writes, *self.rows, *self.deletes, *self._value_changes()]
+        return [*self.image_writes, *self._row_writes(), *self.deletes, *self._value_changes()]
+
+    def _row_writes(self) -> list:
+        """`rows` as `Create` / `Update`. Undecided: a placeholder or a row that is not alive is
+        created (the writer refuses a deleted id), an alive row updated. A later write of a row
+        this payload creates joins its create."""
+        lookup: dict[int, set] = {}
+        for table_id, rid, _f, create in self.rows:
+            if create is None and not _is_placeholder(rid):
+                lookup.setdefault(table_id, set()).add(rid)
+        alive = {t: self._alive_ids(t, ids) for t, ids in lookup.items()}
+        made, out = set(), []
+        for table_id, rid, fields, create in self.rows:
+            if create is None:
+                create = _is_placeholder(rid) or rid not in alive[table_id]
+            if (table_id, rid) in made:
+                create = False
+            elif create:
+                made.add((table_id, rid))
+            out.append((Create if create else Update)(table_id, rid, fields))
+        return out
+
+    def _alive_ids(self, table_id: int, ids) -> set:
+        table = TABLES[table_id].table
+        return {r[0] for r in self.reader.conn.execute(
+            f"SELECT id FROM {table} WHERE id IN (SELECT value FROM json_each(?))",
+            (json.dumps(sorted(i for i in ids if _is_int(i))),))}
 
 
 class ApiWriter:
@@ -459,19 +530,22 @@ class ApiWriter:
             raise WriteError(f"no ids to allocate for {table!r}")
         return list(self.writer.reserve_ids(ALLOCATABLE[table], n))
 
-    def reserve_through(self, table: str, last: int) -> None:
-        """Reserve the ids of `table` up to `last`, for rows created with a chosen id."""
-        if table not in ALLOCATABLE:
-            raise WriteError(f"no ids to allocate for {table!r}")
-        self.writer.reserve_ids_through(ALLOCATABLE[table], last)
-
     # --- commits ---------------------------------------------------------------------------
 
+    def _resolved(self, t: _Translation) -> tuple[list, dict]:
+        """The translation's writer changes, placeholders resolved (`placeholders.resolve`),
+        and the map `{(table_id, placeholder): id}`."""
+        return placeholders.resolve(self.conn, self.writer.reserve_ids, t.changes())
+
     def _commit(self, t: _Translation, source: str, author, group_id=None):
-        changes = t.changes()
+        return self._commit_ids(t, source, author, group_id)[0]
+
+    def _commit_ids(self, t: _Translation, source: str, author, group_id=None):
+        """(the writer's `Commit` or None, the placeholder map)."""
+        changes, ids = self._resolved(t)
         if not changes:
-            return None
-        return self.writer.commit(source, author, changes, group_id=group_id)
+            return None, ids
+        return self.writer.commit(source, author, changes, group_id=group_id), ids
 
     def _api_commit(self, commit) -> ApiCommit | None:
         return None if commit is None else self.adapter.get_commit_by_id(commit.id)
@@ -516,8 +590,7 @@ class ApiWriter:
         if payload.get('instances'):
             raise StructuralWriteError("instances in /commit/upsert are not supported")
 
-        commit = self._commit(t, source, author)
-        new_ids = commit.new_ids if commit is not None else {}
+        _commit, new_ids = self._commit_ids(t, source, author)
 
         def real(table_id, i):
             return new_ids.get((table_id, i), i)
@@ -539,23 +612,16 @@ class ApiWriter:
         }
 
     def delete(self, payload: dict, author: str = None, source: str = 'ui') -> dict:
-        """`POST /commit/delete`. `empty_*_values` are ignored, as today (the front clears a
-        cell by upserting null); `empty_instances` is its own undoable commit (`delete_instances`).
-        The answer asks the front to reload after an instance delete: it cannot drop instances
-        from a delta."""
-        reload = False
-        if payload.get('empty_instances'):
-            self.delete_instances(payload['empty_instances'], source=source, author=author)
-            reload = True
-        t = _Translation(self.adapter)
-        for pid in payload.get('empty_properties') or []:
-            t.delete_property(pid)
-        for tid in payload.get('empty_tags') or []:
-            t.delete_tag(tid)
-        for gid in payload.get('empty_property_groups') or []:
-            t.delete_group(gid)
-        self._commit(t, source, author)
-        return {'ok': True, 'reload': reload}
+        """`POST /commit/delete`: one undoable commit (`apply_delete_commit`). `empty_*_values`
+        are ignored, as today (the front clears a cell by upserting null). The answer asks the
+        front to reload after an instance delete: it cannot drop instances from a delta."""
+        instances = list(payload.get('empty_instances') or [])
+        self.apply_delete_commit(source, DeleteCommit(
+            instances=set(instances),
+            properties=set(payload.get('empty_properties') or []),
+            tags=set(payload.get('empty_tags') or []),
+            property_groups=set(payload.get('empty_property_groups') or [])), author=author)
+        return {'ok': True, 'reload': bool(instances)}
 
     def apply_commit(self, source: str, data: DataCommit, group_id: int = None,
                      author: str = None, structure: dict | None = None,
@@ -588,10 +654,8 @@ class ApiWriter:
 
     def apply_delete_commit(self, source: str, data: DeleteCommit, group_id: int = None,
                             author: str = None) -> ApiCommit | None:
-        if data.instances or data.files or data.folders or data.file_sources:
-            self.writer.remove(instances=list(data.instances), files=list(data.files),
-                               folders=list(data.folders), sources=list(data.file_sources),
-                               source=source, author=author, group_id=group_id)
+        """Every delete of `data` in one undoable commit (`Writer.remove`): the structural
+        rows with their cascades (D24) and the schema rows. None when nothing was deleted."""
         t = _Translation(self.adapter)
         for pid in data.properties:
             t.delete_property(pid)
@@ -599,7 +663,12 @@ class ApiWriter:
             t.delete_tag(tid)
         for gid in data.property_groups:
             t.delete_group(gid)
-        return self._api_commit(self._commit(t, source, author, group_id))
+        result = self.writer.remove(
+            instances=sorted(data.instances), files=sorted(data.files),
+            folders=sorted(data.folders), sources=sorted(data.file_sources),
+            changes=self._resolved(t)[0],
+            source=source, author=author, group_id=group_id)
+        return self._api_commit(result.commit)
 
     # --- structure (step 4) -----------------------------------------------------------------
 

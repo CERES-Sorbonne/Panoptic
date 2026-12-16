@@ -15,7 +15,7 @@ from panoptic.core.databases.layout3.table_ids import (
     SET_PROPERTY_IDS, SYSTEM_PROPERTY_IDS, SYSTEM_PROPERTY_ROWS,
     FILE_VALUES, INSTANCE_TAG_VALUES, INSTANCE_VALUES, PROPERTIES, TAGS, TAG_LISTS,
 )
-from panoptic.core.databases.layout3.writer import Delete, Row, Value
+from panoptic.core.databases.layout3.writer import Delete, Create, Update, Value
 
 @pytest.fixture
 def db(tmp_path):
@@ -77,7 +77,7 @@ def test_wrong_stored_type_is_skipped_and_counted(db):
 
 def test_checkbox_and_tag_cells_need_their_exact_type(db):
     r = Reader(db.conn)
-    c = db.commit(Row(PROPERTIES, -1, {'dtype': 'checkbox', 'mode': 'instance', 'name': 'cb'}))
+    c = db.commit(Create(PROPERTIES, -1, {'dtype': 'checkbox', 'mode': 'instance', 'name': 'cb'}))
     cb = c.new_ids[(PROPERTIES, -1)]
     db.commit(Value(cb, 1, True), Value(cb, 2, False))
     db.conn.execute("INSERT INTO instance_values VALUES (?, 3, 2, 1), (?, 4, 1.0, 1)", (cb, cb))
@@ -126,7 +126,7 @@ def test_schema_reads(db):
     r = Reader(db.conn)
     props = r.properties()
     assert props[db.TAGS]['tag_list_id'] == db.LIST_A and props[db.NUM]['mode'] == 'instance'
-    db.commit(Row(TAGS, db.A2, {'parents': [db.A1]}))
+    db.commit(Update(TAGS, db.A2, {'parents': [db.A1]}))
     tags = r.tags()
     assert tags[db.A2]['parents'] == [db.A1] and tags[db.A1]['parents'] == []
     # the three set lists (1-3) are created with the file (01 §3 notes, sets)
@@ -248,7 +248,7 @@ def test_changes_since_reads_one_snapshot_while_a_writer_commits(db, tmp_path, m
             # values, tag rows and tombstones are already read; structure and schema are not
             c = other.writer.commit('ui', 'bob', [Value(db.NUM, 3, 3), Value(db.NUM, 1, None),
                                                   Value(db.TAGS, 2, [db.A1]),
-                                                  Row(PROPERTIES, db.TEXT, {'name': 'late'})])
+                                                  Update(PROPERTIES, db.TEXT, {'name': 'late'})])
             with write_transaction(other.conn) as (cur, seq):
                 cur.execute("UPDATE instance_files SET path_id = NULL WHERE instance_id = 4")
                 cur.execute("UPDATE instances SET sequence = ? WHERE id = 4", (seq,))

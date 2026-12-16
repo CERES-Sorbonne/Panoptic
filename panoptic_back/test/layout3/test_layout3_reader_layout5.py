@@ -3,7 +3,7 @@ subimage rows / columns / deltas, weighted columns and deltas, set members by th
 what the front's adapter hides against the plugin path."""
 import pytest
 
-from layout3_harness import SHA, Db, make_api
+from layout3_harness import SHA, Db, commit, make_api
 from test_layout3_structure import SUB, add_sub
 from panoptic.core.databases.layout3.adapter import Adapter
 from panoptic.core.databases.layout3.adapter_writes import ApiWriter, HiddenPropertyError
@@ -12,7 +12,7 @@ from panoptic.core.databases.layout3.table_ids import (
     FILE_TAG_VALUES, INSTANCES, PROPERTIES, SUBIMAGES, SUBIMAGE_TAG_VALUES, SUBIMAGE_VALUES, TAGS,
     TAG_LISTS,
 )
-from panoptic.core.databases.layout3.writer import Delete, Row, Value
+from panoptic.core.databases.layout3.writer import Delete, Create, Update, Value
 
 
 @pytest.fixture
@@ -23,7 +23,7 @@ def db(tmp_path):
 
 
 def weighted(db, mode='file'):
-    c = db.commit(Row(PROPERTIES, -1, {'dtype': 'weighted_multi_tags', 'mode': mode, 'name': 'w',
+    c = db.commit(Create(PROPERTIES, -1, {'dtype': 'weighted_multi_tags', 'mode': mode, 'name': 'w',
                                        'tag_list_id': db.LIST_I if mode == 'file' else db.LIST_A}))
     return c.new_ids[(PROPERTIES, -1)]
 
@@ -37,10 +37,10 @@ def set_ids(r):
 
 def test_instance_lists_and_their_re_read_after_a_change(db):
     r = Reader(db.conn)
-    db.commit(Row(INSTANCES, 2, {'files': [[5, None], [2, None], [7, None]]}))
+    db.commit(Update(INSTANCES, 2, {'files': [[5, None], [2, None], [7, None]]}))
     assert r.instance_files([2]).lists() == {2: [(5, None), (2, None), (7, None)]}
     s = r.sequence()
-    db.commit(Row(INSTANCES, 2, {'files': [[7, None], [5, None]]}))     # reorder and remove
+    db.commit(Update(INSTANCES, 2, {'files': [[7, None], [5, None]]}))     # reorder and remove
     ch = r.changes_since(s)
     assert [i['id'] for i in ch.instances] == [2]
     assert ch.instance_lists == {2: [(7, None), (5, None)]}                # the whole list, in order
@@ -55,12 +55,12 @@ def test_instance_lists_and_their_re_read_after_a_change(db):
 
 def test_the_api_image_of_an_instance_is_position_0(tmp_path):
     api = make_api(tmp_path / 'data.db')
-    api.w.writer.commit('t', None, [Row(INSTANCES, 1, {'files': [[3, 3], [1, 1]]})])
+    api.w.writer.commit('t', None, [Update(INSTANCES, 1, {'files': [[3, 3], [1, 1]]})])
     inst = {i.id: i for i in api.a.get_instances()}
     assert (inst[1].sha1, inst[1].file_id) == (SHA[2], 3)
     assert [i.id for i in api.a.get_instances(file_id=1)] == []           # file 1 is not position 0
     assert sorted(i.id for i in api.a.get_instances(file_id=3)) == [1, 3]
-    api.w.writer.commit('t', None, [Row(INSTANCES, 1, {'files': []})])
+    api.w.writer.commit('t', None, [Update(INSTANCES, 1, {'files': []})])
     inst = {i.id: i for i in api.a.get_instances()}
     assert (inst[1].sha1, inst[1].file_id) == (None, None)                # as before: no image
     api.conn.close()
@@ -129,8 +129,8 @@ def test_set_members_by_the_tag_index(db):
     r = Reader(db.conn)
     sets = set_ids(r)
     (ip, il), (mp, ml), (sp, sl) = sets['instance_sets'], sets['file_sets'], sets['subimage_sets']
-    c = db.commit(Row(TAGS, -1, {'list_id': ml, 'value': 'run'}), Row(TAGS, -2, {'list_id': sl, 'value': 'faces'}),
-                  Row(TAGS, -3, {'list_id': il, 'value': 'train'}), Row(TAGS, -4, {'list_id': ml, 'value': 'other'}))
+    c = db.commit(Create(TAGS, -1, {'list_id': ml, 'value': 'run'}), Create(TAGS, -2, {'list_id': sl, 'value': 'faces'}),
+                  Create(TAGS, -3, {'list_id': il, 'value': 'train'}), Create(TAGS, -4, {'list_id': ml, 'value': 'other'}))
     run, faces, train, other = (c.new_ids[(TAGS, -i)] for i in (1, 2, 3, 4))
     _c, sub = add_sub(db)
     db.commit(Value(mp, 4, [run]), Value(mp, 2, [run, other]), Value(sp, sub, [faces], level=SUB),
@@ -157,13 +157,13 @@ def _hidden_setup(api):
     writer = api.w.writer
     r = Reader(api.conn)
     sets = set_ids(r)
-    c = writer.commit('plugin', None, [
-        Row(TAG_LISTS, -1, {'name': 'det'}),
-        Row(PROPERTIES, -1, {'dtype': 'weighted_multi_tags', 'mode': 'file', 'name': 'det',
+    c = commit(writer, 'plugin', None, [
+        Create(TAG_LISTS, -1, {'name': 'det'}),
+        Create(PROPERTIES, -1, {'dtype': 'weighted_multi_tags', 'mode': 'file', 'name': 'det',
                              'tag_list_id': -1}),
-        Row(TAGS, -1, {'list_id': -1, 'value': 'cat'}),
-        Row(TAGS, -2, {'list_id': sets['file_sets'][1], 'value': 'run'}),
-        Row(SUBIMAGES, -1, {'file_id': 1, 'x0': 0, 'y0': 0, 'x1': 10, 'y1': 10}),
+        Create(TAGS, -1, {'list_id': -1, 'value': 'cat'}),
+        Create(TAGS, -2, {'list_id': sets['file_sets'][1], 'value': 'run'}),
+        Create(SUBIMAGES, -1, {'file_id': 1, 'x0': 0, 'y0': 0, 'x1': 10, 'y1': 10}),
     ])
     det, cat, run, sub = (c.new_ids[(PROPERTIES, -1)], c.new_ids[(TAGS, -1)], c.new_ids[(TAGS, -2)],
                           c.new_ids[(SUBIMAGES, -1)])
@@ -233,7 +233,7 @@ def test_a_property_shown_again_brings_its_tags(tmp_path):
     det, cat, _run, _sub, _hidden = _hidden_setup(api)
     writer = api.w.writer
     s = api.a.reader.sequence()
-    writer.commit('plugin', None, [Row(PROPERTIES, det, {'dtype': 'multi_tags'})])
+    writer.commit('plugin', None, [Update(PROPERTIES, det, {'dtype': 'multi_tags'})])
     delta = api.a.get_delta(s)
     assert det in {p.id for p in delta['properties'] if p.operation != -1}
     assert cat in {t.id for t in delta['tags']}

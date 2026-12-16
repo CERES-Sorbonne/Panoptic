@@ -26,3 +26,7 @@ class ImportCsvTask(Task):
                 self._notify()
                 if self.is_cancelled():
                     break
+        skipped = len(self._import.skipped)
+        if skipped:   # rows the project changed under since the check (CsvImport._skip_stale_rows)
+            self.state.detail = f'{skipped} rows skipped: changed since the check'
+            self._notify()

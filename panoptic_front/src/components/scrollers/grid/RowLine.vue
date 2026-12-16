@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { useRowColumnStore, useRowEntryStore } from '@/data/composables/useRows'
 import Zoomable from '@/components/Zoomable.vue';
-import CenteredImage from '@/components/images/CenteredImage.vue';
 import MosaicImage from '@/components/images/MosaicImage.vue';
+import InstanceImage from '@/components/images/InstanceImage.vue';
 import SelectCircle from '@/components/inputs/SelectCircle.vue';
 import type { GroupInspector } from '@/core/group/inspector'
 import { ModalId, Property, PropertyType } from '@/data/models';
@@ -166,7 +166,7 @@ function showModal() {
                      size it is laid out at, and be corrected on each mount. -->
                 <MosaicImage v-if="cardView !== 'single' && pile?.slots.length > 1" :slots="pile.slots" :mode="cardView"
                     :width="props.imageSize - 1" :height="props.rowHeight - 4" />
-                <CenteredImage v-else :instance-id="image.id" :width="props.imageSize - 1" :height="props.rowHeight - 4" />
+                <InstanceImage v-else :instance-id="image.id" :width="props.imageSize - 1" :height="props.rowHeight - 4" />
                 <!-- Shown on CSS :hover rather than a mouseenter flag, which goes stale when the
                      scroller recycles this row (see tree/Image.vue). -->
                 <div class="h-100 box-shadow" :class="{ 'hover-only': !props.selected }" :style="{ width: props.imageSize + 'px' }"

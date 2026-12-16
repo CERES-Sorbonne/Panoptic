@@ -26,6 +26,26 @@ result rows and 5N log rows, written as one import group. Sizes used: 20k/200, 2
 
 The baseline is green: `test/layout3` plus `test/test_undo_redo.py` gives 546 passed and 143 skipped.
 
+**Status (end of 2026-12-15, see [datadb-deletions.md](datadb-deletions.md) §3.12).** The scripts
+below use the removed `Row` API and no longer import. Each fix has a test in the repo
+(`test_layout3_writer.py`, end of file, and `test_layout3_upgrade_5_to_6.py`).
+
+| # | Status |
+|---|---|
+| 1, 2, 3 | **Fixed** (deletions §3, re-measured) |
+| 5 | **Fixed**: `_flip` updates by `group_id`; a 33 000-commit group undoes and redoes |
+| 9 | **Fixed** (indexes): `commits_undo`, `commits_redo`. `/history` cost not changed |
+| 10 | **Fixed**: compaction stays below running write units (`open_group_ids`); joining a frozen commit is refused |
+| 11 | **Fixed**: self, repeated, other-list parents refused by the writer; cycles refused by the resolver in every list, also through undo and redo |
+| 12 | **Fixed** by decision E |
+| 13 | **Fixed**: open plugin commits are marked `undoable = 2`; leaked ones are dropped at project open |
+| 14 | **Fixed**: partial expression index `entity_log_hash`, used by `_revive` and compaction |
+| 15 | **Fixed**: `reserve_ids_through` is gone; a lone surrogate is a `ValueTypeError` / `WriteError` |
+| 16 | **Fixed** for `local` sources (IIIF names are URLs and stay free) |
+| 18 | **Fixed**: round-trip test in the repo |
+| 7 | **Probably fixed**: the per-subimage `k2` lookup is gone (`_add_owned`). Not re-measured |
+| 4, 6, 8, 17 | **Open: need a decision** (deletions §4 and the list there) |
+
 ---
 
 ## Summary

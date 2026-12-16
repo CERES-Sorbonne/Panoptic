@@ -59,17 +59,16 @@ function deleteGroup() {
     data.deletePropertyGroup(group.value.id)
 }
 
+// the group and its properties in one commit: one undo brings them all back. The default and
+// metadata groups (negative ids) are not stored: only their properties go.
 async function deleteProperties() {
-    let properties = data.propertyList.filter(p => p.propertyGroupId == props.node.groupId)
-    const commit: DbCommit = { emptyProperties: properties.map(p => p.id)}
+    const groupId = props.node.groupId
+    const properties = data.propertyList.filter(p => p.propertyGroupId == groupId)
+    const commit: DbCommit = {
+        emptyProperties: properties.map(p => p.id),
+        emptyPropertyGroups: groupId >= 0 ? [groupId] : [],
+    }
     await data.sendCommit(commit)
-
-    const commit2: DbCommit = { emptyPropertyGroups: [props.node.groupId] }
-    await data.sendCommit(commit2)
-    // if (props.node.groupId >= 0) {
-    //     await data.deletePropertyGroup(props.node.groupId)
-    // }
-
 }
 
 async function log(e) {

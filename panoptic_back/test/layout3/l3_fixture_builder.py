@@ -22,7 +22,7 @@ from panoptic.core.databases.data.system_properties import SYSTEM_PROPERTY_MAP
 from panoptic.core.databases.layout3 import codec
 from panoptic.core.databases.layout3.schema import create_set_properties, open_data_db, write_transaction
 from panoptic.core.databases.layout3.table_ids import PROPERTIES, PROPERTY_GROUPS, TAGS, TAG_LISTS
-from panoptic.core.databases.layout3.writer import Row, Value, Writer
+from panoptic.core.databases.layout3.writer import Create, Update, Value, Writer
 
 FIXTURES = Path(__file__).resolve().parents[1] / 'data' / 'layout3' / 'v2'
 TAG_DTYPES = {'tag', 'multi_tags'}
@@ -89,7 +89,7 @@ def build(name: str, path) -> Built:
     w.reserve_ids('tags', max_of('tags'))
     w.reserve_ids('property_groups', max_of('property_groups'))
 
-    rows = [Row(PROPERTY_GROUPS, g['id'], {'name': g['name']}) for g in init['property_groups']]
+    rows = [Update(PROPERTY_GROUPS, g['id'], {'name': g['name']}) for g in init['property_groups']]
     alive_groups = {g['id'] for g in init['property_groups']}
     for p in props:
         # v2 keeps a reference to a deleted group; the writer refuses a dangling reference
@@ -98,13 +98,13 @@ def build(name: str, path) -> Built:
             built.dangling_groups.add(p['id'])
         is_tag = p['dtype'] in TAG_DTYPES and not p['system_key']
         if is_tag:
-            rows.append(Row(TAG_LISTS, p['id'], {'name': p['name']}))
-        rows.append(Row(PROPERTIES, p['id'], {
+            rows.append(Update(TAG_LISTS, p['id'], {'name': p['name']}))
+        rows.append(Update(PROPERTIES, p['id'], {
             'dtype': p['dtype'], 'mode': _l3_mode(p), 'name': p['name'], 'access': p['access'],
             'system_key': p['system_key'], 'property_group_id': group,
             'tag_list_id': p['id'] if is_tag else None}))
     for t in init['tags']:
-        rows.append(Row(TAGS, t['id'], {'list_id': t['list_id'], 'parents': t['parents'],
+        rows.append(Update(TAGS, t['id'], {'list_id': t['list_id'], 'parents': t['parents'],
                                         'value': t['value'], 'color': t['color']}))
     if rows:
         w.commit('system', None, rows)

@@ -47,6 +47,9 @@ export interface ViewState {
     // Tree view: group headers stick to the top while their group is scrolled through.
     // Optional (undefined = on) so tabs persisted before the option still load.
     stickyGroups?: boolean
+    // Instances with several images: drawn as their cover ('single') or a mosaic. Optional
+    // (undefined = DEFAULT_INSTANCE_VIEW) so tabs persisted before the option still load.
+    instanceView?: CardView
     // Which collection (filter/sort/group pipeline) this view renders. Two views
     // may share one collectionId (computed once) or reference different ones.
     collectionId: string

@@ -583,7 +583,7 @@ def test_sub_sets_members_and_tree_refusals(project, iface):
     assert iface.set_members('subimage', top, direct=True) == subs[:1]
     assert iface.set_members('subimage', run) == subs
     # a parent of another kind is refused (cycles: the writer tests, ensure_set only creates)
-    with pytest.raises(ValueError, match='same list'):
+    with pytest.raises(ValueError, match='another tag list'):
         iface.ensure_set('image', 'x', parent=top)
     # undo the add call: the sub-set's members go, the parent's own stay
     project.undo()

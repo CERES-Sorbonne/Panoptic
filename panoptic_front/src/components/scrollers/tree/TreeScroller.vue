@@ -23,6 +23,8 @@ import { cellPointedKey, useCellHover } from '@/components/scrollers/cellHover';
 import { adjacentCellIn, revealOffset } from '@/components/scrollers/cellNavigation';
 import { useDataStore } from '@/data/stores/dataStore';
 import { cellFullText } from './cellDisplay';
+import { pileSlots } from '@/core/piles';
+import { mosaicSlotCount } from '@/components/scrollers/types';
 
 const panoptic = usePanopticStore()
 const columnStore = useRowColumnStore()
@@ -105,7 +107,15 @@ const WIDTH_OFFSET = 17
 const contentWidth = computed(() => Math.max(0, props.width - WIDTH_OFFSET))
 
 const visiblePropertiesNb = computed(() => props.properties.length)
-const visiblePropertiesCluster = computed(() => props.properties.filter(p => p.mode == PropertyMode.sha1))
+// The card level's property, drawn as a header on each pile (value + count). The header owns the
+// value, so it is left out of the rows below.
+const pileHeaderProperty = computed<Property | undefined>(() => {
+    props.manager?.result
+    const level = props.manager?.cardLevel
+    if (!level) return undefined
+    return useDataStore().properties[level.propertyId]
+})
+const visiblePropertiesCluster = computed(() => props.properties.filter(p => p.mode == PropertyMode.sha1 && p.id !== pileHeaderProperty.value?.id))
 const visiblePropertiesClusterNb = computed(() => visiblePropertiesCluster.value.length)
 
 // ── Layout ──────────────────────────────────────────────────────────────────
@@ -118,6 +128,7 @@ function lineParams(): TreeLineParams {
         imageSize: props.imageSize,
         propertyCount: visiblePropertiesNb.value,
         pilePropertyCount: visiblePropertiesClusterNb.value,
+        pileHeader: !!pileHeaderProperty.value,
         indent: !sticky.value,
     }
 }
@@ -278,10 +289,16 @@ const windowIds = computed(() => {
     const host = props.manager.result
     const colIds = columnStore.instanceIds()
     const slots: number[] = []
+    const mosaicTiles = mosaicSlotCount(props.manager?.cardLevel?.view ?? 'single')
     for (const line of layout.between(r.prefetch[0], r.prefetch[1], 500)) {
         if (line.index < 0) continue
         const item = leafLine(host, line.node, line.index, geometry)
-        if (item) lineFirstSlots(host, item, slots)
+        if (!item) continue
+        lineFirstSlots(host, item, slots)
+        // A pile drawn as a mosaic also shows its next images: load them too.
+        const pile = mosaicTiles > 1 ? host.pileIndex.get(item.groupId) : undefined
+        if (pile) for (let k = item.start; k < item.start + item.count; k++)
+            slots.push(...pileSlots(pile, k).slice(1, mosaicTiles))
     }
     const ids: number[] = []
     for (const slot of slots) {
@@ -290,7 +307,13 @@ const windowIds = computed(() => {
     }
     return ids
 })
-const windowPropIds = computed(() => props.properties?.map(p => p.id) ?? [])
+// The pile header's property is loaded too, even when it is not a visible column.
+const windowPropIds = computed(() => {
+    const ids = props.properties?.map(p => p.id) ?? []
+    const header = pileHeaderProperty.value?.id
+    if (header !== undefined && !ids.includes(header)) ids.push(header)
+    return ids
+})
 
 defineExpose({
     scrollTo,
@@ -342,7 +365,7 @@ watch(sticky, () => nextTick(resized))
 // The visible properties only change the line height: no line is given another range, so nothing is
 // re-rendered by the scroller (the cards redraw their property rows themselves). Runs before the
 // render (flush 'pre'), so the taller cards are never drawn at the old positions.
-watch([visiblePropertiesNb, visiblePropertiesClusterNb], () => {
+watch([visiblePropertiesNb, visiblePropertiesClusterNb, pileHeaderProperty], () => {
     if (!geometry.setParams(lineParams())) return
     layout.refresh()
     vs.value?.relayout({ anchor: 'scale' })
@@ -384,7 +407,7 @@ watch(() => props.manager.version.value, triggerUpdate)
                         :parent-ids="imageLineParents(line.node)" @scroll="scrollTo"
                         @hover="v => hoverGroupBorder = v" @unhover="hoverGroupBorder = -1" />
                     <PileLine v-else :image-size="imageItem(line)!.imageSize" :item="imageItem(line)!"
-                        :result="props.manager.result" :properties="visiblePropertiesCluster"
+                        :result="props.manager.result" :properties="visiblePropertiesCluster" :header-property="pileHeaderProperty"
                         :sha1-scores="props.sha1Scores" :preview="props.preview"
                         @update:selected-image="e => updateImageSelection(e, imageItem(line)!)"
                         :parent-ids="imageLineParents(line.node)" @scroll="scrollTo"

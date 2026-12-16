@@ -748,6 +748,10 @@ export type RowBaseBatch = {
     pathIds?: (number | null)[] | number[][]
     /** instance: the cover's full path; file: every full path of the file */
     paths?: (string | null)[] | (string | null)[][]
+    /** instance only: how many images the instance has */
+    fileCounts?: number[]
+    /** instance only: the hashes of all its images when it has several (cover first), else null */
+    imageHashes?: (string[] | null)[]
     /** file only */
     sizes?: number[]
     kinds?: number[]

@@ -53,6 +53,15 @@ class ValueTypeError(ValueError):
 # ---------------------------------------------------------------------------------------------
 # values
 
+def is_utf8(text: str) -> bool:
+    """Whether SQLite can store `text`: False for a lone surrogate (`json.loads('"\\ud800"')`)."""
+    try:
+        text.encode('utf-8')
+        return True
+    except UnicodeEncodeError:
+        return False
+
+
 def encode_value(dtype: str, value):
     """Check an API value against its property type and return the native value to store.
 
@@ -75,6 +84,8 @@ def encode_value(dtype: str, value):
     if dtype in TEXT_DTYPES:
         if not isinstance(value, str):
             raise ValueTypeError(dtype, value, "expected a string")
+        if not is_utf8(value):
+            raise ValueTypeError(dtype, value, "expected valid text (a lone surrogate)")
         return str(value)
     if dtype == TAG:
         return encode_tag_id(value, dtype)

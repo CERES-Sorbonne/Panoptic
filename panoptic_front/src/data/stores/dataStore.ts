@@ -6,6 +6,7 @@ import {
     LoadResult, Property, PropertyGroup, PropertyGroupId, PropertyGroupIndex,
     PropertyGroupNode, PropertyGroupOrder, PropertyIndex, PropertyMode, PropertyType,
     RootNode, SourceNode, Tag, TagIndex, UIDataKeys, deletedID, deletedName,
+    FILE_COUNT_KEY, FILE_COUNT_PROP_ID,
 } from '../models'
 import { buildPropertyGroupOrder, objValues } from '../lib/builders'
 import {
@@ -142,6 +143,22 @@ export const useDataStore = defineStore('dataStore', () => {
             subimageColumnStore.registerProperty(property.id, property.type, property.mode, property.systemKey)
         }
         _registerPathColumn()
+        _registerFileCountProperty()
+    }
+
+    // file_count: a read-only number on instance rows, how many images the instance has. Made up
+    // here (no project row): the counts come with the instance rows (`file_counts`).
+    function _registerFileCountProperty() {
+        if (FILE_COUNT_PROP_ID in properties.value) return
+        properties.value[FILE_COUNT_PROP_ID] = {
+            id: FILE_COUNT_PROP_ID, name: FILE_COUNT_KEY, type: PropertyType.number,
+            mode: PropertyMode.id, systemKey: FILE_COUNT_KEY, access: 'read',
+            propertyGroupId: PropertyGroupId.METADATA,
+        }
+        columnStore.registerProperty(FILE_COUNT_PROP_ID, PropertyType.number, PropertyMode.id)
+        fileColumnStore.registerProperty(FILE_COUNT_PROP_ID, PropertyType.number, PropertyMode.id)
+        subimageColumnStore.registerProperty(FILE_COUNT_PROP_ID, PropertyType.number, PropertyMode.id, FILE_COUNT_KEY)
+        columnStore.registerDerived(FILE_COUNT_PROP_ID, [], () => (slot: number) => columnStore.fileCountOf(slot))
     }
 
     // The path column is not streamed: every path is a folder path plus a file name, and both
@@ -487,6 +504,19 @@ export const useDataStore = defineStore('dataStore', () => {
     // changed instances. Their rows and values come through the main delta, above.
     function applyInstanceLevelDelta(ld: LevelDelta) {
         if (ld.ids?.length && ld.parents) columnStore.setParents(ld.ids, ld.parents)
+        if (ld.ids?.length && ld.fileCounts) {
+            const loaded = columnStore.fullColumnStatus[FILE_COUNT_PROP_ID] === 'loaded'
+            const ids = columnStore.instanceIds()
+            for (const s of columnStore.setFileCounts(ld.ids, ld.fileCounts, ld.imageHashes)) {
+                if (loaded) columnStore.writeSlot(FILE_COUNT_PROP_ID, s, columnStore.fileCountOf(s))
+                const entry = instanceStore.instanceData[ids[s]]
+                if (entry) {
+                    entry.properties[FILE_COUNT_PROP_ID] = columnStore.fileCountOf(s)
+                    entry[FILE_COUNT_KEY] = columnStore.fileCountOf(s)
+                }
+                dirtyInstances.add(ids[s])
+            }
+        }
     }
 
     // The subimage part of `/delta?levels=subimage`: new rows, changed rectangles, removed rows

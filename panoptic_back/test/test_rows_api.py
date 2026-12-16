@@ -267,3 +267,26 @@ def test_rows_by_ids(project, client):
     sub = client.post('/projects/p/rows/subimage/rows', json={'ids': [subs[1]]}).json()
     assert sub['parents'] == [fid] and sub['x0'] == [0.25]
     assert client.post('/projects/p/rows/nope/rows', json={'ids': [1]}).status_code == 404
+
+
+def test_instance_rows_file_counts(project, client):
+    """`file_counts` on instance rows (the front's `file_count` property), in the base and in
+    the instance level delta when an instance gets several images."""
+    from panoptic.core.databases.data.models import Instance, UpsertCommit
+    base = _base(client, 'instance')
+    assert base['file_counts'] == [1] * len(base['ids'])
+    assert base['image_hashes'] == [None] * len(base['ids'])
+    since = client.get('/projects/p/delta', params={'since': 0}).json()['state']['max_sequence']
+    a, b = project.get_instances()[:2]
+    ids = project.allocate_instances(1)
+    new_id = ids.start if isinstance(ids, range) else ids
+    commit = UpsertCommit()
+    commit.instances[new_id] = Instance(id=new_id, file_id=a.file_id, sha1=a.sha1)
+    commit.instance_images[new_id] = [(a.sha1, a.file_id), (b.sha1, b.file_id)]
+    project.apply_upsert_commit('test', commit)
+    ld = client.get('/projects/p/delta', params={'since': since, 'levels': 'instance'}).json()['level_deltas']
+    assert ld['instance']['ids'] == [new_id]
+    assert ld['instance']['file_counts'] == [2]
+    assert ld['instance']['image_hashes'] == [[a.sha1, b.sha1]]
+    base = _base(client, 'instance')
+    assert dict(zip(base['ids'], base['file_counts']))[new_id] == 2

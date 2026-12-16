@@ -199,6 +199,23 @@ def test_partial_update_preserves_untouched_fields(project):
     assert after.system_key is None
 
 
+def test_the_fronts_display_groups_read_as_no_group(project):
+    """The front sends an ungrouped property with its display group (DEFAULT -1, METADATA -2):
+    a rename or a move to the default group must not be refused as an unknown placeholder."""
+    gid = project.allocate_property_groups(1)
+    gid = gid if isinstance(gid, int) else list(gid)[0]
+    upsert_commit_route(UpsertRequest(property_groups=[{'id': gid, 'name': 'G'}]), project)
+    res = upsert_commit_route(UpsertRequest(properties=[
+        {'id': -1, 'name': 'note', 'type': 'text', 'mode': 'sha1', 'property_group_id': -1}]), project)
+    pid = res['properties'][0]['id']
+    group = lambda: next(p for p in project.get_properties() if p.id == pid).property_group_id
+    assert group() is None
+    upsert_commit_route(UpsertRequest(properties=[{'id': pid, 'property_group_id': gid}]), project)
+    assert group() == gid
+    upsert_commit_route(UpsertRequest(properties=[{'id': pid, 'name': 'n', 'property_group_id': -1}]), project)
+    assert group() is None
+
+
 def test_create_update_and_delete_normal_property(project):
     res = upsert_commit_route(
         UpsertRequest(properties=[{'id': -1, 'name': 'note', 'type': 'text', 'mode': 'sha1'}]),

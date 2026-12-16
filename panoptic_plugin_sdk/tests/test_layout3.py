@@ -303,5 +303,5 @@ def test_sub_sets_and_row_edits_in_a_unit(data, project):
     # outside a unit: one tag row per (row, set), present rows skipped
     data.add_to_set('subimage', run, subs)
     assert data.set_members('subimage', run, direct=True) == subs
-    with pytest.raises(ValueError, match='same list'):
+    with pytest.raises(ValueError, match='another tag list'):
         data.ensure_set('image', 'x', parent=top)

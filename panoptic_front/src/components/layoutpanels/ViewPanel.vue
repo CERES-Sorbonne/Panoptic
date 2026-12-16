@@ -17,6 +17,8 @@ import wTT from '@/components/tooltips/withToolTip.vue'
 import { useCurrentTab } from '@/data/composables/useCurrentTab'
 import { rowKindKey } from '@/data/composables/useRows'
 import { rowSource } from '@/data/stores/columnStore'
+import { DEFAULT_INSTANCE_VIEW, instanceViewKey } from '@/components/images/instanceView'
+import { VIEW_MODES } from '@/components/scrollers/types'
 
 const props = defineProps<{
     viewIndex: number
@@ -42,6 +44,17 @@ const mapParentNotice = computed(() => rowKind.value === 'subimage' && view.valu
 // The group view was previously named "cluster"; views persisted before the rename still
 // carry that type, so both values map to it.
 const isGroupView = computed(() => view.value?.type == 'group' || view.value?.type == 'cluster')
+
+// How this pane draws an instance with several images (cells read it through instanceViewKey).
+const instanceView = computed(() => view.value?.instanceView ?? DEFAULT_INSTANCE_VIEW)
+provide(instanceViewKey, () => instanceView.value)
+const instanceViewIcon = computed(() => VIEW_MODES.find(m => m.mode === instanceView.value)?.icon ?? 'bi-square')
+
+function cycleInstanceView() {
+    if (!view.value) return
+    const i = VIEW_MODES.findIndex(m => m.mode === instanceView.value)
+    view.value.instanceView = VIEW_MODES[(i + 1) % VIEW_MODES.length].mode
+}
 
 function toggleStickyGroups() {
     if (!view.value) return
@@ -122,6 +135,14 @@ onUnmounted(() => {
                 <wTT :message="'main.nav.toggle_properties'" pos="bottom">
                     <button class="tab-tool" @click="toggleProperties">
                         <i :class="view.showProperties ? 'bi bi-eye' : 'bi bi-eye-slash'"></i>
+                    </button>
+                </wTT>
+
+                <!-- Instance rows: instances with several images as a mosaic or their cover -->
+                <wTT v-if="rowKind === 'instance' && (view.type == 'tree' || view.type == 'grid')"
+                    :message="'main.nav.instance_view_' + instanceView.replace('-', '_')" pos="bottom">
+                    <button class="tab-tool" @click="cycleInstanceView">
+                        <i class="bi" :class="instanceViewIcon"></i>
                     </button>
                 </wTT>
 

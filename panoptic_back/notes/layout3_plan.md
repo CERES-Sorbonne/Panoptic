@@ -1939,7 +1939,8 @@ warning. Backend stopped by PID.
 - **Real erase**: out of scope (user's decision). Today only compaction erases; a targeted erase
   (privacy: one picture, its history and media, now) needs its own design: drop the entity's log
   rows at every commit, not only below a horizon, and what to do with commits it empties.
-- **Open plugin commit marker (proposal, not implemented)**: with step 9, `undoable = 0` means
+- **Open plugin commit marker: done 2026-12-15, as `undoable = 2`** (not 0: a frozen
+  compaction commit must stay apart; see opti/datadb-review.md #13). The proposal was: with step 9, `undoable = 0` means
   only "baseline" or "frozen by a running compaction" (always ≤ `baseline.pending`). Proposal:
   open a plugin commit with `undoable = 0` (and `active = 0`, `redoable = 0`), and set
   `undoable = 1` when it is applied. An open plugin commit is then `id > COALESCE(pending,

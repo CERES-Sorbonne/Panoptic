@@ -26,7 +26,7 @@ from typing import Any
 from . import models as m
 from .db import schema as s
 from .db.connection import ConnectionPool, ProjectVersionError  # noqa: F401 (re-exported)
-from .db.layout3 import plugin_api as l5
+from .db.layout3 import placeholders, plugin_api as l5
 from .db.layout3.adapter import L3_MODE, Adapter
 from .db.layout3.adapter_writes import ApiWriter, _Translation
 from .db.layout3.writer import TagRow, Value, Writer
@@ -461,7 +461,7 @@ class WriteUnit:
         return m.CommitResult(commit=None, ids=ids, pending=True)
 
     def add_rows(self, rows: list) -> None:
-        """Writer `Row` / `Delete` changes (the layout 5 API)."""
+        """Writer `Create` / `Update` / `Delete` changes (the layout 5 API)."""
         if self.commit_id is None:
             self._open()
         self.rows.extend(rows)
@@ -533,7 +533,10 @@ class WriteUnit:
             changes = self.translation.changes() if self.translation is not None else []
             changes += [*self.rows, *self.cells.values(), *self.tag_rows.values()]
             with self.data.pool.data_writer() as conn:
-                Writer(conn).flush_plugin_commit(self.commit_id, changes)
+                writer = Writer(conn)
+                # the translation's own placeholders (the tag list of a new tag property)
+                changes, _ids = placeholders.resolve(conn, writer.reserve_ids, changes)
+                writer.flush_plugin_commit(self.commit_id, changes)
         except BaseException:
             self.drop()
             raise

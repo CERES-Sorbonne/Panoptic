@@ -22,6 +22,9 @@ const props = defineProps<{
     // Fill the whole box instead of fitting inside it: the image is scaled up until it covers
     // width AND height, and the overflow is cropped (centred, so it crops evenly on both sides).
     cover?:      boolean
+    // Another image of the instance (one of its files, by hash) instead of its cover. Its size
+    // is read from the loaded image.
+    sha1?:       string
 }>()
 
 const panoptic   = usePanopticStore()
@@ -31,9 +34,16 @@ const loadedUrl  = ref<string | null>(null)
 const activeUrl  = ref('')
 let loadTimer: ReturnType<typeof setTimeout> | null = null
 
-const sha1 = computed(() => instanceStore.instanceData[props.instanceId]?.sha1 as string | undefined)
-const imageWidth  = computed(() => instanceStore.instanceData[props.instanceId]?.width  as number | undefined)
-const imageHeight = computed(() => instanceStore.instanceData[props.instanceId]?.height as number | undefined)
+const entrySha1 = computed(() => instanceStore.instanceData[props.instanceId]?.sha1 as string | undefined)
+const sha1 = computed(() => props.sha1 ?? entrySha1.value)
+// The entry's size is its cover's: another image of the instance has its own.
+const ownImage = computed(() => !props.sha1 || props.sha1 === entrySha1.value)
+const imageWidth  = computed(() => ownImage.value
+    ? instanceStore.instanceData[props.instanceId]?.width as number | undefined
+    : natural.value?.w)
+const imageHeight = computed(() => ownImage.value
+    ? instanceStore.instanceData[props.instanceId]?.height as number | undefined
+    : natural.value?.h)
 // Subimage rows: the rectangle of the file image shown, fractions of its EXIF-rotated frame
 // (the frame the thumbnails are stored in).
 const crop = computed(() => instanceStore.instanceData[props.instanceId]?.crop)

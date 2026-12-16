@@ -12,6 +12,7 @@ from layout3_harness import SHA, make_api, set_values
 from panoptic.core.databases.data.models import Sha1Value, UpsertCommit
 from panoptic.core.databases.layout3 import codec
 from panoptic.core.databases.layout3.adapter import FileModeError, commit_timestamp, local_datetime
+from panoptic.core.databases.layout3.errors import WriteError
 from panoptic.core.databases.layout3.schema import write_transaction
 
 TS_RE = re.compile(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}')
@@ -242,7 +243,8 @@ def test_delta_tag_delete_and_undo(api):
     s = api.a.reader.sequence()
     api.w.undo('alice')
     d = delta(api, s)
-    assert [t['id'] for t in d['chunk']['tags']] == [T['a']]
+    # a back, and b: its parent link was hidden while a was dead
+    assert [t['id'] for t in d['chunk']['tags']] == [T['a'], T['b']]
     assert d['instance_values'] == [{'property_id': P['tags'], 'ids': [1],
                                      'values': [js(sorted([T['a'], T['b']]))]}]
 
@@ -258,9 +260,51 @@ def test_delta_group_delete_and_schema_upserts(api):
     assert [(p['id'], p['name']) for p in d['chunk']['properties']] == [(api.P['num'], 'renamed')]
 
 
+def test_a_deleted_group_is_hidden_from_its_properties_and_back_on_undo(api):
+    """A reference to a deleted schema row reads as absent; the row keeps it, so the undo of
+    the delete brings the link back, in reads and in the delta (datadb-deletions.md §4 A)."""
+    g = api.w.allocate('property_groups', 1)[0]
+    api.w.upsert({'property_groups': [{'id': g, 'name': 'G'}],
+                  'properties': [{'id': api.P['num'], 'property_group_id': g}]}, author='alice')
+    group_of = lambda: {p.id: p.property_group_id for p in api.a.get_properties()}[api.P['num']]
+    assert group_of() == g
+    api.w.delete({'empty_property_groups': [g]}, author='alice')
+    assert group_of() is None and api.a.reader.property(api.P['num'])['property_group_id'] is None
+    # an update from a caller that saw no group keeps the hidden one
+    api.w.upsert({'properties': [{'id': api.P['num'], 'name': 'renamed'}]}, author='bob')
+    # ... but no write points a property at a dead group
+    with pytest.raises(WriteError):
+        api.w.upsert({'properties': [{'id': api.P['text'], 'property_group_id': g}]}, author='bob')
+    s = api.a.reader.sequence()
+    api.w.undo('alice')
+    assert group_of() == g
+    d = delta(api, s)
+    assert [(p['id'], p['property_group_id']) for p in d['chunk']['properties']] == [(api.P['num'], g)]
+
+
+def test_a_deleted_parent_tag_is_hidden_from_its_children_and_back_on_undo(api):
+    T = api.T
+    parents_of_b = lambda: {t.id: t.parents for t in api.a.get_tags()}[T['b']]
+    assert parents_of_b() == [T['a']]
+    api.w.delete({'empty_tags': [T['a']]}, author='alice')
+    assert parents_of_b() == []
+    # an update of the child that names no parent keeps the hidden one
+    api.w.upsert({'tags': [{'id': T['b'], 'value': 'b2', 'parents': []}]}, author='bob')
+    # ... but no write gives a tag a dead parent
+    with pytest.raises(WriteError):
+        api.w.upsert({'tags': [{'id': -1, 'property_id': api.P['tags'], 'value': 'c',
+                                'parents': [T['a']]}]}, author='bob')
+    s = api.a.reader.sequence()
+    api.w.undo('alice')
+    assert parents_of_b() == [T['a']]
+    d = delta(api, s)
+    assert {t['id']: t['parents'] for t in d['chunk']['tags']} == {T['a']: [], T['b']: [T['a']]}
+
+
 def test_delta_sequence_moves_past_a_window_with_nothing_to_send(api):
     s = api.a.reader.sequence()
-    api.w.allocate('tags', 3)                     # takes a sequence, stamps no row
+    with write_transaction(api.conn):             # takes a sequence, stamps no row
+        pass
     d = delta(api, s)
     assert d['state']['max_sequence'] == s + 1 and d.get('chunk') is None
 

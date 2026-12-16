@@ -23,7 +23,7 @@ from panoptic.core.databases.layout3.table_ids import (
 from panoptic.core.databases.layout3.upgrade import (
     fresh_signature, schema_signature, upgrade_file, upgrade_project,
 )
-from panoptic.core.databases.layout3.writer import Row, Value, Writer
+from panoptic.core.databases.layout3.writer import Create, Update, Value, Writer
 
 pytestmark = pytest.mark.skip(reason='migration to layout 5 deferred (step 7)')
 
@@ -129,13 +129,13 @@ def history(tmp_path):
     db = Db(tmp_path / 'data.db')
     _c, ids = import_tree(db)
     iid, img = ids['instances'][0], ids['images'][0]
-    hint_off = db.commit(Row(INSTANCES, iid, {'images': [[img, None]]}))
+    hint_off = db.commit(Update(INSTANCES, iid, {'images': [[img, None]]}))
     db.set_num(5)
     db.set_tags([db.A1, db.A2])
-    undone = db.commit(Row(INSTANCES, ids['instances'][1], {'images': [[ids['images'][1], None]]}))
+    undone = db.commit(Update(INSTANCES, ids['instances'][1], {'images': [[ids['images'][1], None]]}))
     db.undo()
-    db.commit(Row(INSTANCES, ids['instances'][2], {'key': 'renamed'}))
-    gone = db.commit(Row(PROPERTIES, -1, {'dtype': 'text', 'mode': 'instance', 'name': 'gone'}))
+    db.commit(Update(INSTANCES, ids['instances'][2], {'key': 'renamed'}))
+    gone = db.commit(Create(PROPERTIES, -1, {'dtype': 'text', 'mode': 'instance', 'name': 'gone'}))
     gone_id = gone.new_ids[(PROPERTIES, -1)]
     db.commit(Value(gone_id, 1, 'x'))
     db.delete(PROPERTIES, gone_id)
@@ -240,7 +240,7 @@ def test_undo_redo_after_the_upgrade(history):
         assert w.redo('u1') and replay(conn) == result_rows(conn)
         # new writes on the upgraded file, sets included
         sets = dict(conn.execute("SELECT system_key, tag_list_id FROM properties WHERE system_key IS NOT NULL"))
-        c = w.commit('ui', 'u1', [Row(INSTANCES, info['iid'], {'images': [[info['img'], info['file']]]})])
+        c = w.commit('ui', 'u1', [Update(INSTANCES, info['iid'], {'images': [[info['img'], info['file']]]})])
         assert c is not None and hint() == [(info['img'], info['file'])]
         assert sets.keys() == set(SET_SYSTEM_KEYS)
         assert replay(conn) == result_rows(conn)

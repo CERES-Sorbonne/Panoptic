@@ -20,6 +20,16 @@ export function isReadonly(property: Property): boolean {
     return Boolean(property.systemKey) || property.access === 'read'
 }
 
+// Properties the front makes up: listed with the others, but they have no row in the
+// project and their values are computed here, so their ids are never sent to the backend.
+// file_count: how many images an instance has (instance rows only).
+export const FILE_COUNT_PROP_ID = -20
+export const FILE_COUNT_KEY = 'file_count'
+
+export function isLocalProperty(propertyId: number): boolean {
+    return propertyId === FILE_COUNT_PROP_ID
+}
+
 export interface PropertyDescription extends Property {
     col: number
 }

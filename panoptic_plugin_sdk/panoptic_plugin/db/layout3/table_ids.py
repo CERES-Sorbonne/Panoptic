@@ -271,3 +271,23 @@ def value_table_id(mode: str, dtype: str, level: str | None = None) -> int:
         raise ValueError(f"a property of mode {mode!r} has no {level!r} cells")
     table = _TAG_TABLE if dtype in TAG_ROW_DTYPES else _VALUE_TABLE
     return table[level]
+
+
+
+def hidden_cells(table_id: int, dtype: str | None, alias: str = '') -> str | None:
+    """SQL condition true on the hidden cells of a value or tag table, or None when the table
+    has none: a dead tag keeps its rows and the `tag` cells holding it, hidden until it comes
+    back or `vacuum` removes them (01 §3, hidden rows). `dtype` is the property's; `alias` the
+    table's alias with its dot. `+` keeps SQLite on the primary key: readers rely on key order."""
+    if table_id in TAG_TABLE_IDS:
+        return f"+{alias}tag_id NOT IN (SELECT id FROM tags)"
+    if dtype == 'tag':   # a value that is no tag id at all (text, 0) is invalid, not hidden
+        return (f"(typeof({alias}value) = 'integer' AND {alias}value >= 1 "
+                f"AND +{alias}value NOT IN (SELECT id FROM tags))")
+    return None
+
+
+def visible_cells(table_id: int, dtype: str | None, alias: str = '') -> str:
+    """`hidden_cells` as a filter keeping the cells a reader sees: ' AND NOT ...', or ''."""
+    hidden = hidden_cells(table_id, dtype, alias)
+    return '' if hidden is None else f" AND NOT {hidden}"

@@ -162,7 +162,7 @@ def test_tag_and_group_deletes(api):
     set_values(api, iv=[(P['tags'], 1, [T['a'], T['b']])])
     api.w.delete({'empty_tags': [T['a']]}, author='a')
     assert cell(api, P['tags'], 1) == [T['b']]
-    assert api.a.get_tags(id=T['b'])[0].parents == [T['a']]  # served as stored, as v2 did
+    assert api.a.get_tags(id=T['b'])[0].parents == []        # a dead parent is hidden (§4 A)
     (g,) = api.w.allocate('property_groups', 1)
     api.w.upsert({'property_groups': [{'id': g, 'name': 'G'}]}, author='a')
     api.w.delete({'empty_property_groups': [g], 'empty_instance_values': [[P['tags'], 1]]}, author='a')

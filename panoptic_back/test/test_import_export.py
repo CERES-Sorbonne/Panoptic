@@ -9,6 +9,7 @@ import pytest
 
 from instance_helpers import add_instance_per_path
 
+from panoptic.core.databases.data.models import Instance, UpsertCommit
 from panoptic.core.project.project import Project
 
 DATA = Path(__file__).parent / 'data'
@@ -455,6 +456,34 @@ def test_id_reimport_refuses_deleted_and_pathless_ids(project, tmp_path):
     assert reasons == {0: 'deleted', 1: 'no_path', 2: 'path_not_found', 3: 'invalid_id'}
     ids = {i.id for i in project.get_instances()}
     assert gone not in ids and 6000 not in ids and 6001 not in ids
+
+
+def test_id_import_skips_rows_changed_since_the_check(project, tmp_path):
+    """Rows mapped by verify_mapping that the project changed under before the import starts
+    are skipped with verify_mapping's reason; the rest of the CSV is imported."""
+    seven, eight = _instance_of(project, 'number_7.png'), _instance_of(project, 'number_8.png')
+    csv_path = tmp_path / 'stale.csv'
+    csv_path.write_text(f'id;path;note[text]\n'
+                        f'{seven};;kept\n'
+                        f'{eight};;gone\n'
+                        f'9400;images/4-6/number_4.png;undone\n'
+                        f'9401;images/4-6/number_5.png;new\n')
+    project.importer.parse_headers(str(csv_path))
+    mapping = project.importer.verify_mapping(relative=True)
+    assert mapping['missing_rows'] == [] and mapping['preview']['created'] == 2
+    # meanwhile: instance `eight` is deleted, and 9400 is created then undone (its id is used)
+    project.delete_instances([eight])
+    sha1 = next(i.sha1 for i in project.get_instances() if i.id == seven)
+    project.apply_upsert_commit('ui', UpsertCommit(instances={9400: Instance(id=9400, file_id=None, sha1=sha1)}))
+    project.undo()
+    job = project.importer._take_import(None, None, False)
+    for _ in job.run():
+        pass
+    assert job.skipped == {1: 'deleted', 2: 'deleted'}
+    ids = {i.id for i in project.get_instances()}
+    assert eight not in ids and 9400 not in ids and 9401 in ids
+    values = _values_by_file(project)
+    assert values['number_7.png'] == {'note': 'kept'} and values['number_5.png'] == {'note': 'new'}
 
 
 def test_id_reimport_sha1_conflict(project, tmp_path):

@@ -49,6 +49,9 @@ export const BORDER = 2 // Image.vue's .full-container 1px border on each side, 
 // Row height of a card line: the image plus one row per property drawn under it (the first one
 // taller), plus the line's bottom margin. Depends on the image size actually rendered on that
 // line, not on the imageSize prop (see fillWidths).
+// Height of a pile's header row (Image.vue .pile-header).
+export const PILE_HEADER_SIZE = 26
+
 export function cardLineSize(imgSize: number, propertyCount: number): number {
     let offset = 0
     if (propertyCount > 0) offset += 28
@@ -92,13 +95,15 @@ export interface TreeLineParams {
     imageSize: number
     propertyCount: number
     pilePropertyCount: number
+    // Piles draw a header row (card-level value + count) above their image.
+    pileHeader?: boolean
     // Image lines draw their ancestors' indent columns (non-sticky tree): depth + 1 columns are
     // reserved off their width.
     indent?: boolean
 }
 
 const sameParams = (a: TreeLineParams, b: TreeLineParams) => a.contentWidth === b.contentWidth
-    && a.imageSize === b.imageSize && a.propertyCount === b.propertyCount && a.pilePropertyCount === b.pilePropertyCount && !!a.indent === !!b.indent
+    && a.imageSize === b.imageSize && a.propertyCount === b.propertyCount && a.pilePropertyCount === b.pilePropertyCount && !!a.pileHeader === !!b.pileHeader && !!a.indent === !!b.indent
 
 /**
  * Line geometry: a leaf's lines depend only on whether it is piled and the params — so it is
@@ -131,7 +136,8 @@ export class TreeGeometry {
         // blowing its images up to fill the leftover space; the empty slots are simulated
         // (reserved, not rendered) so alignment across lines stays consistent.
         const { lineImgSize, cardWidths } = fillWidths(width, perLine)
-        const size = cardLineSize(lineImgSize, piled ? p.pilePropertyCount : p.propertyCount)
+        let size = cardLineSize(lineImgSize, piled ? p.pilePropertyCount : p.propertyCount)
+        if (piled && p.pileHeader) size += PILE_HEADER_SIZE
         this.cache.set(k, g = { perLine, lineImgSize, cardWidths, size })
         return g
     }

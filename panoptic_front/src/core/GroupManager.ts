@@ -129,10 +129,22 @@ export class GroupManager implements ClusterOpsHost, GroupInspector {
         }
     }
 
-    // Cards by sha1: the old sha1 mode, kept as a shortcut for the toggles.
+    // The key of the "image unique" mode: instances stacked by their file (file_id; sha1 on
+    // projects without file ids).
+    get uniqueImageProp(): number | null {
+        return this.col.systemProps?.FILE_ID ?? this.col.systemProps?.SHA1 ?? null
+    }
+
+    // "Image unique" mode (formerly sha1 mode): the last level is uniqueImageProp drawn as cards.
     get sha1Mode(): boolean {
-        const sha1 = this.col.systemProps?.SHA1
-        return sha1 != null && this.cardLevel?.propertyId === sha1
+        const key = this.uniqueImageProp
+        return key != null && this.cardLevel?.propertyId === key
+    }
+
+    // The level of the "image unique" mode: pinned last, neither removed nor turned to headers
+    // from the group bar. Only the mode itself (setSha1Mode, a row kind change) takes it away.
+    isLockedLevel(propertyId: number): boolean {
+        return this.sha1Mode && propertyId === this.uniqueImageProp
     }
 
     // The property of the card level in the state, whether or not these rows have it.
@@ -148,7 +160,7 @@ export class GroupManager implements ClusterOpsHost, GroupInspector {
             this.state = reactive(createGroupState())
         }
         this.result = new GroupResult()
-        normalizeGroupState(this.state, this.col.systemProps?.SHA1 ?? null)
+        normalizeGroupState(this.state, this.uniqueImageProp)
         this.clusters = new ClusterManager(this)
         this.nav = new GroupNavigator(this.result)
         this._posArr = new Int32Array(0)
@@ -181,7 +193,7 @@ export class GroupManager implements ClusterOpsHost, GroupInspector {
     // ── Public API ─────────────────────────────────────────────────────────
 
     async group(slots: Int32Array, emit?: boolean): Promise<GroupTree> {
-        normalizeGroupState(this.state, this.col.systemProps?.SHA1 ?? null)
+        normalizeGroupState(this.state, this.uniqueImageProp)
         await this._ensureColumns()
         const data = useDataStore()
 
@@ -522,7 +534,7 @@ export class GroupManager implements ClusterOpsHost, GroupInspector {
     }
 
     verifyState(properties: PropertyIndex) {
-        normalizeGroupState(this.state, this.col.systemProps?.SHA1 ?? null)
+        normalizeGroupState(this.state, this.uniqueImageProp)
         const filtered = this.state.groupBy.filter(id => properties[id] && properties[id].id != deletedID)
         this.state.groupBy.length = 0
         filtered.forEach(id => this.state.groupBy.push(id))
@@ -814,7 +826,9 @@ export class GroupManager implements ClusterOpsHost, GroupInspector {
         this.onStateChange.emit()
     }
 
-    delGroupOption(propertyId: number, emit?: boolean) {
+    // `force`: also the pinned "image unique" level (isLockedLevel).
+    delGroupOption(propertyId: number, emit?: boolean, force = false) {
+        if (!force && this.isLockedLevel(propertyId)) return
         const index = this.state.groupBy.indexOf(propertyId)
         if (index < 0) return
         const headers = this.groupBy.join()
@@ -892,6 +906,8 @@ export class GroupManager implements ClusterOpsHost, GroupInspector {
      * built again (a CollectionManager does it on its own: it watches the header levels).
      */
     setCards(propertyId: number, cards: boolean, emit?: boolean): boolean {
+        // The pinned "image unique" level stays the card level.
+        if (this.sha1Mode && (cards ? propertyId !== this.uniqueImageProp : this.isLockedLevel(propertyId))) return false
         const headers = this.groupBy.join()
         if (!this.state.options[propertyId]) {
             this.state.options[propertyId] = buildGroupOption(propertyId, useDataStore().properties)
@@ -918,7 +934,7 @@ export class GroupManager implements ClusterOpsHost, GroupInspector {
     // above it does not change, unless sha1 was a header level or another level was cards.
     setSha1Mode(value: boolean, emit?: boolean) {
         if (this.sha1Mode == value) return
-        const sha1 = this.col.systemProps?.SHA1
+        const sha1 = this.uniqueImageProp
         if (sha1 == null) return
         if (value) {
             if (this.state.groupBy.includes(sha1)) {
@@ -936,7 +952,7 @@ export class GroupManager implements ClusterOpsHost, GroupInspector {
             else this.refreshPiles(emit)
             this.onStateChange.emit()
         } else {
-            this.delGroupOption(sha1, emit)
+            this.delGroupOption(sha1, emit, true)
         }
     }
 

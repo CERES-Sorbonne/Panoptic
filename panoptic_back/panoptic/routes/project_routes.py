@@ -595,7 +595,7 @@ def resync_file_source(req: _IdRequest, project: Project = Depends(_dep)):
 @project_router.delete('/folder')
 def delete_folder(folder_id: int, project: Project = Depends(_dep), user_id: str = None):
     # D23 / D24: the folders, their files, the instances of those files and the images left
-    # unused leave in one undoable commit of the user (media kept until compaction). The
+    # unused leave in one undoable commit of the user (media kept until erase_deleted). The
     # frontend full-reloads: it cannot drop instances from a delta.
     with _write_errors():
         project.delete_folders([folder_id], author=user_id)
@@ -1066,6 +1066,13 @@ def upsert_commit_route(req: UpsertRequest, project: Project = Depends(_dep), us
     touched.update(v.property_id for v in req.file_values)
     existing_props = _readonly_guard(project, (i for i in touched if i is not None and i >= 0))
 
+    # The front shows ungrouped properties under display groups with negative ids (DEFAULT -1,
+    # METADATA -2) and sends them back: a negative group not created by this request is no group.
+    req_groups = {g.id for g in req.property_groups}
+
+    def _group(gid):
+        return None if gid is not None and gid < 0 and gid not in req_groups else gid
+
     if new_props:
         ids = _to_ids(project.allocate_properties(len(new_props)), len(new_props))
         for p, pid in zip(new_props, ids):
@@ -1074,7 +1081,7 @@ def upsert_commit_route(req: UpsertRequest, project: Project = Depends(_dep), us
                 id=pid, dtype=p.type or p.dtype or 'text',
                 mode=p.mode or 'sha1', name=p.name or '',
                 access='write', tag_list_id=pid,
-                property_group_id=p.property_group_id,
+                property_group_id=_group(p.property_group_id),
                 commit_id=0, operation=OP_CREATE,
             )
 
@@ -1090,7 +1097,7 @@ def upsert_commit_route(req: UpsertRequest, project: Project = Depends(_dep), us
             access=(old.access if old else None) or 'write',
             tag_list_id=(old.tag_list_id if old else p.id),
             system_key=old.system_key if old else None,
-            property_group_id=(p.property_group_id if p.property_group_id is not None
+            property_group_id=(_group(p.property_group_id) if p.property_group_id is not None
                                else (old.property_group_id if old else None)),
             commit_id=0, operation=OP_UPDATE,
         )
@@ -1176,8 +1183,6 @@ def upsert_commit_route(req: UpsertRequest, project: Project = Depends(_dep), us
 
 @project_router.post('/commit/delete')
 def delete_commit_route(req: DeleteRequest, project: Project = Depends(_dep), user_id: str = None):
-    from panoptic.core.databases.entity_schema import OP_DELETE
-
     # Deleting a system property orphans its system_key resolution → refused.
     # A plain read-only property (plugin / import owned) can be deleted outright,
     # but its values cannot be cleared piecemeal.
@@ -1189,25 +1194,14 @@ def delete_commit_route(req: DeleteRequest, project: Project = Depends(_dep), us
     touched.update(v.property_id for v in req.empty_file_values)
     _readonly_guard(project, (i for i in touched if i is not None), existing)
 
-    reload = False
-    # Structural (instances): their own undoable commit (D23); the frontend full-reloads, it
-    # cannot drop instances from a delta.
-    if req.empty_instances:
-        with _write_errors():
-            project.delete_instances(list(req.empty_instances), author=user_id)
-        reload = True
-
-    # Logged (properties / tags / property_groups): unified revertable commit.
-    commit = DataCommit(
-        properties=[Property(id=i, operation=OP_DELETE) for i in req.empty_properties],
-        tags=[Tag(id=i, operation=OP_DELETE) for i in req.empty_tags],
-        property_groups=[PropertyGroup(id=i, operation=OP_DELETE) for i in req.empty_property_groups],
-    )
-    if commit.properties or commit.tags or commit.property_groups:
-        with _write_errors():
-            project.apply_commit('ui', commit, author=user_id)
-
-    return {'ok': True, 'reload': reload}
+    # One user action, one undoable commit (D23): the instances (with the images left unused)
+    # and the properties, tags and groups. The frontend full-reloads after an instance delete:
+    # it cannot drop instances from a delta.
+    commit = DeleteCommit(instances=set(req.empty_instances), properties=set(req.empty_properties),
+                          tags=set(req.empty_tags), property_groups=set(req.empty_property_groups))
+    with _write_errors():
+        project.apply_delete_commit('ui', commit, author=user_id)
+    return {'ok': True, 'reload': bool(req.empty_instances)}
 
 
 def _commit_info(c) -> dict:

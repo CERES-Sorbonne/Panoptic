@@ -70,7 +70,7 @@
       "max_image_value": 0,
       "max_instance": 0,
       "max_instance_value": 0,
-      "max_sequence": "<seq:+5>"
+      "max_sequence": "<seq:+3>"
     }
   },
   "content_type": "application/json",

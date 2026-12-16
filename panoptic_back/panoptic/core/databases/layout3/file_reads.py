@@ -220,7 +220,9 @@ def file_delta(a: Adapter, raw: dict, since: int) -> FileDelta:
 # instance's cover file, a subimage's file; none for files) and the level's own extras.
 #
 #   instance: ids, parents (cover storage file id), hashes (cover hash), path_ids (the cover's
-#             path id, `instance_files.path_id`), paths (that path, full)
+#             path id, `instance_files.path_id`), paths (that path, full), file_counts (how
+#             many images the instance has: the front's `file_count` property), image_hashes
+#             (the hashes of all its images when it has several, else null)
 #   file:     ids, hashes, sizes, kinds, path_ids, paths (lists per file, as /files/base)
 #   subimage: ids, parents (file id), hashes (the file's hash), x0, y0, x1, y1 (fractions 0..1)
 
@@ -248,13 +250,17 @@ def instance_rows(a: Adapter, ids=None) -> dict:
     with a.snapshot():
         rows = a.reader.instances(ids=None if ids is None else sorted(ids))
         firsts = [r['files'][0] if r['files'] else (None, None) for r in rows]
-        hashes = a.reader.file_hashes({f for f, _p in firsts if f is not None})
+        hashes = a.reader.file_hashes({f for r in rows for f, _p in r['files'] if f is not None})
         paths = _full_paths(a, [p for _f, p in firsts])
     return {'ids': [r['id'] for r in rows],
             'parents': [f for f, _p in firsts],
             'hashes': [hashes.get(f) for f, _p in firsts],
             'path_ids': [p for _f, p in firsts],
-            'paths': [paths.get(p) for _f, p in firsts]}
+            'paths': [paths.get(p) for _f, p in firsts],
+            'file_counts': [len(r['files']) for r in rows],
+            # every image of an instance that has several, in order (cover first); null otherwise
+            'image_hashes': [[hashes.get(f) for f, _p in r['files']] if len(r['files']) > 1 else None
+                             for r in rows]}
 
 
 def subimage_rows(a: Adapter, ids=None) -> dict:

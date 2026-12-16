@@ -22,7 +22,9 @@ from .table_ids import (
     FILE_SOURCES, FILE_TAG_VALUES, FILE_VALUES, INSTANCE_TAG_VALUES, INSTANCE_VALUES,
     INSTANCES, MODE_LEVELS, PROPERTIES, PROPERTY_GROUPS, SET_SYSTEM_KEYS,
     SUBIMAGE_TAG_VALUES, SUBIMAGE_VALUES, TABLES, TAG_TABLE_IDS, TAGS, TAG_LISTS, value_table_id,
+    hidden_cells, visible_cells,
 )
+from .resolver import TABLE_MODE
 from .writer import SYSTEM_DTYPES
 
 # SQL condition keeping the stored values of the SQLite type their dtype stores (01 §4).
@@ -127,6 +129,10 @@ def _json_or_none(text):
     return None if text is None else json.loads(text)
 
 
+# above this many tags born in a delta window, their rows are read by property range
+_BORN_BY_INDEX = 64
+
+
 def _ids_json(ids) -> str:
     return json.dumps([int(i) for i in ids])
 
@@ -158,14 +164,29 @@ class Reader:
 
     # --- schema --------------------------------------------------------------------------------
 
+    # A reference to a deleted schema row is hidden on read (opti/datadb-deletions.md §4 A): the
+    # row keeps it, so an undo of the delete brings the link back, but readers never see a dead
+    # id: a property's group reads as None, a tag's dead parents are left out.
+
     def properties(self) -> dict[int, dict]:
         rows = self.conn.execute(f"SELECT {', '.join(_PROPERTY_COLUMNS)} FROM properties ORDER BY id")
-        return {r['id']: r for r in _dicts(_PROPERTY_COLUMNS, rows)}
+        out = {r['id']: r for r in _dicts(_PROPERTY_COLUMNS, rows)}
+        groups = {r[0] for r in self.conn.execute("SELECT id FROM property_groups")}
+        for r in out.values():
+            if r['property_group_id'] not in groups:
+                r['property_group_id'] = None
+        return out
 
     def property(self, pid: int) -> dict | None:
         row = self.conn.execute(f"SELECT {', '.join(_PROPERTY_COLUMNS)} FROM properties WHERE id = ?",
                                 (pid,)).fetchone()
-        return None if row is None else dict(zip(_PROPERTY_COLUMNS, row))
+        if row is None:
+            return None
+        r = dict(zip(_PROPERTY_COLUMNS, row))
+        if r['property_group_id'] is not None and self.conn.execute(
+                "SELECT 1 FROM property_groups WHERE id = ?", (r['property_group_id'],)).fetchone() is None:
+            r['property_group_id'] = None
+        return r
 
     def property_groups(self) -> dict[int, dict]:
         rows = self.conn.execute("SELECT id, name, sequence FROM property_groups ORDER BY id")
@@ -176,12 +197,15 @@ class Reader:
         return {r['id']: r for r in _dicts(('id', 'name', 'sequence'), rows)}
 
     def tags(self) -> dict[int, dict]:
-        """Tags by id; `parents` decoded from its JSON array (01 §3)."""
+        """Tags by id; `parents` decoded from its JSON array (01 §3), dead parents left out."""
         cols = ('id', 'list_id', 'parents', 'value', 'color', 'sequence')
         out = {}
         for r in _dicts(cols, self.conn.execute(f"SELECT {', '.join(cols)} FROM tags ORDER BY id")):
             r['parents'] = _json_or_none(r['parents'])
             out[r['id']] = r
+        for r in out.values():
+            if r['parents']:
+                r['parents'] = [p for p in r['parents'] if p in out]
         return out
 
     def tags_of_lists(self, list_ids) -> set[int]:
@@ -222,20 +246,24 @@ class Reader:
             if rows is not None:
                 where += f" AND {row_col} IN (SELECT value FROM json_each(?))"
                 params.append(_ids_json(rows))
+            where += visible_cells(info.id, dtype)   # the cells of a dead tag are hidden
             col = Column(pid, dtype, mode, level=level or MODE_LEVELS[mode][0])
             if dtype == codec.WEIGHTED_MULTI_TAGS:
                 col.skipped = self._group_weighted_rows(col, self.conn.execute(
-                    f"SELECT {row_col}, tag_id, weight FROM {info.table} WHERE {where}", params))
+                    f"SELECT {row_col}, tag_id, weight FROM {info.table} WHERE {where} "
+                    f"ORDER BY {row_col}, tag_id", params))
                 if not count_skipped:
                     col.skipped = 0
                 return col
             if dtype == codec.MULTI_TAGS:
                 self._group_tag_rows(col, self.conn.execute(
-                    f"SELECT {row_col}, tag_id FROM {info.table} WHERE {where}", params))
+                    f"SELECT {row_col}, tag_id FROM {info.table} WHERE {where} "
+                    f"ORDER BY {row_col}, tag_id", params))
                 return col
             valid = _VALID_SQL[dtype]
             got = self.conn.execute(
-                f"SELECT {row_col}, value FROM {info.table} WHERE {where} AND {valid}", params).fetchall()
+                f"SELECT {row_col}, value FROM {info.table} WHERE {where} AND {valid} "
+                f"ORDER BY {row_col}", params).fetchall()
             if got:
                 col.ids, col.values = (list(t) for t in zip(*got))
             if count_skipped:
@@ -360,7 +388,7 @@ class Reader:
         sets = [set_id] if direct else self.set_descendants(prop['tag_list_id'], set_id)
         return [r[0] for r in self.conn.execute(
             f"SELECT DISTINCT {info.keys[1]} FROM {info.table} WHERE property_id = ? AND tag_id IN "
-            f"(SELECT value FROM json_each(?)) ORDER BY {info.keys[1]}", (prop['id'], _ids_json(sets)))]
+            f"(SELECT value FROM json_each(?)){visible_cells(info.id, None)} ORDER BY {info.keys[1]}", (prop['id'], _ids_json(sets)))]
 
     def set_descendants(self, list_id: int, set_id: int) -> list[int]:
         """`set_id` and every set under it in its list (a tree, one parent at most)."""
@@ -492,16 +520,53 @@ class Reader:
             ch.tombstones = self.conn.execute(
                 "SELECT table_id, k1, k2, k3, sequence FROM tombstones WHERE sequence > ? "
                 "ORDER BY sequence", (since,)).fetchall()
+            # the cells of a dead tag are hidden (01 §3, hidden rows): a `tag` cell holding one
+            # reads as emptied, and the cells of a tag born (created or back) in the window
+            # are sent again, as a front drops them when the tag dies
+            tag_pids = {r[0] for r in self.conn.execute(
+                "SELECT id FROM properties WHERE dtype = ?", (codec.TAG,))}
+            born_rows = self.conn.execute("SELECT id, list_id FROM tags WHERE born > ?", (since,)).fetchall()
+            born = _ids_json(t for t, _l in born_rows)
+            any_born = bool(born_rows)
+            # many tags back (a tag list): one primary key range per property of their lists,
+            # in key order; a few (new tags): the `tag_id` index
+            by_range = len(born_rows) > _BORN_BY_INDEX
+            born_lists = _ids_json({l for _t, l in born_rows if l is not None})
             for table_id in (INSTANCE_VALUES, FILE_VALUES, SUBIMAGE_VALUES):
                 info = TABLES[table_id]
-                ch.values[table_id] = self.conn.execute(
-                    f"SELECT property_id, {info.keys[1]}, value, sequence FROM {info.table} "
-                    "WHERE sequence > ?", (since,)).fetchall()
+                # a hidden `tag` cell reads as NULL: emptied
+                value = (f"CASE WHEN property_id IN (SELECT value FROM json_each(?)) AND "
+                         f"{hidden_cells(table_id, codec.TAG)} THEN NULL ELSE value END")
+                rows = self.conn.execute(
+                    f"SELECT property_id, {info.keys[1]}, {value}, sequence FROM {info.table} "
+                    "WHERE sequence > ?", (_ids_json(tag_pids), since)).fetchall()
+                if any_born and tag_pids:
+                    rows += self.conn.execute(
+                        f"SELECT property_id, {info.keys[1]}, value, sequence FROM {info.table} "
+                        "WHERE property_id IN (SELECT value FROM json_each(?)) AND value IN "
+                        "(SELECT value FROM json_each(?)) AND sequence <= ?",
+                        (_ids_json(tag_pids), born, since)).fetchall()
+                ch.values[table_id] = rows
             for table_id in (INSTANCE_TAG_VALUES, FILE_TAG_VALUES, SUBIMAGE_TAG_VALUES):
                 info = TABLES[table_id]
-                ch.tag_rows[table_id] = self.conn.execute(
+                rows = self.conn.execute(
                     f"SELECT property_id, {info.keys[1]}, tag_id, weight, sequence FROM {info.table} "
                     "WHERE sequence > ?", (since,)).fetchall()
+                if any_born and by_range:
+                    for (pid,) in self.conn.execute(
+                            "SELECT id FROM properties WHERE dtype IN (?, ?) AND mode = ? AND tag_list_id IN "
+                            "(SELECT value FROM json_each(?))", (codec.MULTI_TAGS, codec.WEIGHTED_MULTI_TAGS,
+                                                                  TABLE_MODE[table_id], born_lists)).fetchall():
+                        rows += self.conn.execute(
+                            f"SELECT property_id, {info.keys[1]}, tag_id, weight, sequence FROM {info.table} "
+                            "WHERE property_id = ? AND +tag_id IN (SELECT value FROM json_each(?)) "
+                            "AND sequence <= ?", (pid, born, since)).fetchall()
+                elif any_born:
+                    rows += self.conn.execute(
+                        f"SELECT property_id, {info.keys[1]}, tag_id, weight, sequence FROM {info.table} "
+                        "WHERE tag_id IN (SELECT value FROM json_each(?)) AND sequence <= ?",
+                        (born, since)).fetchall()
+                ch.tag_rows[table_id] = rows
             ch.tag_cells = self._touched_tag_cells(ch)
             ch.images = _dicts(_FILE_COLUMNS, self.conn.execute(
                 f"SELECT {', '.join(_FILE_COLUMNS)} FROM files WHERE sequence > ?", (since,)))
@@ -541,11 +606,13 @@ class Reader:
                 cells[(table_id, pid, row_id)] = []
             if len(row_ids) > _RANGE_ABOVE:
                 rows = self.conn.execute(
-                    f"SELECT {row_col}, tag_id, weight FROM {info.table} WHERE property_id = ?", (pid,))
+                    f"SELECT {row_col}, tag_id, weight FROM {info.table} WHERE property_id = ?"
+                    + visible_cells(table_id, None), (pid,))
             else:
                 rows = self.conn.execute(
                     f"SELECT {row_col}, tag_id, weight FROM {info.table} WHERE property_id = ? "
-                    f"AND {row_col} IN (SELECT value FROM json_each(?))", (pid, _ids_json(row_ids)))
+                    f"AND {row_col} IN (SELECT value FROM json_each(?))" + visible_cells(table_id, None),
+                    (pid, _ids_json(row_ids)))
             is_weighted = pid in weighted
             for row_id, tag_id, weight in rows:
                 key = (table_id, pid, row_id)

@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { computed, markRaw, reactive, shallowRef } from 'vue'
-import { deletedID, ImageValuesArray, InstanceValuesArray, FileValuesArray, LoadResult } from '../models'
+import { deletedID, ImageValuesArray, InstanceValuesArray, FileValuesArray, LoadResult, isLocalProperty } from '../models'
 import { apiGetRowValues, projectApi } from '../api/projectApi'
 import { SERVER_PREFIX } from '../api/panopticApi'
 import { RowKind, rowStore } from './columnStore'
@@ -41,9 +41,25 @@ function createEntryStore(rowKind: RowKind) {
 
     // Values of (ids x propIds), `{id: {propId: value}}`, for the registered (visible) rows.
     // Subimage rows read /rows/subimage/values, so a large set is not loaded column by column.
+    // A property made up by the front (file_count) is read from its column, not asked for.
     async function fetchValues(ids: number[], propIds: number[]): Promise<Record<number, Record<number, any>>> {
-        if (rowKind === 'subimage') return apiGetRowValues('subimage', ids, propIds)
-        const { data } = await projectApi.post(valuesRoute, { ids, prop_ids: propIds })
+        const local = propIds.filter(isLocalProperty)
+        const remote = propIds.filter(p => !isLocalProperty(p))
+        let data: Record<number, Record<number, any>> = {}
+        if (remote.length) {
+            if (rowKind === 'subimage') data = await apiGetRowValues('subimage', ids, remote)
+            else data = (await projectApi.post(valuesRoute, { ids, prop_ids: remote })).data
+        }
+        for (const pid of local) {
+            if (rowKind !== 'instance') continue   // instance rows only
+            await columnStore.requireFullColumn(pid)
+            for (const id of ids) {
+                const slot = columnStore.slotMap.get(id)
+                const value = slot === undefined ? null : columnStore.readSlot(pid, slot)
+                if (value == null) continue
+                ;(data[id] ??= {})[pid] = value
+            }
+        }
         return data
     }
     const dataStore = useDataStore() // <-- Initialized dataStore

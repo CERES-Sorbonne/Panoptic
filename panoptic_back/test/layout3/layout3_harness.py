@@ -4,20 +4,32 @@ from types import SimpleNamespace
 
 from panoptic.core.databases.data.models import Property, UpsertCommit
 from panoptic.core.databases.data.system_properties import SYSTEM_PROPERTIES
-from panoptic.core.databases.layout3 import codec
+from panoptic.core.databases.layout3 import codec, placeholders
 from panoptic.core.databases.layout3.adapter import Adapter
 from panoptic.core.databases.layout3.adapter_writes import ApiWriter
 from panoptic.core.databases.layout3.replay import replay, result_rows
 from panoptic.core.databases.layout3.schema import open_data_db, write_transaction
 from panoptic.core.databases.layout3.table_ids import (
-    FILE_PATHS, FILE_SOURCES, FOLDERS, INSTANCES, PROPERTIES, TAGS, TAG_LISTS,
+    FILE_PATHS, FILE_SOURCES, FILE_TAG_VALUES, FILE_VALUES, FOLDERS, INSTANCE_TAG_VALUES,
+    INSTANCE_VALUES, INSTANCES, PROPERTIES, TABLES, TAGS, TAG_LISTS, visible_cells,
 )
-from panoptic.core.databases.layout3.writer import Delete, Image, Row, Value, Writer, stacks
+from panoptic.core.databases.layout3.writer import Delete, Image, Create, Update, Value, Writer, stacks
 
 N_ROWS = 8   # instances 1..8 on images 1..8, made by the Db setup commit
 
 
 SHA = ['%040x' % (i + 1) for i in range(10)]
+
+
+def commit(writer, source, author, writes, group_id=None):
+    """`writer.commit` of `writes` whose negative ids are placeholders, resolved as the API
+    does (`placeholders.resolve`). The commit (or None) gets `new_ids`, the map
+    `{(table_id, placeholder): id}`."""
+    changes, new_ids = placeholders.resolve(writer.conn, writer.reserve_ids, writes)
+    c = writer.commit(source, author, changes, group_id=group_id)
+    if c is not None:
+        c.new_ids = new_ids
+    return c
 
 
 def ids(commits):
@@ -39,27 +51,28 @@ class Db:
     def __init__(self, path):
         self.conn = open_data_db(path)
         self.writer = Writer(self.conn)
-        c = self.writer.commit('system', None, [
-            Row(TAG_LISTS, -1, {'name': 'A'}),
-            Row(TAG_LISTS, -2, {'name': 'M'}),
-            Row(TAG_LISTS, -3, {'name': 'I'}),
-            Row(PROPERTIES, -1, {'dtype': 'number', 'mode': 'instance', 'name': 'num'}),
-            Row(PROPERTIES, -2, {'dtype': 'text', 'mode': 'instance', 'name': 'text'}),
-            Row(PROPERTIES, -3, {'dtype': 'date', 'mode': 'file', 'name': 'date'}),
-            Row(PROPERTIES, -4, {'dtype': 'multi_tags', 'mode': 'instance', 'name': 'tags',
+        c = commit(self.writer, 'system', None, [
+            Create(TAG_LISTS, -1, {'name': 'A'}),
+            Create(TAG_LISTS, -2, {'name': 'M'}),
+            Create(TAG_LISTS, -3, {'name': 'I'}),
+            Create(PROPERTIES, -1, {'dtype': 'number', 'mode': 'instance', 'name': 'num'}),
+            Create(PROPERTIES, -2, {'dtype': 'text', 'mode': 'instance', 'name': 'text'}),
+            Create(PROPERTIES, -3, {'dtype': 'date', 'mode': 'file', 'name': 'date'}),
+            Create(PROPERTIES, -4, {'dtype': 'multi_tags', 'mode': 'instance', 'name': 'tags',
                                  'tag_list_id': -1}),
-            Row(PROPERTIES, -5, {'dtype': 'tag', 'mode': 'instance', 'name': 'mono',
+            Create(PROPERTIES, -5, {'dtype': 'tag', 'mode': 'instance', 'name': 'mono',
                                  'tag_list_id': -2}),
-            Row(PROPERTIES, -6, {'dtype': 'multi_tags', 'mode': 'file', 'name': 'img_tags',
+            Create(PROPERTIES, -6, {'dtype': 'multi_tags', 'mode': 'file', 'name': 'img_tags',
                                  'tag_list_id': -3}),
-            Row(PROPERTIES, -7, {'dtype': 'tag', 'mode': 'file', 'name': 'img_mono',
+            Create(PROPERTIES, -7, {'dtype': 'tag', 'mode': 'file', 'name': 'img_mono',
                                  'tag_list_id': -3}),
-            *[Row(TAGS, -(i + 1), {'list_id': lst, 'value': name, 'parents': []})
+            *[Create(TAGS, -(i + 1), {'list_id': lst, 'value': name, 'parents': []})
               for i, (lst, name) in enumerate([(-1, 'a1'), (-1, 'a2'), (-1, 'a3'),
                                                (-2, 'm1'), (-2, 'm2'), (-2, 'm3'),
                                                (-3, 'i1'), (-3, 'i2')])],
-            *[Image(-(i + 1), codec.hash_from_hex(SHA[i]), 10) for i in range(N_ROWS)],
-            *[Row(INSTANCES, -(i + 1), {'files': [[-(i + 1), None]]}) for i in range(N_ROWS)],
+            *[Image(codec.hash_from_hex(SHA[i]), 10) for i in range(N_ROWS)],
+            *[Create(INSTANCES, -(i + 1), {'files': [[codec.hash_from_hex(SHA[i]), None]]})
+              for i in range(N_ROWS)],
         ])
         self.setup = c.id
         n = c.new_ids
@@ -75,7 +88,7 @@ class Db:
     # --- edits -----------------------------------------------------------------------------
 
     def commit(self, *writes, author='u1', source='ui', group_id=None):
-        return self.writer.commit(source, author, writes, group_id=group_id)
+        return commit(self.writer, source, author, writes, group_id=group_id)
 
     def set(self, prop, row, value, author='u1'):
         return self.commit(Value(prop, row, value), author=author)
@@ -90,7 +103,7 @@ class Db:
         return self.set(self.MONO, instance, tag_id, author)
 
     def add_tag(self, value='t', author='u1', list_id=None):
-        c = self.commit(Row(TAGS, -1, {'list_id': list_id or self.LIST_A, 'value': value,
+        c = self.commit(Create(TAGS, -1, {'list_id': list_id or self.LIST_A, 'value': value,
                                        'parents': []}), author=author)
         return c, c.new_ids[(TAGS, -1)]
 
@@ -98,7 +111,7 @@ class Db:
         return self.commit(Delete(table_id, row_id), author=author)
 
     def rename_prop(self, name, author='u1', pid=None):
-        return self.commit(Row(PROPERTIES, pid or self.NUM, {'name': name}), author=author)
+        return self.commit(Update(PROPERTIES, pid or self.NUM, {'name': name}), author=author)
 
     def undo(self, author='u1'):
         return self.writer.undo(author)
@@ -112,12 +125,12 @@ class Db:
     # --- reads -----------------------------------------------------------------------------
 
     def value(self, prop, row):
-        """A scalar cell (instance or image, by the property's mode)."""
-        mode = self.conn.execute("SELECT mode FROM properties WHERE id = ?", (prop,)).fetchone()
-        table, col = ('file_values', 'file_id') if mode and mode[0] == 'file' \
-            else ('instance_values', 'instance_id')
-        r = self.conn.execute(f"SELECT value FROM {table} WHERE property_id = ? AND {col} = ?",
-                              (prop, row)).fetchone()
+        """A scalar cell (instance or image, by the property's mode), as readers see it: a
+        `tag` cell holding a dead tag is empty (01 §3, hidden rows)."""
+        p = self.conn.execute("SELECT mode, dtype FROM properties WHERE id = ?", (prop,)).fetchone()
+        table_id, col = (FILE_VALUES, 'file_id') if p and p[0] == 'file' else (INSTANCE_VALUES, 'instance_id')
+        r = self.conn.execute(f"SELECT value FROM {TABLES[table_id].table} WHERE property_id = ? "
+                              f"AND {col} = ?" + visible_cells(table_id, p and p[1]), (prop, row)).fetchone()
         return r[0] if r else None
 
     def num(self, instance=1):
@@ -125,13 +138,13 @@ class Db:
 
     def tags(self, instance=1, prop=None):
         return sorted(r[0] for r in self.conn.execute(
-            "SELECT tag_id FROM instance_tag_values WHERE property_id = ? AND instance_id = ?",
-            (prop or self.TAGS, instance)))
+            "SELECT tag_id FROM instance_tag_values WHERE property_id = ? AND instance_id = ?"
+            + visible_cells(INSTANCE_TAG_VALUES, None), (prop or self.TAGS, instance)))
 
     def image_tags(self, image=1, prop=None):
         return sorted(r[0] for r in self.conn.execute(
-            "SELECT tag_id FROM file_tag_values WHERE property_id = ? AND file_id = ?",
-            (prop or self.IMG_TAGS, image)))
+            "SELECT tag_id FROM file_tag_values WHERE property_id = ? AND file_id = ?"
+            + visible_cells(FILE_TAG_VALUES, None), (prop or self.IMG_TAGS, image)))
 
     def mono(self, instance=1):
         return self.value(self.MONO, instance)
@@ -170,11 +183,12 @@ class Db:
 
     def check(self):
         """The result tables equal a from-scratch resolution of the whole log."""
-        expected, got = replay(self.conn), result_rows(self.conn)
-        for table in expected:
-            assert got[table] == expected[table], (
-                f"{table}: extra {got[table] - expected[table]}, "
-                f"missing {expected[table] - got[table]}")
+        for hidden in (False, True):   # what readers see, then every row (01 §3, hidden rows)
+            expected, got = replay(self.conn, hidden=hidden), result_rows(self.conn, hidden=hidden)
+            for table in expected:
+                assert got[table] == expected[table], (
+                    f"{table} (hidden={hidden}): extra {got[table] - expected[table]}, "
+                    f"missing {expected[table] - got[table]}")
 
     def shadowed_commits(self):
         """Commits whose enabled bit changes nothing in the resolved state."""
@@ -213,19 +227,20 @@ def add_structure(conn, n_instances=4, sources=(('local', 'loc', '/data/photos')
     instance i on image i and file i. One commit (source 'import', no author), one sequence.
     Instances that already exist (made by `Db`) get their file."""
     have = {r[0] for r in conn.execute("SELECT id FROM instances")}
-    writes = [Row(FILE_SOURCES, -(sid + 1), {'dtype': dtype, 'name': name, 'root_url': root})
+    writes = [Create(FILE_SOURCES, -(sid + 1), {'dtype': dtype, 'name': name, 'root_url': root})
               for sid, (dtype, name, root) in enumerate(sources)]
-    writes += [Row(FOLDERS, -1, {'source_id': -1, 'parent': None, 'name': ''}),
-               Row(FOLDERS, -2, {'source_id': -1, 'parent': -1, 'name': 'sub'})]
+    writes += [Create(FOLDERS, -1, {'source_id': -1, 'parent': None, 'name': ''}),
+               Create(FOLDERS, -2, {'source_id': -1, 'parent': -1, 'name': 'sub'})]
     for i in range(1, n_instances + 1):
-        writes += [Image(-i, codec.hash_from_hex(SHA[i - 1]), 10),
-                   Row(FILE_PATHS, -i, {'folder_id': -1 if i % 2 else -2, 'file_id': -i,
+        h = codec.hash_from_hex(SHA[i - 1])
+        writes += [Image(h, 10),
+                   Create(FILE_PATHS, -i, {'folder_id': -1 if i % 2 else -2, 'file_id': h,
                                    'name': f'f{i}.jpg', 'created_at': 0})]
         if i in have:
-            writes.append(Row(INSTANCES, i, {'files': [[-i, -i]]}))
+            writes.append(Update(INSTANCES, i, {'files': [[h, -i]]}))
         else:
-            writes.append(Row(INSTANCES, -i, {'files': [[-i, -i]]}))
-    Writer(conn).commit('import', None, writes)
+            writes.append(Create(INSTANCES, -i, {'files': [[h, -i]]}))
+    commit(Writer(conn), 'import', None, writes)
     return conn.execute("SELECT id FROM sequence").fetchone()[0]
 
 

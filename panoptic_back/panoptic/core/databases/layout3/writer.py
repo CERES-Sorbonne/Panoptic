@@ -5,15 +5,19 @@ state (01 §7 writer rules 1-10).
 
 A commit is a list of writes:
 
-- `Row(table_id, id, fields)` creates or updates a logged row: schema (20 properties, 21
-  property groups, 22 tags, 23 tag lists), structure (10 instances, 11 files, 12 folders, 13
-  file sources) or a subimage (8). `fields` holds only the fields to set. A new row takes a negative
-  placeholder id, which the other writes of the same commit may use to refer to it; the commit
-  maps each placeholder to a fresh id (`Commit.new_ids`). A new row may also take an id
-  reserved before with `reserve_ids`.
-- `Image(id, hash, size)` names an image by its hash (`images.hash`, 0x01 + sha1 digest) under
-  a placeholder id: an existing hash maps the placeholder to its image, a new one inserts the
-  row. Image creation is not logged (01 §3): undoing the commit leaves the image row.
+- `Create(table_id, id, fields)` creates a logged row, `Update(table_id, id, fields)` changes
+  one: schema (20 properties, 21 property groups, 22 tags, 23 tag lists), structure (10
+  instances, 11 files, 12 folders, 13 file sources) or a subimage (8). Ids are always given:
+  the writer never picks one. A create is refused when the id was ever used (an alive row, or
+  log rows: deleted, or its creation undone; only `compaction.erase_deleted` frees an id), and
+  moves the table's id counter past the id, so `reserve_ids` never hands it out. An update is
+  refused when the row is not alive. `fields` holds only the fields to set. Placeholder ids
+  (the front's negative ids) are resolved before the writer (`placeholders.resolve`).
+- `Image(hash, size)` names an image by its hash (`images.hash`, 0x01 + sha1 digest): an
+  existing hash is that image, a purged one comes back under its old id (logged), a new one
+  is inserted. Image creation is not logged (01 §3): undoing the commit leaves the image row.
+  The other writes of the commit refer to an image by id or by its hash (bytes), wherever an
+  image id goes (`file_id`, an instance's `files`, the row of an image value).
 - `Delete(table_id, id)` deletes a row; every delete is undoable (01 §3 deletes, rule 8): undo
   brings it back with its owned rows. A folder delete deletes its subfolders and their files,
   each logged (01 §8); a file source delete deletes its folders the same way. `Delete(FILES,
@@ -21,14 +25,14 @@ A commit is a list of writes:
   an instance alive after the commit uses the image. An `Image` naming the hash of a purged
   image brings that image back under its old id, logged as op 1 with hash and size.
 - `Value(property_id, row_id, value, level=None)` sets a cell: `row_id` is the instance, image
-  or subimage id (a placeholder of the commit too), by `level` (default: the mode's first
+  (or its hash) or subimage id, by `level` (default: the mode's first
   level; an 'image' property also has `LEVEL_SUBIMAGE` cells). `value` is the API value
   (`codec.encode_value`); `None` deletes the cell. For `multi_tags`, `value` is the whole set
   of tag ids of the cell; for `weighted_multi_tags`, the whole list of (tag id, weight).
 
-Instances: the field `images` is the whole ordered list of `[file_id, path_id]` pairs
-(`path_id` None when none; placeholders allowed). An image appears once per instance, and every
-image of an alive instance must be alive. Subimages: `Row(SUBIMAGES, id, {'file_id', 'x0',
+Instances: the field `files` is the whole ordered list of `[file_id, path_id]` pairs
+(`path_id` None when none). An image appears once per instance, and every
+image of an alive instance must be alive. Subimages: `Create(SUBIMAGES, id, {'file_id', 'x0',
 'y0', 'x1', 'y1'})` creates one on an alive image; a subimage is never updated (refused), only
 created and deleted. Properties and tag lists with ids 1-1000 are system rows
 (`table_ids.SYSTEM_PROPERTY_ROWS`): no commit creates, changes or deletes them, and their system
@@ -51,7 +55,7 @@ What is logged (01 §3, history):
 Structural rules: an instance created without `key` gets `str(id)` (D8); a file
 created without `created_at` gets the commit time. A file's observed fields (`size`, `mtime`,
 `status`, `status_scan_id`, `added_scan_id`) and a folder's (`status`, `status_scan_id`) may be
-given in its `Row`: they are written as observed state after resolution, without log.
+given in its `Create` or `Update`: they are written as observed state after resolution, without log.
 
 A payload that changes nothing writes no commit and takes no sequence. A payload that logs
 nothing but adds images or observed state writes them under one sequence, with no commit row,
@@ -76,14 +80,15 @@ from panoptic.core.databases.layout3.table_ids import (
     LEVEL_SUBIMAGE, MODE_FILE, MODE_LEVELS, MODES as TABLE_MODES, MODE_INSTANCE, OP_CREATE,
     OP_DELETE, OP_UPDATE, PROPERTIES, PROPERTY_GROUPS, RESERVED_MAX_ID, SET_SYSTEM_KEYS,
     SYSTEM_PROPERTY_IDS, TABLES, TAGS, TAG_LISTS, TAG_ROW_DTYPES, is_reserved, value_table_id,
+    visible_cells,
 )
 
-__all__ = ['Row', 'Image', 'Delete', 'Value', 'TagRow', 'Commit', 'CommitGroup', 'Writer', 'WriteError',
+__all__ = ['Create', 'Update', 'Image', 'Delete', 'Value', 'TagRow', 'Commit', 'CommitGroup', 'Writer', 'WriteError',
            'ConflictError', 'RemoveResult', 'take_ids', 'stacks']
 
 SCHEMA_TABLE_IDS = (TAG_LISTS, PROPERTY_GROUPS, PROPERTIES, TAGS)
 STRUCTURE_TABLE_IDS = (FILE_SOURCES, FOLDERS, FILE_PATHS, INSTANCES)
-# Every table written by `Row`, in the order a commit processes them (owners first).
+# Every table written by `Create` / `Update`, in the order a commit processes them (owners first).
 ROW_TABLE_IDS = (*SCHEMA_TABLE_IDS, *STRUCTURE_TABLE_IDS, SUBIMAGES)
 
 # Tables whose ids `reserve_ids` hands out (01 §7 rule 4): every AUTOINCREMENT table but commits.
@@ -135,6 +140,11 @@ _IMMUTABLE = {FOLDERS: ('source_id',)}
 
 # Reference fields: the table their ids belong to. A reference must name an alive row after the
 # commit (for images: a row of `images`).
+# A reference whose target may die without its holder: readers hide it (opti/datadb-deletions.md
+# §4 A), an undo of the target's delete brings it back. A write may keep it, not set it.
+# `tags.parents` follows the same rule (`_Batch._check_references`).
+_SOFT_REFERENCES = {(PROPERTIES, 'property_group_id')}
+
 _REFERENCES = {
     (PROPERTIES, 'tag_list_id'): TAG_LISTS,
     (PROPERTIES, 'property_group_id'): PROPERTY_GROUPS,
@@ -149,18 +159,26 @@ _REFERENCES = {
 
 _RECT_COORDS = ('x0', 'y0', 'x1', 'y1')
 
-# The open plugin commits that can be told apart without a marker (rule 10): inactive, off the
-# redo stack, still undoable, and with no `entity_log` row yet. An undone commit always has log
-# rows (no-op commits are not written, and only compaction drops log rows, together with their
-# commits), so these are the commits opened by `open_plugin_commit` and not flushed. Once
-# flushed, an open commit looks like an undone commit whose redo was cleared (layout3_plan.md
-# step 9, open points).
-OPEN_PLUGIN_COMMITS = (
-    "SELECT id FROM commits c WHERE id > 0 AND active = 0 AND redoable = 0 AND undoable = 1 "
-    "AND NOT EXISTS (SELECT 1 FROM entity_log e WHERE e.commit_id = c.id)")
+# `commits.undoable` of an open plugin commit (rule 10): opened, maybe flushed, not applied
+# yet. Undo, redo and the commit timeline never flip it; apply sets `undoable = 1`.
+UNDOABLE_OPEN = 2
+
+# The log rows of files by hash, as the partial index `entity_log_hash` reads them (the index
+# is used only when the query repeats its expression and its `table_id = 14` literally).
+BY_HASH = f"table_id = {FILES} AND json_extract(changes, '$.hash')"
+OPEN_PLUGIN_COMMITS = f"SELECT id FROM commits WHERE undoable = {UNDOABLE_OPEN}"
 
 @dataclass(frozen=True)
-class Row:
+class Create:
+    """Create the row `id` of a logged table (module doc): refused if the id was ever used."""
+    table_id: int
+    id: int
+    fields: dict = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class Update:
+    """Set `fields` on the alive row `id`: refused if it is not alive."""
     table_id: int
     id: int
     fields: dict = field(default_factory=dict)
@@ -168,7 +186,6 @@ class Row:
 
 @dataclass(frozen=True)
 class Image:
-    id: int          # a negative placeholder
     hash: bytes      # images.hash: algorithm byte + digest (codec.hash_from_hex for a sha1)
     size: int = 0    # bytes; 0 when unknown
 
@@ -208,7 +225,7 @@ class Commit:
     redoable: int
     undoable: int
     author: str | None
-    new_ids: dict = field(default_factory=dict)   # (table_id, placeholder) -> id
+    image_ids: dict = field(default_factory=dict)   # hash -> id of the images the commit named
 
     @classmethod
     def from_row(cls, row) -> 'Commit':
@@ -303,16 +320,18 @@ class Writer:
         resolver.add_commits([commit_id])
         self.last_counts = resolver.run()
         batch.write_observed()
-        return Commit(commit_id, group_id, source, timestamp, 1, 1, 1, author, batch.new_ids)
+        return Commit(commit_id, group_id, source, timestamp, 1, 1, 1, author, batch.image_ids)
 
     @staticmethod
     def _join_group(cur, commit_id: int, member_id: int) -> int:
-        row = cur.execute("SELECT id, group_id, active FROM commits WHERE id = ?",
+        row = cur.execute("SELECT id, group_id, active, undoable FROM commits WHERE id = ?",
                           (member_id,)).fetchone()
         if row is None or row[0] == 0:
             raise WriteError(f"group_id {member_id}: no such commit")
         if not row[2]:
             raise WriteError(f"group_id {member_id}: the commit is undone")
+        if row[3] != 1:   # frozen by a compaction: the group would straddle its horizon
+            raise WriteError(f"group_id {member_id}: the commit is compacted")
         group_id = row[1] if row[1] is not None else row[0]
         cur.execute("UPDATE commits SET group_id = ? WHERE id = ? AND group_id IS NULL",
                     (group_id, row[0]))
@@ -323,8 +342,9 @@ class Writer:
 
     def undo(self, author: str | None = None) -> list[Commit]:
         """Undo the author's newest active commit, with its group. Returns the commits flipped
-        (empty when there is nothing to undo). `author` None is its own stack (D17). Raises
-        `ConflictError` when the result would break the structure (nothing is flipped)."""
+        (empty when there is nothing to undo). `author` None is its own stack (D17). What
+        hangs on what the flip removes is hidden, not refused (replay order, `resolver`): only
+        a unique key taken meanwhile raises `ConflictError` (nothing is flipped)."""
         return self._flip_picked(
             "SELECT id FROM commits WHERE active = 1 AND undoable = 1 AND author IS ? AND id > 0 "
             "ORDER BY id DESC LIMIT 1", (author,), active=False)
@@ -338,8 +358,7 @@ class Writer:
     def set_commit_active(self, commit_id: int, active: bool) -> list[Commit]:
         """Enable or disable any commit (the commit timeline), with its group. Disabling puts
         it on its author's redo stack. Commit 0 and commits with `undoable = 0` never flip.
-        Raises `WriteError` for an open plugin commit not flushed yet (`OPEN_PLUGIN_COMMITS`);
-        a flushed one cannot be told from an undone commit off the redo stack."""
+        Raises `WriteError` for an open plugin commit (`undoable = 2`)."""
         if self.conn.execute(f"SELECT 1 FROM ({OPEN_PLUGIN_COMMITS}) WHERE id = ?",
                              (commit_id,)).fetchone():
             raise WriteError(f"commit {commit_id} is an open plugin commit")
@@ -362,22 +381,26 @@ class Writer:
                                   "ORDER BY id", (group,)).fetchall()
         members = [Commit.from_row(r) for r in members]
         # a group flips as one, and never when one of its commits may not be flipped
-        if any(c.undoable == 0 or c.id == 0 for c in members):
+        if any(c.undoable != 1 or c.id == 0 for c in members):
             return []
         to_flip = [c for c in members if bool(c.active) != active]
         if not to_flip:
             return []
         ids = [c.id for c in to_flip]
-        marks = ', '.join('?' * len(ids))
+        # by group, not `id IN (...)`: a plugin action call can make a group of more commits
+        # than SQLite takes bound variables
+        where, key = ("id = ?", commit_id) if group is None else ("group_id = ?", group)
         if active:
-            cur.execute(f"UPDATE commits SET active = 1 WHERE id IN ({marks})", ids)
+            cur.execute(f"UPDATE commits SET active = 1 WHERE {where} AND active = 0", (key,))
         else:
-            cur.execute(f"UPDATE commits SET active = 0, redoable = 1 WHERE id IN ({marks})", ids)
+            cur.execute(f"UPDATE commits SET active = 0, redoable = 1 WHERE {where} AND active = 1",
+                        (key,))
         for c in to_flip:
             c.active = 1 if active else 0
             if not active:
                 c.redoable = 1
-        resolver = Resolver(cur, seq)
+        # a flip follows replay order: what hangs on something gone is hidden, not refused
+        resolver = Resolver(cur, seq, strict=False)
         resolver.add_commits(ids)
         self.last_counts = resolver.run()
         return to_flip
@@ -385,25 +408,16 @@ class Writer:
     # --- ids -----------------------------------------------------------------------------------
 
     def reserve_ids(self, table: str, n: int) -> range:
-        """Reserve `n` ids of `table` (01 §7 rule 4, D14): one write transaction. The ids are
-        never handed out again; one never used is a hole, like a deleted id."""
-        with write_transaction(self.conn) as (cur, _seq):
-            return take_ids(cur, table, n)
-
-    def reserve_ids_through(self, table: str, last: int) -> None:
-        """Reserve every id of `table` up to `last` (a caller-chosen id, e.g. a CSV import
-        creating instance 5000): moves the counter to at least `last`, so `take_ids` never hands
-        those ids out. One write transaction; does nothing when the counter is already there."""
-        if table not in RESERVABLE_TABLES:
-            raise WriteError(f"no ids to reserve for table {table!r}")
+        """Reserve `n` ids of `table` (01 §7 rule 4, D14): one write transaction, without a
+        sequence (no reader sees a reservation). The ids are never handed out again; one never
+        used is a hole, like a deleted id."""
         with _plain_transaction(self.conn) as cur:
-            if _sequence_of(cur, table) < last:
-                cur.execute("UPDATE sqlite_sequence SET seq = ? WHERE name = ?", (last, table))
+            return take_ids(cur, table, n)
 
     # --- plugin commits (01 §7 rule 10) --------------------------------------------------------
     #
     # A plugin call is one commit: opened inactive when the call starts (`active = 0`,
-    # `redoable = 0`, so neither undo nor redo picks it), its log flushed in one transaction
+    # `redoable = 0`, `undoable = 2`: nothing flips it), its log flushed in one transaction
     # without sequence when the call returns (no result row, readers see nothing), then applied
     # like a redo in one transaction with one sequence. A call that fails drops its commit.
 
@@ -412,20 +426,20 @@ class Writer:
         with _plain_transaction(self.conn) as cur:
             return cur.execute(
                 "INSERT INTO commits (group_id, source, timestamp, active, redoable, undoable, author) "
-                "VALUES (NULL, ?, ?, 0, 0, 1, ?) RETURNING id", (source, now_ms(), author)
+                "VALUES (NULL, ?, ?, 0, 0, ?, ?) RETURNING id", (source, now_ms(), UNDOABLE_OPEN, author)
             ).fetchall()[0][0]
 
     def _open_commit(self, cur, commit_id: int) -> None:
-        row = cur.execute("SELECT active, redoable FROM commits WHERE id = ?", (commit_id,)).fetchone()
+        row = cur.execute("SELECT undoable FROM commits WHERE id = ?", (commit_id,)).fetchone()
         if row is None or commit_id == 0:
             raise WriteError(f"plugin commit {commit_id}: no such commit")
-        if row != (0, 0):
+        if row[0] != UNDOABLE_OPEN:
             raise WriteError(f"plugin commit {commit_id} is not an open plugin commit")
 
     def flush_plugin_commit(self, commit_id: int, changes: Iterable) -> dict:
         """Insert the `entity_log` rows of `changes` under the open commit `commit_id`, in one
         transaction that takes no sequence and writes no value table. Checked like `commit`
-        (rule 9, references). Returns the placeholder map (`Commit.new_ids`). A payload that
+        (rule 9, references). Returns the ids of the images it named (`Commit.image_ids`). A payload that
         would add images or observed state is refused (both need a sequence)."""
         changes = list(changes)
         with _plain_transaction(self.conn) as cur:
@@ -441,7 +455,7 @@ class Writer:
                 "INSERT INTO entity_log (table_id, k1, k2, k3, commit_id, op, value, changes) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 ((t, k1, k2, k3, commit_id, op, v, c) for t, k1, k2, k3, op, v, c in batch.log))
-            return batch.new_ids
+            return batch.image_ids
 
     def apply_plugin_commit(self, commit_id: int, group_id: int | None = None) -> Commit | None:
         """Apply a flushed plugin commit like a redo: `active = 1`, `redoable = 1`, its
@@ -452,7 +466,8 @@ class Writer:
             if not cur.execute("SELECT 1 FROM entity_log WHERE commit_id = ? LIMIT 1",
                                (commit_id,)).fetchone():
                 return None
-            cur.execute("UPDATE commits SET active = 1, redoable = 1 WHERE id = ?", (commit_id,))
+            cur.execute("UPDATE commits SET active = 1, redoable = 1, undoable = 1 WHERE id = ?",
+                        (commit_id,))
             gid = self._join_group(cur, commit_id, group_id) if group_id is not None else None
             author = cur.execute("SELECT author FROM commits WHERE id = ?", (commit_id,)).fetchone()[0]
             # a new commit ends its author's undone branch (rule 7, D17)
@@ -475,12 +490,18 @@ class Writer:
         """Delete an open plugin commit and its log rows (a failed or empty call). Returns
         False when it is not an open plugin commit (already applied, or unknown)."""
         with _plain_transaction(self.conn) as cur:
-            row = cur.execute("SELECT active, redoable FROM commits WHERE id = ?", (commit_id,)).fetchone()
-            if row is None or commit_id == 0 or row != (0, 0):
+            row = cur.execute("SELECT undoable FROM commits WHERE id = ?", (commit_id,)).fetchone()
+            if row is None or commit_id == 0 or row[0] != UNDOABLE_OPEN:
                 return False
             cur.execute("DELETE FROM entity_log WHERE commit_id = ?", (commit_id,))
             cur.execute("DELETE FROM commits WHERE id = ?", (commit_id,))
             return True
+
+    def drop_open_plugin_commits(self) -> int:
+        """At project open: drop the plugin commits a crash left open (no call is running), so
+        they stop holding the compaction horizon down. Returns the number dropped."""
+        ids = [r[0] for r in self.conn.execute(OPEN_PLUGIN_COMMITS)]
+        return sum(self.drop_plugin_commit(i) for i in ids)
 
     # --- images and observed state (rule 5: a sequence, no commit) -----------------------------
 
@@ -492,8 +513,8 @@ class Writer:
 
         def run(cur, seq):
             batch = _Batch(cur, seq, revive=False)   # no commit here to log a revival in
-            batch.build([Image(-(i + 1), h, s) for i, (h, s) in enumerate(images)])
-            out.update({h: batch.new_ids[(FILES, -(i + 1))] for i, (h, _s) in enumerate(images)})
+            batch.build([Image(h, s) for h, s in images])
+            out.update(batch.image_ids)
             return True if batch.images_created else None
         self._write(run)
         if not out:   # nothing new: the transaction rolled back, read the ids
@@ -558,7 +579,7 @@ class Writer:
 
     # --- structural deletes (01 §3 deletes: every delete is a commit, D23, D24) --------------
 
-    def remove(self, instances=(), files=(), folders=(), sources=(), images=(),
+    def remove(self, instances=(), files=(), folders=(), sources=(), images=(), changes=(),
                purge_orphans: bool = True, source: str = 'ui', author: str | None = None,
                group_id: int | None = None) -> RemoveResult:
         """Delete structural rows in one undoable commit: file sources (with their folders and
@@ -566,10 +587,12 @@ class Writer:
         The instances of every deleted file go too (D24). With `purge_orphans`, the images the
         deleted files and instances used, and that no file or instance uses after the commit,
         are purged in the same commit: one undo brings everything back. Image values stay with
-        their image. Returns what the commit deleted; `commit` is None when nothing was."""
+        their image. `changes` are the other writes of the same user action (for example the
+        schema deletes of one `/commit/delete`): they go in the same commit, so the action is
+        one undo step. Returns what the commit deleted; `commit` is None when nothing was."""
         changes = ([Delete(FILE_SOURCES, i) for i in sources] + [Delete(FOLDERS, i) for i in folders]
                    + [Delete(FILE_PATHS, i) for i in files] + [Delete(INSTANCES, i) for i in instances]
-                   + [Delete(FILES, i) for i in images])
+                   + [Delete(FILES, i) for i in images] + list(changes))
 
         def run(cur, seq):
             batch = _Batch(cur, seq)
@@ -625,7 +648,8 @@ class CommitGroup:
 @contextmanager
 def _plain_transaction(conn):
     """`BEGIN IMMEDIATE` … `COMMIT` without a sequence: a write no reader needs to see (the
-    open and the flush of a plugin commit, rule 10). Rolled back on any exception."""
+    open and the flush of a plugin commit, rule 10; an id reservation, rule 4). Rolled back
+    on any exception."""
     if conn.in_transaction:
         raise RuntimeError("a transaction is already open on this connection")
     cur = conn.cursor()
@@ -729,12 +753,12 @@ class _Batch:
         self.seq = seq
         self.revive = revive   # an Image naming a purged image's hash brings it back (logged)
         self.log: list[tuple] = []
-        self.new_ids: dict[tuple[int, int], int] = {}
+        self.image_ids: dict[bytes, int] = {}   # the images this commit named, by hash
         self.after: dict[tuple[int, int], dict | None] = {}   # rows this commit writes
         self.observed: dict[int, dict[int, dict]] = {}       # table_id -> id -> observed fields
         self.images_created = 0
         self._stored: dict[tuple[int, int], dict | None] = {}
-        self._fresh: set[tuple[int, int]] = set()   # ids taken for placeholders
+        self.created: set[tuple[int, int]] = set()   # rows this commit creates
         self._file_hashes: dict[int, bytes] = {}   # images named by this commit
 
     def build(self, changes: list, remove: bool = False, purge_orphans: bool = False) -> None:
@@ -742,7 +766,7 @@ class _Batch:
         of the deleted files and, with `purge_orphans`, purges the images left unused."""
         images, rows, deletes, values = [], [], [], []
         for w in changes:
-            if isinstance(w, Row):
+            if isinstance(w, (Create, Update)):
                 rows.append(w)
             elif isinstance(w, Image):
                 images.append(w)
@@ -754,7 +778,7 @@ class _Batch:
                 raise WriteError(f"unknown write {w!r}")
         for w in rows:
             if w.table_id not in ROW_TABLE_IDS:
-                raise WriteError(f"table {w.table_id} is not written by Row "
+                raise WriteError(f"table {w.table_id} is not written by Create / Update "
                                  "(images: Image writes)")
         for w in deletes:
             if w.table_id not in ROW_TABLE_IDS and w.table_id != FILES:
@@ -766,7 +790,6 @@ class _Batch:
         deletes = self._expand_folder_deletes(deletes)
         if remove:
             deletes = self._add_file_instances(deletes)
-        self._take_placeholders(rows)
         self._rows(rows, deletes)
         self._values(values)
         if remove and purge_orphans:
@@ -776,21 +799,17 @@ class _Batch:
     # --- images ----------------------------------------------------------------------------
 
     def _images(self, images: list[Image]) -> None:
-        by_hash: dict[bytes, list[int]] = {}
         sizes: dict[bytes, int] = {}
         for w in images:
-            if not _is_int(w.id) or w.id >= 0:
-                raise WriteError(f"Image id: expected a negative placeholder, got {w.id!r}")
             if not isinstance(w.hash, (bytes, bytearray)) or not w.hash:
                 raise WriteError(f"Image hash: expected bytes, got {w.hash!r}")
             if not _is_int(w.size) or w.size < 0:
                 raise WriteError(f"Image size: expected bytes (0 or more), got {w.size!r}")
-            by_hash.setdefault(bytes(w.hash), []).append(w.id)
             sizes.setdefault(bytes(w.hash), w.size)
-        if not by_hash:
+        if not sizes:
             return
         found: dict[bytes, int] = {}
-        hashes = list(by_hash)
+        hashes = list(sizes)
         for start in range(0, len(hashes), 500):
             chunk = hashes[start:start + 500]
             found.update((bytes(h), i) for h, i in self.cur.execute(
@@ -803,24 +822,25 @@ class _Batch:
                              [(i, KIND_IMAGE, h, sizes[h], self.seq) for i, h in zip(ids, new)])
         found.update(zip(new, ids))
         self.images_created = len(new)
-        for h, placeholders in by_hash.items():
-            for p in placeholders:
-                self.new_ids[(FILES, p)] = found[h]
-            self._file_hashes[found[h]] = h
-            self._stored[(FILES, found[h])] = {}
+        self.image_ids.update(found)
+        self._file_hashes.update((i, h) for h, i in found.items())
+        self._stored.update(((FILES, i), {}) for i in found.values())
 
     def _revive(self, hashes: list[bytes], sizes: dict) -> dict[bytes, int]:
         """Purged images whose hash an `Image` names again: the newest one of each hash comes
         back under its old id, logged as op 1 with its hash and size, so its values and subimages
-        come back with it (the resolver inserts the row). Returns `{hash: id}`."""
+        come back with it (the resolver inserts the row). Returns `{hash: id}`. A compaction
+        keeps a purged image's log row (the baseline purge row), so this finds it after one too;
+        only `compaction.erase_deleted` forgets it."""
         out: dict[bytes, int] = {}
         for start in range(0, len(hashes), 500):
             chunk = [h.hex() for h in hashes[start:start + 500]]
+            # no ORDER BY: it would make SQLite scan the FILES log by key instead of the index
             for file_id, changes in self.cur.execute(
-                    "SELECT k1, changes FROM entity_log WHERE table_id = ? AND "
-                    f"json_extract(changes, '$.hash') IN ({', '.join('?' * len(chunk))}) ORDER BY k1",
-                    (FILES, *chunk)).fetchall():
-                out[bytes.fromhex(json.loads(changes)['hash'])] = file_id
+                    f"SELECT k1, changes FROM entity_log WHERE {BY_HASH} "
+                    f"IN ({', '.join('?' * len(chunk))})", chunk).fetchall():
+                h = bytes.fromhex(json.loads(changes)['hash'])
+                out[h] = max(out.get(h, 0), file_id)
         for h, file_id in out.items():
             if (FILES, file_id) in self.after:
                 continue
@@ -839,26 +859,22 @@ class _Batch:
             self._file_hashes[file_id] = None if row is None else bytes(row[0])
         return self._file_hashes[file_id]
 
-    # --- placeholders ----------------------------------------------------------------------
+    # --- references ------------------------------------------------------------------------
 
-    def _take_placeholders(self, rows: list[Row]) -> None:
-        wanted: dict[int, dict] = {}
-        for r in rows:
-            if _is_int(r.id) and r.id < 0 and r.id not in wanted.setdefault(r.table_id, {}):
-                wanted[r.table_id][r.id] = None   # a dict keeps the payload order
-        for table_id, placeholders in wanted.items():
-            ids = take_ids(self.cur, TABLES[table_id].table, len(placeholders))
-            self.new_ids.update(((table_id, p), i) for p, i in zip(placeholders, ids))
-            self._fresh.update((table_id, i) for i in ids)
-
-    def _real_id(self, table_id: int, value):
-        """A written id with its placeholder mapped; other values are returned as they are."""
+    def _ref(self, table_id: int, value):
+        """A written id, checked: the writer takes real ids only. An image may be named by its
+        hash (bytes), which maps to its id."""
+        if table_id == FILES and isinstance(value, (bytes, bytearray)):
+            h = bytes(value)
+            if h not in self.image_ids:
+                row = self.cur.execute("SELECT id FROM files WHERE hash = ?", (h,)).fetchone()
+                if row is None:
+                    raise WriteError(f"image {h.hex()}: no image with this hash (name it with an Image write)")
+                self.image_ids[h] = row[0]
+            return self.image_ids[h]
         if _is_int(value) and value < 0:
-            try:
-                return self.new_ids[(table_id, value)]
-            except KeyError:
-                raise WriteError(f"placeholder id {value} of table {table_id} is not created "
-                                 "by this commit") from None
+            raise WriteError(f"id {value} of table {table_id}: the writer takes real ids "
+                             "(placeholders are resolved before it: placeholders.resolve)")
         return value
 
     # --- rows ------------------------------------------------------------------------------
@@ -888,8 +904,6 @@ class _Batch:
         key = (table_id, row_id)
         if key in self.after:
             return self.after[key]
-        if key in self._fresh:
-            return None
         return self.stored(table_id, row_id)
 
     def _expand_source_deletes(self, deletes: list[Delete]) -> list[Delete]:
@@ -990,15 +1004,22 @@ class _Batch:
         extra += [Delete(FILE_PATHS, f) for f in files if (FILE_PATHS, f) not in have]
         return deletes + extra
 
-    def _rows(self, rows: list[Row], deletes: list[Delete]) -> None:
-        # merge the writes of each entity, in payload order
+    def _rows(self, rows: list, deletes: list[Delete]) -> None:
+        # merge the writes of each entity, in payload order: an update after the create of the
+        # same commit joins it
         merged: dict[tuple[int, int], Any] = {}
+        creates: set[tuple[int, int]] = set()
         for w in rows:
-            row_id = self._real_id(w.table_id, w.id)
+            row_id = w.id
             _check_id(row_id, f"table {w.table_id} id")
             key = (w.table_id, row_id)
             if merged.get(key) is _DELETED:
                 raise WriteError(f"table {w.table_id} row {row_id}: written after its delete")
+            if isinstance(w, Create):
+                if key in merged:
+                    raise WriteError(f"{TABLES[w.table_id].table} {row_id}: created after another "
+                                     "write of the same commit")
+                creates.add(key)
             fields = dict(w.fields)
             if w.table_id == INSTANCES and 'files' in fields and fields['files'] is None:
                 fields['files'] = []   # no list is the empty list
@@ -1016,16 +1037,21 @@ class _Batch:
 
         ordered = sorted(merged.items(), key=lambda kv: ROW_TABLE_IDS.index(kv[0][0]))
         for (table_id, row_id), fields in ordered:
-            fresh = (table_id, row_id) in self._fresh
-            current = None if fresh else self.stored(table_id, row_id)
+            current = self.stored(table_id, row_id)
+            table = TABLES[table_id].table
             if fields is _DELETED:
                 if current is not None:   # deleting what is not alive changes nothing
                     _check_not_reserved(table_id, row_id)
                     self._log_row(table_id, row_id, OP_DELETE, file_id=current.get('file_id'))
                     self.after[(table_id, row_id)] = None
-            elif current is None:
+            elif (table_id, row_id) in creates:
+                if current is not None:
+                    raise WriteError(f"{table} {row_id} already exists: update it")
                 _check_not_reserved(table_id, row_id)
-                self._create(table_id, row_id, fields, fresh)
+                self._create(table_id, row_id, fields)
+            elif current is None:
+                raise WriteError(f"{table} {row_id} is not alive: nothing to update (a deleted row "
+                                 "comes back by undo)")
             elif table_id == SUBIMAGES:
                 raise WriteError(f"subimage {row_id}: a subimage is not editable (01 §3 notes): "
                                  "delete it and create a new one")
@@ -1038,34 +1064,33 @@ class _Batch:
 
     def _mapped_field(self, table_id: int, name: str, value):
         if (table_id, name) == (INSTANCES, 'files') and isinstance(value, (list, tuple)):
-            return [[self._real_id(FILES, p[0]), self._real_id(FILE_PATHS, p[1])]
+            return [[self._ref(FILES, p[0]), self._ref(FILE_PATHS, p[1])]
                     if isinstance(p, (list, tuple)) and len(p) == 2 else p for p in value]
         if (table_id, name) in _REFERENCES:
-            return self._real_id(_REFERENCES[(table_id, name)], value)
+            return self._ref(_REFERENCES[(table_id, name)], value)
         if (table_id, name) == (TAGS, 'parents') and isinstance(value, (list, tuple)):
-            return [self._real_id(TAGS, v) for v in value]
+            return [self._ref(TAGS, v) for v in value]
         return value
 
-    def _create(self, table_id: int, row_id: int, fields: dict, fresh: bool) -> None:
+    def _create(self, table_id: int, row_id: int, fields: dict) -> None:
         table = TABLES[table_id].table
         if table_id == PROPERTIES and fields.get('system_key') in SYSTEM_PROPERTY_IDS:
             raise WriteError(f"property {row_id}: system key {fields['system_key']!r} belongs to "
                              "a system property created with the file")
-        if not fresh:
-            if table_id == SUBIMAGES:   # key (file_id, id)
-                has_log = fields.get('file_id') is not None and self.cur.execute(
-                    "SELECT 1 FROM entity_log WHERE table_id = ? AND k1 = ? AND k2 = ? LIMIT 1",
-                    (table_id, fields['file_id'], row_id)).fetchone()
-            else:
-                has_log = self.cur.execute(
-                    "SELECT 1 FROM entity_log WHERE table_id = ? AND k1 = ? LIMIT 1",
-                    (table_id, row_id)).fetchone()
-            if has_log:
-                raise WriteError(f"{table} {row_id} is deleted (or its creation undone): "
-                                 "undo brings it back, a write cannot")
-            if row_id > _sequence_of(self.cur, table):
-                raise WriteError(f"{table} {row_id}: a new row takes a placeholder id (< 0) or "
-                                 "an id reserved with reserve_ids")
+        if table_id == SUBIMAGES:   # key (file_id, id)
+            has_log = fields.get('file_id') is not None and self.cur.execute(
+                "SELECT 1 FROM entity_log WHERE table_id = ? AND k1 = ? AND k2 = ? LIMIT 1",
+                (table_id, fields['file_id'], row_id)).fetchone()
+        else:
+            has_log = self.cur.execute(
+                "SELECT 1 FROM entity_log WHERE table_id = ? AND k1 = ? LIMIT 1",
+                (table_id, row_id)).fetchone()
+        if has_log:
+            raise WriteError(f"{table} {row_id} is deleted (or its creation undone): "
+                             "undo brings it back, a create cannot")
+        if row_id > _sequence_of(self.cur, table):   # reserve_ids never hands it out
+            self.cur.execute("UPDATE sqlite_sequence SET seq = ? WHERE name = ?", (row_id, table))
+        self.created.add((table_id, row_id))
         if table_id == INSTANCES and fields.get('key') is None:
             fields = {**fields, 'key': str(row_id)}   # D8
         if table_id == FILE_PATHS and fields.get('created_at') is None:
@@ -1121,12 +1146,34 @@ class _Batch:
     def _check_references(self, table_id: int, row_id: int, state: dict) -> None:
         for (t, name), target in _REFERENCES.items():
             if t == table_id and state[name] is not None and self.alive_after(target, state[name]) is None:
+                if (t, name) in _SOFT_REFERENCES and (table_id, row_id) not in self.created \
+                        and (self.stored(table_id, row_id) or {}).get(name) == state[name]:
+                    continue   # kept from before the target died: hidden on read, not refused
                 raise WriteError(f"{TABLES[table_id].table} {row_id}: {name} {state[name]} is not "
                                  f"an alive {TABLES[target].table} row")
+        if table_id == TAGS and state.get('parents'):
+            parents = state['parents']
+            if row_id in parents:
+                raise WriteError(f"tag {row_id}: a tag cannot be its own parent")
+            if len(set(parents)) != len(parents):
+                raise WriteError(f"tag {row_id}: parents {parents} name a tag twice")
+            # a dead parent is a soft reference too: kept if stored, refused if new. A cycle
+            # is refused by the resolver; one an undo or redo makes follows the cycle rule
+            # (`resolver.refused_links`)
+            old = self.stored(TAGS, row_id) if (TAGS, row_id) not in self.created else None
+            kept = set((old or {}).get('parents') or ())
+            for parent in parents:
+                if parent in kept:
+                    continue
+                target = self.alive_after(TAGS, parent)
+                if target is None:
+                    raise WriteError(f"tag {row_id}: parent {parent} is not an alive tag")
+                if target['list_id'] != state['list_id']:
+                    raise WriteError(f"tag {row_id}: parent {parent} is in another tag list")
         if table_id == INSTANCES:
             # every image must be alive; a file hint is checked when the pair is new (an old
             # hint may name a deleted file, 01 §3 deletes, references)
-            old = self.stored(INSTANCES, row_id) if (INSTANCES, row_id) not in self._fresh else None
+            old = self.stored(INSTANCES, row_id) if (INSTANCES, row_id) not in self.created else None
             old_pairs = {tuple(p) for p in (old or {}).get('files') or []}
             for file_id, path_id in state['files'] or []:
                 if self.alive_after(FILES, file_id) is None:
@@ -1139,9 +1186,21 @@ class _Batch:
         if table_id == SUBIMAGES:
             codec.check_rect(*(state[c] for c in _RECT_COORDS))
         elif table_id == FOLDERS and state['parent'] is not None:
+            if self._is_local(state['source_id']):
+                _check_name('folder', row_id, state['name'])
             parent = self.alive_after(FOLDERS, state['parent'])
             if parent['source_id'] != state['source_id']:
                 raise WriteError(f"folder {row_id}: its parent is in another file source")
+        elif table_id == FILE_PATHS:
+            folder = self.alive_after(FOLDERS, state['folder_id'])
+            if folder is not None and self._is_local(folder['source_id']):
+                _check_name('file', row_id, state['name'])
+
+    def _is_local(self, source_id) -> bool:
+        """Whether a file source is a disk folder, whose paths are root_url + names (an IIIF
+        source names its files by URL)."""
+        source = self.alive_after(FILE_SOURCES, source_id)
+        return source is not None and source['dtype'] == 'local'
 
     def _convert_cells(self, pid: int, mode: str, old: str, new: str) -> None:
         for level in MODE_LEVELS[mode]:
@@ -1159,21 +1218,21 @@ class _Batch:
         if old in TAG_ROW_DTYPES and new in TAG_ROW_DTYPES:
             weight = 1.0 if new == codec.WEIGHTED_MULTI_TAGS else None
             for row_id, tag_id in self.cur.execute(
-                    f"SELECT {row_col}, tag_id FROM {TABLES[tag_table].table} WHERE property_id = ?",
-                    (pid,)).fetchall():
+                    f"SELECT {row_col}, tag_id FROM {TABLES[tag_table].table} WHERE property_id = ?"
+                    + visible_cells(tag_table, old), (pid,)).fetchall():
                 self._log(tag_table, pid, row_id, tag_id, OP_UPDATE, value=weight)
             return
         if old == codec.TAG:
             for row_id, tag_id in self.cur.execute(
-                    f"SELECT {row_col}, value FROM {TABLES[value_table].table} WHERE property_id = ?",
-                    (pid,)).fetchall():
+                    f"SELECT {row_col}, value FROM {TABLES[value_table].table} WHERE property_id = ?"
+                    + visible_cells(value_table, old), (pid,)).fetchall():
                 self._log(value_table, pid, row_id, 0, OP_DELETE)
                 self._log(tag_table, pid, row_id, tag_id, OP_CREATE)
         else:
             cells: dict[int, list[int]] = {}
             for row_id, tag_id in self.cur.execute(
-                    f"SELECT {row_col}, tag_id FROM {TABLES[tag_table].table} WHERE property_id = ?",
-                    (pid,)).fetchall():
+                    f"SELECT {row_col}, tag_id FROM {TABLES[tag_table].table} WHERE property_id = ?"
+                    + visible_cells(tag_table, old), (pid,)).fetchall():
                 cells.setdefault(row_id, []).append(tag_id)
                 self._log(tag_table, pid, row_id, tag_id, OP_DELETE)
             for row_id, tags in cells.items():
@@ -1184,14 +1243,14 @@ class _Batch:
     def _values(self, values: list[Value]) -> None:
         by_property: dict[tuple, list] = {}
         for v in values:
-            pid = self._real_id(PROPERTIES, v.property_id)
+            pid = self._ref(PROPERTIES, v.property_id)
             _check_id(pid, "property id")
             by_property.setdefault((pid, v.level), []).append(v)
         for (pid, level), writes in by_property.items():
             prop = self.alive_after(PROPERTIES, pid)
             if prop is None:
                 raise WriteError(f"property {pid} is not alive")
-            current = self.stored(PROPERTIES, pid) if (PROPERTIES, pid) not in self._fresh else None
+            current = self.stored(PROPERTIES, pid) if (PROPERTIES, pid) not in self.created else None
             if current is not None and current['dtype'] != prop['dtype']:
                 raise WriteError(f"property {pid}: values cannot be written in the commit that "
                                  "changes its dtype")
@@ -1203,12 +1262,12 @@ class _Batch:
             table_id = value_table_id(mode, dtype, level)
             cells, edits = {}, {}
             for v in writes:
-                row_id = self._real_id(row_table, v.row_id)
+                row_id = self._ref(row_table, v.row_id)
                 _check_id(row_id, "row id")
                 if isinstance(v, TagRow):
                     if dtype != codec.MULTI_TAGS:
                         raise WriteError(f"property {pid}: a tag row edit needs a multi_tags property")
-                    tag_id = self._real_id(TAGS, v.tag_id)
+                    tag_id = self._ref(TAGS, v.tag_id)
                     if row_id in cells:   # after a whole-cell write: edit that cell
                         cur = set(cells[row_id] or ())
                         cells[row_id] = sorted(cur | {tag_id} if v.add else cur - {tag_id})
@@ -1235,7 +1294,7 @@ class _Batch:
         unknown = []
         for r in row_ids:
             key = (table_id, r)
-            if key in self.after or key in self._fresh or key in self._stored:
+            if key in self.after or key in self._stored:
                 if self.alive_after(table_id, r) is None:
                     raise WriteError(f"{TABLES[table_id].table} {r} is not alive: it holds no values")
             else:
@@ -1252,14 +1311,14 @@ class _Batch:
     def _scalar_cells(self, pid: int, prop: dict, cells: dict, table_id: int) -> None:
         dtype = prop['dtype']
         if dtype == codec.TAG:
-            cells = {r: self._real_id(TAGS, v) for r, v in cells.items()}
+            cells = {r: self._ref(TAGS, v) for r, v in cells.items()}
         encoded = {r: codec.encode_value(dtype, v) for r, v in cells.items()}
         if dtype == codec.TAG:
             self._check_tags(pid, prop, {t for t in encoded.values() if t is not None})
         info = TABLES[table_id]
         stored = dict(self.cur.execute(
             f"SELECT {info.keys[1]}, value FROM {info.table} WHERE property_id = ? "
-            f"AND {info.keys[1]} IN (SELECT value FROM json_each(?))",
+            f"AND {info.keys[1]} IN (SELECT value FROM json_each(?))" + visible_cells(table_id, dtype),
             (pid, json.dumps(list(encoded)))))
         for row_id, value in encoded.items():
             old = stored.get(row_id)
@@ -1280,14 +1339,14 @@ class _Batch:
                 if isinstance(t, (list, tuple)):
                     raise codec.ValueTypeError(codec.MULTI_TAGS, t, "a multi_tags cell takes no "
                                                "weight (weighted_multi_tags does)")
-            wanted[row_id] = {codec.encode_tag_id(self._real_id(TAGS, t), codec.MULTI_TAGS)
+            wanted[row_id] = {codec.encode_tag_id(self._ref(TAGS, t), codec.MULTI_TAGS)
                               for t in value}
         self._check_tags(pid, prop, set().union(*wanted.values()))
         info = TABLES[table_id]
         stored: dict[int, set] = {}
         for row_id, tag_id in self.cur.execute(
                 f"SELECT {info.keys[1]}, tag_id FROM {info.table} WHERE property_id = ? "
-                f"AND {info.keys[1]} IN (SELECT value FROM json_each(?))",
+                f"AND {info.keys[1]} IN (SELECT value FROM json_each(?))" + visible_cells(table_id, None),
                 (pid, json.dumps(list(wanted)))):
             stored.setdefault(row_id, set()).add(tag_id)
         for row_id, tags in wanted.items():
@@ -1303,8 +1362,8 @@ class _Batch:
         info = TABLES[table_id]
         present = {(r, t) for r, t in self.cur.execute(
             f"SELECT {info.keys[1]}, tag_id FROM {info.table} WHERE property_id = ? AND "
-            f"({info.keys[1]}, tag_id) IN (SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?))",
-            (pid, json.dumps([list(k) for k in edits])))}
+            f"({info.keys[1]}, tag_id) IN (SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?))"
+            + visible_cells(table_id, None), (pid, json.dumps([list(k) for k in edits])))}
         for (row_id, tag_id), add in sorted(edits.items()):
             if add and (row_id, tag_id) not in present:
                 self._log(table_id, pid, row_id, tag_id, OP_CREATE)
@@ -1317,7 +1376,7 @@ class _Batch:
         wanted: dict[int, dict] = {}
         for row_id, value in cells.items():
             if isinstance(value, (list, tuple)):
-                value = [[self._real_id(TAGS, p[0]), p[1]] if isinstance(p, (list, tuple)) and len(p) == 2
+                value = [[self._ref(TAGS, p[0]), p[1]] if isinstance(p, (list, tuple)) and len(p) == 2
                          else p for p in value]
             rows = codec.encode_weighted_tags(value)
             wanted[row_id] = dict(rows or [])
@@ -1326,7 +1385,7 @@ class _Batch:
         stored: dict[int, dict] = {}
         for row_id, tag_id, weight in self.cur.execute(
                 f"SELECT {info.keys[1]}, tag_id, weight FROM {info.table} WHERE property_id = ? "
-                f"AND {info.keys[1]} IN (SELECT value FROM json_each(?))",
+                f"AND {info.keys[1]} IN (SELECT value FROM json_each(?))" + visible_cells(table_id, None),
                 (pid, json.dumps(list(wanted)))):
             stored.setdefault(row_id, {})[tag_id] = weight
         for row_id, tags in wanted.items():
@@ -1353,7 +1412,7 @@ class _Batch:
     # --- log rows and observed state -------------------------------------------------------
 
     def _log_row(self, table_id, row_id, op, changes=None, file_id=None) -> None:
-        """The log row of a `Row` entity: key `(id)`, `(file_id, id)` for a subimage."""
+        """The log row of a `Create` / `Update` entity: key `(id)`, `(file_id, id)` for a subimage."""
         if table_id == SUBIMAGES:
             self._log(table_id, file_id, row_id, 0, op, changes=changes)
         else:
@@ -1409,6 +1468,9 @@ def _is_int(value) -> bool:
 
 
 def _check_id(value, what: str) -> None:
+    if _is_int(value) and value < 0:
+        raise WriteError(f"{what}: {value} is a placeholder id: placeholders are resolved before "
+                         "the writer (placeholders.resolve)")
     if not _is_int(value) or value < 1:
         raise WriteError(f"{what}: expected an id (integer, 1 or more), got {value!r}")
 
@@ -1436,6 +1498,14 @@ def _check_pairs(table: str, name: str, value) -> None:
         seen.add(p[0])
 
 
+def _check_name(what: str, row_id: int, name: str) -> None:
+    """One step of a disk path (a `local` source: path = root_url + names): not empty, no `/`
+    or NUL, not `.` or `..`. A root folder's name is free (often empty). A backslash is a legal
+    character of a file name on macOS and Linux."""
+    if name in ('', '.', '..') or '/' in name or '\0' in name:
+        raise WriteError(f"{what} {row_id}: {name!r} is not a valid name")
+
+
 def _check_fields(table_id: int, fields: dict, types: dict) -> None:
     table = TABLES[table_id].table
     for name, value in fields.items():
@@ -1452,8 +1522,8 @@ def _check_fields(table_id: int, fields: dict, types: dict) -> None:
             for v in value:
                 _check_id(v, f"{table}.{name}")
         elif kind == 'json':
-            try:
-                json.dumps(value, allow_nan=False)
+            try:   # stored as UTF-8 (a lone surrogate raises UnicodeEncodeError, a ValueError)
+                json.dumps(value, allow_nan=False, ensure_ascii=False).encode('utf-8')
             except (TypeError, ValueError):
                 raise WriteError(f"{table}.{name}: expected a JSON value, got {value!r}") from None
         elif kind == 'pairs':
@@ -1466,6 +1536,8 @@ def _check_fields(table_id: int, fields: dict, types: dict) -> None:
                 raise WriteError(f"{table}.{name}: expected an integer, got {value!r}")
         elif not isinstance(value, kind):
             raise WriteError(f"{table}.{name}: expected {kind.__name__}, got {value!r}")
+        elif kind is str and not codec.is_utf8(value):
+            raise WriteError(f"{table}.{name}: expected valid text (a lone surrogate), got {value!r}")
     if table_id == PROPERTIES:
         if fields.get('dtype') is not None and fields['dtype'] not in ALL_DTYPES:
             raise WriteError(f"properties.dtype: unknown type {fields['dtype']!r}")

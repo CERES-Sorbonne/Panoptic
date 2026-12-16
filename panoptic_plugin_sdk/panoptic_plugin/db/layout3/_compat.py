@@ -55,6 +55,8 @@ class UpsertCommit:
     instance_values: dict = field(default_factory=dict)
     sha1_values: dict = field(default_factory=dict)
     file_values: dict = field(default_factory=dict)
+    # instance id -> its images in order, each (sha1, path id or None) (layout 5)
+    instance_images: dict = field(default_factory=dict)
 
 
 @dataclass

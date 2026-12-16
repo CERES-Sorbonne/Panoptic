@@ -20,6 +20,8 @@ const props = defineProps<{
     // The tree the line is a range of (the manager's GroupResult).
     result: LineHost
     properties: Property[]
+    // The card level's property: each pile shows its value and count in a header row.
+    headerProperty?: Property
     sha1Scores: Sha1Scores
     preview?: SelectedImages
 }>()
@@ -72,7 +74,7 @@ const previews = computed(() => {
         </div>
         <ImageVue :image="imageIt" :groupId="item.groupId" :size="props.imageSize"
             :width="cellWidth(i)"
-            :properties="props.properties" :mosaic="cardView" :selected="selected[col.instanceIds()[imageIt.slot]]" :selectedPreview="previews[col.instanceIds()[imageIt.slot]]"
+            :properties="props.properties" :header-property="props.headerProperty" :mosaic="cardView" :selected="selected[col.instanceIds()[imageIt.slot]]" :selectedPreview="previews[col.instanceIds()[imageIt.slot]]"
             @update:selected="v => emits('update:selected-image', { id: col.instanceIds()[imageIt.slot], value: v })"
             v-for="imageIt, i in images" class="me-2 mb-2" />
 

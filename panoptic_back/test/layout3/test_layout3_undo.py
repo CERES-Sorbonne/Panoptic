@@ -11,7 +11,7 @@ import pytest
 
 from layout3_harness import Db, ids
 from panoptic.core.databases.layout3.table_ids import PROPERTIES, TAGS
-from panoptic.core.databases.layout3.writer import Row, Value
+from panoptic.core.databases.layout3.writer import Create, Update, Value
 
 
 @pytest.fixture
@@ -282,7 +282,7 @@ def test_undo_of_a_tag_deletion_restores_its_assignments(db):
 
 
 def test_undo_of_a_property_creation_hides_its_values_and_redo_restores_them(db):
-    create = db.commit(Row(PROPERTIES, -1, {'dtype': 'text', 'mode': 'instance', 'name': 'p'}))
+    create = db.commit(Create(PROPERTIES, -1, {'dtype': 'text', 'mode': 'instance', 'name': 'p'}))
     pid = create.new_ids[(PROPERTIES, -1)]
     db.set(pid, 1, 'hello', author='u2')
     db.flip(create, False)

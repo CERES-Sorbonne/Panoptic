@@ -7,8 +7,8 @@ import { ImageIterator } from '@/core/GroupManager'
 import { ModalId, Property } from '@/data/models'
 import { usePanopticStore } from '@/data/stores/panopticStore'
 import Zoomable from '@/components/Zoomable.vue'
-import CenteredImage from '@/components/images/CenteredImage.vue'
 import MosaicImage from '@/components/images/MosaicImage.vue'
+import InstanceImage from '@/components/images/InstanceImage.vue'
 import type { GroupViewMode } from '@/components/scrollers/types'
 import TreePropertyInput from './TreePropertyInput.vue'
 import TreeCellView from './TreeCellView.vue'
@@ -37,6 +37,8 @@ const props = defineProps({
     selectedPreview: Boolean,
     // A pile (card of a card level): how it shows its images. Missing or single = its cover.
     mosaic: { type: String as () => GroupViewMode, default: undefined },
+    // A pile of a card level: its key property, shown with the pile's size in a row above the image.
+    headerProperty: { type: Object as () => Property, default: undefined },
 })
 
 const emits = defineEmits(['resize', 'update:selected'])
@@ -96,6 +98,16 @@ const score = computed(() => {
 <template>
     <div class="full-container" :class="[!props.noBorder ? 'img-border' : '', isSelected ? 'selected' : '']"
         :style="`width: ${w + 2}px;`">
+        <div v-if="props.headerProperty && instanceId !== undefined" class="pile-header">
+            <div class="pile-value">
+                <TreeCellView :property="props.headerProperty" :instance="inst" :group-id="props.image.groupId"
+                    :pointed="pointedId === props.headerProperty.id" :readonly="true" />
+            </div>
+            <wTT message="main.view.instances_tooltip" :click="false">
+                <span class="pile-count num">{{ props.image.slots?.length ?? 1 }}</span>
+            </wTT>
+        </div>
+
         <Zoomable v-if="!hideImg && instanceId !== undefined" :image="inst">
             <div class="img-container" :style="`width: ${w + 2}px; height: ${props.size}px;`"
                 @click="panoptic.showModal(ModalId.IMAGE, props.image)">
@@ -103,7 +115,7 @@ const score = computed(() => {
                 <MosaicImage v-if="props.mosaic && props.mosaic !== 'single' && props.image.slots?.length > 1"
                     :slots="props.image.slots" :mode="props.mosaic" :width="w" :height="props.size"
                     style="position: absolute; top: 0" />
-                <CenteredImage v-else :instance-id="instanceId" :width="w" :height="props.size"
+                <InstanceImage v-else :instance-id="instanceId" :width="w" :height="props.size"
                     style="position: absolute; top: 0" />
 
                 <!-- overlay follows the container instead of being sized in px, so it can
@@ -127,7 +139,7 @@ const score = computed(() => {
 
         <!-- Absolutely-positioned wrapper: keeps the tooltip trigger span out of normal
              flow so it doesn't add an empty line box (which would overflow the row). -->
-        <div v-if="props.image.slots?.length > 1" class="image-count-wrap">
+        <div v-if="!props.headerProperty && props.image.slots?.length > 1" class="image-count-wrap">
             <wTT message="main.view.instances_tooltip" :click="false">
                 <div class="image-count num">{{ props.image.slots.length }}</div>
             </wTT>
@@ -148,6 +160,27 @@ const score = computed(() => {
     </div>
 </template>
 <style scoped>
+/* Pile header: the card level's value, the pile's size on the right. Height = PILE_HEADER_SIZE. */
+.pile-header {
+    display: flex;
+    align-items: center;
+    height: 26px;
+    font-size: 12px;
+    border-bottom: 1px solid var(--border-color);
+}
+
+.pile-value {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+}
+
+.pile-count {
+    padding: 0 6px;
+    color: var(--text-secondary, #6b7280);
+    white-space: nowrap;
+}
+
 .image-count-wrap {
     position: absolute;
     top: 0;

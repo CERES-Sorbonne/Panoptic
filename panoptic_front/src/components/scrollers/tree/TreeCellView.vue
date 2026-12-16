@@ -30,6 +30,8 @@ const props = defineProps<{
     groupId: number
     // the pointer is on this row: mount its filter/copy buttons
     pointed?: boolean
+    // shown only: a click neither edits nor toggles (a pile header)
+    readonly?: boolean
 }>()
 
 // Asks the card to swap this row for its editor.
@@ -94,7 +96,7 @@ function setValue(v: any) {
 // everything else opens the editor. Readonly rows do nothing.
 function onClick() {
     const k = kind()
-    if (k == 'plain') return
+    if (k == 'plain' || props.readonly) return
     if (k == 'checkbox') return setValue(value() ? undefined : true)
     const v = value()
     if (props.property.type == PropertyType.url && v && (keyState.ctrl || keyState.cmd)) {

@@ -22,10 +22,11 @@ TABLES = {
     'files', 'file_paths', 'instances', 'instance_files', 'subimages', 'file_sources', 'folders',
     'scans', 'pending_changes', 'property_groups', 'properties', 'tag_lists', 'tags', 'commits',
     'entity_log', 'sequence', 'baseline', 'file_values', 'instance_values', 'subimage_values',
-    'file_tag_values', 'instance_tag_values', 'subimage_tag_values', 'tombstones',
+    'file_tag_values', 'instance_tag_values', 'subimage_tag_values', 'tombstones', 'vacuumed_tags',
+    'hidden_links',
 }
 WITHOUT_ROWID = {
-    'entity_log', 'instance_files', 'file_values', 'instance_values', 'subimage_values',
+    'entity_log', 'instance_files', 'hidden_links', 'file_values', 'instance_values', 'subimage_values',
     'file_tag_values', 'instance_tag_values', 'subimage_tag_values',
 }
 INDEXES = {  # name: (table, columns, unique, partial)
@@ -45,6 +46,9 @@ INDEXES = {  # name: (table, columns, unique, partial)
     'folders_seq': ('folders', ['sequence'], False, False),
     'entity_log_commit': ('entity_log', ['commit_id'], False, False),
     'entity_log_tag': ('entity_log', ['k3'], False, True),
+    'entity_log_hash': ('entity_log', [None], False, True),   # json_extract(changes, '$.hash')
+    'commits_undo': ('commits', ['author', 'id'], False, True),
+    'commits_redo': ('commits', ['author', 'id'], False, True),
     'file_values_seq': ('file_values', ['sequence'], False, False),
     'instance_values_seq': ('instance_values', ['sequence'], False, False),
     'subimage_values_seq': ('subimage_values', ['sequence'], False, False),
@@ -55,6 +59,7 @@ INDEXES = {  # name: (table, columns, unique, partial)
     'subimage_tag_values_tag': ('subimage_tag_values', ['tag_id'], False, False),
     'subimage_tag_values_seq': ('subimage_tag_values', ['sequence'], False, False),
     'tombstones_seq': ('tombstones', ['sequence'], False, False),
+    'hidden_links_row': ('hidden_links', ['table_id', 'id'], False, False),
 }
 
 
@@ -177,6 +182,7 @@ def test_entity_log_and_tombstone_key_defaults(conn):
 NOT_LOGGED = {
     'file_paths': {'size', 'mtime', 'created_at', 'status', 'status_scan_id', 'added_scan_id'},
     'folders': {'status', 'status_scan_id'},
+    'tags': {'born'},
 }
 
 
@@ -184,7 +190,8 @@ def test_table_ids_match_the_schema(conn):
     assert set(table_ids.TABLES) == {1, 2, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 20, 21, 22, 23}
     assert not set(table_ids.TABLES) & table_ids.UNUSED_TABLE_IDS
     assert set(table_ids.TABLE_IDS) == TABLES - {
-        'instance_files', 'scans', 'pending_changes', 'commits', 'entity_log', 'sequence', 'baseline', 'tombstones'}
+        'instance_files', 'scans', 'pending_changes', 'commits', 'entity_log', 'sequence', 'baseline', 'tombstones', 'vacuumed_tags',
+        'hidden_links'}
     for info in table_ids.TABLES.values():
         cols = {r[1] for r in conn.execute(f"PRAGMA table_info({info.table})")}
         assert set(info.keys) <= cols, info.table
@@ -322,8 +329,8 @@ def test_set_properties_created_once_by_concurrent_creators_too(tmp_path):
 
 def test_ddl_statements_split():
     stmts = schema.ddl_statements()
-    assert len(stmts) == 52  # 24 tables, 26 indexes, 2 seed inserts
-    assert sum(s.lstrip('-').find("CREATE TABLE") >= 0 for s in stmts) == 24
+    assert len(stmts) == 58  # 26 tables, 30 indexes, 2 seed inserts
+    assert sum(s.lstrip("-").find("CREATE TABLE") >= 0 for s in stmts) == 26
     with pytest.raises(ValueError):
         schema.ddl_statements("CREATE TABLE x (a INTEGER")
 

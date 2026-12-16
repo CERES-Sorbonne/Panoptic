@@ -7,13 +7,14 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable, Iterator, List, Optional, Union
 
-from panoptic.core.databases.layout3 import compaction, migrate
+from panoptic.core.databases.layout3 import compaction, migrate, vacuum
 from panoptic.core.databases.layout3.adapter import Adapter
 from panoptic.core.databases.layout3.adapter_writes import ApiWriter
 from panoptic.core.databases.layout3.errors import WriteError
 from panoptic.core.databases.layout3.reader import TombstoneFloor, drop_tombstones
 from panoptic.core.databases.layout3.migrate_source import KIND_LAYOUT3_V3
 from panoptic.core.databases.layout3.schema import ensure_system_rows, open_data_db
+from panoptic.core.databases.layout3.writer import Writer
 from panoptic.core.databases.media.create import datastore_desc
 from panoptic.core.databases.media.media_db import MediaDB
 from panoptic.core.databases.media.models import ImageAtlas, ImageType, Image, Map, Vector, VectorType
@@ -25,7 +26,7 @@ from panoptic.core.databases.data.models import (
     InstanceTagValue, InstanceValue, Property, Sha1TagValue, Sha1Value, Tag, UpsertCommit,
 )
 from panoptic.core.file_source.processing import BROWSER_IMAGE_EXTENSIONS
-from panoptic.core.project.write_group import WriteGroup, current_group, is_group_error
+from panoptic.core.project.write_group import WriteGroup, current_group, is_group_error, open_group_ids
 from panoptic.core.plugin.action_registry import ActionRegistry
 from panoptic.core.task.task import Task
 from panoptic.core.task.task_manager import TaskManager
@@ -150,6 +151,8 @@ class Project:
             if compaction.resume(conn, on_purged=erased.extend) is not None:
                 logger.info('finished a pending compaction of %s', self.data_db_path)
             drop_tombstones(conn)
+            if Writer(conn).drop_open_plugin_commits():
+                logger.info('dropped plugin commits a crash left open in %s', self.data_db_path)
         finally:
             conn.close()
         return erased
@@ -360,12 +363,6 @@ class Project:
     def allocate_instances(self, val: Union[List[Instance], int] = 1):
         return self._allocate_data('instances', val)
 
-    def reserve_instance_ids_through(self, last: int) -> None:
-        """Reserve instance ids up to `last`, so an instance can be created with a chosen id
-        (CSV import) and later allocations never hand it out."""
-        with self._data_writer() as w:
-            w.reserve_through('instances', last)
-
     def allocate_properties(self, val: Union[List[Property], int] = 1):
         return self._allocate_data('properties', val)
 
@@ -513,7 +510,7 @@ class Project:
 
     def commit_changes(self, build, source: str = 'ui', author: str = None,
                        group_id: int = None) -> Commit | None:
-        """One commit of the writer changes `build(reader)` returns (layout 3 `Value`, `Row`…),
+        """One commit of the writer changes `build(reader)` returns (layout 3 `Value`, `Create`, `Update`…),
         joining the unit as the other writes. None: nothing to write."""
         from panoptic.core.databases.layout3.reader import Reader
 
@@ -528,9 +525,9 @@ class Project:
 
     def apply_delete_commit(self, source: str, commit: DeleteCommit, group_id: int = None,
                             author: str = None, group: WriteGroup | None = None) -> Commit | None:
-        # Structural deletes here do not garbage-collect orphaned media (a leftover blob is
-        # only wasted disk); callers that need media GC use delete_instances / delete_files /
-        # delete_folders / delete_file_sources.
+        """Every delete of `commit` in one undoable commit: the structural rows (with their
+        instances and the images left unused, D24) and the schema rows. The media of purged
+        images stays until `erase_deleted`, as for the other structural deletes."""
         result = self._write(
             lambda w, gid: w.apply_delete_commit(source, commit, group_id=gid, author=author),
             group_id, group)
@@ -539,7 +536,7 @@ class Project:
 
     # ------------------------------------------------------------------
     # Structural deletes: each one undoable commit (D23, D24), which also purges the images
-    # left with no file and no instance. Their media stays until compaction erases them.
+    # left with no file and no instance. Their media stays until `erase_deleted` erases them.
     # ------------------------------------------------------------------
 
     def delete_instances(self, instance_ids: list[int], source: str = 'ui', author: str = None) -> dict:
@@ -586,19 +583,35 @@ class Project:
             self._fire_on_commit()
         return commit
 
+    def _erase_media(self, sha1s) -> None:
+        if self._media:
+            self._media.delete_media_for_sha1s(sha1s)
+
     def compact(self, horizon_commit_id: int) -> int | None:
         """Fold all commits up to ``horizon_commit_id`` (lowered so no group is split, 01 §7
-        rule 11) into the baseline. Irreversible: those commits leave the history, and the rows
-        their deletes removed are gone for good. The media of the images it erases (purges
-        folded) is deleted after each batch. Returns the horizon folded, None when there was
-        nothing to fold."""
-        def erase_media(sha1s):
-            if self._media:
-                self._media.delete_media_for_sha1s(sha1s)
+        rule 11) into the baseline. Irreversible: those commits leave the history and can no
+        longer be undone. What they deleted is kept, as deleted (`erase_deleted` erases it);
+        only the files nothing uses or remembers are erased, with their media. Returns the
+        horizon folded, None when there was nothing to fold."""
         with self._data_writer() as w:
-            folded = compaction.compact(w.conn, horizon_commit_id, on_purged=erase_media)
+            folded = compaction.compact(w.conn, horizon_commit_id, open_commits=open_group_ids(),
+                                        on_purged=self._erase_media)
         self._fire_on_commit()
         return folded
+
+    def erase_deleted(self, keys=None) -> int:
+        """Delete permanently what a compaction kept as deleted (all of it, or the markers
+        `keys`), with what it owns and the media of its images. Not undoable; readers see no
+        change. Returns the number of objects erased."""
+        with self._data_writer() as w:
+            return compaction.erase_deleted(w.conn, keys, on_purged=self._erase_media)
+
+    def vacuum(self) -> dict:
+        """Remove the hidden rows of dead tags (01 §3, hidden rows) to free disk space. Readers
+        see no change and the history keeps every undo: a vacuumed tag that comes back gets its
+        rows rebuilt from the log. Compaction runs one too. Returns `{'tags': n, 'rows': n}`."""
+        with self._data_writer() as w:
+            return vacuum.vacuum(w.conn)
 
     # ------------------------------------------------------------------
     # Tombstone cleanup while the backend runs (01 §7 readers rule 4)

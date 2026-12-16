@@ -6,6 +6,8 @@ the group of the unit's first commit (`commits.group_id`, 01 §7 rule 2).
 
 `write_group()` opens a unit on the current thread; `Project` and the plugin interface pass
 `current_group()` to each write they make on that thread. Nested scopes share the outer unit.
+`open_group_ids()` lists the units still writing: a compaction stays below them, so it never
+folds half of a unit (01 §7 rule 11).
 """
 import threading
 from contextlib import contextmanager
@@ -23,6 +25,27 @@ class WriteGroup:
 
 
 _local = threading.local()
+_open: dict[WriteGroup, int] = {}   # unit -> number of blocks (any thread) writing in it
+_open_lock = threading.Lock()
+
+
+def open_group_ids() -> list[int]:
+    """The first commit of every unit still writing (none for a unit that wrote nothing yet)."""
+    with _open_lock:
+        return [g.id for g in _open if g.id is not None]
+
+
+@contextmanager
+def _writing(group: WriteGroup):
+    with _open_lock:
+        _open[group] = _open.get(group, 0) + 1
+    try:
+        yield
+    finally:
+        with _open_lock:
+            _open[group] -= 1
+            if not _open[group]:
+                del _open[group]
 
 
 def current_group() -> WriteGroup | None:
@@ -39,7 +62,8 @@ def write_group():
     group = WriteGroup()
     _local.group = group
     try:
-        yield group
+        with _writing(group):
+            yield group
     finally:
         _local.group = None
 
@@ -53,11 +77,12 @@ def joined(group: WriteGroup | None):
         return
     _local.group = group
     try:
-        yield group
+        with _writing(group):
+            yield group
     finally:
         _local.group = None
 
 
 def is_group_error(exc: Exception) -> bool:
-    """The writer refused to join a group (its first commit was undone or is gone)."""
+    """The writer refused to join a group (its first commit was undone, compacted or is gone)."""
     return str(exc).startswith('group_id ')

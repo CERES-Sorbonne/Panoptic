@@ -300,8 +300,24 @@ CREATE TABLE tags (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   list_id INTEGER,                    -- → tag_lists.id
   parents TEXT,                       -- JSON array of tag ids
-  value TEXT, color INTEGER, sequence INTEGER NOT NULL
+  value TEXT, color INTEGER, sequence INTEGER NOT NULL,
+  born INTEGER NOT NULL DEFAULT 0     -- sequence it was created or last came back at (a
+                                      -- rename keeps it): its cells are re-sent from there
 ) STRICT;
+-- Dead tags whose hidden rows `vacuum` removed: their rows come back from the log when they do.
+CREATE TABLE vacuumed_tags (tag_id INTEGER PRIMARY KEY) STRICT;
+-- What the resolver leaves out after an undo or redo (§3 notes, replay order): a folder, file
+-- or instance image alive by its own log that hangs on a folder, source or image not shown,
+-- and a tag parent link cut by the cycle rule. One row per link, so that the row is resolved
+-- again when its owner changes. Not logged: the log and the rules give it back.
+CREATE TABLE hidden_links (
+  owner_table INTEGER NOT NULL,       -- 12 folder, 13 source, 14 image, 22 tag (the cut parent)
+  owner_id    INTEGER NOT NULL,
+  table_id    INTEGER NOT NULL,       -- 10 instance, 11 file, 12 folder, 22 tag
+  id          INTEGER NOT NULL,
+  PRIMARY KEY (owner_table, owner_id, table_id, id)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX hidden_links_row ON hidden_links(table_id, id);
 
 -- History (§7, and §6 for the entity_log options) and the sequence counter.
 -- Row 0 is the baseline (§7 rule 11): inserted when data.db is created, with source
@@ -314,9 +330,12 @@ CREATE TABLE commits (
   timestamp INTEGER NOT NULL,         -- unix ms, UTC
   active INTEGER NOT NULL,            -- 0 once undone
   redoable INTEGER NOT NULL,          -- 1 while an undone commit can be redone; a new commit clears it
-  undoable INTEGER NOT NULL,          -- 0 for the baseline and while compaction folds it (§7 rule 11)
+  undoable INTEGER NOT NULL,          -- 1; 0 for the baseline and while compaction folds it (§7
+                                      -- rule 11); 2 for an open plugin commit (§7 rule 10)
   author TEXT                         -- the user
 ) STRICT;
+CREATE INDEX commits_undo ON commits(author, id) WHERE active = 1 AND undoable = 1;  -- undo's pick
+CREATE INDEX commits_redo ON commits(author, id) WHERE active = 0 AND redoable = 1;  -- redo, redo clear
 
 -- One row per entity a commit touched. The entity is (table_id, k1, k2, k3): the table ids
 -- and key order of the tombstones (§3, table ids). WITHOUT ROWID: the key is stored once.
@@ -336,6 +355,8 @@ CREATE TABLE entity_log (
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX entity_log_commit ON entity_log(commit_id);              -- a commit's rows: undo
 CREATE INDEX entity_log_tag    ON entity_log(k3) WHERE k3 > 0;        -- a tag's rows: tag undelete
+CREATE INDEX entity_log_hash   ON entity_log(json_extract(changes, '$.hash'))
+  WHERE table_id = 14;                                                 -- a purged file by hash: revive
 
 CREATE TABLE sequence (id INTEGER NOT NULL) STRICT;   -- one row: the last sequence handed out (§7)
 INSERT INTO sequence (id) VALUES (0);
@@ -439,6 +460,10 @@ CREATE INDEX tombstones_seq ON tombstones(sequence);
 - **Folders.** Each source has exactly one root folder (`parent` NULL, `name` `''`), enforced by
   `folders_root`. `folders_location` cannot enforce it, since SQLite treats NULL parents as
   distinct.
+- **Names.** In a `local` source, the name of a folder below the root and of a file is one
+  step of a disk path: the writer refuses `''`, `.`, `..`, and a name holding `/` or NUL (a
+  backslash is a legal file name character on macOS and Linux). An IIIF source names its files
+  by URL, so its names are not checked.
 - **Instances.** An instance holds an ordered list of files, one `instance_files` row each.
   `position` is the official order, the one the UI shows the files in: readers must sort by
   it, and writers must keep it, from 0 with no gap. The engine loads the instance → files map
@@ -523,7 +548,8 @@ CREATE INDEX tombstones_seq ON tombstones(sequence);
     delete or change them. The sets themselves are tags: created, renamed and deleted like any
     tag, undoably. Deleting a set removes its memberships (tags own their rows, §3, table ids).
   - **One parent at most.** Sets form a tree: a set's `parents` holds zero or one set of the
-    same list. A writer refuses a second parent, a parent from another list, and a cycle. A
+    same list. A writer refuses a second parent, a parent from another list, and a cycle; a
+    cycle an undo or redo closes follows the cycle rule (§3 notes, replay order). A
     set includes the members of its sub-sets wherever a set is selected (tab scope, members
     read), as a parent tag includes its children in a filter.
   - **Members of a set** are one covering range of the tag table's `tag_id` index:
@@ -564,9 +590,9 @@ CREATE INDEX tombstones_seq ON tombstones(sequence);
   dead when its last active row is `op` 3. Observed state is not logged (below).
 - **Ids.** Id 0 is never used, so the engine can use 0 for "none" at every level (note 05 §2).
   The one exception is `commits` row 0, the baseline, inserted once with `data.db`.
-  Every id comes from `AUTOINCREMENT`, except the reserved system ids below. A writer that needs ids before it inserts (a client
-  creating tags inside a commit, through the allocation routes of note 08 §2) reserves a range
-  by §7 rule 4.
+  Every id comes from the table's `AUTOINCREMENT` counter, except the reserved system ids below.
+  A writer never picks an id: every create names its id, reserved in advance (§7 rule 4; the
+  allocation routes of note 08 §2) or chosen by the caller (a CSV row's id).
 - **Reserved system ids.** Ids 1–1000 of `properties` and of `tag_lists` are reserved for
   system rows: the set properties and their tag lists, and the system properties (width,
   height, format…). Their ids are fixed by one constant table in the code, part of the format:
@@ -590,7 +616,10 @@ CREATE INDEX tombstones_seq ON tombstones(sequence);
     re-inserts the row with its old id and re-resolves the rows it owns from `entity_log`,
     whose rows from the commits that wrote them are still active: an undone instance delete
     brings back its values, an undone purge the file's values and subimages. Deleting a
-    property logs one property row, whatever its number of values.
+    property logs one property row, whatever its number of values. One user action is one
+    commit, so one undo step: a request that deletes instances and properties together
+    (`/commit/delete`, a `DeleteCommit`) writes them in one commit (`Writer.remove` takes
+    the action's other writes).
   - **Folders and file sources are deleted per row.** A folder delete logs and tombstones each
     of its subfolders and paths (§8, deleting a folder); a file source delete does the same for
     its folders, in the same commit. *Delete folder / files* also deletes, in the same commit,
@@ -600,14 +629,19 @@ CREATE INDEX tombstones_seq ON tombstones(sequence);
     deleted paths keep a hint to a deleted path.
   - **Purges.** A purge is refused while a path alive after the commit points to the file, or
     an instance alive after the commit holds it in its list. Its log row carries the file's `kind`, `hash` and `size` (§3, history). The file's
-    thumbnails and vectors in `media.db` stay until compaction folds the purge (§7 rule 11),
-    so an undone purge finds them. A scan that finds a purged picture again (same hash) brings
+    thumbnails and vectors in `media.db` stay until *erase deleted* erases the purged file
+    (§7 rule 11), so an undone purge, or a scan of the same picture, finds them. A scan that finds a purged picture again (same hash) brings
     the purged file back under its old id, with an `op` 1 row carrying its `hash` and `size`,
     so its values and subimages come back too.
   - **References.** A path must point to an alive file, and every file in an instance's
-    list must be alive: a commit, undo or redo whose result breaks this is refused. A
+    list must be alive: a commit whose result breaks this is refused; an undo or redo leaves
+    the path or the list entry out instead (replay order, below). A
     `path_id` in an instance's list is a hint and may point to a deleted path, or to one that
     compaction removed.
+    A property's `property_group_id` and a tag's `parents` may also name a deleted row: the
+    row keeps the id, readers hide it (the group reads as NULL, a dead parent is left out),
+    and the undo of the delete brings the link back. The delta re-sends the rows that name a
+    group or tag that came back. A write may keep such a reference, never set a new one.
     Undoing the commit that created a row (an import's instances) is an undo like any other.
   - **Dead owners.** While a row is deleted, or not created because the commit that created
     it is undone, re-resolution skips the rows it owns. Undoing an older commit that set a
@@ -615,6 +649,40 @@ CREATE INDEX tombstones_seq ON tombstones(sequence);
     its deletion is undone. A subimage's owner is its file (`file_id`). A subimage value has
     two owners, its property and its subimage, and is skipped while either is dead. A `tag` cell whose resolved tag is dead
     is empty: it does not fall back to an older tag.
+  - **Replay order.** An undo or redo is never refused for what other commits built on the
+    commits it flips. The result is what the enabled commits give in commit id order, and
+    what hangs on something not shown is left out until it shows again:
+    - a folder shows when its chain of parents reaches the root of its source through alive
+      folders of that source, and the source is alive. Undoing a folder's creation, or its
+      source's, hides the folders and paths others added under it; redoing it brings them back
+      with every change made to them meanwhile;
+    - a path shows when its folder shows and its file is alive;
+    - an instance's list leaves out the files that are not alive (a purge redone), and takes
+      them back when they are;
+    - **folder cycles.** Folder moves undone and redone in another order can leave a cycle. No
+      folder of a cycle reaches its root: all of them are hidden, with their subtrees, until a
+      flip opens the cycle;
+    - **tag cycles.** Tags have no root, so a cycle is cut, by lowest id: the links of a tag
+      list are taken by child id, then parent id, and a link is kept unless the links kept
+      before it already lead from its parent up to its child. A tree loses nothing; a cycle
+      loses the link that closes it. The tag keeps the link in the log; `tags.parents` holds
+      the kept ones, and the cut link comes back when the cycle opens. A link's fate depends
+      only on its cycle group (the tags on a cycle with it), so a pass works out only the
+      groups above the tags it touched and those holding a cut, in one walk up their parents:
+      about 3 µs a tag of those groups, 0.2 ms when there is no cycle (measured 2026-12-16,
+      lists of 10k and 100k tags; a 100k-tag cycle closes in 0.3 s).
+
+    Each link left out is a `hidden_links` row (owner: the folder, source or file it hangs
+    on, or the cut tag parent), so the resolver finds what to bring back when the owner
+    returns; it is never logged. A hidden row is not alive for a writer: a write cannot
+    change it or add under it. A commit is held to the plain rules: one that would hide a row
+    that shows, or cut a tag link, is refused (`ConflictError`). A unique key taken
+    meanwhile (an instance key, a folder or path name in its parent, a source's root) still
+    refuses the undo or redo: an object that comes back would need to keep its identity
+    (decision B, later). Compaction keeps hidden rows as they are: they are alive by their
+    own log. A row hidden on an owner that a compaction drops (its creation undone below the
+    horizon) or `erase_deleted` erases stays hidden for good, unless a new row takes that id:
+    ids come from `reserve_ids`, which never hands one out twice.
   - **Purged files and subimages.** While a file is purged, its subimages and their values
     are skipped (dead owner), including subimages of a commit that is undone at purge time and
     redone later. An undone purge finds the file's subimages as one range of the primary key,
@@ -624,7 +692,8 @@ CREATE INDEX tombstones_seq ON tombstones(sequence);
       table;
     - a file, instance or subimage is `k2`: one short range, `table_id = ? AND k1 = ? AND
       k2 = ?`, per property of its mode;
-    - a tag in `multi_tags` cells is `k3`: the partial index `entity_log_tag`. The query must
+    - a tag in `multi_tags` cells is `k3` (only needed for a vacuumed tag: §3, hidden rows):
+      the partial index `entity_log_tag`. The query must
       repeat its condition, `WHERE k3 = ? AND k3 > 0`, or SQLite scans the whole table. The
       condition is `k3 > 0` and not `table_id IN (4, 5, 7)`: they select the same rows, but
       the `IN` form slows every insert, value rows included, by about 0.8 µs (§5);
@@ -683,8 +752,31 @@ transitive: a row owned by an owned row goes too.
 | `instances` | its `instance_values` and `instance_tag_values` rows, its `instance_files` rows |
 | `subimages` | its `subimage_values` and `subimage_tag_values` rows |
 | `properties` | its value and tag rows, in the file, instance and subimage tables |
-| `tags` | its rows in the three tag tables, and the `tag` cells holding it (value tables, in the `tag` properties of its tag list) |
+| `tags` | its rows in the three tag tables, and the `tag` cells holding it (value tables, in the `tag` properties of its tag list): **hidden, not deleted** (below) |
 | `tag_lists` | its tags |
+
+**Hidden rows: a dead tag keeps its rows.** When a tag dies (deleted, its list deleted, its
+creation undone), its tag rows and the `tag` cells holding it stay in the result tables, and
+when it comes back nothing is written either: deleting or undoing a tag list of 2000 tags over
+4M cells takes ~0.01 s instead of seconds (writing 4M rows back costs ~8 s even in Rust, since
+SQLite has to update the indexes). The resolver keeps hidden rows resolved like any other
+(an undo touching one rewrites it), so they are always what the log says.
+
+- **Readers hide them** with one condition, `table_ids.hidden_cells`: a tag row whose
+  `tag_id` is not in `tags`, or a `tag` cell holding an integer ≥ 1 that is not in `tags` (a
+  value that is no tag id at all stays visible, as invalid). Every read of cells uses it:
+  column loads, sets, the delta, plugin reads and the writer's reads of current cells (a
+  hidden row is no value: clearing a cell does not log the removal of a dead tag). The
+  `+tag_id` form keeps SQLite on the primary key. It costs nothing measurable (`tags` is small).
+- **The delta.** A front drops a dead tag's cells (its tombstone). `tags.born` is the sequence
+  a tag was created or last came back at (a rename keeps it): `changes_since` also returns the
+  cells of the tags born in the window. A `tag` cell that holds a dead tag reads as NULL (emptied).
+- **Vacuum.** Hidden rows take disk space until `vacuum` (layout3/vacuum.py) removes the rows of
+  every dead tag, with no sequence and no tombstone, and puts each such tag in
+  `vacuumed_tags`. If a vacuumed tag comes back, the resolver rebuilds its rows from the log,
+  as above. Compaction ends with a vacuum, and a fold that erases the log rows of a hidden
+  cell deletes the row and marks its tag the same way (§7 rule 11).
+- `replay(conn, hidden=True)` and `result_rows(conn, hidden=True)` compare hidden rows too.
 
 A purge of 100k files with 20 properties writes 100k tombstones, not 2M; a purged file's
 subimages and their values need none. Deleting a property of 1M values writes one. Deleting
@@ -847,11 +939,17 @@ since its sequence.
    (rule 10).
 3. **Every delete gets a tombstone** in the same transaction, except the rows its owner's
    tombstone stands for (§3, table ids).
-4. **Ids come from `AUTOINCREMENT`.** A writer never picks an id itself, except an undo that
-   re-inserts a row with its old id, and a range reserved in advance. A reservation is one
-   write transaction: read the table's row in `sqlite_sequence` (insert it with the table's
-   largest id, or 0, when it is missing), add *n*, and hand out the *n* ids above the old
-   value. A reserved id that is never used is a hole, like a deleted id.
+4. **Ids are given, never picked by the writer.** A commit creates a row with `Create(table,
+   id, fields)` and changes one with `Update`; an undo re-inserts a row with its old id. A
+   create is refused when the id was ever used (an alive row, or log rows: deleted, or its
+   creation undone); only *erase deleted* (rule 11) frees an id. A create with an id above the
+   table's `sqlite_sequence` value moves it there. An update is refused when the row is not
+   alive. Ids come from a reservation: one write transaction without a sequence (no reader
+   sees it) that reads the table's row in `sqlite_sequence` (inserting it with the table's
+   largest id, or 0, when it is missing), adds *n*, and hands out the *n* ids above the old
+   value. A reserved id that is never used is a hole, like a deleted id. Callers that name new
+   rows by placeholder (negative) ids, such as the front's upsert body, have them resolved to
+   reserved ids before the writer (`placeholders.resolve`); the writer refuses a placeholder.
 5. **Observed state** (§3 notes) is written without a commit, still with a sequence.
 6. **Short transactions.** A writer holds the write lock only while it writes, never while it
    computes. Every connection sets `busy_timeout` (§3, file settings), longer than the largest
@@ -860,29 +958,37 @@ since its sequence.
    entities from `entity_log`, and write the result rows and tombstones under a new sequence.
    A new commit clears `redoable` on the undone ones of its author. A commit with
    `undoable = 0` (the baseline, and the commits a compaction is folding, rule 11) is never
-   flipped. Re-resolution skips the rows of a dead owner (§3, deletes).
+   flipped, nor is an open plugin commit (`undoable = 2`, rule 10). The undo and redo picks
+   and the redo clear read the partial indexes `commits_undo` and `commits_redo`. Re-resolution skips the rows of a dead owner (§3, deletes).
+   A flip follows replay order (§3 notes): what hangs on what it removes is hidden, not
+   refused; only a unique key taken meanwhile refuses it (`ConflictError`, nothing written).
 8. **Deletes are commits** (§3, deletes), including instance, file source and file deletes.
-   No writer drops `entity_log` rows or erases data outside compaction (rule 11), and no
-   delete sets `undoable = 0`.
+   No writer drops `entity_log` rows or erases data outside compaction (rule 11: history
+   only, and never-created entities) and *erase deleted* (the explicit permanent erase), and
+   no delete sets `undoable = 0`.
 9. **Typed values.** A writer must check each value against its property (§4, note 05 §3.2)
    before it writes, so a TEXT never lands in a number column.
 10. **A plugin call is one commit, applied by the backend.** The plugin writes the log, the
     backend resolves it:
-    - When the call starts, the backend inserts its `commits` row with `active = 0` and
-      `redoable = 0` (neither undo nor redo touches it) and passes its id in the call.
+    - When the call starts, the backend inserts its `commits` row with `active = 0`,
+      `redoable = 0` and `undoable = 2`, the mark of an open plugin commit: nothing flips it,
+      the commit timeline does not list it, and compaction stays below it. The backend passes
+      its id in the call.
     - The plugin API buffers the call's writes. Ids for new rows (properties, tags, subimages)
       come from a range reserved by rule 4. When the function returns, the API inserts all
       the `entity_log` rows under the call's commit id, in one transaction. It writes no value
       table and no tombstone, and takes no sequence (no row it writes carries one), so readers
       see nothing yet. Every row a plugin creates is a logged entity (§3), so the resolver can
       create it.
-    - The backend then applies the commit like a redo: `active = 1` and re-resolution of its
-      entities, in one transaction with one sequence. The result shows all at once.
+    - The backend then applies the commit like a redo: `active = 1`, `undoable = 1` and
+      re-resolution of its entities, in one transaction with one sequence. The result shows
+      all at once.
     - The commit id is taken at the start, so a user edit made during the call is newer and
       wins over the plugin's value for the same cell. Dead owners (a property deleted during
       the call) and `tag` cells are handled by the one resolver, in the backend.
-    - A call that fails or is cancelled before its flush writes nothing. The backend deletes
-      its empty `commits` row.
+    - A call that fails or is cancelled deletes its commit and any log rows it flushed. Only a
+      commit marked open can be deleted this way. At project open, the backend deletes the
+      open commits a crash left behind.
     - At 1M rows each of the two transactions holds the lock for under a second (§5: 0.82 s
       for a full import from Python, of which the log is most; 0.57 s for re-resolving 1M
       entities). A UI write waits at most that, and the front's optimistic overlay (note 08
@@ -892,31 +998,48 @@ since its sequence.
     the baseline: always active, never undone, hidden from `/commits` and `/history`. Folding
     up to a horizon H forgets the history at or below H and keeps only its result: the state
     at H becomes commit 0, and the commits at or below H are removed from `data.db`, with
-    their `entity_log` rows. Nothing ever needs them again. The commits above H are not
-    touched and keep out-of-order undo and redo per author (rule 7). History is kept by not
-    folding. Compaction is the only erase: a delete or purge folded at H can no longer be
-    undone, and the rows it deleted are gone from `data.db`.
+    their `entity_log` rows. The commits above H are not touched and keep out-of-order undo
+    and redo per author (rule 7). History is kept by not folding. A delete folded at H can no
+    longer be undone, but **compaction erases no deleted object**: it stays in `data.db` as
+    deleted, with what it owns. Erasing is an explicit call, *erase deleted* (below).
     - **Horizon.** `/compact` takes H from the commit timeline. The backend lowers H below
       the first commit of any `group_id` that also has commits above H (no partial undo, §3),
-      and below every open plugin commit (rule 10).
+      below every open plugin commit (rule 10), and below the first commit of every write
+      unit still running (an import, a plugin action call). A write that would join a group
+      whose commits are frozen (`undoable = 0`) is refused, and its unit starts a new group.
     - **Freeze**, one transaction: `undoable = 0` and `redoable = 0` on the commits in
       (`baseline.horizon`, H], and `baseline.pending = H`. This only holds the state at H
       still while the fold runs in batches: rule 7 never flips these commits, and the end
       step removes them.
     - **Fold**, in short transactions of a batch of entities. Each entity with log rows in
       (`baseline.horizon`, H] is resolved from its rows at or below H: the baseline row and
-      the active commits. Its rows at or below H are replaced by one `op` 1 row under commit
-      0: `value` natively for a value or a weight, `changes` with every logged column for the other
-      entities. An entity dead at H gets no row: deleted, never created (its creating commit
-      undone), or under a dead owner (§3: a deleted property or tag, a subimage whose
-      `file_id` is purged at H). Owners (table ids 8, 10, 14, 20–23) are folded before the
-      rows they own. Rows above H are not touched: a value set at or below H whose owner is
-      deleted above H folds normally, so undoing that delete still finds it in the baseline.
-    - **Files.** A file alive at H keeps no log row at or below H. A file purged at H
-      keeps one commit-0 `op` 3 row when it has log rows above H; otherwise it is erased: it
-      loses its log rows, and the backend deletes its `media.db` rows (thumbnails, vectors,
-      keyed by sha1) after the batch that folded the purge, unless a file row or another
-      log row still holds the same hash. A crash between the two leaves only unused media.
+      the active commits. Its rows at or below H are replaced by at most one row under
+      commit 0:
+      - alive at H: an `op` 1 row, `value` natively for a value or a weight, `changes` with
+        every logged column for the other entities;
+      - **deleted** at H (alive once, then deleted; tables 8, 10-13, 20-23): an `op` 3 row
+        with `changes` holding its last state, the *marker*. Its id stays taken (a create on
+        an id with log rows is refused) and a CSV import reports it as deleted. What it owns
+        folds like any row, and the resolver hides it while its owner is dead;
+      - a value cleared, or a tag removed from a cell: no row;
+      - **never created** at H (its creating commit undone): no row.
+      Rows above H are not touched.
+    - **Owners never created at H** can never come back. The entities they own join the
+      fold even when they have no row in the window (an earlier compaction may have folded
+      them into commit 0), and are erased with every row they have, above H too, with the
+      commits this leaves empty. A tag list brings its tags, a tag its tag rows and the `tag`
+      cells holding it, an instance, a property or a subimage its values. Without this, these
+      rows would resolve onto a new row that later takes the same id. The rows an owner owns
+      are folded before the owner, so the owner keeps its log rows until they are folded, and
+      a resume after a crash finds them again.
+    - **Files.** A file alive at H keeps no log row at or below H (its `files` row is its
+      state). A file purged at H keeps one commit-0 `op` 3 row with its hash and size, and its
+      `media.db` rows: a scan that finds the same picture brings it back under its old id,
+      with its values and subimages.
+    - **Unused files.** After the end, the files nothing uses or remembers are erased with a
+      tombstone and their media: no path, no instance, no pending change, no log row of their
+      own or of a subimage, no value, and no path or instance log row naming them. File rows
+      are not logged, so an undone import leaves them, and nothing else removes them.
     - A fold does not change how any entity resolves, so undo, redo, UI writes and plugin
       flushes run between batches. It writes no value table and no tombstone, and takes no
       sequence.
@@ -928,6 +1051,12 @@ since its sequence.
     - The log cannot shrink below one row per live entity: a folded 1M import is still 1M
       rows. Compaction saves on entities edited several times and on dead ones. To measure on
       the history bench (§5): the log size after compacting at 90% of the commits.
+    - **Erase deleted** (`compaction.erase_deleted`, `Project.erase_deleted`): deletes
+      permanently the objects kept as markers (all, or the ones named), with what they own,
+      their log rows in every commit, and the media of their files. It is no commit and cannot
+      be undone; readers see no change, since the objects were already dead. A `tag` cell that
+      held an erased tag is cleared in every log row holding it. The erased ids are free again:
+      a create with one starts empty.
 
 ### Readers
 
@@ -964,17 +1093,6 @@ editing the spec above and removing it here.
   a subimage can be in several sets, so "owned" would mean "in this set and no other", which
   the resolver cannot read from one key. Proposed: keep per-row deletes, and measure the
   delete and its undo at 1M on the history bench (§5).
-
-- **The author's last commit.** Undo looks for the author's newest active, undoable commit.
-  Without an index, that is a backward scan of `commits` that grows when the author has been
-  inactive for a long time. An index `commits(author, id)` costs a few MB at 1M commits.
-  Proposed: add it if the history bench shows the scan above 1 ms.
-- **Deleting a folder.** Folders are an undoable delete (§3, deletes), but the owner table does
-  not list them, so a folder delete must tombstone and log each of its subfolders and paths.
-  Making folders owners would write one tombstone instead, but its undo would then need the
-  paths of a folder from `entity_log`, where `folder_id` is inside `changes`, so finding them
-  means a scan and a JSON parse per log row, on a table that can be large. Proposed: keep per-row deletes for folders, since a user rarely
-  deletes a folder from the project (*Remove from project* goes through `excludes`, note 04).
 
 ### Decided or tracked elsewhere
 

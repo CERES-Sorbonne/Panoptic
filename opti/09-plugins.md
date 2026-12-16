@@ -114,10 +114,11 @@ that knows the file layout.
   the result appears all at once and the whole call is undone as one.
 - Within a call, the tables do not show the plugin's own writes. The API answers from its
   buffer: `ensure_property` called twice in one call returns the same reserved id.
-- There is no partial undo. A permanent delete (an instance, a file source, a purged image,
-  note 01 §3, deletes) of any row a call wrote makes the whole call impossible to undo. Keeping
-  that acceptable is the plugin author's job: a function writes one coherent result, and
-  unrelated writes go in separate calls.
+- There is no partial undo: a call is undone and redone as one. Every delete is undoable,
+  but an undo whose result would break the structure (a unique key a later write took, a
+  folder a later scan filled) is refused whole (note 01 §7 rule 7). Keeping that rare is the
+  plugin author's job: a function writes one coherent result, and unrelated writes go in
+  separate calls.
 - Values are type-checked against the property before they are written (note 05 §3.2), so a
   plugin cannot store a TEXT in a number column.
 - `media.db` and `plugin_data` writes are plain transactions: not undoable, no sequence

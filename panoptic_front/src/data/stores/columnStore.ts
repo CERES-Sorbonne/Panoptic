@@ -46,6 +46,12 @@ function createRowStore(rowKind: RowKind) {
     // Subimage rows: the rectangle of slot s at [4s .. 4s+3] = x0, y0, x1, y1, fractions of the
     // EXIF-rotated frame of the file. Other rows: empty.
     let crops = new Float32Array(0)
+    // Instance rows: how many images each instance has (`/rows/instance/base` `file_counts`),
+    // 0 not known yet. Read by the front-only `file_count` property (dataStore). Other rows: empty.
+    let fileCounts = new Int32Array(0)
+    // Instance rows with several images: slot -> the hashes of all of them, cover first
+    // (`image_hashes`). An instance with one image has no entry.
+    const imageHashes = markRaw(new Map<number, string[]>())
     let parentChains: SlotChains<number> | null = null
 
     // sha1 -> slots index behind getInstancesBySha1: the first slot holding each sha1, then for
@@ -107,6 +113,8 @@ function createRowStore(rowKind: RowKind) {
     // `col.selectionVersion` (Pinia unwraps the computed ref).
     const selectionVersion = computed(() => selectionVersions.global)
     const isReady = ref(false)
+    // Bumped when the image lists of instance rows change (imagesOf is not reactive).
+    const imagesVersion = ref(0)
     const instanceCount = ref(0)
 
     const systemProps = {
@@ -141,6 +149,8 @@ function createRowStore(rowKind: RowKind) {
                 : ((b.pathIds ?? []) as (number | null)[]),
             parents: rowKind === 'file' ? null : (b.parents ?? []),
             crops: rowKind === 'subimage' ? b : null,
+            fileCounts: rowKind === 'instance' ? (b.fileCounts ?? null) : null,
+            imageHashes: rowKind === 'instance' ? (b.imageHashes ?? null) : null,
             total: b.total,
         })
         await apiStreamRowsBase(rowKind, (raw) => {
@@ -172,6 +182,10 @@ function createRowStore(rowKind: RowKind) {
             newParents.set(parents)
             parents = newParents
 
+            const newCounts = new Int32Array(newSize)
+            newCounts.set(fileCounts)
+            fileCounts = newCounts
+
             if (batch.crops) {
                 const grown = new Float32Array(newSize * 4)
                 grown.set(crops)
@@ -196,6 +210,9 @@ function createRowStore(rowKind: RowKind) {
                 sha1s[s] = batch.sha1s[i]
                 fileIds[s] = batch.fileIds[i] ?? 0
                 parents[s] = batch.parents?.[i] ?? -1
+                fileCounts[s] = batch.fileCounts?.[i] ?? 0
+                const hashes = batch.imageHashes?.[i]
+                if (hashes && hashes.length > 1) imageHashes.set(s, hashes)
                 if (batch.crops) writeCrop(s, batch.crops, i)
             }
             slotCount = newSize
@@ -216,6 +233,7 @@ function createRowStore(rowKind: RowKind) {
         baseProgress.loading = false
 
         instanceCount.value = slotCount
+        imagesVersion.value++
         isReady.value = true
     }
 
@@ -417,6 +435,10 @@ function createRowStore(rowKind: RowKind) {
         newParentArray.set(parents)
         parents = newParentArray
 
+        const newCountArray = new Int32Array(newSize)
+        newCountArray.set(fileCounts)
+        fileCounts = newCountArray
+
         if (rowKind === 'subimage') {
             const grown = new Float32Array(newSize * 4)
             grown.set(crops)
@@ -463,6 +485,44 @@ function createRowStore(rowKind: RowKind) {
             changed = true
         }
         if (changed) { parentChains = null; coverRows = -1 }
+    }
+
+    /** Instance rows: the image count of a slot, null when not known. */
+    function fileCountOf(slot: number): number | null {
+        const n = fileCounts[slot]
+        return n > 0 ? n : null
+    }
+
+    /** Instance rows: the hashes of all the images of a slot, cover first. An instance with one
+     *  image (or not known yet) gives its own hash alone, or an empty list. */
+    function imagesOf(slot: number): string[] {
+        const many = imageHashes.get(slot)
+        if (many) return many
+        const h = sha1s[slot]
+        return h ? [h] : []
+    }
+
+    /** Instance rows: set the image count and image hashes of rows already there (a level
+     *  delta). The slots whose count or images changed. */
+    function setFileCounts(ids: number[], counts: number[], hashes?: (string[] | null)[]): number[] {
+        const changed: number[] = []
+        for (let i = 0; i < ids.length; i++) {
+            const s = slotMap.get(ids[i])
+            if (s === undefined) continue
+            const n = counts[i] ?? 0
+            let moved = fileCounts[s] !== n
+            fileCounts[s] = n
+            if (hashes) {
+                const next = hashes[i] && hashes[i]!.length > 1 ? hashes[i]! : null
+                const prev = imageHashes.get(s) ?? null
+                if ((next ?? []).join() !== (prev ?? []).join()) moved = true
+                if (next) imageHashes.set(s, next)
+                else imageHashes.delete(s)
+            }
+            if (moved) changed.push(s)
+        }
+        if (changed.length) imagesVersion.value++
+        return changed
     }
 
     function markSlotDeleted(instanceId: number) {
@@ -923,6 +983,9 @@ function createRowStore(rowKind: RowKind) {
         crops = new Float32Array(0)
         parentChains = null
         cover = new Int32Array(0)
+        fileCounts = new Int32Array(0)
+        imageHashes.clear()
+        imagesVersion.value++
         coverRows = -1
         coverFiles = -1
 
@@ -967,7 +1030,7 @@ function createRowStore(rowKind: RowKind) {
         systemProps,
 
         init, getRawBuffer, rawColumn, coverIndex, slotsOfFile, instancesOfFiles, firstSlotOfSha1, readSlot, writeSlot, isFetched, ensureColumn,
-        addInstances, setParents, setCrops, cropOf, markSlotDeleted, clearCell, registerProperty,
+        addInstances, setParents, setCrops, fileCountOf, setFileCounts, imagesOf, imagesVersion, cropOf, markSlotDeleted, clearCell, registerProperty,
         registerDerived, refreshDerived,
         requireFullColumn, requireTagInverted, getFullyLoadedPropIds, removeTagIds, instancesWithTagIds,
         isSelected, isSelectedId, select, deselect, selectIds, deselectIds,

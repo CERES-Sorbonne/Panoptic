@@ -7,7 +7,7 @@ import { computed, inject } from 'vue'
 import SelectCircle from '@/components/inputs/SelectCircle.vue'
 import { Property } from '@/data/models'
 import Zoomable from '@/components/Zoomable.vue'
-import CenteredImage from '@/components/images/CenteredImage.vue'
+import InstanceImage from '@/components/images/InstanceImage.vue'
 import TreePropertyInput from '@/components/scrollers/tree/TreePropertyInput.vue'
 import { emptyInstanceEntry } from '@/data/stores/instanceStore'
 import { useDataStore } from '@/data/stores/dataStore'
@@ -58,7 +58,7 @@ const inputKey = inject('inputKey') as string
             <div class="img-container image-drag-handle" :style="`width: ${w + 2}px; height: ${props.size}px;`"
                 @click="emits('open', props.instance)">
                 <div v-if="props.score != undefined" class="simi-ratio num">{{ props.score }}</div>
-                <CenteredImage :instance-id="props.instance.id" :width="w" :height="props.size"
+                <InstanceImage :instance-id="props.instance.id" :width="w" :height="props.size"
                     style="position: absolute; top: 0" />
 
                 <!-- Shown on CSS :hover rather than a mouseenter flag, which goes stale when the

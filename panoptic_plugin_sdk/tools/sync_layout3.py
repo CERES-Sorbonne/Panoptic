@@ -17,7 +17,7 @@ BACKEND = SDK.parent / 'panoptic_back' / 'panoptic' / 'core' / 'databases' / 'la
 TARGET = SDK / 'panoptic_plugin' / 'db' / 'layout3'
 
 MODULES = ('errors', 'table_ids', 'codec', 'schema', 'resolver', 'writer', 'reader',
-           'adapter', 'adapter_writes', 'plugin_api')
+           'adapter', 'adapter_writes', 'placeholders', 'plugin_api')
 
 HEADER = "# Copied from panoptic_back/panoptic/core/databases/layout3/{name}.py by tools/sync_layout3.py.\n" \
          "# Do not edit: change the backend module, then run the tool.\n"

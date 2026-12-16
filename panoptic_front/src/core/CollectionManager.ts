@@ -101,8 +101,8 @@ export class CollectionManager implements GroupInspector {
         this.changeEmitter().removeListener(this.boundUpdateInstances)
         convertSelection(this.rowKind, kind)
         this.groupManager.clearCustomGroups(false)
-        // Cards by sha1 pile instances that share a file; they do not carry over to other rows.
-        if (this.groupManager.sha1Mode) this.groupManager.delGroupOption(this.col.systemProps.SHA1 as number)
+        // "Image unique" piles instances that share a file; it does not carry over to other rows.
+        if (this.groupManager.sha1Mode) this.groupManager.setSha1Mode(false)
         this.state.rowKind = kind
         this.applyRowKind()
         this.changeEmitter().addListener(this.boundUpdateInstances)
