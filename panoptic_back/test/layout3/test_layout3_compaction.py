@@ -106,17 +106,6 @@ def test_horizon_is_lowered_below_a_group_crossing_it_and_open_commits(db):
     assert len(db.undo()) == 1 and len(db.undo()) == 2               # the group is still whole
 
 
-def test_horizon_is_lowered_below_an_open_plugin_commit(db):
-    a = db.set_num(1)
-    cid = db.writer.open_plugin_commit('plugin:p', None)
-    b = db.set_num(2, instance=2)
-    assert compaction.effective_horizon(db.conn, b.id) == a.id
-    assert compaction.compact(db.conn, b.id) == a.id
-    db.writer.flush_plugin_commit(cid, [Value(db.NUM, 3, 3)])
-    assert db.writer.apply_plugin_commit(cid).active == 1
-    assert compaction.compact(db.conn, b.id) == b.id
-
-
 def test_freeze_stops_flips_of_frozen_commits(db):
     a = db.set_num(1)
     b = db.set_num(2)

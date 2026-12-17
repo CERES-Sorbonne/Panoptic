@@ -12,7 +12,7 @@ shared by all of them. Sources: today's formats (`panoptic_back/panoptic/core/da
 |---|---|---|---|---|
 | `data.db` | project folder | the annotated data: images, files, instances, subimages, values, history (note 01) | backend, plugins | engine, backend, plugins, scripts |
 | `media.db` | project folder | derived data: thumbnails, vectors, atlas descriptions, maps (§2) | backend tasks, plugins | web server, engine (maps), plugins |
-| `project.db` | project folder | the project's UI and settings: tabs, user defaults, plugin data, config (§3) | backend, plugins (their own data) | backend, plugins |
+| `project.db` | project folder | the project's UI and settings: tabs, user defaults, plugin data, config, scan history (§3) | backend, plugins (their own data) | backend, plugins |
 | `panoptic.db` | `~/.panoptic` | the install: users, known projects, installed plugins (§4) | backend | backend |
 | `atlas/*.png` | project folder | atlas sheets, plain image files | backend tasks | web server |
 
@@ -131,12 +131,49 @@ CREATE TABLE plugin_data (               -- a plugin's own state in this project
   data TEXT,                             -- JSON
   PRIMARY KEY (plugin, key)
 ) STRICT;
+
+-- Scan history (note 04). Ids of data.db rows are plain integers: no foreign key across files.
+CREATE TABLE scans (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  source_id INTEGER NOT NULL,            -- data.db file_sources.id
+  folder_id INTEGER,                     -- data.db folders.id, the scope. NULL: the whole source
+  mode INTEGER NOT NULL,                 -- 0 rescan folders, 1 rescan files, 2 failed read
+  started_at INTEGER NOT NULL,           -- unix ms
+  finished_at INTEGER,                   -- unix ms. NULL: running or interrupted
+  new_count INTEGER, missing_count INTEGER, changed_count INTEGER, back_count INTEGER
+) STRICT;
+
+CREATE TABLE pending_changes (           -- changed paths waiting for a choice
+  id INTEGER PRIMARY KEY,
+  scan_id INTEGER NOT NULL,              -- scans.id
+  path_id INTEGER NOT NULL,              -- data.db file_paths.id, already pointing to the new file
+  old_file_id INTEGER NOT NULL,          -- data.db files.id, the file before the change
+  decision INTEGER                       -- NULL open, 0 values follow, 1 new picture
+) STRICT;
+CREATE INDEX pending_changes_path ON pending_changes(path_id);
+
+CREATE TABLE path_scans (
+  path_id INTEGER PRIMARY KEY,           -- data.db file_paths.id
+  added_scan_id INTEGER,                 -- scans.id, the scan that found it as new
+  status_scan_id INTEGER                 -- scans.id, the scan or failed read that set its status
+) STRICT;
+CREATE INDEX path_scans_added ON path_scans(added_scan_id);
+
+CREATE TABLE folder_scans (
+  folder_id INTEGER PRIMARY KEY,         -- data.db folders.id
+  status_scan_id INTEGER                 -- scans.id
+) STRICT;
 ```
 
 - The engine reads a collection's state from `tabs.state` when the collection opens (note 06
   §2). The front stays the owner of that JSON and writes it through the API.
 - `plugin_data` is keyed by plugin name, not by a numeric id, so it survives a reinstall.
 - Selection is per user session (note 07 §7.2); `tabs.selection` only restores it.
+- `data.db` holds the current facts about files (`file_paths.status`, `size`, `mtime`,
+  `folders.status`); the scan history above is app state. It takes no `data.db` sequence and
+  the engine does not read it. Each write is one plain transaction.
+- Compaction of `data.db` keeps the old files of the pending changes, decided or not: the Project reads
+  them here and passes them to it (note 01 §7 rule 11).
 
 ## 4. panoptic.db
 
@@ -175,7 +212,7 @@ Today's `legacy_migrations` table (0.x projects) is left out: migration is out o
   and settings on others. Reads and writes run on blocking threads, never on the async runtime.
 - **Plugins** open `data.db`, `media.db` and `project.db` themselves, through the Python plugin
   API, while the backend runs one of their functions (note 09). They write `data.db` as one
-  commit per call that the backend applies (note 01 §7, rule 10), `media.db` rows they compute (vectors, maps), and their own
+  commit per call (note 01 §7, rule 10), `media.db` rows they compute (vectors, maps), and their own
   `plugin_data`. `panoptic.db` is not theirs.
 - **Locks.** SQLite has one writer per file. Every connection sets a `busy_timeout`, and
   every writer keeps its transactions short (note 01 §7, rule 6). A plugin writing vectors for

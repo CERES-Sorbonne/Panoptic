@@ -731,82 +731,6 @@ def test_random_history_matches_a_full_replay(tmp_path, seed):
 
 
 # ---------------------------------------------------------------------------------------------
-# plugin commits (01 §7 rule 10, layout3_plan.md step 7b)
-
-def test_plugin_commit_open_flush_apply(db):
-    w = db.writer
-    seq0 = db.seq()
-    cid = w.open_plugin_commit('plugin:p', 'alice')
-    assert db.conn.execute("SELECT active, redoable, undoable, author FROM commits WHERE id = ?",
-                           (cid,)).fetchone() == (0, 0, 2, 'alice')   # undoable 2: open
-    changes, new_ids = placeholders.resolve(db.conn, w.reserve_ids, [
-        Create(PROPERTIES, -1, {'dtype': 'number', 'mode': 'instance', 'name': 'score'}),
-        Value(-1, 1, 4.5), Value(db.NUM, 1, 7)])
-    pid = new_ids[(PROPERTIES, -1)]
-    seq0 = db.seq()   # the reservation takes no sequence
-    assert w.flush_plugin_commit(cid, changes) == {}
-    # the flush writes the log only: no sequence, no result row
-    assert db.seq() == seq0 and db.num() is None and db.row('properties', pid) is None
-    assert len(log_rows(db, cid)) == 3
-    assert db.undo('alice') == [] and db.redo('alice') == []   # an open commit is never flipped
-    c = w.apply_plugin_commit(cid)
-    assert c.id == cid and c.active == 1 and db.seq() == seq0 + 1
-    assert db.num() == 7 and db.value(pid, 1) == 4.5
-    # undone and redone as any commit of its author
-    assert [x.id for x in db.undo('alice')] == [cid] and db.num() is None
-    assert [x.id for x in db.redo('alice')] == [cid] and db.num() == 7
-
-
-def test_plugin_commit_user_edit_during_the_call_wins(db):
-    w = db.writer
-    cid = w.open_plugin_commit('plugin:p', None)
-    db.set_num(1, author='u1')                   # newer than the plugin's commit
-    w.flush_plugin_commit(cid, [Value(db.NUM, 1, 2)])
-    w.apply_plugin_commit(cid)
-    assert db.num() == 1
-
-
-def test_plugin_commit_refusals_and_drop(db):
-    w = db.writer
-    cid = w.open_plugin_commit('plugin:p', None)
-    with pytest.raises(ValueTypeError):
-        w.flush_plugin_commit(cid, [Value(db.NUM, 1, 'text')])   # rule 9, nothing written
-    assert log_rows(db, cid) == []
-    w.flush_plugin_commit(cid, [Value(db.NUM, 1, 3)])
-    with pytest.raises(WriteError):
-        w.flush_plugin_commit(cid, [Value(db.NUM, 1, 4)])         # one flush per commit
-    assert w.drop_plugin_commit(cid) is True
-    assert db.conn.execute("SELECT COUNT(*) FROM commits WHERE id = ?", (cid,)).fetchone()[0] == 0
-    assert log_rows(db, cid) == [] and db.num() is None
-    # an empty call: applying drops its commit
-    cid = w.open_plugin_commit('plugin:p', None)
-    assert w.apply_plugin_commit(cid) is None
-    assert db.conn.execute("SELECT COUNT(*) FROM commits WHERE id = ?", (cid,)).fetchone()[0] == 0
-    # an applied commit is no longer open
-    c = db.set_num(5)
-    assert w.drop_plugin_commit(c.id) is False
-    with pytest.raises(WriteError):
-        w.flush_plugin_commit(c.id, [Value(db.NUM, 1, 6)])
-
-
-def test_open_plugin_commit_is_not_flipped_by_the_timeline(db):
-    w = db.writer
-    cid = w.open_plugin_commit('plugin:p', 'alice')
-    with pytest.raises(WriteError):
-        w.set_commit_active(cid, True)
-    assert db.conn.execute("SELECT active, redoable FROM commits WHERE id = ?",
-                           (cid,)).fetchone() == (0, 0)
-    w.flush_plugin_commit(cid, [Value(db.NUM, 1, 3)])
-    assert w.apply_plugin_commit(cid).active == 1 and db.num() == 3
-    # an undone commit whose redo was cleared still flips through the timeline
-    db.undo('alice')
-    db.set_num(4, instance=2, author='alice')
-    assert db.conn.execute("SELECT active, redoable FROM commits WHERE id = ?",
-                           (cid,)).fetchone() == (0, 0)
-    assert [c.id for c in w.set_commit_active(cid, True)] == [cid] and db.num() == 3
-
-
-# ---------------------------------------------------------------------------------------------
 # fixes of the adversarial review (opti/datadb-review.md, the finding's number in each doc)
 
 def test_a_group_of_more_commits_than_sqlite_variables_flips(db):
@@ -937,24 +861,6 @@ def test_random_tag_trees_under_flips_match_a_full_replay(tmp_path, seed):
             db.check()
     finally:
         db.close()
-
-
-def test_only_an_open_plugin_commit_is_dropped(db):
-    """#13: an open plugin commit is marked (`undoable = 2`): an ordinary undone commit whose
-    redo was cleared is never taken for one. A commit a crash left open is dropped at open."""
-    a = db.set_num(1)
-    db.undo()
-    db.set_num(2)                                   # a: undone, off the redo stack
-    assert db.writer.drop_plugin_commit(a.id) is False and log_rows(db, a.id) != []
-    with pytest.raises(WriteError, match='not an open plugin commit'):
-        db.writer.flush_plugin_commit(a.id, [Value(db.NUM, 1, 3)])
-    cid = db.writer.open_plugin_commit('plugin:p', None)
-    db.writer.flush_plugin_commit(cid, [Value(db.NUM, 2, 3)])
-    assert compaction.effective_horizon(db.conn, 10 ** 9) == cid - 1   # flushed, still open
-    with pytest.raises(WriteError, match='open plugin commit'):
-        db.writer.set_commit_active(cid, True)
-    assert db.writer.drop_open_plugin_commits() == 1
-    assert log_rows(db, cid) == [] and db.num(2) is None
 
 
 def test_a_lone_surrogate_is_refused_not_a_server_error(db):

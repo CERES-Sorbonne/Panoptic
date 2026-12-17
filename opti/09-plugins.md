@@ -19,8 +19,8 @@ db files directly, through a Python plugin API. Sources: today's plugin interfac
    the change feed. A function that needs one consistent view reads inside one read
    transaction.
 4. **Same rules as the backend.** Writes to `data.db` go through the plugin API, which follows
-   note 01 §7: a call's writes are one commit, written as `entity_log` rows and applied by
-   the backend (rule 10), with reserved `AUTOINCREMENT` ids. A plugin write is undoable like
+   note 01 §7: a call's writes are one commit, written with the backend's own writer
+   (rule 10), with reserved `AUTOINCREMENT` ids. A plugin write is undoable like
    a user's.
 
 ## 2. Process model
@@ -45,7 +45,7 @@ The backend and the plugin process exchange JSON messages over the process's std
 
 | message | direction | content |
 |---|---|---|
-| `call` | backend → plugin | call id, function, params, and the context: project folder (the paths of its db files), user, row kind and row ids (note 03 §7), group name, commit id (§5.3) |
+| `call` | backend → plugin | call id, function, params, and the context: project folder (the paths of its db files), user, row kind and row ids (note 03 §7), group name |
 | `progress` | plugin → backend | call id, done / total, a message. Shown in the task panel (note 00 §7.3) |
 | `notify` | plugin → backend | call id, a notification (`Notif`) |
 | `cancel` | backend → plugin | call id. The plugin API raises `TaskCancelled` at the next read, write or progress call |
@@ -53,7 +53,7 @@ The backend and the plugin process exchange JSON messages over the process's std
 
 - Today's `ActionContext.instance_ids` becomes the row kind and row ids, and `Group.sha1s`
   goes: groups and scores name rows of the call's row kind.
-- **After `result`** the backend applies the call's commit (§5.3), the store catches up (note
+- **Before `result`** the plugin writes the call's commit and sends `db.changed` (§5.3); the store catches up (note
   05 §6.1) and publishes one version, and the clients get one batch of change events (note 08 §4).
   Media writes produce a `media.changed` event.
 - One call at a time per plugin process by default. A plugin that declares itself reentrant
@@ -108,10 +108,10 @@ that knows the file layout.
 ### 5.3 How writes reach the file
 
 - A call's `data.db` writes are one commit (note 01 §7, rule 10), with
-  `commits.source = 'plugin:<name>'` and the user of the call as `author`. The backend creates
-  the commit when the call starts. The API buffers the writes and, when the function returns,
-  inserts their `entity_log` rows in one transaction. The backend then applies the commit, so
-  the result appears all at once and the whole call is undone as one.
+  `commits.source = 'plugin:<name>'` and the user of the call as `author`. The API buffers
+  the writes and, when the function returns, writes them with `Writer.commit` in one
+  transaction, so the result appears all at once and the whole call is undone as one. A user
+  edit made to the same cell during the call loses: the plugin's commit is newer.
 - Within a call, the tables do not show the plugin's own writes. The API answers from its
   buffer: `ensure_property` called twice in one call returns the same reserved id.
 - There is no partial undo: a call is undone and redone as one. Every delete is undoable,

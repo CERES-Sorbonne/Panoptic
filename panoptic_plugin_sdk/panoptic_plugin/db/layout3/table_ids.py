@@ -105,8 +105,8 @@ TABLE_IDS: dict[str, int] = {t.table: t.id for t in TABLES.values()}
 # Observed state of the structural tables (01 §3 notes): sequenced, never logged, never
 # restored by an undo. A row the resolver (re)inserts gets these "unknown" values.
 OBSERVED_DEFAULTS: dict[int, dict] = {
-    FILE_PATHS: {'size': 0, 'mtime': 0, 'status': 0, 'status_scan_id': None, 'added_scan_id': None},
-    FOLDERS: {'status': 0, 'status_scan_id': None},
+    FILE_PATHS: {'size': 0, 'mtime': 0, 'status': 0},
+    FOLDERS: {'status': 0},
 }
 
 VALUE_TABLE_IDS = frozenset({INSTANCE_VALUES, FILE_VALUES, SUBIMAGE_VALUES})

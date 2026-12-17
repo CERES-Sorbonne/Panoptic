@@ -3,8 +3,8 @@ into the baseline, commit 0. Compaction shortens the history; it does not erase 
 deleted. Erasing is `erase_deleted`, an explicit call.
 
 - **Horizon.** H is lowered below the first commit of any group that also has commits above
-  it (no partial undo), below the open plugin commits (rule 10: `OPEN_PLUGIN_COMMITS`) and
-  below the open commits the caller names (the write groups still writing).
+  it (no partial undo) and below the open commits the caller names (the write groups still
+  writing).
 - **Freeze**, one transaction: `undoable = 0`, `redoable = 0` on the commits in
   (`baseline.horizon`, H], and `baseline.pending = H`. Nothing flips them from then on.
 - **Fold**, short transactions of a batch of entities. Each entity with log rows in
@@ -30,7 +30,7 @@ deleted. Erasing is `erase_deleted`, an explicit call.
   row in the same batch (else it would show again with no log behind it), and the compaction
   ends with a `vacuum` of the other hidden rows (the log keeps them).
 - **Unused files** (`erase_unused_files`): after the end, the files nothing uses or remembers
-  (no path, instance, pending change, log row or value) are erased, with their media. File rows
+  (no path, instance, log row or value, and not kept by the caller) are erased, with their media. File rows
   are not logged, so an undone import leaves them, and nothing else removes them.
 
 No fold step writes a visible row or a tombstone, and none takes a sequence: a fold never
@@ -50,7 +50,7 @@ from panoptic.core.databases.layout3 import codec
 from panoptic.core.databases.layout3.resolver import PROPERTY_ROW_TABLES, fold_step
 from panoptic.core.databases.layout3.schema import write_transaction
 from panoptic.core.databases.layout3.vacuum import vacuum
-from panoptic.core.databases.layout3.writer import BY_HASH, OPEN_PLUGIN_COMMITS, UNDOABLE_OPEN
+from panoptic.core.databases.layout3.writer import BY_HASH
 from panoptic.core.databases.layout3.table_ids import (
     SUBIMAGES, SUBIMAGE_TAG_VALUES, SUBIMAGE_VALUES, FILE_PATHS, FILE_SOURCES, FOLDERS, FILES, FILE_TAG_VALUES,
     FILE_VALUES, INSTANCES, INSTANCE_TAG_VALUES, INSTANCE_VALUES, LogKind, MODE_FILE, OP_CREATE, OP_DELETE,
@@ -110,8 +110,6 @@ def effective_horizon(conn, horizon: int, open_commits=()) -> int:
     lowered until no group has commits on both sides."""
     last = conn.execute("SELECT COALESCE(MAX(id), 0) FROM commits").fetchone()[0]
     h = min(horizon, last)
-    open_commits = set(open_commits)
-    open_commits.update(r[0] for r in conn.execute(OPEN_PLUGIN_COMMITS))
     if open_commits:
         h = min(h, min(open_commits) - 1)
     while h > 0:
@@ -126,48 +124,50 @@ def effective_horizon(conn, horizon: int, open_commits=()) -> int:
 
 
 def compact(conn, horizon: int, open_commits=(), batch_size: int = BATCH,
-            on_purged=None) -> int | None:
+            on_purged=None, keep_file_ids=()) -> int | None:
     """Fold the history up to `horizon` (lowered by `effective_horizon`) into commit 0.
     Finishes a compaction left pending first. Returns the horizon folded, or None when there is
     nothing to fold. `on_purged(sha1s)` gets the hex sha1s of the unused files erased
-    (`erase_unused_files`), for their media."""
-    resume(conn, batch_size, on_purged)
+    (`erase_unused_files`), for their media; `keep_file_ids` are files the app still needs."""
+    resume(conn, batch_size, on_purged, keep_file_ids)
     base, _pending = baseline(conn)
     h = effective_horizon(conn, horizon, open_commits)
     if h <= base:
         return None
     freeze(conn, h)
     fold_batches(conn, batch_size)
-    _finish(conn, on_purged)
+    _finish(conn, on_purged, keep_file_ids)
     return h
 
 
-def resume(conn, batch_size: int = BATCH, on_purged=None) -> int | None:
+def resume(conn, batch_size: int = BATCH, on_purged=None, keep_file_ids=()) -> int | None:
     """At project open: finish a compaction a crash left in `baseline.pending`."""
     _base, pending = baseline(conn)
     if pending is None:
         return None
     fold_batches(conn, batch_size)
-    _finish(conn, on_purged)
+    _finish(conn, on_purged, keep_file_ids)
     return pending
 
 
-def _finish(conn, on_purged) -> None:
+def _finish(conn, on_purged, keep_file_ids=()) -> None:
     end(conn)
-    erase_unused_files(conn, on_purged)
+    erase_unused_files(conn, on_purged, keep_file_ids)
     vacuum(conn)
 
 
-def erase_unused_files(conn, on_purged=None) -> list[int]:
+def erase_unused_files(conn, on_purged=None, keep_file_ids=()) -> list[int]:
     """Erase the files nothing uses or remembers (`_erasable_files`). File rows are not logged
     (01 §3), so an undone import leaves them behind, and nothing else would ever remove them.
     One write with a sequence and a tombstone per file; `on_purged` then gets their hex sha1s,
-    for the media. Returns the ids erased."""
+    for the media. `keep_file_ids` are files the app still needs (the old files of open
+    pending changes in project.db): they stay. Returns the ids erased."""
+    keep = frozenset(keep_file_ids)
     # a read first: most compactions find nothing, and then take no sequence
-    if not _erasable_files(conn):
+    if not _erasable_files(conn, keep):
         return []
     with write_transaction(conn) as (cur, seq):
-        gone = _erasable_files(cur)
+        gone = _erasable_files(cur, keep)
         cur.executemany("DELETE FROM files WHERE id = ?", [(i,) for i, _h in gone])
         cur.executemany("INSERT INTO tombstones (table_id, k1, k2, k3, sequence) VALUES (?, ?, 0, 0, ?)",
                         [(FILES, i, seq) for i, _h in gone])
@@ -179,18 +179,17 @@ def erase_unused_files(conn, on_purged=None) -> list[int]:
     return [i for i, _h in gone]
 
 
-def _erasable_files(cur) -> list[tuple]:
-    """`(id, hash)` of the files nothing uses or remembers: no path, no instance and no pending
-    change names them, and no log row is theirs (a purge), a subimage's, a value's, or a path's
+def _erasable_files(cur, keep=frozenset()) -> list[tuple]:
+    """`(id, hash)` of the files nothing uses or remembers: not in `keep`, no path and no
+    instance names them, and no log row is theirs (a purge), a subimage's, a value's, or a path's
     or an instance's that names them (an undone import a redo may bring back). A file holding
     values is kept, so a later scan of the same picture finds them."""
     candidates = {i: bytes(h) for i, h in cur.execute(
         "SELECT f.id, f.hash FROM files f "
         "WHERE NOT EXISTS (SELECT 1 FROM file_paths p WHERE p.file_id = f.id) "
         "AND NOT EXISTS (SELECT 1 FROM instance_files i WHERE i.file_id = f.id) "
-        "AND NOT EXISTS (SELECT 1 FROM pending_changes c WHERE c.old_file_id = f.id) "
         "AND NOT EXISTS (SELECT 1 FROM entity_log e WHERE e.table_id IN (?, ?) AND e.k1 = f.id)",
-        (FILES, SUBIMAGES))}
+        (FILES, SUBIMAGES)) if i not in keep}
     if not candidates:
         return []
     file_pids = [r[0] for r in cur.execute(
@@ -449,8 +448,7 @@ def _baseline_row(table_id: int, info, key, op: int, state) -> tuple:
 
 def _erase_gone(cur, table_id: int, h: int) -> None:
     """The rows above H of the batch's entities gone for good (`_add_owned_keys`): dead forever,
-    they are erased too. A commit above H left with no log row goes with them, unless it is an
-    open plugin commit (its apply then finds no row and drops it)."""
+    they are erased too. A commit above H left with no log row goes with them."""
     gone = cur.execute(
         "SELECT g.k1, g.k2, g.k3 FROM temp.compact_batch b CROSS JOIN temp.compact_gone g "
         "ON g.table_id = b.table_id AND g.k1 = b.k1 AND g.k2 = b.k2 AND g.k3 = b.k3").fetchall()
@@ -465,7 +463,7 @@ def _erase_gone(cur, table_id: int, h: int) -> None:
 
 def _drop_empty_commits(cur, commits) -> None:
     cur.executemany(
-        f"DELETE FROM commits WHERE id = ? AND id > 0 AND undoable <> {UNDOABLE_OPEN} "
+        "DELETE FROM commits WHERE id = ? AND id > 0 "
         "AND NOT EXISTS (SELECT 1 FROM entity_log WHERE commit_id = ?)",
         [(c, c) for c in commits])
 

@@ -42,10 +42,10 @@ SCHEMA_TABLES = {PROPERTIES: 'properties', PROPERTY_GROUPS: 'property_groups', T
 _PROPERTY_COLUMNS = ('id', 'dtype', 'mode', 'name', 'access', 'tag_list_id', 'system_key',
                      'property_group_id', 'sequence')
 _PATH_COLUMNS = ('id', 'folder_id', 'file_id', 'name', 'size', 'mtime', 'created_at', 'status',
-                 'status_scan_id', 'added_scan_id', 'sequence')
+                 'sequence')
 _INSTANCE_COLUMNS = ('id', 'key', 'sequence')
 _SUBIMAGE_COLUMNS = ('id', 'file_id', 'x0', 'y0', 'x1', 'y1', 'sequence')
-_FOLDER_COLUMNS = ('id', 'source_id', 'parent', 'name', 'status', 'status_scan_id', 'sequence')
+_FOLDER_COLUMNS = ('id', 'source_id', 'parent', 'name', 'status', 'sequence')
 _SOURCE_COLUMNS = ('id', 'dtype', 'name', 'root_url', 'excludes', 'metadata', 'sequence')
 _FILE_COLUMNS = ('id', 'kind', 'hash', 'size', 'sequence')
 
@@ -625,7 +625,7 @@ class Reader:
         return cells
 
     def _small_tables(self, since: int, tombstoned_tables: set) -> dict:
-        """Readers rule 3: the schema tables, `file_sources`, `scans` and `pending_changes`,
+        """Readers rule 3: the schema tables and `file_sources`,
         whole, when one of their rows is newer than `since` (or, for the logged ones, one of
         their tombstones)."""
         out = {}
@@ -643,12 +643,6 @@ class Reader:
                 out[table] = readers[table]()
         if changed('file_sources', FILE_SOURCES):
             out['file_sources'] = self.file_sources()
-        if changed('scans') or changed('pending_changes'):
-            # a rescan rebuilds pending_changes and writes a scans row in the same transaction
-            for table in ('scans', 'pending_changes'):
-                cur = self.conn.execute(f"SELECT * FROM {table} ORDER BY id")
-                cols = [d[0] for d in cur.description]
-                out[table] = _dicts(cols, cur.fetchall())
         return out
 
 

@@ -1,6 +1,7 @@
 from panoptic.core.databases.entity_schema import EntitySchema
 from panoptic.core.databases.db_description import DbDescription
 from panoptic.core.databases.key_value_shema import KeyValueSchema
+from panoptic.core.databases.project import scans
 from panoptic.core.databases.project.models import IdRegistry, ProjectConfig, ProjectFlags, PluginData, TabData, UserDefaults
 
 ID_REGISTRY_SHEMA = KeyValueSchema(IdRegistry, 'id_registry')
@@ -25,8 +26,17 @@ tables_config = {}
 for s in ALL_SCHEMAS:
     tables_config[s.table] = s.create_table_sql()
 
+tables_config.update(scans.TABLES)
+
+
+def _migrate_1_to_2(db):
+    """v1 -> v2: add the scan bookkeeping (`scans`, `pending_changes`, `path_scans`,
+    `folder_scans`), which data.db no longer holds."""
+    scans.create_tables(db.conn)
+
+
 project_db_desc = DbDescription(
-    version=1,
+    version=2,
     tables=tables_config,
-    migrations={}
+    migrations={1: _migrate_1_to_2}
 )

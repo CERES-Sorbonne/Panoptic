@@ -47,7 +47,6 @@ Not undoable, by design:
 | hidden rows of dead tags | `vacuum`, end of compaction | none (result tables only) | | n/a |
 | tombstones | project open, client catch-up | none | | n/a |
 | `pending_changes` of a rescan | `replace_pending_changes` | none (observed) | | no |
-| an unapplied plugin commit | `drop_plugin_commit` | its own log rows | | n/a |
 
 Two levels of delete in the writer:
 
@@ -184,7 +183,8 @@ Two levels of delete in the writer:
       `_check_tag_tree`).
     - #13: an open plugin commit is marked `undoable = 2`: drop, flush and apply only take
       marked commits, the timeline neither lists nor flips them, and project open drops the
-      ones a crash left (`Writer.drop_open_plugin_commits`).
+      ones a crash left (`Writer.drop_open_plugin_commits`). Superseded 2026-12-17: open
+      plugin commits are gone, a plugin call is a plain `Writer.commit` (01 §7 rule 10).
     - #15, #16: a lone surrogate is a refused value; a `local` source refuses `''`, `.`, `..`,
       `/` and NUL in folder and file names.
     - #9, #14: indexes `commits_undo`, `commits_redo`, `entity_log_hash`; an older layout 6 file

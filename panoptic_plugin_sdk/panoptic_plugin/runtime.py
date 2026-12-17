@@ -193,7 +193,7 @@ class PluginRuntime:
             'pid': os.getpid(),
             'actions': plugin.action_descriptions(),
             'params': plugin.params_description(),
-            'capabilities': {'direct_data_writes': bool(plugin.direct_data_writes), 'batch': True,
+            'capabilities': {'batch': True,
                              'cancel': True, 'actions_update': True},
             'resume': self.session_id if resume else None,
         }
@@ -307,7 +307,6 @@ class PluginRuntime:
             data_dir.mkdir(parents=True, exist_ok=True)
             plugin.data_path = data_dir
             plugin.project = ProjectData(plugin.name, path, data_dir=data_dir, bridge=self.bridge,
-                                         direct_data_writes=plugin.direct_data_writes,
                                          project_id=project.get('id') or self.config.project_id)
             plugin._load_params(params.get('params'))
             plugin.tasks.unit_scope = plugin.project.write_unit   # a task run is one write unit

@@ -103,7 +103,7 @@ again (E11) without being listed. Files marked missing one by one stay missing u
 3. **Same path.** Join with the db files of the source by (folder, name).
    - same size and mtime: present. If it was missing, it is restored (E11).
    - different: rehash. Same hash: refresh size and mtime. New hash: *changed* (E6). The
-     file points to the new image, and a `pending_changes` row keeps the old one until the
+     file points to the new image, and a `pending_changes` row (project.db) keeps the old one until the
      user chooses (§5.3).
 4. **New.** Seen files not in the db: hash them, insert them. A known hash is a new copy of an
    existing image (E7), and shows that image's values at once.
@@ -142,7 +142,7 @@ goes by testing the parents, closest first:
 Rules:
 
 - **It only marks state, persistently.** It writes `files.status` or `folders.status`, with
-  their `status_scan_id`, and a `scans` row with mode *failed read* (observed state, §6.3),
+  their `status_scan_id` and a `scans` row with mode *failed read* in `project.db` (§6.3),
   never a decision. It doesn't pair moves or touch values.
 - **It suggests a rescan.** The UI shows "*Holidays/2019* is missing. Rescan *Photos*?" A
   rescan is still the only thing that can find where it went.
@@ -271,10 +271,10 @@ note relies on:
   source is a folder like the others.
 - **Rows of missing files are kept.** They hold the link to the image, the last path for
   *Relink…*, and the file id that selections and instance hints use.
-- **Scan results**: `files.status_scan_id` and `folders.status_scan_id` (who set the status),
-  `files.added_scan_id` (who found the file), one `scans` row per rescan or failed-read check,
-  and `pending_changes` for changed files awaiting a choice. With these the report can be
-  rebuilt from the db at any time.
+- **Scan results**, in `project.db` (note 02 §3): `path_scans.status_scan_id` and
+  `folder_scans.status_scan_id` (who set the status), `path_scans.added_scan_id` (who found
+  the file), one `scans` row per rescan or failed-read check, and `pending_changes` for
+  changed files awaiting a choice. With these the report can be rebuilt at any time.
 - **`instances.image_id`** (the truth) and **`instances.file_id`** (a hint), both indexed for
   re-pointing.
 - **Images get no state column.** Orphan state and file counts are derived.
@@ -283,18 +283,18 @@ note relies on:
 
 ### 6.2 Writes per event
 
-Status writes (`status`, `status_scan_id`) and `size` / `mtime` refreshes are observed state:
+Status writes and `size` / `mtime` refreshes are observed state:
 sequenced, no `entity_log` (§6.3, note 01 §3). Every rescan and failed-read check also writes
-one `scans` row. Logged writes log the columns of note 01 §3 only.
+one `scans` row and the scan ids of the paths and folders it touched, in `project.db`. Logged writes log the columns of note 01 §3 only.
 
 | event | rows written | `entity_log` | tombstones |
 |---|---|---|---|
-| new file: E1–E3 new side, E7 copy added | `files` insert with `added_scan_id`; `images` insert if the hash is new | the `files` insert: yes, in the scan commit. `images` rows are not logged | none |
+| new file: E1–E3 new side, E7 copy added | `files` insert; `path_scans.added_scan_id` (project.db); `images` insert if the hash is new | the `files` insert: yes, in the scan commit. `images` rows are not logged | none |
 | E1–E3 old side, E4 file not found | `files.status` = missing | no | none |
 | E5, E9 folder not found | `folders.status` = missing (one row) | no | none |
 | E11 restored | `files.status` or `folders.status` = present | no | none |
 | same path, same hash, new size or mtime | `files` update: `size`, `mtime` | no | none |
-| E6 content changed | `images` insert if the hash is new; `files` update in place: `image_id`, `size`, `mtime`; one `pending_changes` row with the old image | `image_id` only: yes, in the scan commit | none |
+| E6 content changed | `images` insert if the hash is new; `files` update in place: `image_id`, `size`, `mtime`; one `pending_changes` row (project.db) with the old image | `image_id` only: yes, in the scan commit | none |
 | E6 choice, *values follow* | image values copied to the new image where it has none; `instances.image_id` re-pointed; `pending_changes.decision` | yes, except `decision` | none |
 | E6 choice, *new picture* | `pending_changes.decision` | no | none |
 | *Match in folder* | missing row updated in place (`name`, `status`); new row deleted | `name` and the delete | `files` (the new row) |
@@ -308,16 +308,15 @@ selections, custom groups and instance hints hold. The new row only lived since 
 
 ### 6.3 Observed state vs decisions
 
-- **Scan results are persistent.** Everything a rescan or a failed read finds is written to
-  `data.db`: the missing flags on files and folders, the new files, the changed files waiting
-  in `pending_changes`, and one `scans` row with the counts. A missing flag stays until a
+- **Scan results are persistent.** Everything a rescan or a failed read finds is written:
+  the missing flags on files and folders and the new files to `data.db`; the changed files
+  waiting in `pending_changes` and one `scans` row with the counts to `project.db`. A missing flag stays until a
   later scan or a successful read clears it, across restarts. The report can be rebuilt from
   the db at any time, and scripts and plugins read the same state as the UI.
-- **Observed state** (`files.status`, `folders.status`, their `status_scan_id`, `scans`,
-  `pending_changes`, a size and mtime refresh) is sequenced, so the engine sees it, but it is
-  not in `entity_log`. Undoing "the file was not found" means nothing: the next scan
-  would write it again. `scans` and `pending_changes` are small and get no tombstones: a
-  reader re-reads them whole when they have a row newer than its sequence (note 01 §3).
+- **Observed state** (`files.status`, `folders.status`, a size and mtime refresh) is
+  sequenced, so the engine sees it, but it is not in `entity_log`. Undoing "the file was not
+  found" means nothing: the next scan would write it again. The scan history (`scans`,
+  `pending_changes`, the scan ids) is in `project.db`: no sequence, no tombstones.
 - **Decisions** are commits. The automatic part of a rescan (new files, and changed files
   pointed to their new image) is one commit. Each option applied from the report (matches,
   relinks, removals, *values follow*) is one commit.

@@ -67,13 +67,10 @@ CREATE TABLE file_paths (
   created_at INTEGER NOT NULL,        -- unix ms, when a scan added it
   status INTEGER NOT NULL,            -- 0 present, 1 missing. The path is also missing when
                                       -- any parent folder is
-  status_scan_id INTEGER,             -- → scans.id, the scan or failed read that set the status
-  added_scan_id  INTEGER,             -- → scans.id, the scan that found it as new
   sequence INTEGER NOT NULL
 ) STRICT;
 CREATE UNIQUE INDEX file_paths_location ON file_paths(folder_id, name);   -- the rescan join
 CREATE INDEX file_paths_file ON file_paths(file_id);
-CREATE INDEX file_paths_added   ON file_paths(added_scan_id);              -- the report's new list
 CREATE  INDEX file_paths_missing ON file_paths(folder_id) WHERE status = 1; -- the report's missing list
 CREATE INDEX file_paths_seq     ON file_paths(sequence);
 
@@ -128,37 +125,11 @@ CREATE TABLE folders (
   parent INTEGER,                     -- → folders.id. NULL: the source's root folder
   name TEXT NOT NULL,                 -- '' for the root. Path = root_url + names down from the root
   status INTEGER NOT NULL,            -- 0 present, 1 missing. Its subfolders and paths are missing too
-  status_scan_id INTEGER,             -- → scans.id
   sequence INTEGER NOT NULL
 ) STRICT;
 CREATE UNIQUE INDEX folders_location ON folders(parent, name);
 CREATE UNIQUE INDEX folders_root ON folders(source_id) WHERE parent IS NULL;  -- one root per source
 CREATE INDEX folders_seq ON folders(sequence);
-
--- Scan results (note 04). Observed state: sequenced, not in entity_log, never tombstoned.
--- Small: a reader re-reads both whole when one has a row newer than its sequence.
-CREATE TABLE scans (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  source_id INTEGER NOT NULL,         -- → file_sources.id
-  folder_id INTEGER,                  -- → folders.id, the scope. NULL: the whole source
-  mode INTEGER NOT NULL,              -- 0 rescan folders, 1 rescan files, 2 failed read
-  started_at INTEGER NOT NULL,        -- unix ms
-  finished_at INTEGER,                -- unix ms. NULL: running or interrupted
-  new_count INTEGER, missing_count INTEGER, changed_count INTEGER, back_count INTEGER,
-  sequence INTEGER NOT NULL
-) STRICT;
-
--- Changed paths (same location, new hash) waiting for a choice. Rebuilt for its scope by each
--- rescan of files (mode 1), which writes a `scans` row in the same transaction. No AUTOINCREMENT:
--- nothing refers to a pending change by id across rebuilds.
-CREATE TABLE pending_changes (
-  id INTEGER PRIMARY KEY,
-  scan_id INTEGER NOT NULL,           -- → scans.id
-  path_id INTEGER NOT NULL,           -- → file_paths.id, already pointing to the new file
-  old_file_id INTEGER NOT NULL,      -- → files.id, the file before the change
-  decision INTEGER,                   -- NULL open, 0 values follow, 1 new picture
-  sequence INTEGER NOT NULL
-) STRICT;
 
 -- Schema: small tables, results of entity_log like the values. No `operation` column
 -- (deletions go to `tombstones`) and no `commit_id` (the last commit of a row is in entity_log).
@@ -216,7 +187,7 @@ CREATE TABLE commits (
   active INTEGER NOT NULL,            -- 0 once undone
   redoable INTEGER NOT NULL,          -- 1 while an undone commit can be redone; a new commit clears it
   undoable INTEGER NOT NULL,          -- 1; 0 for the baseline and while compaction folds it (§7
-                                      -- rule 11); 2 for an open plugin commit (§7 rule 10)
+                                      -- rule 11)
   author TEXT                         -- the user
 ) STRICT;
 CREATE INDEX commits_undo ON commits(author, id) WHERE active = 1 AND undoable = 1;  -- undo's pick
@@ -545,6 +516,7 @@ def open_data_db(path, *, create: bool = True, readonly: bool = False,
         if not readonly:
             add_tag_vacuum(conn)
             add_missing(conn)
+            drop_scan_state(conn)
     except BaseException:
         conn.close()
         raise
@@ -765,6 +737,44 @@ def add_missing(conn: sqlite3.Connection) -> None:
         conn.execute("BEGIN IMMEDIATE")
     try:
         _create_missing(conn)
+        if own:
+            conn.execute("COMMIT")
+    except BaseException:
+        if own and conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+
+
+# Scan bookkeeping that project.db holds (02 §3); a layout 6 file made before loses it at open.
+_SCAN_INDEXES = ('file_paths_added',)
+_SCAN_TABLES = ('pending_changes', 'scans')
+_SCAN_COLUMNS = (('file_paths', 'status_scan_id'), ('file_paths', 'added_scan_id'),
+                 ('folders', 'status_scan_id'))
+
+
+def _scan_state(conn: sqlite3.Connection) -> list[str]:
+    """The statements that drop the scan bookkeeping the file still has, indexes first."""
+    have = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type IN ('table', 'index')")}
+    out = [f"DROP INDEX {name}" for name in _SCAN_INDEXES if name in have]
+    out += [f"DROP TABLE {name}" for name in _SCAN_TABLES if name in have]
+    for table, column in _SCAN_COLUMNS:
+        if any(r[1] == column for r in conn.execute(f"PRAGMA table_info({table})")):
+            out.append(f"ALTER TABLE {table} DROP COLUMN {column}")
+    return out
+
+
+def drop_scan_state(conn: sqlite3.Connection) -> None:
+    """Drop from a layout 6 file made before the move the scan tables (`scans`,
+    `pending_changes`), the scan-id columns of `file_paths` and `folders` and their index, in
+    place; nothing is written when the file has none."""
+    if not _scan_state(conn):
+        return
+    own = not conn.in_transaction
+    if own:
+        conn.execute("BEGIN IMMEDIATE")
+    try:
+        for statement in _scan_state(conn):
+            conn.execute(statement)
         if own:
             conn.execute("COMMIT")
     except BaseException:

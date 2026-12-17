@@ -54,7 +54,7 @@ What is logged (01 §3, history):
 
 Structural rules: an instance created without `key` gets `str(id)` (D8); a file
 created without `created_at` gets the commit time. A file's observed fields (`size`, `mtime`,
-`status`, `status_scan_id`, `added_scan_id`) and a folder's (`status`, `status_scan_id`) may be
+`status`) and a folder's (`status`) may be
 given in its `Create` or `Update`: they are written as observed state after resolution, without log.
 
 A payload that changes nothing writes no commit and takes no sequence. A payload that logs
@@ -93,7 +93,7 @@ ROW_TABLE_IDS = (*SCHEMA_TABLE_IDS, *STRUCTURE_TABLE_IDS, SUBIMAGES)
 
 # Tables whose ids `reserve_ids` hands out (01 §7 rule 4): every AUTOINCREMENT table but commits.
 RESERVABLE_TABLES = frozenset({
-    'files', 'file_paths', 'instances', 'subimages', 'file_sources', 'folders', 'scans',
+    'files', 'file_paths', 'instances', 'subimages', 'file_sources', 'folders',
     'property_groups', 'properties', 'tag_lists', 'tags',
 })
 
@@ -122,8 +122,8 @@ _FIELD_TYPES = {
 
 # Observed state (01 §3 notes, rule 5): written without log, never restored by an undo.
 OBSERVED_FIELDS = {
-    FILE_PATHS: {'size': int, 'mtime': int, 'status': int, 'status_scan_id': 'id', 'added_scan_id': 'id'},
-    FOLDERS: {'status': int, 'status_scan_id': 'id'},
+    FILE_PATHS: {'size': int, 'mtime': int, 'status': int},
+    FOLDERS: {'status': int},
 }
 
 # Fields a new row must have (a subimage also needs its `file_id`, its log key k1).
@@ -159,14 +159,9 @@ _REFERENCES = {
 
 _RECT_COORDS = ('x0', 'y0', 'x1', 'y1')
 
-# `commits.undoable` of an open plugin commit (rule 10): opened, maybe flushed, not applied
-# yet. Undo, redo and the commit timeline never flip it; apply sets `undoable = 1`.
-UNDOABLE_OPEN = 2
-
 # The log rows of files by hash, as the partial index `entity_log_hash` reads them (the index
 # is used only when the query repeats its expression and its `table_id = 14` literally).
 BY_HASH = f"table_id = {FILES} AND json_extract(changes, '$.hash')"
-OPEN_PLUGIN_COMMITS = f"SELECT id FROM commits WHERE undoable = {UNDOABLE_OPEN}"
 
 @dataclass(frozen=True)
 class Create:
@@ -357,11 +352,7 @@ class Writer:
 
     def set_commit_active(self, commit_id: int, active: bool) -> list[Commit]:
         """Enable or disable any commit (the commit timeline), with its group. Disabling puts
-        it on its author's redo stack. Commit 0 and commits with `undoable = 0` never flip.
-        Raises `WriteError` for an open plugin commit (`undoable = 2`)."""
-        if self.conn.execute(f"SELECT 1 FROM ({OPEN_PLUGIN_COMMITS}) WHERE id = ?",
-                             (commit_id,)).fetchone():
-            raise WriteError(f"commit {commit_id} is an open plugin commit")
+        it on its author's redo stack. Commit 0 and commits with `undoable = 0` never flip."""
         return self._flip_picked("SELECT id FROM commits WHERE id = ? AND id > 0",
                                  (commit_id,), active=bool(active))
 
@@ -414,95 +405,6 @@ class Writer:
         with _plain_transaction(self.conn) as cur:
             return take_ids(cur, table, n)
 
-    # --- plugin commits (01 §7 rule 10) --------------------------------------------------------
-    #
-    # A plugin call is one commit: opened inactive when the call starts (`active = 0`,
-    # `redoable = 0`, `undoable = 2`: nothing flips it), its log flushed in one transaction
-    # without sequence when the call returns (no result row, readers see nothing), then applied
-    # like a redo in one transaction with one sequence. A call that fails drops its commit.
-
-    def open_plugin_commit(self, source: str, author: str | None = None) -> int:
-        """Insert the inactive commit of a plugin call; returns its id."""
-        with _plain_transaction(self.conn) as cur:
-            return cur.execute(
-                "INSERT INTO commits (group_id, source, timestamp, active, redoable, undoable, author) "
-                "VALUES (NULL, ?, ?, 0, 0, ?, ?) RETURNING id", (source, now_ms(), UNDOABLE_OPEN, author)
-            ).fetchall()[0][0]
-
-    def _open_commit(self, cur, commit_id: int) -> None:
-        row = cur.execute("SELECT undoable FROM commits WHERE id = ?", (commit_id,)).fetchone()
-        if row is None or commit_id == 0:
-            raise WriteError(f"plugin commit {commit_id}: no such commit")
-        if row[0] != UNDOABLE_OPEN:
-            raise WriteError(f"plugin commit {commit_id} is not an open plugin commit")
-
-    def flush_plugin_commit(self, commit_id: int, changes: Iterable) -> dict:
-        """Insert the `entity_log` rows of `changes` under the open commit `commit_id`, in one
-        transaction that takes no sequence and writes no value table. Checked like `commit`
-        (rule 9, references). Returns the ids of the images it named (`Commit.image_ids`). A payload that
-        would add images or observed state is refused (both need a sequence)."""
-        changes = list(changes)
-        with _plain_transaction(self.conn) as cur:
-            self._open_commit(cur, commit_id)
-            if cur.execute("SELECT 1 FROM entity_log WHERE commit_id = ? LIMIT 1",
-                           (commit_id,)).fetchone():
-                raise WriteError(f"plugin commit {commit_id} is already flushed")
-            batch = _Batch(cur, None)
-            batch.build(changes)
-            if batch.images_created or batch.observed:
-                raise WriteError("a plugin commit cannot add images or observed state")
-            cur.executemany(
-                "INSERT INTO entity_log (table_id, k1, k2, k3, commit_id, op, value, changes) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                ((t, k1, k2, k3, commit_id, op, v, c) for t, k1, k2, k3, op, v, c in batch.log))
-            return batch.image_ids
-
-    def apply_plugin_commit(self, commit_id: int, group_id: int | None = None) -> Commit | None:
-        """Apply a flushed plugin commit like a redo: `active = 1`, `redoable = 1`, its
-        entities re-resolved, in one transaction with one sequence. A commit with no log row is
-        dropped instead (returns None). `group_id` joins an active commit's group."""
-        def run(cur, seq):
-            self._open_commit(cur, commit_id)
-            if not cur.execute("SELECT 1 FROM entity_log WHERE commit_id = ? LIMIT 1",
-                               (commit_id,)).fetchone():
-                return None
-            cur.execute("UPDATE commits SET active = 1, redoable = 1, undoable = 1 WHERE id = ?",
-                        (commit_id,))
-            gid = self._join_group(cur, commit_id, group_id) if group_id is not None else None
-            author = cur.execute("SELECT author FROM commits WHERE id = ?", (commit_id,)).fetchone()[0]
-            # a new commit ends its author's undone branch (rule 7, D17)
-            cur.execute("UPDATE commits SET redoable = 0 "
-                        "WHERE active = 0 AND redoable = 1 AND author IS ?", (author,))
-            resolver = Resolver(cur, seq)
-            resolver.add_commits([commit_id])
-            self.last_counts = resolver.run()
-            row = cur.execute(f"SELECT {_COMMIT_COLUMNS} FROM commits WHERE id = ?",
-                              (commit_id,)).fetchone()
-            c = Commit.from_row(row)
-            c.group_id = gid if gid is not None else c.group_id
-            return c
-        result = self._write(run)
-        if result is None:
-            self.drop_plugin_commit(commit_id)
-        return result
-
-    def drop_plugin_commit(self, commit_id: int) -> bool:
-        """Delete an open plugin commit and its log rows (a failed or empty call). Returns
-        False when it is not an open plugin commit (already applied, or unknown)."""
-        with _plain_transaction(self.conn) as cur:
-            row = cur.execute("SELECT undoable FROM commits WHERE id = ?", (commit_id,)).fetchone()
-            if row is None or commit_id == 0 or row[0] != UNDOABLE_OPEN:
-                return False
-            cur.execute("DELETE FROM entity_log WHERE commit_id = ?", (commit_id,))
-            cur.execute("DELETE FROM commits WHERE id = ?", (commit_id,))
-            return True
-
-    def drop_open_plugin_commits(self) -> int:
-        """At project open: drop the plugin commits a crash left open (no call is running), so
-        they stop holding the compaction horizon down. Returns the number dropped."""
-        ids = [r[0] for r in self.conn.execute(OPEN_PLUGIN_COMMITS)]
-        return sum(self.drop_plugin_commit(i) for i in ids)
-
     # --- images and observed state (rule 5: a sequence, no commit) -----------------------------
 
     def add_files(self, images) -> dict[bytes, int]:
@@ -538,44 +440,6 @@ class Writer:
             n = sum(write_observed(cur, seq, t, rows) for t, rows in todo.items())
             return seq if n else None
         return self._write(run)
-
-    def start_scan(self, source_id: int, mode: int, folder_id: int | None = None,
-                   started_at: int | None = None) -> int:
-        """Insert a `scans` row (note 04: 0 rescan folders, 1 rescan files, 2 failed read)."""
-        return self._write(lambda cur, seq: cur.execute(
-            "INSERT INTO scans (source_id, folder_id, mode, started_at, sequence) "
-            "VALUES (?, ?, ?, ?, ?) RETURNING id",
-            (source_id, folder_id, mode, started_at if started_at is not None else now_ms(), seq)
-        ).fetchall()[0][0])
-
-    def finish_scan(self, scan_id: int, finished_at: int | None = None, new_count=None,
-                    missing_count=None, changed_count=None, back_count=None) -> None:
-        self._write(lambda cur, seq: cur.execute(
-            "UPDATE scans SET finished_at = ?, new_count = ?, missing_count = ?, changed_count = ?, "
-            "back_count = ?, sequence = ? WHERE id = ?",
-            (finished_at if finished_at is not None else now_ms(), new_count, missing_count,
-             changed_count, back_count, seq, scan_id)).rowcount or None)
-
-    def replace_pending_changes(self, scan_id: int, scope_file_ids, changes) -> None:
-        """Rebuild `pending_changes` for the files of a rescan's scope: `changes` is a list of
-        `(path_id, old_file_id)`, open (no decision yet)."""
-        scope = list(scope_file_ids)
-
-        def run(cur, seq):
-            cur.execute("DELETE FROM pending_changes WHERE path_id IN (SELECT value FROM json_each(?))",
-                        (json.dumps(scope),))
-            cur.executemany("INSERT INTO pending_changes (scan_id, path_id, old_file_id, decision, "
-                            "sequence) VALUES (?, ?, ?, NULL, ?)",
-                            [(scan_id, f, img, seq) for f, img in changes])
-            # rule 3 of the readers: the tables are re-read whole when one row is newer
-            cur.execute("UPDATE scans SET sequence = ? WHERE id = ?", (seq, scan_id))
-            return True
-        self._write(run)
-
-    def decide_pending_change(self, change_id: int, decision: int | None) -> None:
-        self._write(lambda cur, seq: cur.execute(
-            "UPDATE pending_changes SET decision = ?, sequence = ? WHERE id = ?",
-            (decision, seq, change_id)).rowcount or None)
 
     # --- structural deletes (01 §3 deletes: every delete is a commit, D23, D24) --------------
 
@@ -647,8 +511,8 @@ class CommitGroup:
 
 @contextmanager
 def _plain_transaction(conn):
-    """`BEGIN IMMEDIATE` … `COMMIT` without a sequence: a write no reader needs to see (the
-    open and the flush of a plugin commit, rule 10; an id reservation, rule 4). Rolled back
+    """`BEGIN IMMEDIATE` … `COMMIT` without a sequence: a write no reader needs to see (an
+    id reservation, rule 4). Rolled back
     on any exception."""
     if conn.in_transaction:
         raise RuntimeError("a transaction is already open on this connection")

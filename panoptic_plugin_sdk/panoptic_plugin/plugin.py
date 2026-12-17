@@ -49,9 +49,6 @@ class Plugin:
     Params: Any = None
     #: version reported in hello (defaults to the distribution version when found)
     version: str | None = None
-    #: apply data.db commits in the plugin process (then announce them with ``db.changed``)
-    #: instead of letting the backend apply them (``commit.close``); the log is written here either way
-    direct_data_writes: bool = False
 
     def __init__(self, name: str | None = None):
         self.name: str = name or os.environ.get(P.ENV_NAME) or type(self).__name__

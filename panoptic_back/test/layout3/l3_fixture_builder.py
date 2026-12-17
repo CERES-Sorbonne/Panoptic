@@ -159,13 +159,13 @@ def _write_structure(conn, v2, built: Built) -> dict:
             return fid
 
         cur.executemany(
-            "INSERT INTO folders (id, source_id, parent, name, status, status_scan_id, sequence) "
-            "VALUES (?, ?, ?, ?, 0, NULL, ?)",
+            "INSERT INTO folders (id, source_id, parent, name, status, sequence) "
+            "VALUES (?, ?, ?, ?, 0, ?)",
             [(fid, source_of_root[root_of(fid)], parent, '' if parent is None else fname, seq)
              for fid, _sid, _path, fname, parent in folders])
         cur.executemany(
             "INSERT INTO file_paths (id, folder_id, file_id, name, size, mtime, created_at, status, "
-            "status_scan_id, added_scan_id, sequence) VALUES (?, ?, ?, ?, 0, ?, ?, 0, NULL, NULL, ?)",
+            "sequence) VALUES (?, ?, ?, ?, 0, ?, ?, 0, ?)",
             [(fid, folder_id, images[sha1], fname, _ms_from_local(created), _ms_from_local(created), seq)
              for fid, fname, folder_id, sha1, created in files if sha1 in images])
         cur.executemany("INSERT INTO instances (id, key, sequence) VALUES (?, ?, ?)",

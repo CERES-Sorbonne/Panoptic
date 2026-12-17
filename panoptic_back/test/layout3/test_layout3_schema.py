@@ -20,7 +20,7 @@ V2_FULL = Path(__file__).resolve().parents[1] / 'data' / 'layout3' / 'v2' / 'ful
 
 TABLES = {
     'files', 'file_paths', 'instances', 'instance_files', 'subimages', 'file_sources', 'folders',
-    'scans', 'pending_changes', 'property_groups', 'properties', 'tag_lists', 'tags', 'commits',
+    'property_groups', 'properties', 'tag_lists', 'tags', 'commits',
     'entity_log', 'sequence', 'baseline', 'file_values', 'instance_values', 'subimage_values',
     'file_tag_values', 'instance_tag_values', 'subimage_tag_values', 'tombstones', 'vacuumed_tags',
     'hidden_links',
@@ -33,7 +33,6 @@ INDEXES = {  # name: (table, columns, unique, partial)
     'files_seq': ('files', ['sequence'], False, False),
     'file_paths_location': ('file_paths', ['folder_id', 'name'], True, False),
     'file_paths_file': ('file_paths', ['file_id'], False, False),
-    'file_paths_added': ('file_paths', ['added_scan_id'], False, False),
     'file_paths_missing': ('file_paths', ['folder_id'], False, True),
     'file_paths_seq': ('file_paths', ['sequence'], False, False),
     'instances_seq': ('instances', ['sequence'], False, False),
@@ -136,7 +135,7 @@ def test_indexes(conn):
 def test_autoincrement_tables(conn):
     sql = dict(conn.execute("SELECT name, sql FROM sqlite_master WHERE type = 'table'"))
     auto = {name for name, s in sql.items() if s and 'AUTOINCREMENT' in s}
-    assert auto == {'files', 'file_paths', 'instances', 'subimages', 'file_sources', 'folders', 'scans',
+    assert auto == {'files', 'file_paths', 'instances', 'subimages', 'file_sources', 'folders',
                     'property_groups', 'properties', 'tag_lists', 'tags', 'commits'}
 
 
@@ -180,8 +179,8 @@ def test_entity_log_and_tombstone_key_defaults(conn):
 # Columns of a CHANGES table that are not logged: observed state (01 §3 notes), plus
 # files.created_at, which the history table of §3 does not list either (open point, step 4).
 NOT_LOGGED = {
-    'file_paths': {'size', 'mtime', 'created_at', 'status', 'status_scan_id', 'added_scan_id'},
-    'folders': {'status', 'status_scan_id'},
+    'file_paths': {'size', 'mtime', 'created_at', 'status'},
+    'folders': {'status'},
     'tags': {'born'},
 }
 
@@ -190,7 +189,7 @@ def test_table_ids_match_the_schema(conn):
     assert set(table_ids.TABLES) == {1, 2, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 20, 21, 22, 23}
     assert not set(table_ids.TABLES) & table_ids.UNUSED_TABLE_IDS
     assert set(table_ids.TABLE_IDS) == TABLES - {
-        'instance_files', 'scans', 'pending_changes', 'commits', 'entity_log', 'sequence', 'baseline', 'tombstones', 'vacuumed_tags',
+        'instance_files', 'commits', 'entity_log', 'sequence', 'baseline', 'tombstones', 'vacuumed_tags',
         'hidden_links'}
     for info in table_ids.TABLES.values():
         cols = {r[1] for r in conn.execute(f"PRAGMA table_info({info.table})")}
@@ -329,8 +328,8 @@ def test_set_properties_created_once_by_concurrent_creators_too(tmp_path):
 
 def test_ddl_statements_split():
     stmts = schema.ddl_statements()
-    assert len(stmts) == 58  # 26 tables, 30 indexes, 2 seed inserts
-    assert sum(s.lstrip("-").find("CREATE TABLE") >= 0 for s in stmts) == 26
+    assert len(stmts) == 55  # 24 tables, 29 indexes, 2 seed inserts
+    assert sum(s.lstrip("-").find("CREATE TABLE") >= 0 for s in stmts) == 24
     with pytest.raises(ValueError):
         schema.ddl_statements("CREATE TABLE x (a INTEGER")
 
@@ -666,7 +665,8 @@ def test_a_layout_5_file_is_renamed_in_place_at_open(v5_path):
     new_seqs = dict(conn.execute("SELECT name, seq FROM sqlite_sequence"))
     assert new_seqs['files'] == seqs['images'] and new_seqs['file_paths'] == seqs['files']
     assert conn.execute("SELECT DISTINCT kind FROM files").fetchall() == [(1,)]
-    assert conn.execute("SELECT path_id, old_file_id FROM pending_changes").fetchall() == [(1, 1)]
+    # the scan bookkeeping moved to project.db: dropped after the rename
+    assert not conn.execute("SELECT 1 FROM sqlite_master WHERE name IN ('scans', 'pending_changes')").fetchall()
     # stored names and log fields follow
     assert conn.execute("SELECT count(*) FROM properties WHERE mode = 'image' OR system_key = 'image_sets'"
                         ).fetchone() == (0,)
@@ -692,3 +692,36 @@ def test_a_layout_5_file_is_refused_read_only(v5_path):
     with pytest.raises(LayoutVersionError) as e:
         open_data_db(v5_path, readonly=True)
     assert e.value.found == 5
+
+
+def test_a_layout_6_file_with_scan_tables_loses_them_at_open(db_path):
+    """The scan bookkeeping moved to project.db: an older layout 6 file drops it at open."""
+    open_data_db(db_path).close()
+    old = sqlite3.connect(db_path)
+    old.executescript("""
+        ALTER TABLE file_paths ADD COLUMN status_scan_id INTEGER;
+        ALTER TABLE file_paths ADD COLUMN added_scan_id INTEGER;
+        ALTER TABLE folders ADD COLUMN status_scan_id INTEGER;
+        CREATE INDEX file_paths_added ON file_paths(added_scan_id);
+        CREATE TABLE scans (id INTEGER PRIMARY KEY AUTOINCREMENT, source_id INTEGER NOT NULL,
+          folder_id INTEGER, mode INTEGER NOT NULL, started_at INTEGER NOT NULL, finished_at INTEGER,
+          new_count INTEGER, missing_count INTEGER, changed_count INTEGER, back_count INTEGER,
+          sequence INTEGER NOT NULL) STRICT;
+        CREATE TABLE pending_changes (id INTEGER PRIMARY KEY, scan_id INTEGER NOT NULL,
+          path_id INTEGER NOT NULL, old_file_id INTEGER NOT NULL, decision INTEGER,
+          sequence INTEGER NOT NULL) STRICT;
+        INSERT INTO scans (source_id, mode, started_at, sequence) VALUES (1, 0, 1, 1);
+    """)
+    old.close()
+    ro = open_data_db(db_path, readonly=True)          # a read-only connection changes nothing
+    assert ro.execute("SELECT count(*) FROM scans").fetchone() == (1,)
+    ro.close()
+    conn = open_data_db(db_path)
+    names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master")}
+    assert not names & {'scans', 'pending_changes', 'file_paths_added'}
+    assert 'status_scan_id' not in {r[1] for r in conn.execute("PRAGMA table_info(folders)")}
+    assert not {'status_scan_id', 'added_scan_id'} & {r[1] for r in conn.execute("PRAGMA table_info(file_paths)")}
+    from panoptic.core.databases.layout3.upgrade import fresh_signature, schema_signature
+    want, have = fresh_signature(), schema_signature(conn)
+    assert sorted(k for k in want.keys() | have.keys() if want.get(k) != have.get(k)) == []
+    conn.close()

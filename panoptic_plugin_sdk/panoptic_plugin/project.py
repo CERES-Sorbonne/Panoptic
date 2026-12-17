@@ -2,17 +2,15 @@
 
 * reads go straight to the SQLite files (read-only connections; data.db layout 3 only),
 * data.db writes follow 09 §5.3 / 01 §7 rule 10: the writes of a *write unit* (an action call,
-  a hook, a task run, or one ``commit()`` made outside any unit) are one commit, opened
-  inactive, whose ``entity_log`` rows are flushed in one transaction when the unit ends; the
-  commit is then applied like a redo (by the backend when connected: ``commit.open`` /
-  ``commit.close``; here otherwise). New property, tag and group ids are reserved in data.db
-  when written (01 §7 rule 4, D14),
+  a hook, a task run, or one ``commit()`` made outside any unit) are buffered and written as
+  one commit (``Writer.commit``) when the unit ends, then announced with ``db.changed`` when
+  connected. New property, tag and group ids are reserved in data.db when written (01 §7
+  rule 4, D14),
 * media.db vectors and maps are written directly, followed by a coalesced ``db.changed``,
 * vector types go through ``vector_type.upsert`` (the backend allocates, writes, refreshes UIs),
 * vector type and map ids come from ``ids.allocate`` (project.db).
 
-Without a backend connection (``bridge=None``: unit tests, scripts) the SDK opens and applies
-the commits itself, with the backend's writer (copied in ``db/layout3``).
+The SDK writes the commits itself, with the backend's writer (copied in ``db/layout3``).
 """
 from __future__ import annotations
 
@@ -40,7 +38,7 @@ CHANGE_FLUSH_INTERVAL = 1.0
 
 class ProjectData(ProjectReader):
     def __init__(self, plugin_name: str, project_path: str | Path, data_dir: str | Path | None = None,
-                 bridge=None, direct_data_writes: bool = False, project_id: str | None = None):
+                 bridge=None, project_id: str | None = None):
         self.base_path = Path(project_path)
         self.project_id = project_id
         self.plugin_name = plugin_name
@@ -53,7 +51,6 @@ class ProjectData(ProjectReader):
         super().__init__(self.pool)
         self._adapter().get_max_commit_id()   # refuses a data.db that is not layout 3, now
         self._bridge = bridge
-        self.direct_data_writes = direct_data_writes
         self._units = threading.local()
         self._media_writer = MediaWriter(lambda: self.pool.write('media'))
         self._pending_media: dict[str, set] = {}
@@ -95,9 +92,9 @@ class ProjectData(ProjectReader):
 
         The runtime opens one per action call (author = the call's user), hook and task run.
         Nested blocks share the outer unit. Inside a unit ``commit()`` returns the real ids at
-        once but no commit row (``CommitResult.pending``): the writes are checked and flushed
-        when the block ends, then the commit is applied; an exception in the block (or a
-        refused flush) writes nothing and is raised.
+        once but no commit row (``CommitResult.pending``): the writes are buffered and written as
+        one commit when the block ends; an exception in the block (or a refused commit) writes
+        nothing and is raised.
         """
         outer = getattr(self._units, 'unit', None)
         if outer is not None:
@@ -407,30 +404,15 @@ def _validate_commit(commit: m.DataCommit) -> None:
             raise ValueError("tag id is required (use a negative placeholder for a new one)")
 
 
-def _commit_result(res: dict) -> m.CommitResult:
-    row = res.get('commit')
-    commit = None
-    if row:
-        commit = m.from_dict(m.Commit, row)
-        if isinstance(commit.timestamp, str):
-            try:
-                commit.timestamp = s.parse_timestamp(commit.timestamp)
-            except Exception:
-                pass
-    ids = {kind: {int(k): int(v) for k, v in mapping.items()} for kind, mapping in (res.get('ids') or {}).items()}
-    return m.CommitResult(commit=commit, ids=ids, sequence=res.get('sequence'))
-
-
 DATA_ID_KINDS = ('properties', 'tags', 'property_groups')
 
 
 class WriteUnit:
     """The buffered data.db writes of one unit, one commit (01 §7 rule 10, 09 §5.3).
 
-    The commit is opened inactive at the first write (by the backend when connected), the
-    writes are translated by the backend's own translation (`adapter_writes._Translation`, the
-    v2 DataCommit rules) into one list of writer changes, flushed as `entity_log` rows when the
-    unit ends, and the commit is applied like a redo. ``properties`` / ``tags`` hold what the
+    The writes are translated by the backend's own translation (`adapter_writes._Translation`,
+    the v2 DataCommit rules) into one list of writer changes, written with `Writer.commit`
+    when the unit ends. ``properties`` / ``tags`` hold what the
     unit wrote, for the reads that answer from the buffer.
     """
 
@@ -438,7 +420,7 @@ class WriteUnit:
         self.data = data
         self.author = author
         self.group_id = group_id
-        self.commit_id: int | None = None
+        self.started = False           # something was added: close() writes a commit
         self.translation: _Translation | None = None
         self.properties: dict[int, m.Property | None] = {}
         self.tags: dict[int, m.Tag | None] = {}
@@ -448,35 +430,31 @@ class WriteUnit:
         self.new_sets: dict = {}       # (kind, name) -> set id created in this unit
         self.result_commit: m.Commit | None = None
         self.result_sequence: int | None = None
-        self._remote = data._bridge is not None and not data.direct_data_writes
 
     def add(self, commit: m.DataCommit) -> m.CommitResult:
         resolved, ids = assign_placeholder_ids(commit, self.data.allocate_ids)
         if self.translation is None:
             self.translation = _Translation(Adapter(self.data._data(), show_hidden=True))
         self.translation.data_commit(resolved)
-        if self.commit_id is None:
-            self._open()
+        self.started = True
         self._remember(resolved)
         return m.CommitResult(commit=None, ids=ids, pending=True)
 
     def add_rows(self, rows: list) -> None:
         """Writer `Create` / `Update` / `Delete` changes (the layout 5 API)."""
-        if self.commit_id is None:
-            self._open()
+        self.started = True
         self.rows.extend(rows)
 
     def add_values(self, values: list) -> None:
         """Writer `Value` changes; a later value of the same cell replaces the earlier one."""
         if not values:
             return
-        if self.commit_id is None:
-            self._open()
+        self.started = True
         for v in values:
             key = (v.property_id, v.level, v.row_id)
             if isinstance(v, TagRow):
                 cell = self.cells.get(key)
-                if cell is None:   # decided by the writer at flush
+                if cell is None:   # decided by the writer at commit
                     self.tag_rows[(*key, v.tag_id)] = v
                 else:              # edits the whole cell written earlier in the unit
                     cur = set(cell.value or ())
@@ -517,55 +495,27 @@ class WriteUnit:
                 self.tags[t.id] = m.Tag(id=t.id, list_id=t.list_id, parents=list(t.parents or []),
                                         value=t.value, color=t.color, operation=s.OP_CREATE)
 
-    def _open(self) -> None:
-        if self._remote:
-            res = self.data._bridge.call('commit.open', {'author': self.author})
-            self.commit_id = int(res['commit_id'])
-            return
-        with self.data.pool.data_writer() as conn:
-            self.commit_id = Writer(conn).open_plugin_commit(self.data.plugin_name, self.author)
-
     def close(self) -> None:
-        """Flush the log, then apply the commit (a refused flush drops it and raises)."""
-        if self.commit_id is None:
+        """Write the unit as one commit (`Writer.commit`), then announce it with ``db.changed``
+        when connected. A refused commit writes nothing and raises."""
+        if not self.started:
             return
-        try:
-            changes = self.translation.changes() if self.translation is not None else []
-            changes += [*self.rows, *self.cells.values(), *self.tag_rows.values()]
-            with self.data.pool.data_writer() as conn:
-                writer = Writer(conn)
-                # the translation's own placeholders (the tag list of a new tag property)
-                changes, _ids = placeholders.resolve(conn, writer.reserve_ids, changes)
-                writer.flush_plugin_commit(self.commit_id, changes)
-        except BaseException:
-            self.drop()
-            raise
-        if self._remote:
-            res = self.data._bridge.call('commit.close', {'commit_id': self.commit_id,
-                                                          'group_id': self.group_id})
-            out = _commit_result(res)
-            self.result_commit, self.result_sequence = out.commit, out.sequence
-            return
+        self.started = False
+        changes = self.translation.changes() if self.translation is not None else []
+        changes += [*self.rows, *self.cells.values(), *self.tag_rows.values()]
         with self.data.pool.data_writer() as conn:
-            applied = Writer(conn).apply_plugin_commit(self.commit_id, self.group_id)
+            writer = Writer(conn)
+            # the translation's own placeholders (the tag list of a new tag property)
+            changes, _ids = placeholders.resolve(conn, writer.reserve_ids, changes)
+            applied = writer.commit(self.data.plugin_name, self.author, changes, self.group_id)
+            adapter = Adapter(conn, show_hidden=True)
+            self.result_sequence = adapter.get_next_sequence()
             if applied is not None:
-                adapter = Adapter(conn, show_hidden=True)
                 self.result_commit = adapter.get_commit_by_id(applied.id)
-                self.result_sequence = adapter.get_next_sequence()
         if applied is not None and self.data._bridge is not None:
             self.data._bridge.notify('db.changed', {'db': 'data', 'sequence': self.result_sequence,
                                                     'commit_ids': [applied.id]})
 
     def drop(self) -> None:
-        """Forget the unit: its open commit and any flushed log rows are deleted."""
-        if self.commit_id is None:
-            return
-        cid, self.commit_id = self.commit_id, None
-        try:
-            if self._remote:
-                self.data._bridge.call('commit.close', {'commit_id': cid, 'drop': True})
-            else:
-                with self.data.pool.data_writer() as conn:
-                    Writer(conn).drop_plugin_commit(cid)
-        except Exception:
-            log.exception(f'could not drop plugin commit {cid}')
+        """Forget the unit: nothing was written yet."""
+        self.started = False

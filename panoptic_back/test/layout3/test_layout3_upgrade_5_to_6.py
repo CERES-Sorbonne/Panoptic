@@ -41,8 +41,10 @@ def to_layout5(conn):
         "ALTER TABLE instance_images RENAME COLUMN file_id TO image_id",
         "ALTER TABLE instance_images RENAME COLUMN path_id TO file_id",
         "ALTER TABLE subimages RENAME COLUMN file_id TO image_id",
-        "ALTER TABLE pending_changes RENAME COLUMN path_id TO file_id",
-        "ALTER TABLE pending_changes RENAME COLUMN old_file_id TO old_image_id",
+        # layout 5 had the scan tables, under its own column names
+        "CREATE TABLE pending_changes (id INTEGER PRIMARY KEY, scan_id INTEGER NOT NULL, "
+        "file_id INTEGER NOT NULL, old_image_id INTEGER NOT NULL, decision INTEGER, "
+        "sequence INTEGER NOT NULL) STRICT",
         "ALTER TABLE file_values RENAME TO image_values",
         "ALTER TABLE image_values RENAME COLUMN file_id TO image_id",
         "ALTER TABLE file_tag_values RENAME TO image_tag_values",

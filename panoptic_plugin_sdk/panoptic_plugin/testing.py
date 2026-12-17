@@ -4,7 +4,7 @@
   backend does, :func:`add_images` adds structural rows (source / folder / file / instance) the
   way an import would (one commit).
 * :class:`MockBackend` is a minimal backend side of the plugin protocol: a WebSocket server that
-  accepts one plugin, answers its requests (opens and applies the plugin's commits, rule 10) and lets a
+  accepts one plugin, answers its requests and lets a
   test drive it (execute actions, update params, stop tasks, send events, shut down).
 """
 from __future__ import annotations
@@ -26,7 +26,6 @@ from .db.layout3._compat import UpsertCommit
 from .db.layout3.adapter import Adapter
 from .db.layout3.adapter_writes import ApiWriter
 from .db.layout3.schema import open_data_db
-from .db.layout3.writer import Writer
 from .project import ProjectData
 from .rpc import RpcError, RpcPeer
 
@@ -140,7 +139,6 @@ class MockBackend:
         self.notifs: list[dict] = []
         self.logs: list[dict] = []
         self.db_changes: list[dict] = []
-        self.commits: list[dict] = []
         self.calls: list[tuple[str, Any]] = []
         self.session_id = str(uuid.uuid4())
         self.connections = 0
@@ -213,26 +211,6 @@ class MockBackend:
             if self.auto_start_tasks or not params.get('queued', True):
                 asyncio.get_running_loop().call_later(0.01, lambda: asyncio.ensure_future(self.start_task(task_id)))
             return {'task_id': task_id}
-        if method == 'commit.open':
-            # 01 §7 rule 10: the backend opens the inactive commit of a write unit ...
-            cid = await asyncio.to_thread(self._writer_call, 'open_plugin_commit', self.plugin_name,
-                                          params.get('author'))
-            self.commits.append({'open': cid, 'author': params.get('author')})
-            return {'commit_id': cid}
-        if method == 'commit.close':
-            # ... and applies it like a redo once the plugin flushed its log (or drops it)
-            cid = int(params['commit_id'])
-            if params.get('drop'):
-                await asyncio.to_thread(self._writer_call, 'drop_plugin_commit', cid)
-                self.commits.append({'dropped': cid})
-                return {'commit': None, 'sequence': None}
-            applied = await asyncio.to_thread(self._writer_call, 'apply_plugin_commit', cid,
-                                              params.get('group_id'))
-            self.commits.append({'applied': cid if applied is not None else None})
-            if applied is None:
-                return {'commit': None, 'sequence': None}
-            commit, seq = await asyncio.to_thread(self._commit_info, applied.id)
-            return {'commit': commit, 'sequence': seq}
         if method == 'ids.allocate':
             if params.get('kind') not in s.PLUGIN_ID_KINDS:
                 raise RpcError(P.FORBIDDEN, f"cannot allocate {params.get('kind')!r}")
@@ -294,16 +272,6 @@ class MockBackend:
         }, timeout=60)
         await asyncio.to_thread(self._store_params, self.open_result['params'])
         self._ready.set()
-
-    def _writer_call(self, name: str, *args):
-        with self._data.pool.data_writer() as conn:
-            return getattr(Writer(conn), name)(*args)
-
-    def _commit_info(self, commit_id: int) -> tuple[dict, int]:
-        with self._data.pool.data_writer() as conn:
-            adapter = Adapter(conn, show_hidden=True)
-            c = adapter.get_commit_by_id(commit_id)
-            return m.to_jsonable(c), adapter.get_next_sequence()
 
     def _store_params(self, params: dict) -> None:
         conn = sqlite3.connect(str(self.project_path / 'project.db'), isolation_level=None)

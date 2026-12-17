@@ -131,7 +131,7 @@ def test_updates_of_each_structural_entity_undo_one_by_one(db):
                + db.conn.execute("SELECT id, name FROM folders").fetchall()
                + db.conn.execute("SELECT id, root_url, metadata FROM file_sources").fetchall())
         # sequences differ; compare without them
-        assert [r[:-1] if len(r) == 11 else r for r in now] == [r[:-1] if len(r) == 11 else r for r in snapshot]
+        assert [r[:-1] if len(r) == 9 else r for r in now] == [r[:-1] if len(r) == 9 else r for r in snapshot]
 
 
 def test_structural_writes_are_checked(db):
@@ -309,12 +309,8 @@ def test_observed_state_takes_a_sequence_and_no_commit(db):
     db.commit(Update(FILE_PATHS, f1, {'name': 'n.jpg'}))
     db.undo()
     assert rows(db, "SELECT status, size FROM file_paths WHERE id = ?", f1) == [(1, 5)]
-    # scans and pending changes: sequenced, no commit
-    scan = db.writer.start_scan(ids['source'], 1)
-    db.writer.replace_pending_changes(scan, [f1], [(f1, ids['files'][0])])
-    db.writer.finish_scan(scan, new_count=0, missing_count=1)
-    assert one(db, "SELECT missing_count FROM scans WHERE id = ?", scan) == 1
-    assert rows(db, "SELECT path_id, old_file_id, decision FROM pending_changes") == [(f1, ids['files'][0], None)]
+    with pytest.raises(WriteError):
+        db.writer.observe(files={f1: {'status_scan_id': 1}})          # scan ids are in project.db
 
 
 def test_images_are_not_logged_and_found_by_hash(db):

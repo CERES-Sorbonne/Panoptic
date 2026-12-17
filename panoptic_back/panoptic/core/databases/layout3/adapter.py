@@ -47,7 +47,7 @@ from panoptic.core.databases.layout3.table_ids import (
     FILE_TAG_VALUES, FILE_VALUES, INSTANCES, KIND_IMAGE, INSTANCE_TAG_VALUES, INSTANCE_VALUES, MODE_FILE,
     MODE_INSTANCE, PROPERTIES, PROPERTY_GROUPS, SET_SYSTEM_KEYS, TAGS, TAG_LISTS,
 )
-from panoptic.core.databases.layout3.writer import SYSTEM_DTYPES, UNDOABLE_OPEN
+from panoptic.core.databases.layout3.writer import SYSTEM_DTYPES
 from panoptic.models.stream_models import (
     FullInstance, ImageValuesColumn, InstanceValuesColumn, LoadState, StreamChunk, StreamResult,
 )
@@ -241,12 +241,12 @@ class Adapter:
 
     def get_commits_since(self, last_commit_id: int) -> list[Commit]:
         return [self._commit(r) for r in self.conn.execute(
-            f"{self._COMMIT_SQL} WHERE id > ? AND undoable <> {UNDOABLE_OPEN} ORDER BY id",
+            f"{self._COMMIT_SQL} WHERE id > ? ORDER BY id",
             (last_commit_id,))]
 
     def get_commits(self, offset: int = None, limit: int = None, group_id: int = None) -> list[Commit]:
-        """Newest first; commit 0 (the baseline) and open plugin commits are never listed."""
-        sql, params = f"{self._COMMIT_SQL} WHERE id > 0 AND undoable <> {UNDOABLE_OPEN}", []
+        """Newest first; commit 0 (the baseline) is never listed."""
+        sql, params = f"{self._COMMIT_SQL} WHERE id > 0", []
         if group_id is not None:
             sql += " AND COALESCE(group_id, id) = ?"
             params.append(group_id)

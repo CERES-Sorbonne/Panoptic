@@ -88,24 +88,24 @@ def test_unit_is_one_commit_and_answers_from_its_buffer(data, project):
         assert cat.id > 0 and cat.list_id == tags.id
         first = data.get_instances()[0].id
         data.set_values(tags.id, {first: [cat.id]})
-        # the tables do not show the unit's writes yet: one inactive commit, log only
+        # nothing is written before the unit ends: no commit, no log
         assert data.property(prop.id) is not None and data.get_properties(id=prop.id) == []
-        assert plugin_commits(project) == [(unit.commit_id, 0, 0, 'alice')]
+        assert plugin_commits(project) == []
         assert raw(project, "SELECT COUNT(*) FROM file_values WHERE property_id = ?", (prop.id,)) == [(0,)]
-    cid = unit.commit_id
+    cid = unit.result_commit.id
     assert plugin_commits(project) == [(cid, 1, 1, 'alice')]
     assert raw(project, "SELECT COUNT(DISTINCT commit_id) FROM entity_log WHERE commit_id = ?", (cid,)) == [(1,)]
     assert data.values(prop.id)[first] == 2 and data.values(tags.id) == {first: [cat.id]}
     assert unit.result_commit.id == cid and unit.result_commit.source == 'MyPlugin'
 
 
-def test_flush_takes_no_sequence_and_apply_takes_one(data, project):
+def test_unit_takes_one_sequence(data, project):
     prop = data.add_property('score', 'number', 'sha1')
     with data.write_unit():
         data.set_values(prop.id, {SHA['a1']: 1})
         before = raw(project, "SELECT id FROM sequence")[0][0]
     after = raw(project, "SELECT id FROM sequence")[0][0]
-    assert after == before + 1      # the flush wrote no sequence, the apply one
+    assert after == before + 1      # one commit, one sequence
 
 
 def test_failed_unit_writes_nothing(data, project):
@@ -116,7 +116,7 @@ def test_failed_unit_writes_nothing(data, project):
             data.set_values(prop.id, {SHA['a1']: 1})
             raise RuntimeError('boom')
     assert len(plugin_commits(project)) == n and data.values(prop.id) == {}
-    # a value its property refuses (rule 9): refused at the flush, nothing written
+    # a value its property refuses (rule 9): refused at the commit, nothing written
     with pytest.raises(ValueTypeError):
         data.set_values(prop.id, {SHA['a1']: 'not a number'})
     assert len(plugin_commits(project)) == n and raw(project, "SELECT COUNT(*) FROM entity_log "
@@ -204,17 +204,14 @@ def test_runtime_units_through_the_backend(project):
             await backend.wait_for(lambda: backend.tasks[res['task_id']]['state'] == 'done')
             with pytest.raises(Exception):
                 await backend.execute('MyPlugin.fails', {'instance_ids': ids})
-            return prop, ids, list(backend.commits)
+            return prop, ids, list(backend.db_changes)
         finally:
             await backend.shutdown()
             await backend.stop()
 
-    prop, ids, log = arun(scenario())
-    opened = [e['open'] for e in log if 'open' in e]
-    applied = [e['applied'] for e in log if 'applied' in e]
-    dropped = [e['dropped'] for e in log if 'dropped' in e]
-    assert len(opened) == 3 and applied == opened[:2] and dropped == [opened[2]]
-    assert [e['author'] for e in log if 'open' in e] == ['alice', None, None]
+    prop, ids, changes = arun(scenario())
+    applied = [cid for e in changes if e.get('db') == 'data' for cid in e.get('commit_ids') or []]
+    assert len(applied) == 2   # the failed call wrote nothing
     d = ProjectData('MyPlugin', project)
     try:
         vals = d.values(prop)
@@ -224,6 +221,7 @@ def test_runtime_units_through_the_backend(project):
     finally:
         d.close()
     assert [c[0] for c in plugin_commits(project)] == applied
+    assert [c[3] for c in plugin_commits(project)] == ['alice', None]
 
 
 # ---------------------------------------------------------------------------------------------

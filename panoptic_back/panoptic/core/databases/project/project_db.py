@@ -11,6 +11,7 @@ from panoptic.core.databases.project.create import (
     PLUGIN_DATA_SCHEMA,
     USER_DEFAULTS_SCHEMA, PROJECT_CONFIG_SHEMA, PROJECT_FLAGS_SCHEMA
 )
+from panoptic.core.databases.project import scans
 from panoptic.core.databases.project.models import TabData, PluginData, UserDefaults, ProjectConfig, ProjectFlags
 from panoptic.core.databases.sqlite_db import SQLiteWriter
 from panoptic.models.models import Tag, Property, Instance
@@ -177,3 +178,50 @@ class ProjectDB(SQLiteWriter):
 
     def get_all_user_defaults(self, user_id: str) -> list[UserDefaults]:
         return USER_DEFAULTS_SCHEMA.get(self.conn, user_id=user_id)
+
+    # --- Scans (note 04): one transaction per call ---
+
+    def start_scan(self, source_id: int, mode: int, folder_id: int | None = None,
+                   started_at: int | None = None) -> int:
+        with self.transaction() as tx:
+            return scans.start_scan(tx, source_id, mode, folder_id, started_at)
+
+    def finish_scan(self, scan_id: int, finished_at: int | None = None, new_count=None,
+                    missing_count=None, changed_count=None, back_count=None) -> None:
+        with self.transaction() as tx:
+            scans.finish_scan(tx, scan_id, finished_at, new_count, missing_count,
+                              changed_count, back_count)
+
+    def replace_pending_changes(self, scan_id: int, scope_path_ids, changes) -> None:
+        with self.transaction() as tx:
+            scans.replace_pending_changes(tx, scan_id, scope_path_ids, changes)
+
+    def decide_pending_change(self, change_id: int, decision: int | None) -> None:
+        with self.transaction() as tx:
+            scans.decide_pending_change(tx, change_id, decision)
+
+    def set_path_scans(self, paths: dict) -> None:
+        with self.transaction() as tx:
+            scans.set_path_scans(tx, paths)
+
+    def set_folder_scans(self, folders: dict) -> None:
+        with self.transaction() as tx:
+            scans.set_folder_scans(tx, folders)
+
+    def get_scans(self) -> list[dict]:
+        return scans.scans(self.conn)
+
+    def get_pending_changes(self, open_only: bool = False) -> list[dict]:
+        return scans.pending_changes(self.conn, open_only)
+
+    def get_pending_old_file_ids(self) -> set[int]:
+        return scans.pending_old_file_ids(self.conn)
+
+    def get_path_scans(self) -> dict[int, dict]:
+        return scans.path_scans(self.conn)
+
+    def get_paths_added_by(self, scan_id: int) -> list[int]:
+        return scans.paths_added_by(self.conn, scan_id)
+
+    def get_folder_scans(self) -> dict[int, int | None]:
+        return scans.folder_scans(self.conn)

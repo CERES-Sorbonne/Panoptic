@@ -14,7 +14,6 @@ from panoptic.core.databases.layout3.errors import WriteError
 from panoptic.core.databases.layout3.reader import TombstoneFloor, drop_tombstones
 from panoptic.core.databases.layout3.migrate_source import KIND_LAYOUT3_V3
 from panoptic.core.databases.layout3.schema import ensure_system_rows, open_data_db
-from panoptic.core.databases.layout3.writer import Writer
 from panoptic.core.databases.media.create import datastore_desc
 from panoptic.core.databases.media.media_db import MediaDB
 from panoptic.core.databases.media.models import ImageAtlas, ImageType, Image, Map, Vector, VectorType
@@ -148,11 +147,10 @@ class Project:
             added = ensure_system_rows(conn)   # system rows a newer version defines
             if added:
                 logger.info('added system properties %s to %s', added, self.data_db_path)
-            if compaction.resume(conn, on_purged=erased.extend) is not None:
+            if compaction.resume(conn, on_purged=erased.extend,
+                                 keep_file_ids=self._pending_old_file_ids()) is not None:
                 logger.info('finished a pending compaction of %s', self.data_db_path)
             drop_tombstones(conn)
-            if Writer(conn).drop_open_plugin_commits():
-                logger.info('dropped plugin commits a crash left open in %s', self.data_db_path)
         finally:
             conn.close()
         return erased
@@ -286,6 +284,11 @@ class Project:
 
     def _project_db(self) -> ProjectDB:
         return ProjectDB(self.project_db_path)
+
+    def _pending_old_file_ids(self) -> set[int]:
+        """The old files of the pending changes (project.db), decided or not: compaction keeps them."""
+        with self._project_db() as db:
+            return db.get_pending_old_file_ids()
 
     @contextmanager
     def _data_reader(self) -> Iterator[Adapter]:
@@ -595,7 +598,8 @@ class Project:
         horizon folded, None when there was nothing to fold."""
         with self._data_writer() as w:
             folded = compaction.compact(w.conn, horizon_commit_id, open_commits=open_group_ids(),
-                                        on_purged=self._erase_media)
+                                        on_purged=self._erase_media,
+                                        keep_file_ids=self._pending_old_file_ids())
         self._fire_on_commit()
         return folded
 

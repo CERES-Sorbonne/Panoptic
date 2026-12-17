@@ -20,9 +20,9 @@ of 5), and from the real project `~/panoptic-projects/express` (150k files, 457 
 Diagrams of §3 for [drawDB](https://github.com/drawdb-io/drawdb) are in [sql/](sql/):
 `data-db-drawdb.json` (laid out, *Import diagram*) and `data-db-drawdb.sql` (plain SQL with
 foreign keys, *Import from SQL*). They are drawings only and leave out `STRICT`,
-`WITHOUT ROWID` and indexes. The SQL file also leaves out the foreign key
-`folders.status_scan_id → scans.id`, a cycle its import cannot take; the JSON has it. They are
-behind §3: they draw an older subimage design (with namespaces), one image per instance instead
+`WITHOUT ROWID` and indexes. They are
+behind §3: they still draw `scans`, `pending_changes` and the scan-id columns, which are in
+`project.db` (note 02 §3); they draw an older subimage design (with namespaces), one image per instance instead
 of an ordered list, the old names `images` / `files`, and no sets nor weights. §3 wins where they differ.
 
 Out of scope: migrating existing projects to this layout.
@@ -182,13 +182,10 @@ CREATE TABLE file_paths (
   created_at INTEGER NOT NULL,        -- unix ms, when a scan added it
   status INTEGER NOT NULL,            -- 0 present, 1 missing. The path is also missing when
                                       -- any parent folder is
-  status_scan_id INTEGER,             -- → scans.id, the scan or failed read that set the status
-  added_scan_id  INTEGER,             -- → scans.id, the scan that found it as new
   sequence INTEGER NOT NULL
 ) STRICT;
 CREATE UNIQUE INDEX file_paths_location ON file_paths(folder_id, name);   -- the rescan join
 CREATE INDEX file_paths_file ON file_paths(file_id);
-CREATE INDEX file_paths_added   ON file_paths(added_scan_id);              -- the report's new list
 CREATE  INDEX file_paths_missing ON file_paths(folder_id) WHERE status = 1; -- the report's missing list
 CREATE INDEX file_paths_seq     ON file_paths(sequence);
 
@@ -243,37 +240,11 @@ CREATE TABLE folders (
   parent INTEGER,                     -- → folders.id. NULL: the source's root folder
   name TEXT NOT NULL,                 -- '' for the root. Path = root_url + names down from the root
   status INTEGER NOT NULL,            -- 0 present, 1 missing. Its subfolders and paths are missing too
-  status_scan_id INTEGER,             -- → scans.id
   sequence INTEGER NOT NULL
 ) STRICT;
 CREATE UNIQUE INDEX folders_location ON folders(parent, name);
 CREATE UNIQUE INDEX folders_root ON folders(source_id) WHERE parent IS NULL;  -- one root per source
 CREATE INDEX folders_seq ON folders(sequence);
-
--- Scan results (note 04). Observed state: sequenced, not in entity_log, never tombstoned.
--- Small: a reader re-reads both whole when one has a row newer than its sequence.
-CREATE TABLE scans (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  source_id INTEGER NOT NULL,         -- → file_sources.id
-  folder_id INTEGER,                  -- → folders.id, the scope. NULL: the whole source
-  mode INTEGER NOT NULL,              -- 0 rescan folders, 1 rescan files, 2 failed read
-  started_at INTEGER NOT NULL,        -- unix ms
-  finished_at INTEGER,                -- unix ms. NULL: running or interrupted
-  new_count INTEGER, missing_count INTEGER, changed_count INTEGER, back_count INTEGER,
-  sequence INTEGER NOT NULL
-) STRICT;
-
--- Changed paths (same location, new hash) waiting for a choice. Rebuilt for its scope by each
--- rescan of files (mode 1), which writes a `scans` row in the same transaction. No AUTOINCREMENT:
--- nothing refers to a pending change by id across rebuilds.
-CREATE TABLE pending_changes (
-  id INTEGER PRIMARY KEY,
-  scan_id INTEGER NOT NULL,           -- → scans.id
-  path_id INTEGER NOT NULL,           -- → file_paths.id, already pointing to the new file
-  old_file_id INTEGER NOT NULL,      -- → files.id, the file before the change
-  decision INTEGER,                   -- NULL open, 0 values follow, 1 new picture
-  sequence INTEGER NOT NULL
-) STRICT;
 
 -- Schema: small tables, results of entity_log like the values. No `operation` column
 -- (deletions go to `tombstones`) and no `commit_id` (the last commit of a row is in entity_log).
@@ -331,7 +302,7 @@ CREATE TABLE commits (
   active INTEGER NOT NULL,            -- 0 once undone
   redoable INTEGER NOT NULL,          -- 1 while an undone commit can be redone; a new commit clears it
   undoable INTEGER NOT NULL,          -- 1; 0 for the baseline and while compaction folds it (§7
-                                      -- rule 11); 2 for an open plugin commit (§7 rule 10)
+                                      -- rule 11)
   author TEXT                         -- the user
 ) STRICT;
 CREATE INDEX commits_undo ON commits(author, id) WHERE active = 1 AND undoable = 1;  -- undo's pick
@@ -602,9 +573,10 @@ CREATE INDEX tombstones_seq ON tombstones(sequence);
   commit 0. A writer refuses to create, change or delete a row with a reserved id through a
   commit, so "delete every user property" (a project cleanup) is `id > 1000` and cannot reach
   a system row. Only the code writes `data.db` (§7); plain SQL is for reading.
-- **Observed and decided state.** `file_paths.status`, `file_paths.size`, `file_paths.mtime`,
-  `folders.status`, the `*_scan_id` columns, `scans` and `pending_changes` are written by scans
-  and failed reads. They take a `sequence` like any write, so the engine sees them, but they
+- **Observed and decided state.** `file_paths.status`, `file_paths.size`, `file_paths.mtime`
+  and `folders.status` are written by scans and failed reads. They are the current facts about
+  files; the scan history (`scans`, `pending_changes`, which scan found a path or set a
+  status) is app state in `project.db` (note 02 §3). They take a `sequence` like any write, so the engine sees them, but they
   have no `entity_log` entry and an undo never restores them (note 04 §6.3). Everything else is
   written through commits.
 - **Deletes.** A deleted row takes the rows it owns with it (§3, table ids). Every delete is
@@ -735,7 +707,7 @@ pass for a real table.
 | 22 | `tags` | `id` | | |
 | 23 | `tag_lists` | `id` | | |
 
-Not listed: `scans` and `pending_changes` (observed state, re-read whole), `instance_files`
+Not listed: `instance_files`
 (part of its instance: logged in the instance's row, synced through `instances.sequence`, gone
 with the instance's tombstone), `commits`, `entity_log` and `sequence` (not delta-synced). `files` (14) appears in `entity_log` only
 for purges (§3, history). 15 is retired: never reuse it. 6, 7 and 8 named box tables in the
@@ -950,15 +922,16 @@ since its sequence.
    value. A reserved id that is never used is a hole, like a deleted id. Callers that name new
    rows by placeholder (negative) ids, such as the front's upsert body, have them resolved to
    reserved ids before the writer (`placeholders.resolve`); the writer refuses a placeholder.
-5. **Observed state** (§3 notes) is written without a commit, still with a sequence.
+5. **Observed state** (§3 notes: status, size, mtime) is written without a commit, still with
+   a sequence. Scan bookkeeping goes to `project.db`, outside `data.db` sequences.
 6. **Short transactions.** A writer holds the write lock only while it writes, never while it
    computes. Every connection sets `busy_timeout` (§3, file settings), longer than the largest
    plugin transaction (rule 10).
-7. **Undo and redo** (and applying a plugin commit, rule 10) belong to the backend: they flip `commits.active`, re-resolve the touched
+7. **Undo and redo** belong to the backend: they flip `commits.active`, re-resolve the touched
    entities from `entity_log`, and write the result rows and tombstones under a new sequence.
    A new commit clears `redoable` on the undone ones of its author. A commit with
    `undoable = 0` (the baseline, and the commits a compaction is folding, rule 11) is never
-   flipped, nor is an open plugin commit (`undoable = 2`, rule 10). The undo and redo picks
+   flipped. The undo and redo picks
    and the redo clear read the partial indexes `commits_undo` and `commits_redo`. Re-resolution skips the rows of a dead owner (§3, deletes).
    A flip follows replay order (§3 notes): what hangs on what it removes is hidden, not
    refused; only a unique key taken meanwhile refuses it (`ConflictError`, nothing written).
@@ -968,32 +941,19 @@ since its sequence.
    no delete sets `undoable = 0`.
 9. **Typed values.** A writer must check each value against its property (§4, note 05 §3.2)
    before it writes, so a TEXT never lands in a number column.
-10. **A plugin call is one commit, applied by the backend.** The plugin writes the log, the
-    backend resolves it:
-    - When the call starts, the backend inserts its `commits` row with `active = 0`,
-      `redoable = 0` and `undoable = 2`, the mark of an open plugin commit: nothing flips it,
-      the commit timeline does not list it, and compaction stays below it. The backend passes
-      its id in the call.
-    - The plugin API buffers the call's writes. Ids for new rows (properties, tags, subimages)
-      come from a range reserved by rule 4. When the function returns, the API inserts all
-      the `entity_log` rows under the call's commit id, in one transaction. It writes no value
-      table and no tombstone, and takes no sequence (no row it writes carries one), so readers
-      see nothing yet. Every row a plugin creates is a logged entity (§3), so the resolver can
-      create it.
-    - The backend then applies the commit like a redo: `active = 1`, `undoable = 1` and
-      re-resolution of its entities, in one transaction with one sequence. The result shows
-      all at once.
-    - The commit id is taken at the start, so a user edit made during the call is newer and
-      wins over the plugin's value for the same cell. Dead owners (a property deleted during
-      the call) and `tag` cells are handled by the one resolver, in the backend.
-    - A call that fails or is cancelled deletes its commit and any log rows it flushed. Only a
-      commit marked open can be deleted this way. At project open, the backend deletes the
-      open commits a crash left behind.
-    - At 1M rows each of the two transactions holds the lock for under a second (§5: 0.82 s
-      for a full import from Python, of which the log is most; 0.57 s for re-resolving 1M
-      entities). A UI write waits at most that, and the front's optimistic overlay (note 08
-      §2) hides the wait. To confirm by measurement: the latency of a one-cell UI write while
-      a plugin flushes and the backend applies 1M rows.
+10. **A plugin call is one commit.** The plugin API buffers the call's writes; ids for new
+    rows (properties, tags, subimages) come from a range reserved by rule 4. When the function
+    returns, it writes them with the backend's own writer (`Writer.commit`, synced into the
+    SDK) as one ordinary commit, `source = 'plugin:<name>'`, the call's user as `author`, in
+    one transaction with one sequence, then sends `db.changed` so the backend catches up. A
+    call that fails or is cancelled writes nothing. In-process plugins go through the same
+    `Writer.commit`.
+    - The commit id is taken at the end of the call, so the plugin's value wins over a user
+      edit made to the same cell during the call (the newer commit wins).
+    - At 1M rows the transaction holds the lock for about 1.4 s (§5: 0.82 s for the log of a
+      full import from Python, 0.57 s for re-resolving 1M entities). A UI write waits at most
+      that, and the front's optimistic overlay (note 08 §2) hides the wait. To confirm by
+      measurement: the latency of a one-cell UI write while a plugin commits 1M rows.
 11. **Compaction folds the history up to a horizon into the baseline.** `commits` row 0 is
     the baseline: always active, never undone, hidden from `/commits` and `/history`. Folding
     up to a horizon H forgets the history at or below H and keeps only its result: the state
@@ -1004,7 +964,7 @@ since its sequence.
     deleted, with what it owns. Erasing is an explicit call, *erase deleted* (below).
     - **Horizon.** `/compact` takes H from the commit timeline. The backend lowers H below
       the first commit of any `group_id` that also has commits above H (no partial undo, §3),
-      below every open plugin commit (rule 10), and below the first commit of every write
+      and below the first commit of every write
       unit still running (an import, a plugin action call). A write that would join a group
       whose commits are frozen (`undoable = 0`) is refused, and its unit starts a new group.
     - **Freeze**, one transaction: `undoable = 0` and `redoable = 0` on the commits in
@@ -1037,8 +997,10 @@ since its sequence.
       `media.db` rows: a scan that finds the same picture brings it back under its old id,
       with its values and subimages.
     - **Unused files.** After the end, the files nothing uses or remembers are erased with a
-      tombstone and their media: no path, no instance, no pending change, no log row of their
-      own or of a subimage, no value, and no path or instance log row naming them. File rows
+      tombstone and their media: no path, no instance, no log row of their own or of a
+      subimage, no value, and no path or instance log row naming them. The caller names the
+      files it still needs, and they stay: the Project passes the old files of the pending
+      changes of `project.db`. File rows
       are not logged, so an undone import leaves them, and nothing else removes them.
     - A fold does not change how any entity resolves, so undo, redo, UI writes and plugin
       flushes run between batches. It writes no value table and no tombstone, and takes no
@@ -1068,17 +1030,16 @@ since its sequence.
    rows. A cell deleted then set again is back in the value table, and the set must win. The
    same holds for rows: a deleted row that an undo re-inserts with its old id is alive again
    (ids are never reused, so it is the same row).
-3. **Small tables whole.** `scans`, `pending_changes` and the schema tables are re-read whole
+3. **Small tables whole.** `file_sources` and the schema tables are re-read whole
    when one of their rows is newer than the reader's sequence. The same holds per instance for
    its file list: an `instances` row newer than the reader's sequence means its whole
    `instance_files` list is re-read, in `position` order, and replaces the old one.
 4. **Tombstone cleanup** belongs to the Project: at project open, and below the store's
    sequence while the backend runs (note 00 §5.2).
 
-After a write, the engine catches up: at once for the backend's own writes, a plugin commit
-included, since the backend applies it (rule 10, note 05 §6.1), and through the one-second poll
-of `sequence.id` for anything else. A plugin's flush writes only `entity_log`, so it gives a
-catch-up nothing to read. The Project's change follower decides when (note 00 §5.2).
+After a write, the engine catches up: at once for the backend's own writes, on the plugin's
+`db.changed` for a plugin commit (rule 10, note 05 §6.1), and through the one-second poll of
+`sequence.id` for anything else. The Project's change follower decides when (note 00 §5.2).
 
 ## 8. Open questions
 
