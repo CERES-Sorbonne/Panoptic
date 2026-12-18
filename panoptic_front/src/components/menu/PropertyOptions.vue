@@ -14,6 +14,8 @@ import { useI18n } from 'vue-i18n';
 import Dropdown from '../dropdowns/Dropdown.vue';
 import { TabManager } from '@/core/TabManager';
 import { useHoverStore } from '@/data/stores/hoverStore';
+import { MAX_RECOMMENDATION_COUNT, recommendationCount, useTagRecommendationStore } from '@/data/stores/tagRecommendationStore';
+import VectorTypeDropdown from '../dropdowns/VectorTypeDropdown.vue';
 
 const { t } = useI18n(({ useScope: 'global' }))
 
@@ -21,6 +23,7 @@ const panoptic = usePanopticStore()
 const project = useProjectStore()
 const data = useDataStore()
 const hover = useHoverStore()
+const recommendation = useTagRecommendationStore()
 
 const props = defineProps<{
     tab: TabManager
@@ -122,6 +125,15 @@ function setFilter() {
 
 }
 
+const recoConfig = computed(() => recommendation.getConfig(props.property.id))
+const recoAvailable = computed(() => recommendation.functions.length > 0)
+
+function toggleRecommendation() {
+    if (!recoAvailable.value) return
+    if (recoConfig.value) recommendation.disable(props.property.id)
+    else recommendation.enable(props.property.id)
+}
+
 function setPropertyGroup(id: number) {
     data.updateProperty(props.property.id, props.property.name, id)
 }
@@ -178,7 +190,8 @@ watch(() => props.property, () => {
                     <span class="prop-act" :class="{ active: isInGroups }" @click="setGroup">
                         <wTT :click="false" message="main.menu.groupby"><i class="bi bi-collection"></i></wTT>
                     </span>
-                    <Dropdown :teleport="true" placement="bottom-end" @click.prevent.stop="" @show="menuOpen = true" @hide="menuOpen = false">
+                    <Dropdown :teleport="true" placement="bottom-end" @click.prevent.stop=""
+                        @show="menuOpen = true; recommendation.ensureLoaded()" @hide="menuOpen = false">
                         <template #button><span class="prop-act"><i class="bi bi-three-dots"></i></span></template>
                         <template #popup="{ hide }">
                             <div class="p-1 text-nowrap">
@@ -188,6 +201,27 @@ watch(() => props.property, () => {
                                 <div v-if="props.property.id >= 0" class="bb" @click="deleteProperty(); hide();">
                                     {{ $t("main.nav.properties.delete_property") }}
                                 </div>
+                                <template v-if="props.property.id >= 0 && isTag(props.property.type)">
+                                    <wTT :message="recoAvailable ? '.tag_recommendation.tooltip' : '.tag_recommendation.no_plugin'" :click="false">
+                                        <div class="bb" :class="{ 'text-secondary': !recoAvailable }" @click="toggleRecommendation">
+                                            <i class="bi me-1" :class="recoConfig ? 'bi-check-square' : 'bi-square'" />
+                                            {{ $t('tag_recommendation.toggle') }}
+                                        </div>
+                                    </wTT>
+                                    <div v-if="recoConfig" class="d-flex align-items-center px-1 reco-count">
+                                        <span class="me-2 text-secondary">{{ $t('tag_recommendation.count') }}</span>
+                                        <input type="number" min="1" :max="MAX_RECOMMENDATION_COUNT"
+                                            :value="recommendationCount(recoConfig)" @click.stop
+                                            @change="e => recommendation.setCount(props.property.id, Number((e.target as HTMLInputElement).value))" />
+                                    </div>
+                                    <div v-if="recoConfig && recommendation.vectorTypesFor(recoConfig.functionId).length > 1"
+                                        class="d-flex align-items-center px-1 reco-vectors">
+                                        <span class="me-2 text-secondary">{{ $t('tag_recommendation.vector_type') }}</span>
+                                        <VectorTypeDropdown :model-value="recoConfig.vecType"
+                                            :source="recoConfig.vecType.source" :filter-by-source="true"
+                                            @update:model-value="v => v && v.id != recoConfig.vecType.id && recommendation.enable(props.property.id, v)" />
+                                    </div>
+                                </template>
                             </div>
                         </template>
                     </Dropdown>
@@ -379,5 +413,12 @@ watch(() => props.property, () => {
 .prop-values :deep(.tag-badge) {
     font-size: var(--font-size-xs);
     line-height: 18px;
+}
+.reco-count input {
+    width: 48px;
+    font-size: 13px;
+    border: 1px solid var(--border-color);
+    border-radius: 3px;
+    padding: 0 4px;
 }
 </style>

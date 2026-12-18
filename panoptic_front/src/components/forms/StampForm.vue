@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { isReadonly, PropertyType } from '@/data/models';
+import type { InstanceIdsSource } from '@/data/stores/tagRecommendationStore';
 import { computed, onMounted, reactive, ref } from 'vue';
 import { PropertyGroupId } from '@/data/models';
 import { useCurrentTab } from '@/data/composables/useCurrentTab';
@@ -24,7 +25,9 @@ const data = useDataStore()
 const props = defineProps({
     values: Object as () => { [propertyId: number]: any },
     erase: Set<number>,
-    modes: Object as () => { [pId: number]: number }
+    modes: Object as () => { [pId: number]: number },
+    // the images being stamped, to recommend tags for
+    recommendIds: [Array, Function] as unknown as () => InstanceIdsSource
 })
 const emits = defineEmits(['blur'])
 const { t } = useI18n()
@@ -146,7 +149,7 @@ function setMode(propId: number, mode: number) {
                         <td class="w-100 prop-input">
                             <CellTagInput v-if="isTag(property.type)" :property="property"
                                 v-model="props.values[property.id]" :teleport="false" :auto-focus="true"
-                                :can-create="true" ref="inputElem" />
+                                :can-create="true" :recommend-ids="props.recommendIds" ref="inputElem" />
 
                             <CellTextInput v-else-if="property.type == PropertyType.string"
                                 v-model="props.values[property.id]" ref="inputElem" :min-height="20" />

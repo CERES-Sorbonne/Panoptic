@@ -67,6 +67,7 @@ const BODY_PADDING = 4
                     :property="targetProperty"
                     :model-value="targetValue"
                     :instance-id="instances[0]?.id"
+                    :recommend-ids="() => instances.map(i => i.id)"
                     :width="halfWidth"
                     :max-width="halfWidth"
                     @update:model-value="v => $emit('assign-value', v)"

@@ -12,8 +12,10 @@ import TagListScroller from './TagListScroller.vue';
 import { deletedID, deletedName, Property, Tag, PropertyType, TagIndex } from '@/data/models';
 import { useDataStore } from '@/data/stores/dataStore';
 import { objValues } from '@/utils/utils';
+import { InstanceIdsSource, recommendationCount, TagScores, useTagRecommendationStore } from '@/data/stores/tagRecommendationStore';
 
 const data = useDataStore()
+const recommendation = useTagRecommendationStore()
 
 const props = defineProps({
     property: Object as () => Property,
@@ -28,7 +30,10 @@ const props = defineProps({
     // passed to the list: hosts with a smaller type scale use tighter rows
     rowHeight: Number,
     // height cap of the tag list, which scrolls past it
-    maxHeight: { type: Number, default: 300 }
+    maxHeight: { type: Number, default: 300 },
+    // the images being tagged: when the property has automatic recommendation on, the tags
+    // closest to them come first
+    recommendIds: [Array, Function] as unknown as () => InstanceIdsSource
 })
 
 const emits = defineEmits(['select', 'create', 'delete', 'tab'])
@@ -55,6 +60,7 @@ const isCreateSelected = computed(() => selectedIndex.value == filteredTagList.v
 // A deleted tag is not removed from data.tags; the store marks it in place (id -> deletedID,
 // value -> deletedName). Exclude both markers so tombstoned / undone tags never appear.
 const isDeleted = (t: Tag) => t.id == deletedID || t.value == deletedName || t.deleted
+const scores = ref<TagScores>(undefined)
 const tags = computed(() => {
     const res: TagIndex = {}
     objValues(data.tags).filter(t => t.propertyId == props.property.id && !isDeleted(t)).forEach(t => res[t.id] = t)
@@ -68,8 +74,38 @@ const filteredTagList = computed(() => {
     }
 
     filtered.sort((t1, t2) => t2.count - t1.count)
-    return filtered
+    const top = suggested.value
+    if (!top) return filtered
+    // the recommended tags first, closest first; the rest keeps its usual order
+    const sc = scores.value
+    return [
+        ...filtered.filter(t => top.has(t.id)).sort((t1, t2) => sc[t2.id] - sc[t1.id]),
+        ...filtered.filter(t => !top.has(t.id)),
+    ]
 })
+
+// Picked among all the tags still offered, before the search text: typing narrows the list down
+// to the recommended tags that match rather than promoting the next closest ones.
+const suggested = computed(() => {
+    const sc = scores.value
+    const cfg = recommendation.getConfig(props.property.id)
+    if (!sc || !cfg) return undefined
+    const excluded = new Set(props.excluded ?? [])
+    const candidates = Object.values(tags.value).filter(t => sc[t.id] != undefined && !excluded.has(t.id))
+    candidates.sort((t1, t2) => sc[t2.id] - sc[t1.id])
+    return new Set(candidates.slice(0, recommendationCount(cfg)).map(t => t.id))
+})
+
+async function loadScores() {
+    if (!props.recommendIds) {
+        scores.value = undefined
+        return
+    }
+    const propertyId = props.property.id
+    const res = await recommendation.recommend(propertyId, props.recommendIds, Object.keys(tags.value).length)
+    if (propertyId != props.property.id) return
+    scores.value = res && Object.keys(res).length ? res : undefined
+}
 
 async function focus() {
     if (!searchElem.value) return
@@ -83,7 +119,12 @@ onMounted(() => {
     if (props.autoFocus) {
         focus()
     }
+    loadScores()
 })
+
+// not on recommendIds: hosts pass a fresh closure on every render, and the images being
+// tagged do not change while the menu is open
+watch(() => props.property.id, loadScores)
 
 const optionClass = (id: number) => {
     let bg = selectedIndex.value == id ? 'bg-selected' : 'bg-white'
@@ -163,10 +204,12 @@ watch(filteredTagList, () => {
         </div>
 
         <!-- what the list below is for -->
-        <div v-if="!props.placeholder" class="list-hint">{{ $t('tag_menu_hint') }}</div>
+        <div v-if="!props.placeholder" class="list-hint">
+            {{ $t('tag_menu_hint') }}<span v-if="scores" class="reco-hint"><i class="bi bi-stars" /> {{ $t('tag_recommendation.hint') }}</span>
+        </div>
 
         <div class="pb-0">
-            <TagListScroller ref="listElem" :property="props.property" :tags="filteredTagList"
+            <TagListScroller ref="listElem" :property="props.property" :tags="filteredTagList" :suggested="suggested"
                 v-model:selected-index="selectedIndex" :can-link="props.canLink" :can-customize="props.canCustomize"
                 :can-delete="props.canDelete" :max-height="props.maxHeight" :row-height="props.rowHeight" @select="index => { selectedIndex = index; selectOption() }"
                 @delete="id => emits('delete', id)" @hide="focus" />
@@ -220,6 +263,11 @@ watch(filteredTagList, () => {
     padding: 6px 8px 2px;
     font-size: 12px;
     color: var(--text-secondary, #6c757d);
+}
+
+.reco-hint {
+    margin-left: 6px;
+    font-size: 11px;
 }
 
 .list {

@@ -5,7 +5,7 @@ import { ClusterLine, GroupViewMode, MOSAIC_GRID, mosaicSlotCount } from '@/comp
 import { ClusterRequest, Group, GroupType } from '@/core/GroupManager'
 import type { GroupInspector } from '@/core/group/inspector'
 import { isNoValue } from '@/core/group/valueParser'
-import { firstSlots } from '@/core/group/groupSlots'
+import { firstSlots, groupSlots } from '@/core/group/groupSlots'
 import { useColumnStore } from '@/data/stores/columnStore'
 import { useDataStore } from '@/data/stores/dataStore'
 import CenteredImage from '@/components/images/CenteredImage.vue'
@@ -116,6 +116,13 @@ const cardTiles = computed(() => props.item.data.map((e, i) => mosaicTiles(e.gro
 
 function getInstanceId(slot: number) {
     return columnStore.instanceIds()[slot]
+}
+
+function groupInstanceIds(group: Group) {
+    return () => {
+        const ids = columnStore.instanceIds()
+        return groupSlots(group).map(s => ids[s])
+    }
 }
 
 function clusterName(group: Group) {
@@ -364,6 +371,7 @@ function groupScore(group: Group): number | null {
                     :property="prop"
                     :model-value="inheritedValue(entry.group, prop.id)"
                     :instance-id="getInstanceId(entry.slot)"
+                    :recommend-ids="groupInstanceIds(entry.group)"
                     @update:model-value="v => $emit('assign-cluster-value', entry.group.id, v, prop.id)"
                 />
             </div>

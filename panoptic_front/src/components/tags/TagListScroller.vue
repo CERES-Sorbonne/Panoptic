@@ -35,6 +35,8 @@ const props = withDefaults(defineProps<{
     maxHeight?: number,
     // the badge plus the air around it; hosts with a smaller type scale pass a tighter value
     rowHeight?: number
+    // tags recommended for the images being tagged, marked in their row
+    suggested?: Set<number>
 }>(), { maxHeight: 300, rowHeight: 22 })
 
 const emits = defineEmits(['select', 'delete', 'hide', 'update:selectedIndex'])
@@ -100,6 +102,8 @@ const rowClass = (index: number) => props.selectedIndex == index ? 'bg-selected'
                     <div class="flex-grow-1 d-flex align-items-center" style="overflow: hidden;"
                         @click="emits('select', index)">
                         <TagBadge :id="item.id" />
+                        <i v-if="props.suggested?.has(item.id)" class="bi bi-stars suggested-mark"
+                            :title="$t('tag_recommendation.suggested')" />
                     </div>
                     <div v-if="props.canLink"
                         :style="{ color: (props.selectedIndex == index) ? 'var(--text-color)' : 'white' }">
@@ -124,6 +128,12 @@ const rowClass = (index: number) => props.selectedIndex == index ? 'bg-selected'
 <style scoped>
 .tag-list {
     overflow-y: auto;
+}
+
+.suggested-mark {
+    margin-left: 4px;
+    font-size: 10px;
+    color: var(--text-secondary, #6c757d);
 }
 
 /* A row is a badge with room around it, not a line of text: without this the badges stack edge

@@ -102,6 +102,7 @@ L'id de l'action est `<nom du plugin>.<nom de la fonction>`. Les valeurs reçues
 - `'vector_type'` : création d'un type de vecteur (réglages des vecteurs), renvoie le type dans `value`
 - `'vector'` : calcul des vecteurs d'un type (réglages des vecteurs)
 - `'text_search'` : mode de la barre de recherche ; la fonction doit avoir un argument `text`
+- `'tag_recommendation'` : recommandation automatique de tags (activée dans le menu « … » d'une propriété Tag/MultiTags). Arguments `tags: PropertyId` et `vec_type: OwnVectorType` ; renvoie `value={'scores': {tag_id: score}}` pour les images de `instance_ids` (score plus haut = plus proche). Appelée sans `instance_ids` à l'activation : préparer les tags (embeddings) et signaler une erreur par `notifs`
 
 ### ActionResult
 ```python

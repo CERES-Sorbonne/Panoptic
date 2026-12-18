@@ -16,6 +16,7 @@ import { Property, PropertyType, isReadonly } from '@/data/models'
 import { isTag } from '@/utils/utils'
 import { provide } from 'vue'
 import { hoverPropertyKey } from '@/data/stores/hoverStore'
+import type { InstanceIdsSource } from '@/data/stores/tagRecommendationStore'
 
 const props = defineProps<{
     property: Property
@@ -23,6 +24,8 @@ const props = defineProps<{
     modelValue?: any
     // Representative instance of the cluster, passed to the tag input as creation context.
     instanceId?: number
+    // Every image of the cluster, to recommend tags for.
+    recommendIds?: InstanceIdsSource
     // Kept for the callers' layout; the inputs themselves fill 100% of this box.
     width?: number
     maxWidth?: number
@@ -69,7 +72,7 @@ function set(v: any) {
 
         <!-- forceMono: at group level a multi-tag property acts like a mono-tag — one tag per group. -->
         <TreeTagInput v-else-if="isTag(property.type)" :model-value="modelValue" :property="props.property"
-            :instance-id="props.instanceId" :force-mono="true" @update:model-value="set" />
+            :instance-id="props.instanceId" :recommend-ids="props.recommendIds" :force-mono="true" @update:model-value="set" />
 
         <TreeColorInput v-else-if="property.type == PropertyType.color" :model-value="modelValue"
             @update:model-value="set" />

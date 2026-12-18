@@ -14,6 +14,7 @@ import TagInput from '@/components/property_inputs/TagInput.vue'
 import { useCellPopup } from './cellPopup'
 import { Property, PropertyType } from '@/data/models'
 import { useDataStore } from '@/data/stores/dataStore'
+import type { InstanceIdsSource } from '@/data/stores/tagRecommendationStore'
 
 const data = useDataStore()
 
@@ -23,6 +24,8 @@ const props = defineProps<{
     instanceId: number
     // Single-tag behaviour even for a multi-tag property (group-level editing in the cluster view).
     forceMono?: boolean
+    // images to recommend tags for, when they are more than instanceId (a cluster)
+    recommendIds?: InstanceIdsSource
 }>()
 
 const emits = defineEmits(['update:modelValue', 'focus', 'blur', 'tab'])
@@ -158,7 +161,7 @@ defineExpose({ focus })
                 :style="{ '--cell-indent': (popup.contentLeft - OFFSET.x) + 'px', '--cell-pad-top': (popup.padTop - OFFSET.y) + 'px' }">
                 <TagInput ref="inputElem" :property="props.property" :model-value="localValue"
                     :instance-id="props.instanceId" :can-create="true" :can-customize="true" :auto-focus="true"
-                    :force-mono="props.forceMono" @update:model-value="updateValue" @tab="onTab" />
+                    :force-mono="props.forceMono" :recommend-ids="props.recommendIds" @update:model-value="updateValue" @tab="onTab" />
             </div>
         </div>
     </Teleport>

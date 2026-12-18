@@ -71,6 +71,8 @@ function clear() {
 // Image count for the header, only when it's free (a function may resolve a large selection).
 const imageCount = computed(() => Array.isArray(props.images) ? props.images.length : null)
 
+const stampedIds = () => (typeof props.images === 'function' ? props.images() : props.images).map(img => img.id)
+
 const applying = ref(false)
 
 // Enter applies, except inside fields where Enter means something (tag input, text, number...).
@@ -159,7 +161,7 @@ async function apply() {
                         </button>
                     </div>
                     <div class="stm-body">
-                        <StampForm :values="stamp" :modes="modes" :erase="erase" />
+                        <StampForm :values="stamp" :modes="modes" :erase="erase" :recommend-ids="stampedIds" />
                     </div>
                     <!-- Reset on the left, cancel / apply on the right -->
                     <div class="stm-foot">
@@ -189,7 +191,7 @@ async function apply() {
             <template #popup>
                 <div @keydown.escape.prevent.stop="">
                     <div class="m-2" style="width: 400px; max-height: 400px; overflow-y: auto;">
-                        <StampForm :values="stamp" :modes="modes" :erase="erase" @blur="dropdownElem.focus" />
+                        <StampForm :values="stamp" :modes="modes" :erase="erase" :recommend-ids="stampedIds" @blur="dropdownElem.focus" />
                     </div>
 
                     <div class="d-flex pe-2 pb-2">

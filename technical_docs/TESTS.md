@@ -89,6 +89,10 @@ image→image et texte→image, et le chemin de calcul utilisé en prod (`forwar
 `tests/test_cluster_by_tags.py` : `cluster_by_tags` sans modèle (vecteurs factices), vérifie que
 chaque tag garde ses images quand une partie des vecteurs texte vient du cache.
 
+`tests/test_recommend_tags.py` : `recommend_tags` (recommandation automatique de tags) sans
+modèle : classement pour une image et pour un groupe (similarité moyenne), embeddings des tags
+calculés une seule fois, refus d'une propriété non-tag ou d'un modèle sans texte.
+
 `tests/test_clustering.py` : kNN cosinus torch (comparé à un calcul exhaustif numpy, sur CPU) et
 action HDBSCAN `compute_density_clusters` (UMAP + HDBSCAN) sur des groupes synthétiques bien
 séparés, plafond de taille des clusters, rattachement des images non classées, très petites

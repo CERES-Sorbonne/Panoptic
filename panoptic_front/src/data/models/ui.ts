@@ -59,7 +59,8 @@ export const DateUnitFactor = {
 
 export enum UIDataKeys {
     STATE = 'uiState',
-    PROPERTY_ORDER = 'propertyOrder'
+    PROPERTY_ORDER = 'propertyOrder',
+    TAG_RECOMMENDATION = 'tagRecommendation'
 }
 
 export interface TextQuery {

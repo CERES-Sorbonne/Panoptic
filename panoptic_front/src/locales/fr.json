@@ -921,6 +921,16 @@
     "none": "Vide...",
     "tag_menu_hint": "Ajoutez ou créez des tags",
     "tag_menu_create": "Créer",
+    "tag_recommendation": {
+        "toggle": "Recommandation automatique",
+        "tooltip": "En taggant une image, une sélection ou un cluster, les tags les plus proches des images sont proposés en premier",
+        "count": "Tags recommandés",
+        "vector_type": "Vecteurs",
+        "hint": "Tags les plus proches en premier",
+        "suggested": "Proche des images",
+        "no_vector_type": "Aucun vecteur auquel comparer les tags : créez d'abord un type de vecteur",
+        "no_plugin": "Nécessite un plugin qui gère le texte, comme PanopticML"
+    },
     "installing": "Installation...",
     "installed": "Installé",
     "confirm": "Confirmer",

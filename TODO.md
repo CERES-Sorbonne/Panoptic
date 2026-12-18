@@ -1,0 +1,7 @@
+- [ ] Rajouter un SVM (ou linear prob?) pour faire du active learning dans les recommandations -> implique de ne pas valider ou invalider tout de suite comme ça on peut sélectionner préciser les positifs / négatifs quand on est en mode active learning
+- [ ] Revoir la vue recommandations pcke je trouve ça pas très pratique en fait de valider ou non 
+- [ ] Bug des vecteurs qui n'apparaissent pas, dernière verison ? 
+- [ ] Bug d ela fenêtre d'export qui se ferme
+- [ ] Renommer le clustering hdbscan et surtout changer la description pour que ça soit plus user friendly
+- [ ] Dans les actions alterner de couleur chaque fois qu'on change de plugin ? 
+- [ ] améliorer la vitesse d'OCR ? 

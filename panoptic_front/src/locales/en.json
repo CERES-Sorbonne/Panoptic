@@ -805,6 +805,16 @@
     "none": "Empty...",
     "tag_menu_hint": "Add or create tags",
     "tag_menu_create": "Create",
+    "tag_recommendation": {
+        "toggle": "Automatic recommendation",
+        "tooltip": "When tagging an image, a selection or a cluster, the tags closest to the images come first",
+        "count": "Recommended tags",
+        "vector_type": "Vectors",
+        "hint": "Closest tags first",
+        "suggested": "Close to the images",
+        "no_vector_type": "No vectors to compare the tags with: create a vector type first",
+        "no_plugin": "Needs a plugin that handles text, such as PanopticML"
+    },
     "tmp": "Tooltip to be written",
     "common": {
         "properties": {

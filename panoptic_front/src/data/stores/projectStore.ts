@@ -16,6 +16,7 @@ import { useTabStore } from "./tabStore";
 import { useI18n } from 'vue-i18n';
 import { useActionStore } from "./actionStore";
 import { useUiStore } from "./uiStore";
+import { useTagRecommendationStore } from "./tagRecommendationStore";
 
 console.log('[projectStore] Module loaded')
 
@@ -104,7 +105,7 @@ export const useProjectStore = defineStore('projectStore', () => {
         mediaStore.clear()
         tabStore.clear()
         actionStore.clear()
-
+        useTagRecommendationStore().clear()
     }
 
     async function reload() {

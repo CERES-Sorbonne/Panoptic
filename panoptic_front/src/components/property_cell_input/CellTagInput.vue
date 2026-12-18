@@ -11,6 +11,7 @@ import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import TagBadge from '@/components/tagtree/TagBadge.vue';
 import { Property, PropertyType } from '@/data/models';
 import { useDataStore } from '@/data/stores/dataStore';
+import type { InstanceIdsSource } from '@/data/stores/tagRecommendationStore';
 
 const data = useDataStore()
 
@@ -32,6 +33,7 @@ const props = defineProps<{
     // the value and closes the popup. Used at group level in the cluster view (one tag per group).
     forceMono?: boolean
     instanceId?: number
+    recommendIds?: InstanceIdsSource
 }>()
 
 // Mono when the property is single-tag, or when the caller forces it — but forceMulti wins.
@@ -130,7 +132,7 @@ onMounted(updateLocal)
                     :can-create="props.canCreate" :can-customize="props.canCustomize" :can-link="props.canLink"
                     :can-delete="props.canDelete" :auto-focus="props.autoFocus" @update:model-value="v => updateValue(v, hide)"
                     :force-multi="props.forceMulti" :force-mono="props.forceMono"
-                    :instance-id="props.instanceId" @tab="onTab(hide)"
+                    :instance-id="props.instanceId" :recommend-ids="props.recommendIds" @tab="onTab(hide)"
                     ref="inputElem" />
             </div>
         </template>

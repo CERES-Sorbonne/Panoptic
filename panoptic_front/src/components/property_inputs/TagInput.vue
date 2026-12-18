@@ -11,6 +11,7 @@ import { computed, ref } from 'vue';
 import { Property, Tag, PropertyType } from '@/data/models';
 import { useDataStore } from '@/data/stores/dataStore';
 import { useInstanceStore } from '@/data/stores/instanceStore';
+import type { InstanceIdsSource } from '@/data/stores/tagRecommendationStore';
 
 const data = useDataStore()
 const instanceStore = useInstanceStore()
@@ -28,6 +29,8 @@ const props = defineProps<{
     // Force single-tag (mono) selection even for a multi-tag property: a pick replaces the value.
     forceMono?: boolean,
     instanceId?: number,
+    // images to recommend tags for (defaults to instanceId)
+    recommendIds?: InstanceIdsSource,
     // height cap of the tag list (TagMenu's default when unset)
     maxHeight?: number
     placeholder?: string
@@ -94,6 +97,8 @@ function focus() {
     tagMenuElem.value.focus()
 }
 
+const recommendIds = computed(() => props.recommendIds ?? (props.instanceId != null ? [props.instanceId] : undefined))
+
 </script>
 
 <template>
@@ -107,7 +112,7 @@ function focus() {
         </div>
         <TagMenu :property="props.property" :excluded="allExcluded" :can-create="props.canCreate"
             :can-customize="props.canCustomize" :can-link="props.canLink" :can-delete="props.canDelete"
-            :auto-focus="props.autoFocus" :max-height="props.maxHeight" :placeholder="props.placeholder" @select="onSelect" @create="onCreate" @delete="onDelete" ref="tagMenuElem"
+            :auto-focus="props.autoFocus" :max-height="props.maxHeight" :placeholder="props.placeholder" :recommend-ids="recommendIds" @select="onSelect" @create="onCreate" @delete="onDelete" ref="tagMenuElem"
             @tab="emits('tab')" />
 
     </div>
