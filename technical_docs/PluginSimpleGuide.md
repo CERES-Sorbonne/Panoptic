@@ -103,6 +103,7 @@ L'id de l'action est `<nom du plugin>.<nom de la fonction>`. Les valeurs reçues
 - `'vector'` : calcul des vecteurs d'un type (réglages des vecteurs)
 - `'text_search'` : mode de la barre de recherche ; la fonction doit avoir un argument `text`
 - `'tag_recommendation'` : recommandation automatique de tags (activée dans le menu « … » d'une propriété Tag/MultiTags). Arguments `tags: PropertyId` et `vec_type: OwnVectorType` ; renvoie `value={'scores': {tag_id: score}}` pour les images de `instance_ids` (score plus haut = plus proche). Appelée sans `instance_ids` à l'activation : préparer les tags (embeddings) et signaler une erreur par `notifs`
+- `'tag_image_suggestion'` : pinceau de la vue spatiale, sur une propriété où la recommandation est activée (même plugin). Arguments `tags`, `vec_type`, `tag: int`, `visual_weight: float` (0 = texte seul, 1 = images taggées seules, négatif = automatique) et `max_results: int` ; renvoie `value={'suggestions': [{'sha1', 'score', 'anchor'}], 'visual_weight', 'tagged'}`, les images à suggérer parmi `instance_ids` (`anchor` : sha1 de l'image taggée la plus proche, ou `None`)
 
 ### ActionResult
 ```python
@@ -170,6 +171,9 @@ self.project.get_tags(list_id=prop.tag_list_id)
 self.project.get_instance_values(property_id=[...], instance_id=[...])
 self.project.get_sha1_values(property_id=[...], sha1=[...])
 self.project.get_file_values(property_id=[...])
+# valeurs Tag / MultiTags : une ligne par tag (absentes de get_instance_values / get_sha1_values)
+self.project.get_instance_tag_values(property_id=..., tag_id=...)
+self.project.get_sha1_tag_values(property_id=..., tag_id=...)
 ```
 Les valeurs des propriétés `tag` / `multi_tags` ne sont pas dans `get_*_values` : elles sont dans les tables de jonction (`get_sha1_tag_values`, `get_instance_tag_values` du `DataReader`), sans méthode publique sur l'interface pour l'instant.
 

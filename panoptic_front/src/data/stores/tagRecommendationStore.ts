@@ -16,12 +16,17 @@ import { sourceFromFunction } from "@/utils/utils";
 import { i18n } from "@/locales/i18n";
 
 export const TAG_RECOMMENDATION_HOOK = 'tag_recommendation'
+// images to suggest for a tag, in the map's tag brush
+export const TAG_IMAGE_SUGGESTION_HOOK = 'tag_image_suggestion'
 
 export interface TagRecommendationConfig {
     functionId: string
     vecType: VectorType
     // how many of the closest tags are put first (older configs have none)
     count?: number
+    // tag brush: images suggested, and weight of the visual similarity (0..1, unset: automatic)
+    imageCount?: number
+    visualWeight?: number | null
 }
 
 export const DEFAULT_RECOMMENDATION_COUNT = 5
@@ -29,6 +34,27 @@ export const MAX_RECOMMENDATION_COUNT = 50
 
 export function recommendationCount(cfg: TagRecommendationConfig) {
     return cfg.count ?? DEFAULT_RECOMMENDATION_COUNT
+}
+
+export const DEFAULT_SUGGESTED_IMAGES = 30
+export const MAX_SUGGESTED_IMAGES = 200
+
+export function suggestedImageCount(cfg: TagRecommendationConfig) {
+    return cfg.imageCount ?? DEFAULT_SUGGESTED_IMAGES
+}
+
+export interface ImageSuggestion {
+    sha1: string
+    score: number
+    // the tagged image it resembles most, none when suggested from the tag name alone
+    anchor: string | null
+}
+
+export interface ImageSuggestions {
+    suggestions: ImageSuggestion[]
+    // weight the visual similarity was given (automatic or not)
+    visualWeight: number
+    tagged: number
 }
 
 export type TagScores = { [tagId: number]: number }
@@ -66,9 +92,14 @@ export const useTagRecommendationStore = defineStore('tagRecommendationStore', (
         return cfg
     }
 
-    function vectorTypesFor(functionId: string): VectorType[] {
-        const source = sourceFromFunction(functionId)
-        return useMediaStore().vectorTypes.filter(v => v.source == source)
+    function vectorCount(v: VectorType) {
+        return useMediaStore().vectorStats.count[v.id] ?? 0
+    }
+
+    // Vector types made by a model, whichever plugin instance made them (the same plugin
+    // registered under another name reads them too), those with the most vectors first.
+    function vectorTypes(): VectorType[] {
+        return useMediaStore().vectorTypes.filter(v => v.params?.model).sort((a, b) => vectorCount(b) - vectorCount(a))
     }
 
     async function save() {
@@ -80,14 +111,13 @@ export const useTagRecommendationStore = defineStore('tagRecommendationStore', (
         await ensureLoaded()
         const fn = functions.value[0]
         if (!fn) return
-        const types = vectorTypesFor(fn.id)
+        const types = vectorTypes()
         const type = vecType ?? types.find(v => v.id == config.value[propertyId]?.vecType?.id) ?? types[0]
         if (!type) {
             usePanopticStore().notify({ type: NotifType.ERROR, name: 'TagRecommendation', message: i18n.global.t('tag_recommendation.no_vector_type') })
             return
         }
-        const count = config.value[propertyId]?.count
-        config.value = { ...config.value, [propertyId]: { functionId: fn.id, vecType: type, count } }
+        config.value = { ...config.value, [propertyId]: { ...config.value[propertyId], functionId: fn.id, vecType: type } }
         await save()
         // embeds the tags right away, and reports a model that cannot handle text
         const res = await call(propertyId, [])
@@ -96,14 +126,65 @@ export const useTagRecommendationStore = defineStore('tagRecommendationStore', (
         }
     }
 
+    // Settings that do not change the tag scores: the cache is kept.
+    async function update(propertyId: number, patch: Partial<TagRecommendationConfig>) {
+        const cfg = config.value[propertyId]
+        if (!cfg) return
+        config.value = { ...config.value, [propertyId]: { ...cfg, ...patch } }
+        await apiSetUIData(UIDataKeys.TAG_RECOMMENDATION, config.value)
+    }
+
+    function clampCount(value: number, max: number) {
+        return Number.isFinite(value) ? Math.min(max, Math.max(1, Math.round(value))) : undefined
+    }
+
     async function setCount(propertyId: number, count: number) {
         const cfg = config.value[propertyId]
-        if (!cfg || !Number.isFinite(count)) return
-        const clamped = Math.min(MAX_RECOMMENDATION_COUNT, Math.max(1, Math.round(count)))
-        if (clamped == recommendationCount(cfg)) return
-        config.value = { ...config.value, [propertyId]: { ...cfg, count: clamped } }
-        // scores do not depend on the count: keep the cache
-        await apiSetUIData(UIDataKeys.TAG_RECOMMENDATION, config.value)
+        const clamped = clampCount(count, MAX_RECOMMENDATION_COUNT)
+        if (!cfg || clamped == undefined || clamped == recommendationCount(cfg)) return
+        await update(propertyId, { count: clamped })
+    }
+
+    async function setImageCount(propertyId: number, count: number) {
+        const cfg = config.value[propertyId]
+        const clamped = clampCount(count, MAX_SUGGESTED_IMAGES)
+        if (!cfg || clamped == undefined || clamped == suggestedImageCount(cfg)) return
+        await update(propertyId, { imageCount: clamped })
+    }
+
+    async function setVisualWeight(propertyId: number, weight: number | null) {
+        const value = weight == null ? null : Math.min(1, Math.max(0, weight))
+        await update(propertyId, { visualWeight: value })
+    }
+
+    // The image suggestion action of the plugin that does the tag recommendation.
+    function suggestionFunction(propertyId: number): FunctionDescription | undefined {
+        const cfg = getConfig(propertyId)
+        if (!cfg) return undefined
+        const source = sourceFromFunction(cfg.functionId)
+        const actions = useActionStore()
+        return objValues(actions.index).find(f => f.hooks.includes(TAG_IMAGE_SUGGESTION_HOOK) && sourceFromFunction(f.id) == source)
+    }
+
+    /** Images (among instanceIds) to suggest for a tag, or undefined when off or failed. */
+    async function suggestImages(propertyId: number, tagId: number, instanceIds: number[]): Promise<ImageSuggestions | undefined> {
+        await ensureLoaded()
+        const fn = suggestionFunction(propertyId)
+        if (!fn || !instanceIds.length) return undefined
+        const cfg = getConfig(propertyId)
+        const res = await apiCallActions({
+            function: fn.id,
+            context: {
+                instanceIds,
+                uiInputs: {
+                    tags: propertyId, vec_type: cfg.vecType, tag: tagId,
+                    visual_weight: cfg.visualWeight ?? -1, max_results: suggestedImageCount(cfg),
+                }
+            }
+        }).catch(() => undefined)
+        const value = res?.value
+        if (!value?.suggestions) return undefined
+        return { suggestions: value.suggestions, visualWeight: value.visual_weight, tagged: value.tagged }
     }
 
     async function disable(propertyId: number) {
@@ -148,5 +229,5 @@ export const useTagRecommendationStore = defineStore('tagRecommendationStore', (
         cache.clear()
     }
 
-    return { config, functions, ensureLoaded, getConfig, vectorTypesFor, enable, setCount, disable, recommend, clear }
+    return { config, functions, ensureLoaded, getConfig, vectorTypes, vectorCount, enable, setCount, setImageCount, setVisualWeight, suggestionFunction, suggestImages, disable, recommend, clear }
 })

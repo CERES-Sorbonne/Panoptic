@@ -19,7 +19,7 @@ from panoptic.core.databases.project.models import UserDefaults
 from panoptic.core.databases.project.project_db import ProjectDB
 from panoptic.core.databases.data.models import (
     Commit, DataCommit, DeleteCommit, File, FileSource, Folder, Instance, InstanceValue,
-    Property, PropertyGroup, Sha1Value, Tag, UpsertCommit, FileValue,
+    Property, PropertyGroup, Sha1Value, Tag, UpsertCommit, FileValue, InstanceTagValue, Sha1TagValue,
 )
 from panoptic.core.databases.entity_schema import OP_CREATE
 from panoptic.core.plugin.action_registry import ActionRegistry, build_function_description
@@ -114,6 +114,15 @@ class PluginProjectInterface:
     def get_file_values(self, **filters) -> List[FileValue]:
         with self._data_reader() as r:
             return r.get_file_values(**filters)
+
+    # Tag and multi-tag values live here, one row per tag, not in instance / sha1 values.
+    def get_instance_tag_values(self, **filters) -> List[InstanceTagValue]:
+        with self._data_reader() as r:
+            return r.get_instance_tag_values(**filters)
+
+    def get_sha1_tag_values(self, **filters) -> List[Sha1TagValue]:
+        with self._data_reader() as r:
+            return r.get_sha1_tag_values(**filters)
 
     # ------------------------------------------------------------------
     # Write — data.db  (source is always the plugin name)

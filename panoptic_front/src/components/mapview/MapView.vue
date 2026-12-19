@@ -36,6 +36,8 @@ import PropertyValueVue from '../properties/PropertyValue.vue'
 import NumText from '../utils/NumText.vue'
 import { RecycleScroller } from 'vue-virtual-scroller'
 import TagInput from '../property_inputs/TagInput.vue'
+import { MAX_SUGGESTED_IMAGES, suggestedImageCount, useTagRecommendationStore } from '@/data/stores/tagRecommendationStore'
+import type { Suggestion } from '@/mixins/mapview/SuggestionLayer'
 
 const DEFAULT_BORDER_WIDTH = 0.05
 const DEFAULT_HOVER_SCALE = 2.0
@@ -552,6 +554,7 @@ function applyPaintHighlight(): boolean {
 // Restyle after tag values changed in paint mode: only borders and desaturation depend on them,
 // so groups, outlines, scores and positions are left alone.
 function refreshPaint() {
+    scheduleSuggestions()
     if (baseDesaturate.length !== points.value.length) return updateColors()
     if (!applyPaintHighlight()) return
     renderer.value?.updateBorder()
@@ -1003,6 +1006,11 @@ async function paintPoints(selectedPoints: PointData[], remove: boolean) {
     const property = paintProperty.value
     const tag = paintTagValue.value
     if (!property || !tag) return
+    if (!rejected.has(tag.id)) rejected.set(tag.id, new Set())
+    for (const p of selectedPoints) {
+        if (remove) rejected.get(tag.id).add(p.sha1)
+        else rejected.get(tag.id).delete(p.sha1)
+    }
     for (const p of selectedPoints) paintPending.set(p, !remove)
     refreshPaint()
     try {
@@ -1052,6 +1060,92 @@ function choosePaintProperty(id: number) {
     props.mapOptions.paintPropertyId = id
     props.mapOptions.paintTagId = null
 }
+
+// ── Tag brush suggestions ─────────────────────────────────────────────────────
+// With automatic recommendation on for the painted property, the images closest to the painted
+// tag (like the images already painted, and like the tag's name) get a ring and a line to the
+// painted image they resemble most.
+
+const recommendation = useTagRecommendationStore()
+const SUGGESTION_DELAY = 400
+const paintRecoConfig = computed(() => paintProperty.value ? recommendation.getConfig(paintProperty.value.id) : undefined)
+const canSuggest = computed(() => !!paintProperty.value && !!recommendation.suggestionFunction(paintProperty.value.id))
+// a plugin can rank tags, but recommendation is off for this property: say where to turn it on
+const canSuggestProperty = computed(() => recommendation.functions.length > 0)
+const suggestionsOn = computed(() => !!paintHighlightTag.value && canSuggest.value)
+const suggestionPoints = shallowRef<PointData[]>([])
+const suggestionInfo = ref<{ visualWeight: number, tagged: number } | null>(null)
+const suggestionsLoading = ref(false)
+// the slider shows the weight in use: the automatic one when no weight is set
+const shownVisualWeight = computed(() => paintRecoConfig.value?.visualWeight ?? suggestionInfo.value?.visualWeight ?? 0.5)
+let suggestionTimer = 0
+// Images the brush took the tag off, by tag: they look like the tagged ones, so they would come
+// straight back as suggestions. Not offered again for that tag while the map is open.
+const rejected = new Map<number, Set<string>>()
+// responses of superseded requests are dropped
+let suggestionRun = 0
+
+function scheduleSuggestions() {
+    clearTimeout(suggestionTimer)
+    if (!suggestionsOn.value) return clearSuggestions()
+    suggestionTimer = window.setTimeout(loadSuggestions, SUGGESTION_DELAY)
+}
+
+function clearSuggestions() {
+    suggestionRun++
+    suggestionsLoading.value = false
+    if (!suggestionPoints.value.length && !suggestionInfo.value) return
+    suggestionPoints.value = []
+    suggestionInfo.value = null
+    renderer.value?.setSuggestions([], paintColor.value)
+}
+
+async function loadSuggestions() {
+    const property = paintProperty.value
+    const tag = paintTagValue.value
+    if (!suggestionsOn.value || !property || !tag) return
+    const run = ++suggestionRun
+    const pts = points.value
+    suggestionsLoading.value = true
+    const skip = rejected.get(tag.id)
+    const ids = pts.filter(p => p.id != undefined && !skip?.has(p.sha1)).map(p => p.id)
+    const res = await recommendation.suggestImages(property.id, tag.id, ids)
+    if (run !== suggestionRun) return
+    suggestionsLoading.value = false
+    if (!res) return clearSuggestions()
+
+    const bySha1 = new Map(pts.map(p => [p.sha1, p]))
+    const found = res.suggestions
+        .map(s => ({ score: s.score, point: bySha1.get(s.sha1), anchor: s.anchor ? bySha1.get(s.anchor) : undefined }))
+        .filter(s => s.point && !paintPending.get(s.point))
+    const scores = found.map(s => s.score)
+    const min = Math.min(...scores), range = Math.max(...scores) - min || 1
+    const items: Suggestion[] = found.map(s => ({ point: s.point, anchor: s.anchor, strength: (s.score - min) / range }))
+    suggestionPoints.value = found.map(s => s.point)
+    suggestionInfo.value = { visualWeight: res.visualWeight, tagged: res.tagged }
+    renderer.value?.setSuggestions(items, paintColor.value)
+}
+
+function acceptSuggestions() {
+    if (!suggestionPoints.value.length) return
+    const accepted = suggestionPoints.value
+    clearSuggestions()
+    paintPoints(accepted, false)
+}
+
+function setSuggestionWeight(event: Event) {
+    if (!paintProperty.value) return
+    recommendation.setVisualWeight(paintProperty.value.id, Number((event.target as HTMLInputElement).value))
+}
+
+function setAutoWeight(auto: boolean) {
+    if (!paintProperty.value) return
+    recommendation.setVisualWeight(paintProperty.value.id, auto ? null : shownVisualWeight.value)
+}
+
+watch([suggestionsOn, paintHighlightTag, paintRecoConfig, points, paintColor], scheduleSuggestions)
+onMounted(() => recommendation.ensureLoaded())
+onUnmounted(() => clearTimeout(suggestionTimer))
 
 async function deleteMap(mapId: number) {
     await media.deleteMap(mapId)
@@ -1655,6 +1749,41 @@ onMounted(async () => {
                                     :force-mono="true" :can-create="true" :can-customize="true" :max-height="150"
                                     :placeholder="$t('tag_menu_hint')"
                                     @update:model-value="(v: number[]) => props.mapOptions.paintTagId = v[0] ?? null" />
+                                <div v-if="paintRecoConfig && canSuggest" class="paint-suggest">
+                                    <div class="d-flex align-items-center">
+                                        <i class="bi bi-stars me-1"></i>
+                                        <span class="flex-grow-1">{{ $t('map.suggest.title') }}</span>
+                                        <span v-if="suggestionsLoading" class="spinner-border spinner-border-sm"></span>
+                                    </div>
+                                    <template v-if="paintTagValue">
+                                        <label class="suggest-row">
+                                            <span class="flex-grow-1">{{ $t('map.suggest.count') }}</span>
+                                            <input type="number" class="suggest-num" min="1" :max="MAX_SUGGESTED_IMAGES"
+                                                :value="suggestedImageCount(paintRecoConfig)"
+                                                @change="e => recommendation.setImageCount(paintProperty!.id, Number((e.target as HTMLInputElement).value))" />
+                                        </label>
+                                        <div class="suggest-row">
+                                            <span>{{ $t('map.suggest.text') }}</span>
+                                            <input type="range" class="flex-grow-1 mx-1" min="0" max="1" step="0.05"
+                                                :value="shownVisualWeight" :disabled="paintRecoConfig.visualWeight == null"
+                                                @change="setSuggestionWeight" />
+                                            <span>{{ $t('map.suggest.images') }}</span>
+                                        </div>
+                                        <label class="suggest-row">
+                                            <input type="checkbox" class="me-1" :checked="paintRecoConfig.visualWeight == null"
+                                                @change="e => setAutoWeight((e.target as HTMLInputElement).checked)" />
+                                            <span class="flex-grow-1">{{ $t('map.suggest.auto') }}</span>
+                                        </label>
+                                        <button type="button" class="suggest-accept" :disabled="!suggestionPoints.length"
+                                            @click="acceptSuggestions">
+                                            {{ $t('map.suggest.accept', { n: suggestionPoints.length }) }}
+                                        </button>
+                                    </template>
+                                    <div v-else class="find-hint">{{ $t('map.suggest.pick_tag') }}</div>
+                                </div>
+                                <div v-else-if="canSuggestProperty && !paintRecoConfig" class="find-hint">
+                                    {{ $t('map.suggest.off_hint') }}
+                                </div>
                             </template>
                         </div>
                     </template>
@@ -2186,6 +2315,43 @@ onMounted(async () => {
 }
 
 /* The tag list scrolls itself (TagListScroller caps its height): no second scrollbar here. */
+.paint-suggest {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 12px;
+    color: var(--text-primary);
+}
+
+.suggest-row {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    margin: 0;
+    color: var(--text-secondary);
+}
+
+.suggest-num {
+    width: 52px;
+    font-size: 12px;
+    padding: 0 4px;
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-sm);
+}
+
+.suggest-accept {
+    padding: 3px 6px;
+    font-size: 12px;
+    color: var(--text-primary);
+    background: var(--bg-primary);
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-sm);
+}
+
+.suggest-accept:disabled {
+    opacity: 0.5;
+}
+
 .paint-tags {
     flex-shrink: 0;
     overflow: hidden;

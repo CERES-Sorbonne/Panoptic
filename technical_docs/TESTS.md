@@ -12,7 +12,8 @@ cd panoptic_back && python -m pytest test panoptic/core/task/tests
 - `panoptic/core/task/tests` contient les tests du cycle de vie des plugins.
 - Les écritures d'un plugin via `PluginProjectInterface` (`test_plugin_interface.py`) : elles
   préviennent les clients (callback de commit du projet), création de groupes de propriétés ; la mise à
-  jour des params d'un plugin (validation, `Enum` enregistrés en JSON puis rechargés).
+  jour des params d'un plugin (validation, `Enum` enregistrés en JSON puis rechargés), lecture des
+  valeurs de tags par tag (`get_sha1_tag_values` / `get_instance_tag_values`).
 - Les bases (`*_db.py`), le modèle undo / redo (`test_undo_redo.py`), la migration des anciens
   projets (`test_legacy_migration.py`, `test_conversion.py`), l'import de dossier et l'import / export
   CSV (`test_import_export.py`, sur les images et CSV de `test/data`).
@@ -92,6 +93,10 @@ chaque tag garde ses images quand une partie des vecteurs texte vient du cache.
 `tests/test_recommend_tags.py` : `recommend_tags` (recommandation automatique de tags) sans
 modèle : classement pour une image et pour un groupe (similarité moyenne), embeddings des tags
 calculés une seule fois, refus d'une propriété non-tag ou d'un modèle sans texte.
+
+`tests/test_suggest_images_for_tag.py` : `suggest_images_for_tag` (suggestions du pinceau) sur un
+vrai index faiss et des vecteurs synthétiques : images proches des images taggées et leur ancre,
+texte seul sans image taggée, effet du poids texte/images, propriété en mode instance, modèle sans texte.
 
 `tests/test_clustering.py` : kNN cosinus torch (comparé à un calcul exhaustif numpy, sur CPU) et
 action HDBSCAN `compute_density_clusters` (UMAP + HDBSCAN) sur des groupes synthétiques bien

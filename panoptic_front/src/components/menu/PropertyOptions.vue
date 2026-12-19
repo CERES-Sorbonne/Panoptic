@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ModalId, Property, PropertyID, PropertyMode, PropertyType } from '@/data/models';
+import { ModalId, Property, PropertyID, PropertyMode, PropertyType, VectorType } from '@/data/models';
 import { computed, nextTick, ref, watch } from 'vue';
 import PropertyIcon from '../properties/PropertyIcon.vue';
 import wTT from '../tooltips/withToolTip.vue';
@@ -15,7 +15,6 @@ import Dropdown from '../dropdowns/Dropdown.vue';
 import { TabManager } from '@/core/TabManager';
 import { useHoverStore } from '@/data/stores/hoverStore';
 import { MAX_RECOMMENDATION_COUNT, recommendationCount, useTagRecommendationStore } from '@/data/stores/tagRecommendationStore';
-import VectorTypeDropdown from '../dropdowns/VectorTypeDropdown.vue';
 
 const { t } = useI18n(({ useScope: 'global' }))
 
@@ -128,6 +127,17 @@ function setFilter() {
 const recoConfig = computed(() => recommendation.getConfig(props.property.id))
 const recoAvailable = computed(() => recommendation.functions.length > 0)
 
+function vectorTypeLabel(v: VectorType) {
+    const flags = Object.keys(v.params).filter(k => k != 'model' && v.params[k] === true).join(', ')
+    return `${v.id} · ${v.params.model.split('/').pop()}${flags ? ' (' + flags + ')' : ''} · `
+        + t('tag_recommendation.vectors', { n: recommendation.vectorCount(v) })
+}
+
+function chooseRecoVectorType(id: number) {
+    const type = recommendation.vectorTypes().find(v => v.id == id)
+    if (type) recommendation.enable(props.property.id, type)
+}
+
 function toggleRecommendation() {
     if (!recoAvailable.value) return
     if (recoConfig.value) recommendation.disable(props.property.id)
@@ -214,12 +224,13 @@ watch(() => props.property, () => {
                                             :value="recommendationCount(recoConfig)" @click.stop
                                             @change="e => recommendation.setCount(props.property.id, Number((e.target as HTMLInputElement).value))" />
                                     </div>
-                                    <div v-if="recoConfig && recommendation.vectorTypesFor(recoConfig.functionId).length > 1"
-                                        class="d-flex align-items-center px-1 reco-vectors">
+                                    <div v-if="recoConfig" class="d-flex align-items-center px-1 reco-vectors">
                                         <span class="me-2 text-secondary">{{ $t('tag_recommendation.vector_type') }}</span>
-                                        <VectorTypeDropdown :model-value="recoConfig.vecType"
-                                            :source="recoConfig.vecType.source" :filter-by-source="true"
-                                            @update:model-value="v => v && v.id != recoConfig.vecType.id && recommendation.enable(props.property.id, v)" />
+                                        <select :value="recoConfig.vecType.id" @click.stop @change="e => chooseRecoVectorType(Number((e.target as HTMLSelectElement).value))">
+                                            <option v-for="v in recommendation.vectorTypes()" :key="v.id" :value="v.id">
+                                                {{ vectorTypeLabel(v) }}
+                                            </option>
+                                        </select>
                                     </div>
                                 </template>
                             </div>
@@ -420,5 +431,9 @@ watch(() => props.property, () => {
     border: 1px solid var(--border-color);
     border-radius: 3px;
     padding: 0 4px;
+}
+.reco-vectors select {
+    max-width: 260px;
+    font-size: 12px;
 }
 </style>

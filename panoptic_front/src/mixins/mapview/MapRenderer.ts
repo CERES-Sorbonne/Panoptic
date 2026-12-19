@@ -10,6 +10,7 @@ import { HoverPointLayer } from './HoverPointLayer'
 import { AtlasLayerManager } from './AtlasLayerManager'
 import { LassoLayer } from './LassoLayer'
 import { SnakeLayer } from './SnakeLayer'
+import { SuggestionLayer, type Suggestion } from './SuggestionLayer'
 import { GridBrushLayer, type BrushGrid } from './GridBrushLayer'
 import { isCellTool } from './GridBrush'
 import { GridRegionsLayer, type RegionGrid } from './GridRegionsLayer'
@@ -47,6 +48,7 @@ export class MapRenderer {
     private hoverPointLayer: HoverPointLayer
     private lassoLayer: LassoLayer
     public snakeLayer: SnakeLayer
+    private suggestions: SuggestionLayer
     private gridBrush: GridBrushLayer
     private regions: GridRegionsLayer
     private timeAxis: TimeAxisLayer
@@ -106,6 +108,7 @@ export class MapRenderer {
         })
 
         this.snakeLayer = new SnakeLayer(this.scene)
+        this.suggestions = new SuggestionLayer(this.scene)
         this.gridBrush = new GridBrushLayer(this.scene, (points, remove) => this.onBrushCommit?.(points, remove))
         this.regions = new GridRegionsLayer(this.scene, this.container)
         this.timeAxis = new TimeAxisLayer(this.container)
@@ -196,6 +199,7 @@ export class MapRenderer {
         this.hoverPointLayer.updateAnimations()
         const view = this.getCameraRect()
         this.snakeLayer.tick(performance.now(), view, (view.maxX - view.minX) / Math.max(1, this.container.clientWidth))
+        this.suggestions.tick(performance.now(), this.getImageMaxSize())
         if (this.follow) {
             this.camera.position.x += (this.follow.x - this.camera.position.x) * 0.12
             this.camera.position.y += (this.follow.y - this.camera.position.y) * 0.12
@@ -311,6 +315,10 @@ export class MapRenderer {
     }
 
     // The grid the cell tool works on, or null outside the grid layout.
+    public setSuggestions(items: Suggestion[], color: string) {
+        this.suggestions.set(items, color)
+    }
+
     public setBrushGrid(grid: BrushGrid | null) {
         this.gridBrush.setGrid(grid)
     }
@@ -499,6 +507,7 @@ export class MapRenderer {
         this.detailLayer.dispose()
         this.hoverPointLayer?.dispose()
         this.snakeLayer.dispose()
+        this.suggestions.dispose()
         this.gridBrush.dispose()
         this.regions.dispose()
         this.timeAxis.dispose()

@@ -79,3 +79,17 @@ def test_update_params_validates_and_saves_enums(project):
     with pytest.raises(ValidationError):
         plugin.update_params({'mode': 'unknown'})
     assert plugin.params.mode == Mode.slow
+
+
+def test_tag_values_are_read_from_their_own_tables(project):
+    from panoptic.core.databases.data.models import Tag
+    plugin = project.make_plugin_interface('plugin')
+    prop = plugin.add_property('animal', 'multi_tags', 'sha1')
+    plugin.apply_commit(DataCommit(tags=[Tag(id=1, list_id=prop.tag_list_id, value='cat', parents=[], color=0),
+                                         Tag(id=2, list_id=prop.tag_list_id, value='dog', parents=[], color=0)]))
+    plugin.apply_commit(DataCommit(sha1_values=[Sha1Value(property_id=prop.id, sha1='a', value=[1, 2]),
+                                                Sha1Value(property_id=prop.id, sha1='b', value=[2])]))
+
+    assert {v.sha1 for v in plugin.get_sha1_tag_values(property_id=prop.id, tag_id=2)} == {'a', 'b'}
+    assert {v.sha1 for v in plugin.get_sha1_tag_values(property_id=prop.id, tag_id=1)} == {'a'}
+    assert plugin.get_instance_tag_values(property_id=prop.id) == []
