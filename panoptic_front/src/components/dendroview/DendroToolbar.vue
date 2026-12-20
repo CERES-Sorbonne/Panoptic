@@ -20,6 +20,11 @@ const props = defineProps<{
     busy: boolean
     /** The current map is flattened into all its images. */
     flat: boolean
+    /** Example counts of the concept arrangement (A left, B right); null: tree layout. */
+    concept: { a: number; b: number } | null
+    /** Examples B waiting for examples A. */
+    pendingB: number
+    conceptError: boolean
 }>()
 
 const emits = defineEmits<{
@@ -27,7 +32,13 @@ const emits = defineEmits<{
     (e: 'clear-selection'): void
     (e: 'flatten'): void
     (e: 'top'): void
+    (e: 'concept', side: 'pos' | 'neg'): void
+    (e: 'clear-concept'): void
+    (e: 'grow'): void
 }>()
+
+const aCount = computed(() => props.concept?.a ?? 0)
+const bCount = computed(() => props.concept ? props.concept.b : props.pendingB)
 
 // Same label as VectorTypeDropdown.
 function vectorName(v: VectorType) {
@@ -129,6 +140,34 @@ const splits: { value: DendroOptions['split']; label: string }[] = [
             <button class="tool-btn" @click="emits('top')">
                 <i class="bi bi-house"></i>
             </button>
+        </wTT>
+
+        <div class="concept" :class="{ on: props.concept }">
+            <wTT message="main.dendro.concept_a" :click="false">
+                <button class="seg-btn text side-a" :class="{ active: aCount > 0 }" :disabled="props.selected === 0 || props.busy"
+                    @click="emits('concept', 'pos')">
+                    A<span v-if="aCount > 0" class="num"> {{ aCount.toLocaleString() }}</span>
+                </button>
+            </wTT>
+            <i class="bi bi-arrow-left-right arrow"></i>
+            <wTT message="main.dendro.concept_b" :click="false">
+                <button class="seg-btn text side-b" :class="{ active: bCount > 0 }" :disabled="props.selected === 0 || props.busy"
+                    @click="emits('concept', 'neg')">
+                    B<span v-if="bCount > 0" class="num"> {{ bCount.toLocaleString() }}</span>
+                </button>
+            </wTT>
+            <wTT message="main.dendro.grow" :click="false">
+                <button class="seg-btn" :disabled="(!props.concept && props.selected === 0) || props.busy || props.flat"
+                    @click="emits('grow')">
+                    <i class="bi bi-plus-square-dotted"></i>
+                </button>
+            </wTT>
+            <wTT v-if="props.concept || props.pendingB" message="main.dendro.concept_clear" :click="false">
+                <button class="seg-btn" @click="emits('clear-concept')"><i class="bi bi-x"></i></button>
+            </wTT>
+        </div>
+        <wTT v-if="props.conceptError" message="main.dendro.concept_error" :click="false">
+            <i class="bi bi-exclamation-triangle concept-error"></i>
         </wTT>
 
         <i v-if="props.busy" class="bi bi-hourglass-split busy"></i>
@@ -255,6 +294,40 @@ const splits: { value: DendroOptions['split']; label: string }[] = [
 .text-btn:disabled {
     opacity: 0.4;
     cursor: default;
+}
+
+.concept {
+    display: inline-flex;
+    align-items: center;
+    border: 1px solid var(--border-color);
+    border-radius: 4px;
+    overflow: hidden;
+}
+
+.concept .arrow {
+    font-size: 10px;
+    color: var(--grey-text);
+    padding: 0 1px;
+}
+
+.seg-btn:disabled {
+    opacity: 0.4;
+    cursor: default;
+}
+
+.side-a.active {
+    background: rgba(255, 140, 40, .18);
+    color: #c45f00;
+}
+
+.side-b.active {
+    background: rgba(60, 130, 230, .18);
+    color: #1f63c4;
+}
+
+.concept-error {
+    font-size: 12px;
+    color: var(--danger, #d33);
 }
 
 .busy {

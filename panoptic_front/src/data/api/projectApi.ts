@@ -356,9 +356,16 @@ export async function apiGetVectorTypes() {
     return (res.data as any[]).map(mapVectorType) as VectorType[]
 }
 
+// key: the tree's server cache key, for /dendro/score (null when there is no tree)
 export async function apiGetDendroTree(vectorTypeId: number, sha1s: string[], force = false) {
     let res = await projectApi.post('/dendro/tree', { vector_type_id: vectorTypeId, sha1s, force }, { responseType: 'arraybuffer' })
-    return res.data as ArrayBuffer
+    return { data: res.data as ArrayBuffer, key: (res.headers['x-dendro-key'] as string | undefined) ?? null }
+}
+
+// Concept score of every image of tree `key`, by order position. pos, neg: [start, end) order runs.
+export async function apiGetDendroScore(key: string, pos: [number, number][], neg: [number, number][]) {
+    let res = await projectApi.post('/dendro/score', { key, pos, neg }, { responseType: 'arraybuffer' })
+    return new Float32Array(res.data as ArrayBuffer)
 }
 
 export async function apiGetVectorStats() {

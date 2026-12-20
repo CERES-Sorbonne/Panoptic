@@ -168,6 +168,52 @@ def build_tree(emb, seed=0) -> Tree:
     return Tree(n, int(root), left, right, size, rep, start, sse, order)
 
 
+COORD_DIMS = 64
+
+
+def ordered_coords(emb, order, dims=COORD_DIMS, seed=0) -> np.ndarray:
+    """Unit vectors on their top `dims` principal axes (centred), one row per order
+    position, as float16: the compact copy the score route reads."""
+    emb = np.asarray(emb, np.float32)
+    emb = emb / np.maximum(np.linalg.norm(emb, axis=1, keepdims=True), 1e-12)
+    x = pca_reduce(emb, dims, seed=seed)
+    if x is emb:   # too few dimensions to reduce: centre only
+        x = emb - emb.mean(axis=0)
+    return x[np.asarray(order)].astype(np.float16)
+
+
+def range_index(runs, n) -> np.ndarray:
+    """Order positions of [start, end) runs, clipped to [0, n)."""
+    parts = [np.arange(max(0, int(a)), min(n, int(b))) for a, b in runs]
+    return np.concatenate(parts) if parts else np.empty(0, np.int64)
+
+
+def concept_scores(coords, pos, neg, chunk=262_144) -> np.ndarray | None:
+    """Score of each order position along the line from the mean of `neg` (the mean of
+    all rows when empty) to the mean of `pos`: > 0 is nearer pos, < 0 nearer neg.
+    pos and neg are arrays of order positions. None when pos is empty."""
+    if len(pos) == 0:
+        return None
+    a = coords[pos].astype(np.float32).mean(axis=0)
+    if len(neg):
+        b = coords[neg].astype(np.float32).mean(axis=0)
+    else:
+        b = np.zeros(coords.shape[1], np.float32)
+        for i in range(0, len(coords), chunk):
+            b += coords[i:i + chunk].astype(np.float32).sum(axis=0)
+        b /= max(1, len(coords))
+    w = a - b
+    nw = float(np.linalg.norm(w))
+    if nw < 1e-9:
+        return np.zeros(len(coords), np.float32)
+    w /= nw
+    mid = float((a + b) @ w) / 2
+    out = np.empty(len(coords), np.float32)
+    for i in range(0, len(coords), chunk):
+        out[i:i + chunk] = coords[i:i + chunk].astype(np.float32) @ w - mid
+    return out
+
+
 def encode_response(status, n_requested, n_missing, tree=None, leaf_src=None) -> bytes:
     """Binary response: int32[8] header, then (if ok) left, right, size, rep, start,
     sse (float32), order and leaf_src, all little-endian."""

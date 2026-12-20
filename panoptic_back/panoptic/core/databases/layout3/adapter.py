@@ -891,12 +891,7 @@ class Adapter:
                 if p['dtype'] not in TAG_DTYPES or (property_id is not None and p['id'] != property_id):
                     continue
                 slot = 0 if p['mode'] == MODE_INSTANCE else 1
-                col = self.reader.load_column(p['id'])
-                per_tag: dict[int, int] = {}
-                for v in col.values:
-                    for t in (v if col.dtype == codec.MULTI_TAGS else (v,)):
-                        per_tag[t] = per_tag.get(t, 0) + 1
-                for t, n in per_tag.items():
+                for t, n in self.reader.tag_counts(p['id']).items():
                     counts.setdefault(t, [0, 0])[slot] += n
         return [{'tag_id': t, 'instance_count': c[0], 'sha1_count': c[1]}
                 for t, c in sorted(counts.items())]
@@ -912,10 +907,13 @@ class Adapter:
     def count_instances_per_folder(self) -> dict[int, int]:
         """`{folder_id: instances under it}`, parents included."""
         with self.snapshot():
+            # an instance has one position 0: count per file first (one scan of the map),
+            # then join the few counted files; the join first read files in folder order (20x)
             direct = dict(self.conn.execute(
-                "SELECT f.folder_id, COUNT(DISTINCT ii.instance_id) FROM instance_files ii "
-                "JOIN files f ON f.id = ii.file_id WHERE ii.position = 0 AND f.deleted = 0 "
-                "GROUP BY f.folder_id").fetchall())
+                "WITH c AS (SELECT file_id, COUNT(*) AS n FROM instance_files "
+                "WHERE position = 0 AND file_id IS NOT NULL GROUP BY file_id) "
+                "SELECT f.folder_id, SUM(c.n) FROM c JOIN files f ON f.id = c.file_id "
+                "WHERE f.deleted = 0 GROUP BY f.folder_id").fetchall())
             parents = dict(self.conn.execute("SELECT id, parent FROM folders WHERE deleted = 0").fetchall())
         totals = dict(direct)
         for folder_id, n in direct.items():

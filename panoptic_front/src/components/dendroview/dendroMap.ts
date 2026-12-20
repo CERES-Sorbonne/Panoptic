@@ -1,13 +1,19 @@
 // A map: some groups of the tree (its roots) cut into about `groups` subgroups, laid out in tree
 // order along a space-filling curve, so groups close in the tree sit close on the map.
+// With a concept score the groups are ranked by score instead (see arrangeByScore).
 // "No group" is -1 (leaf 0 is a valid group).
 import { DendroTree, size, start, holds } from './dendroTree'
 import { gilbert } from './gilbert'
+import { arrangeByScore } from './dendroConcept'
 
 export type SplitKey = 'largest' | 'spread'
 // fixed: one group per screen cell (a full map has MW x MH groups and wraps at its edges).
 // Otherwise a map has `groups` groups and plain edges. aspect = width / height of the view.
-export interface MapOpts { fixed: boolean; MW: number; MH: number; groups: number; split: SplitKey; aspect: number }
+// score: arrange by concept score (such a map never wraps: its left and right sides mean something).
+export interface MapOpts {
+  fixed: boolean; MW: number; MH: number; groups: number; split: SplitKey; aspect: number
+  score: ((v: number) => number) | null
+}
 export interface DendroMap {
   roots: number[]; groups: number[]; cols: number; rows: number
   grid: Int32Array // cols*rows, index y*cols+x, -1 empty
@@ -46,16 +52,18 @@ export function dims(count: number, o: MapOpts): [number, number] {
 
 export function buildMap(t: DendroTree, roots: number[], o: MapOpts): DendroMap {
   const groups = cut(t, roots, o.fixed ? o.MW * o.MH : o.groups, o.split)
-  const wrap = o.fixed && groups.length === o.MW * o.MH
-  const [cols, rows] = wrap ? [o.MW, o.MH] : dims(groups.length, o)
-  const curve = gilbert(cols, rows)
-  const grid = new Int32Array(cols * rows).fill(-1)
+  const full = o.fixed && groups.length === o.MW * o.MH
+  const wrap = full && !o.score
+  const [cols, rows] = full ? [o.MW, o.MH] : dims(groups.length, o)
+  let grid: Int32Array
+  if (o.score) grid = arrangeByScore(groups, o.score, cols, rows)
+  else {
+    const curve = gilbert(cols, rows)
+    grid = new Int32Array(cols * rows).fill(-1)
+    groups.forEach((g, i) => { const [x, y] = curve[i]; grid[y * cols + x] = g })
+  }
   const cellOf = new Map<number, [number, number]>()
-  groups.forEach((g, i) => {
-    const [x, y] = curve[i]
-    grid[y * cols + x] = g
-    cellOf.set(g, [x, y])
-  })
+  grid.forEach((g, k) => { if (g >= 0) cellOf.set(g, [k % cols, Math.floor(k / cols)]) })
   return { roots, groups, cols, rows, grid, cellOf, wrap }
 }
 

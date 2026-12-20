@@ -439,3 +439,19 @@ def test_route_payloads_encode_like_today(api):
     assert json.loads(col['instance_values'][0]['values'][0]) == 'é "q"'
     body = orjson.dumps(api.a.instance_values([1], [api.P['text']]), option=orjson.OPT_NON_STR_KEYS)
     assert json.loads(body) == {'1': {str(api.P['text']): 'é "q"'}}
+
+
+def test_all_rows_fast_paths_match_the_filtered_reads(api):
+    """`/rows/{level}/base` reads every row by plain scans: same rows as asking for each id."""
+    from panoptic.core.databases.layout3 import file_reads
+    api.conn.execute("INSERT INTO instances (id, key, sequence) VALUES (9, 'c', 1)")
+    api.conn.execute("INSERT INTO instance_files VALUES (9, 0, 2, 4)")
+    api.conn.execute("INSERT INTO instance_files VALUES (9, 1, 1, 1)")   # a multi-image instance
+    api.conn.execute("UPDATE instances SET deleted = 1 WHERE id = 3")    # a dead one, list kept
+    alive = [r[0] for r in api.conn.execute("SELECT id FROM instances WHERE deleted = 0")]
+    every = file_reads.instance_rows(api.a)
+    assert every == file_reads.instance_rows(api.a, alive)
+    assert 3 not in every['ids'] and every['file_counts'][every['ids'].index(9)] == 2
+    roots = [r[0] for r in api.conn.execute(
+        "SELECT id FROM contents WHERE hash IS NOT NULL AND deleted = 0")]
+    assert file_reads.file_rows(api.a) == file_reads.file_rows(api.a, roots)

@@ -7,7 +7,8 @@ import wTT from '@/components/tooltips/withToolTip.vue'
 import DendroCrumbs from './DendroCrumbs.vue'
 import DendroMinimap from './DendroMinimap.vue'
 import { DendroNav, NavPrefs, NavSelection } from './dendroNav'
-import { DendroTree } from './dendroTree'
+import { DendroTree, size } from './dendroTree'
+import { growPick } from './dendroConcept'
 import { cellAt, cellRect } from './dendroScreen'
 import { preload } from './thumbCache'
 
@@ -20,6 +21,8 @@ const props = defineProps<{
     minimap: number
     thumbUrl: (leaf: number, px: number) => string
     selection: NavSelection & { set(nodes: number[], on: boolean): void }
+    /** Concept score of a node: maps are ranked by it (A left, B right). null: tree layout. */
+    score: ((v: number) => number) | null
     selectionVersion: number
     width: number
     height: number
@@ -39,7 +42,9 @@ const layer = ref<HTMLElement | null>(null)
 const version = ref(0)
 
 function makeNav() {
-    return markRaw(new DendroNav(props.tree, { ...props.prefs }, box(), props.selection))
+    const n = markRaw(new DendroNav(props.tree, { ...props.prefs }, box(), props.selection))
+    n.setScore(props.score)
+    return n
 }
 const nav = shallowRef(makeNav())
 
@@ -62,6 +67,7 @@ function run(changed: boolean) {
 watch(() => props.tree, () => { nav.value = makeNav(); version.value++ })
 watch(() => props.prefs, p => { nav.value.setPrefs({ ...p }); version.value++ }, { deep: true })
 watch(() => [props.width, props.height], () => { nav.value.setBox(box()); version.value++ })
+watch(() => props.score, sc => { nav.value.setScore(sc); version.value++ })
 
 const screen = computed(() => (version.value, nav.value.screen))
 const cells = computed(() => (version.value, props.selectionVersion, nav.value.cells()))
@@ -239,7 +245,14 @@ onBeforeUnmount(() => {
 
 function toggleFlat() { run(nav.value.toggleFlat()) }
 function goTop() { run(nav.value.goTo(0)) }
-defineExpose({ toggleFlat, goTop })
+// select one more column of this map: the unpicked groups with the highest concept score
+function grow() {
+    const sc = props.score, n = nav.value
+    if (!sc || n.flat) return
+    const t = props.tree
+    setPicked(growPick(n.mapGroups(), sc, v => props.selection.picked(v) === size(t, v), n.here().rows), true)
+}
+defineExpose({ toggleFlat, goTop, grow })
 </script>
 
 <template>

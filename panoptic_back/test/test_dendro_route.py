@@ -98,3 +98,41 @@ def test_prune(client, project):
     assert oldest.exists()
     _post(client, SHA1S[20:25])
     assert len(list(folder.glob('*.npz'))) == cache.MAX_FILES and not oldest.exists()
+
+
+def _score(client, key, pos, neg=()):
+    return client.post('/projects/p/dendro/score', json={'key': key, 'pos': list(pos), 'neg': list(neg)})
+
+
+def test_score_route(client):
+    r = _post(client, SHA1S[:20])
+    key = r.headers[cache.KEY_HEADER]
+    h, body = _parse(r.content)
+    s = _score(client, key, [[0, 4]])
+    assert s.status_code == 200
+    a = np.frombuffer(s.content, '<f4')
+    assert len(a) == 20 and a[:4].mean() > a[4:].mean()
+    # A and B swap: the scores change sign
+    ab = np.frombuffer(_score(client, key, [[0, 4]], [[10, 20]]).content, '<f4')
+    ba = np.frombuffer(_score(client, key, [[10, 20]], [[0, 4]]).content, '<f4')
+    assert np.allclose(ab, -ba, atol=1e-4) and ab[:4].mean() > 0 > ab[10:].mean()
+    assert _score(client, key, []).status_code == 400
+    assert _score(client, 'ffff0000ffff0000ffff0000ffff0000', [[0, 1]]).status_code == 404
+    assert _score(client, '../x', [[0, 1]]).status_code == 400
+
+
+def test_no_key_without_tree(client):
+    assert cache.KEY_HEADER not in _post(client, SHA1S[:5], type_id=2).headers
+
+
+def test_old_cache_gets_coords(client, project):
+    _post(client, SHA1S[:10])
+    key = cache.cache_key(1, sorted(SHA1S[:10]))
+    folder = project.folder / 'dendro'
+    tree = cache.load(folder, key)
+    cache.save(folder, key, tree)   # a file written before coords existed
+    assert not cache.has_coords(folder, key)
+    _post(client, SHA1S[:10])
+    assert cache.has_coords(folder, key)
+    t2 = cache.load(folder, key)
+    assert all(np.array_equal(getattr(tree, f), getattr(t2, f)) for f in tree._fields[2:])   # tree kept

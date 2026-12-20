@@ -1,3 +1,4 @@
+import json
 import logging
 import os
 import sqlite3
@@ -142,7 +143,12 @@ class Project:
             logger.info('data.db of %s %s in %.1f s: backup %s, report %s',
                         self.folder, done, report.seconds, self.migration['backup'],
                         self.migration['report'])
-        conn = open_data_db(self.data_db_path, check=True)
+        # quick_check reads the whole file (minutes on a big project): skip it when the last
+        # session closed cleanly and the files are as it left them. A crash leaves no stamp.
+        stamp = self._read_sound_stamp()
+        sound = stamp is not None and stamp == self._data_db_stamp()
+        self._sound_stamp_path.unlink(missing_ok=True)
+        conn = open_data_db(self.data_db_path, check=not sound)
         erased: list[str] = []
         try:
             added = ensure_system_rows(conn)   # system rows a newer version defines
@@ -157,6 +163,7 @@ class Project:
             self.delta_floor.horizon = conn.execute("SELECT id FROM sequence").fetchone()[0]
         finally:
             conn.close()
+        self._data_db_sound = True
         return erased
 
     def _ensure_default_image_types(self):
@@ -274,6 +281,41 @@ class Project:
         if self._media:
             self._media.close()
             self._media = None
+        self._write_sound_stamp()
+
+    # data.db and its WAL as a clean close left them: lets the next open skip quick_check
+
+    @property
+    def _sound_stamp_path(self) -> Path:
+        return self.folder / 'data.db.sound'
+
+    def _data_db_stamp(self) -> list | None:
+        stamp = []
+        for path in (self.data_db_path, self.data_db_path.with_name('data.db-wal')):
+            try:
+                st = path.stat()
+            except FileNotFoundError:
+                st = None
+            # an empty WAL (any connection makes one) holds nothing: as good as none
+            stamp += [st.st_size, st.st_mtime_ns] if st and st.st_size else [None, None]
+        return stamp if stamp[0] is not None else None
+
+    def _read_sound_stamp(self) -> list | None:
+        try:
+            return json.loads(self._sound_stamp_path.read_text())
+        except (OSError, ValueError):
+            return None
+
+    def _write_sound_stamp(self) -> None:
+        if not getattr(self, '_data_db_sound', False):   # never opened, or failed its check
+            return
+        stamp = self._data_db_stamp()
+        if stamp is None:
+            return
+        try:
+            self._sound_stamp_path.write_text(json.dumps(stamp))
+        except OSError:
+            logger.warning('could not write %s', self._sound_stamp_path)
 
     def __enter__(self):
         self.start()

@@ -5,7 +5,7 @@ import { buildMap, cut, MapOpts } from '../../../src/components/dendroview/dendr
 import { flatOf, flatAt, flatGroup, inFlat } from '../../../src/components/dendroview/dendroFlat'
 
 const opts = (o: Partial<MapOpts> = {}): MapOpts =>
-  ({ fixed: false, MW: 7, MH: 5, groups: 12, split: 'largest', aspect: 16 / 9, ...o })
+  ({ fixed: false, MW: 7, MH: 5, groups: 12, split: 'largest', aspect: 16 / 9, score: null, ...o })
 
 for (const [n, aspect, sub] of [[300, 16 / 9, false], [97, 0.5, true], [1, 1, false], [2, 3, false]] as const) {
   test(`flatOf n=${n} aspect=${aspect.toFixed(2)} sub=${sub}`, () => {

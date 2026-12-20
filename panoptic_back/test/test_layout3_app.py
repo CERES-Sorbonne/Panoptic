@@ -510,3 +510,31 @@ def test_csv_import_counts_bad_date_cells(project, tmp_path):
     commits = [c for c in project.get_commits() if c.source == 'import']
     csv_commits = commits[:2]   # newest first: properties, values
     assert len({c.group_id for c in csv_commits}) == 1
+
+
+def test_quick_check_skipped_only_after_a_clean_close(tmp_path, monkeypatch):
+    """A clean close stamps data.db; the next open skips quick_check while the file is as the
+    stamp says. No stamp (a crash) or a changed file: the check runs."""
+    import panoptic.core.project.project as project_module
+    checks = []
+    real_open = project_module.open_data_db
+
+    def spy(path, *args, check=False, **kwargs):
+        checks.append(check)
+        return real_open(path, *args, check=check, **kwargs)
+    monkeypatch.setattr(project_module, 'open_data_db', spy)
+
+    def open_close(crash=False):
+        checks.clear()
+        p = _start(tmp_path / 'proj')
+        if not crash:
+            p.close()
+        return True in checks
+
+    assert open_close() is True                      # new project: never stamped
+    assert (tmp_path / 'proj' / 'data.db.sound').exists()
+    assert open_close() is False                     # unchanged since the clean close
+    assert open_close(crash=True) is False           # opening removes the stamp...
+    assert open_close() is True                      # ...so after a crash the check runs
+    (tmp_path / 'proj' / 'data.db.sound').write_text('[1, 2, null, null]')   # a file changed since
+    assert open_close() is True

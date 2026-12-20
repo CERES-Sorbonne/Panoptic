@@ -34,6 +34,8 @@ export class DendroNav {
   // saved[i]: cam and sel of map i when we went deeper from it
   private saved: Saved[] = []
   private maps: MapCache
+  // concept score of a node; null: tree layout
+  private score: ((v: number) => number) | null = null
 
   constructor(readonly tree: DendroTree, private prefs: NavPrefs, private box: NavBox, private selection: NavSelection) {
     this.path = [[tree.root]]
@@ -46,6 +48,7 @@ export class DendroNav {
     return {
       fixed: this.fixed(), MW: this.screen.MW, MH: this.screen.MH,
       groups: this.prefs.groups, split: this.prefs.split, aspect: this.box.width / this.box.height,
+      score: this.score,
     }
   }
   private computeScreen(): Screen {
@@ -194,6 +197,14 @@ export class DendroNav {
   // ---------- settings ----------
   setPrefs(p: NavPrefs): void { this.prefs = { ...p }; this.relayout() }
   setBox(b: NavBox): void { this.box = { width: b.width, height: b.height }; this.relayout() }
+  // arrange the maps by concept score (null: back to tree order), keeping the level and the highlight
+  setScore(score: ((v: number) => number) | null): void {
+    if (score === this.score) return
+    this.score = score
+    this.relayout()
+  }
+  // the groups of the current map
+  mapGroups(): number[] { return this.here().groups }
   // rebuild the screen and the maps, keeping the highlighted image highlighted (leaves the flat plane)
   private relayout(): void {
     const t = this.tree

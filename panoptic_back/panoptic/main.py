@@ -92,6 +92,7 @@ def start():
         allow_credentials=False,
         allow_methods=['*'],
         allow_headers=['*'],
+        expose_headers=['X-Dendro-Key'],
     )
 
     if config.gzip:

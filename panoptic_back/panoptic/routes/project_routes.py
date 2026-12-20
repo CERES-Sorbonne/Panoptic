@@ -1678,8 +1678,23 @@ class _DendroTreeRequest(BaseModel):
 
 @project_router.post('/dendro/tree')
 def dendro_tree(req: _DendroTreeRequest, project: Project = Depends(_dep)):
-    from panoptic.core.dendro.cache import tree_response
-    data = tree_response(project, req.vector_type_id, req.sha1s, req.force)
+    from panoptic.core.dendro.cache import KEY_HEADER, tree_response
+    data, key = tree_response(project, req.vector_type_id, req.sha1s, req.force)
+    headers = {KEY_HEADER: key} if key else None
+    return Response(content=data, media_type='application/octet-stream', headers=headers)
+
+
+class _DendroScoreRequest(BaseModel):
+    key: str
+    pos: list[tuple[int, int]]
+    neg: list[tuple[int, int]] = []
+
+
+@project_router.post('/dendro/score')
+def dendro_score(req: _DendroScoreRequest, project: Project = Depends(_dep)):
+    """Concept score of every image of a tree: pos and neg are [start, end) runs of its order."""
+    from panoptic.core.dendro.cache import score_response
+    data = score_response(project, req.key, req.pos, req.neg)
     return Response(content=data, media_type='application/octet-stream')
 
 

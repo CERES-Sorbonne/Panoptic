@@ -2,13 +2,15 @@
   Cluster map view: the collection's distinct images laid out as a dendrogram of visual
   similarity. This component fetches and caches the tree, adapts Panoptic's slot selection to
   the tree, and hosts the toolbar and the grid. Grouping and sort of the collection are ignored.
+  Concept arrangement: the selection becomes examples A (left) or B (right), the server scores
+  every image between them, and the maps rank their groups by that score (dendroConcept.ts).
 -->
 <script setup lang="ts">
 import { computed, ref, shallowRef, watch } from 'vue'
 import { CollectionManager } from '@/core/CollectionManager'
 import { DendroOptions, ViewState } from '@/data/models'
 import { createDendroOptions } from '@/data/lib/builders'
-import { apiGetDendroTree } from '@/data/api/projectApi'
+import { apiGetDendroScore, apiGetDendroTree } from '@/data/api/projectApi'
 import { useDataStore } from '@/data/stores/dataStore'
 import { useMediaStore } from '@/data/stores/mediaStore'
 import NumText from '@/components/utils/NumText.vue'
@@ -17,24 +19,26 @@ import DendroToolbar from './DendroToolbar.vue'
 import { DendroResponse, DendroTree, parseResponse, STATUS_NO_SCIPY, STATUS_NO_VECTORS } from './dendroTree'
 import { buildRequest, DendroRequest, pickedCount, pickedPrefix, requestKey, slotsOfNodes } from './dendroSelection'
 import { NavPrefs } from './dendroNav'
+import { ConceptScores, conceptScores, pickedRuns, Runs, runsCount } from './dendroConcept'
 
 const TOOLBAR_HEIGHT = 28
 const DEBOUNCE_MS = 300
 const CACHE_SIZE = 3
 
-// Shared by every DendroView: the last few parsed answers, newest last.
-const cache: { key: string; res: DendroResponse }[] = []
-function cacheGet(key: string) {
+// Shared by every DendroView: the last few parsed answers (and the server key of their tree), newest last.
+type Cached = { res: DendroResponse; treeKey: string | null }
+const cache: ({ key: string } & Cached)[] = []
+function cacheGet(key: string): Cached | null {
     const i = cache.findIndex(e => e.key === key)
     if (i < 0) return null
     const [e] = cache.splice(i, 1)
     cache.push(e)
-    return e.res
+    return e
 }
-function cachePut(key: string, res: DendroResponse) {
+function cachePut(key: string, c: Cached) {
     const i = cache.findIndex(e => e.key === key)
     if (i >= 0) cache.splice(i, 1)
-    cache.push({ key, res })
+    cache.push({ key, ...c })
     while (cache.length > CACHE_SIZE) cache.shift()
 }
 
@@ -63,6 +67,7 @@ const state = ref<State>('idle')
 const request = shallowRef<DendroRequest | null>(null)
 const response = shallowRef<DendroResponse | null>(null)
 const tree = computed<DendroTree | null>(() => response.value?.tree ?? null)
+const treeKey = ref<string | null>(null)
 const computingCount = ref(0)
 const loading = ref(false)
 
@@ -86,24 +91,27 @@ async function load() {
     const key = requestKey(vt, req.sha1s)
     const useForce = force
     force = false
-    let res = useForce ? null : cacheGet(key)
-    if (!res) {
+    let got = useForce ? null : cacheGet(key)
+    if (!got) {
         if (!tree.value || state.value !== 'ready') state.value = 'computing'
         computingCount.value = req.sha1s.length
         loading.value = true
         try {
-            res = parseResponse(await apiGetDendroTree(vt, req.sha1s, useForce))
+            const r = await apiGetDendroTree(vt, req.sha1s, useForce)
+            got = { res: parseResponse(r.data), treeKey: r.key }
         } catch (e) {
             if (my === token) { state.value = 'error'; loading.value = false }
             return
         }
         if (my === token) loading.value = false
         if (my !== token) return
-        if (res.status === 0 && res.tree) cachePut(key, res)
+        if (got.res.status === 0 && got.res.tree) cachePut(key, got)
     }
     if (my !== token) return
+    const res = got.res
     request.value = req
     response.value = res
+    treeKey.value = got.treeKey
     if (res.status === STATUS_NO_VECTORS) state.value = 'no_vectors'
     else if (res.status === STATUS_NO_SCIPY) state.value = 'scipy_missing'
     else if (!res.tree || res.tree.n === 0) state.value = 'no_vectors'
@@ -124,7 +132,7 @@ function recompute() {
     forceTick.value++
 }
 
-const busy = computed(() => loading.value)
+const busy = computed(() => loading.value || scoring.value)
 const total = computed(() => tree.value?.n ?? 0)
 const missing = computed(() => (response.value?.nMissing ?? 0) + (request.value?.noSha1 ?? 0))
 
@@ -180,6 +188,75 @@ function clearSelection() {
     props.collection.col.clearSelection(ns.value)
 }
 
+// ── Concept arrangement ──────────────────────────────────────────────────────
+interface Concept { pos: Runs; neg: Runs; scores: ConceptScores }
+const concept = shallowRef<Concept | null>(null)
+const scoring = ref(false)
+const conceptError = ref(false)
+let conceptToken = 0
+watch(tree, () => { concept.value = null; conceptToken++ })
+
+const score = computed(() => {
+    const c = concept.value
+    return c ? (v: number) => c.scores.node(v) : null
+})
+const conceptInfo = computed(() => {
+    const c = concept.value
+    return c ? { a: runsCount(c.pos), b: runsCount(c.neg) } : null
+})
+
+// B examples set before any A: kept until A comes (B alone gives no direction)
+const pendingNeg = shallowRef<Runs | null>(null)
+
+// Score every image from B (neg) to A (pos) and rank the maps by it.
+async function scoreWith(pos: Runs, neg: Runs): Promise<boolean> {
+    const t = tree.value, key = treeKey.value
+    if (!t || !key) return false
+    const my = ++conceptToken
+    scoring.value = true
+    conceptError.value = false
+    try {
+        const s = await apiGetDendroScore(key, pos, neg)
+        if (my !== conceptToken || tree.value !== t) return false
+        if (s.length !== t.n) throw new Error('dendro: bad score length')
+        concept.value = { pos, neg, scores: conceptScores(t, s) }
+        return true
+    } catch (e) {
+        if (my === conceptToken) conceptError.value = true
+        return false
+    } finally {
+        if (my === conceptToken) scoring.value = false
+    }
+}
+
+// The selected images become examples A (pos, left side) or B (neg, right side).
+async function onConcept(side: 'pos' | 'neg'): Promise<boolean> {
+    const runs = pickedRuns(prefix.value)
+    if (!runs.length) return false
+    if (side === 'pos') {
+        const neg = concept.value?.neg ?? pendingNeg.value ?? []
+        pendingNeg.value = null
+        return scoreWith(runs, neg)
+    }
+    const pos = concept.value?.pos
+    if (!pos) { pendingNeg.value = runs; return false }
+    return scoreWith(pos, runs)
+}
+
+function clearConcept() {
+    conceptToken++
+    concept.value = null
+    pendingNeg.value = null
+    scoring.value = false
+    conceptError.value = false
+}
+
+// Add the next column of groups most like A (the selection becomes A when there is none yet).
+async function grow() {
+    if (!concept.value && !(await onConcept('pos'))) return
+    grid.value?.grow()
+}
+
 // ── Grid actions ─────────────────────────────────────────────────────────────
 const grid = ref<InstanceType<typeof DendroGrid> | null>(null)
 const flat = ref(false)
@@ -191,12 +268,14 @@ const gridHeight = computed(() => Math.max(0, props.height - TOOLBAR_HEIGHT))
     <div class="dendro-view" :style="{ width: props.width + 'px', height: props.height + 'px' }">
         <DendroToolbar :options="options" :vector-types="media.vectorTypes" :total="total" :missing="missing"
             :selected="selectedCount" :busy="busy" :flat="flat"
+            :concept="conceptInfo" :pending-b="pendingNeg ? runsCount(pendingNeg) : 0" :concept-error="conceptError"
+            @concept="onConcept" @clear-concept="clearConcept" @grow="grow"
             @recompute="recompute" @clear-selection="clearSelection"
             @flatten="grid?.toggleFlat()" @top="grid?.goTop()" />
 
         <DendroGrid v-if="state === 'ready' && tree" ref="grid" :tree="tree" :prefs="prefs" :cover="options.cover"
             :show-count="options.showCount" :minimap="options.minimap" :thumb-url="thumbUrl" :selection="selection"
-            :selection-version="selVersion" :width="props.width" :height="gridHeight" @flat="flat = $event" />
+            :score="score" :selection-version="selVersion" :width="props.width" :height="gridHeight" @flat="flat = $event" />
 
         <div v-else class="message" :style="{ height: gridHeight + 'px' }">
             <template v-if="state === 'no_vector_type'">

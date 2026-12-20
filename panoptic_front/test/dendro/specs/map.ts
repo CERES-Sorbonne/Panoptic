@@ -4,7 +4,7 @@ import { synthTree, size, start, holds } from '../../../src/components/dendrovie
 import { cut, buildMap, mapGroupAt, cellHolding, MapCache, MapOpts, nodeColor, mod } from '../../../src/components/dendroview/dendroMap'
 
 const opts = (o: Partial<MapOpts> = {}): MapOpts =>
-  ({ fixed: true, MW: 7, MH: 5, groups: 40, split: 'largest', aspect: 16 / 9, ...o })
+  ({ fixed: true, MW: 7, MH: 5, groups: 40, split: 'largest', aspect: 16 / 9, score: null, ...o })
 
 function checkGridCell(mp: ReturnType<typeof buildMap>) {
   assert.equal(mp.grid.length, mp.cols * mp.rows)

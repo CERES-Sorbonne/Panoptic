@@ -20,6 +20,8 @@ export function mountDendroHarness(el: HTMLElement, n = 3000, options: { prefs?:
         prefs: { cellSize: 150, gap: 8, fill: 'screen', groups: 80, split: 'largest', ...options.prefs } as NavPrefs,
         width: window.innerWidth,
         height: window.innerHeight,
+        // concept score of a node (see dendroConcept.ts); null: tree layout
+        score: null as ((v: number) => number) | null,
     })
     const picked = (v: number) => {
         let k = 0
@@ -45,7 +47,7 @@ export function mountDendroHarness(el: HTMLElement, n = 3000, options: { prefs?:
     const app = createApp({
         render: () => h(DendroGrid, {
             tree, prefs: state.prefs, cover: true, showCount: true, minimap: 180, thumbUrl, selection,
-            selectionVersion: state.selectionVersion, width: state.width, height: state.height,
+            selectionVersion: state.selectionVersion, width: state.width, height: state.height, score: state.score,
         }),
     }).use(i18n)
     i18n.global.locale.value = 'en'

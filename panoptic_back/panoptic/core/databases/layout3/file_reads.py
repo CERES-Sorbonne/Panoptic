@@ -51,10 +51,43 @@ def _id_filter(ids) -> tuple[str, tuple]:
     return " WHERE id IN (SELECT value FROM json_each(?))", (json.dumps([int(i) for i in ids]),)
 
 
+def _all_file_rows(a: Adapter) -> dict:
+    """`file_rows` of every root content, without a dict per path."""
+    conn = a.conn
+    rows = conn.execute("SELECT id, kind, hash, size FROM contents WHERE hash IS NOT NULL "
+                        "AND deleted = 0 ORDER BY id").fetchall()
+    path = _path_maker(a)
+    by_content: dict[int, list] = {}
+    for fid, content_id, folder_id, name, status in conn.execute(
+            "SELECT id, content_id, folder_id, name, status FROM files WHERE deleted = 0 ORDER BY id"):
+        entry = (status, fid, path(folder_id, name))
+        held = by_content.get(content_id)
+        if held is None:
+            by_content[content_id] = [entry]
+        else:
+            held.append(entry)
+    out = {'ids': [r[0] for r in rows], 'hashes': [], 'sizes': [], 'kinds': [],
+           'path_ids': [], 'paths': []}
+    hashes, sizes, kinds, path_ids, paths = (out[k] for k in ('hashes', 'sizes', 'kinds', 'path_ids', 'paths'))
+    for cid, kind, blob, size in rows:
+        ps = by_content.get(cid, ())
+        if len(ps) > 1:
+            ps = sorted(ps, key=lambda e: (e[0], e[1]))
+        hashes.append(_hex(blob))
+        sizes.append(size)
+        kinds.append(kind)
+        path_ids.append([e[1] for e in ps])
+        paths.append([e[2] for e in ps])
+    return out
+
+
 def file_rows(a: Adapter, ids=None) -> dict:
     """`{ids, hashes, sizes, kinds, path_ids, paths}` of the files (all, or `ids`), by id.
     `hashes` are hex sha1 (None for another algorithm); `path_ids[k]` / `paths[k]` the
     path ids and full paths of file k (lists, maybe empty)."""
+    if ids is None:
+        with a.snapshot():
+            return _all_file_rows(a)
     with a.snapshot():
         where, params = _id_filter(ids)
         where += (" AND" if where else " WHERE") + " hash IS NOT NULL AND deleted = 0"   # root contents only
@@ -266,15 +299,77 @@ def _full_paths(a: Adapter, file_ids) -> dict:
     folders = a.reader.folders(sources)
     folder_paths = {fid: f['path'] for fid, f in folders.items()}
     dtypes = {fid: (sources.get(f['source_id']) or {}).get('dtype') for fid, f in folders.items()}
-    return {p['id']: Adapter._file_path(p, folder_paths, dtypes)
-            for p in a.reader.files(ids=sorted(set(file_ids)))}
+    wanted = set(file_ids)
+    # a large share of the files: one plain scan beats a filter on a huge id list
+    rows = a.reader.files() if len(wanted) > 10_000 else a.reader.files(ids=sorted(wanted))
+    return {p['id']: Adapter._file_path(p, folder_paths, dtypes) for p in rows if p['id'] in wanted}
+
+
+def _path_maker(a: Adapter):
+    """(folder_id, name) → full path, as `Adapter._file_path`, without a dict per file."""
+    sources = a.reader.file_sources()
+    folders = a.reader.folders(sources)
+    folder_paths = {fid: f['path'] for fid, f in folders.items()}
+    dtypes = {fid: (sources.get(f['source_id']) or {}).get('dtype') for fid, f in folders.items()}
+    bases = {fid: None if p is None else p.rstrip('/') + '/' for fid, p in folder_paths.items()}
+
+    def path(folder_id, name):
+        if name is None:
+            return None
+        if dtypes.get(folder_id) == 'iiif' and '://' in name:
+            return name
+        base = bases.get(folder_id)
+        return None if base is None else base + name
+    return path
+
+
+def _all_instance_rows(a: Adapter) -> dict:
+    """`instance_rows` of every instance: plain scans of instances, instance_files, contents and
+    files, grouped on the fly (no row dicts, no per-instance lists but for multi-image ones)."""
+    conn = a.conn
+    ids = [r[0] for r in conn.execute("SELECT id FROM instances WHERE deleted = 0 ORDER BY id")]
+    alive = set(ids)
+    first: dict[int, tuple] = {}
+    count: dict[int, int] = {}
+    multi: dict[int, list] = {}
+    last = None
+    for iid, content_id, file_id in conn.execute(
+            "SELECT instance_id, content_id, file_id FROM instance_files ORDER BY instance_id, position"):
+        if iid == last:
+            count[iid] += 1
+            multi.setdefault(iid, [first[iid][0]]).append(content_id)
+        else:
+            last = iid
+            if iid in alive:
+                first[iid] = (content_id, file_id)
+                count[iid] = 1
+            else:
+                last = None   # a dead instance's list: each of its rows lands here, skipped
+    hashes = a.reader.content_hashes()
+    path = _path_maker(a)
+    paths = {fid: path(folder_id, name) for fid, folder_id, name in conn.execute(
+        "SELECT id, folder_id, name FROM files WHERE deleted = 0")}
+    none = (None, None)
+    firsts = [first.get(i, none) for i in ids]
+    return {'ids': ids,
+            'parents': [f for f, _p in firsts],
+            'hashes': [hashes.get(f) for f, _p in firsts],
+            'path_ids': [p for _f, p in firsts],
+            'paths': [paths.get(p) for _f, p in firsts],
+            'file_counts': [count.get(i, 0) for i in ids],
+            'image_hashes': [[hashes.get(c) for c in multi[i]] if i in multi else None for i in ids]}
 
 
 def instance_rows(a: Adapter, ids=None) -> dict:
+    if ids is None:
+        with a.snapshot():
+            return _all_instance_rows(a)
     with a.snapshot():
         rows = a.reader.instances(ids=None if ids is None else sorted(ids))
         firsts = [r['contents'][0] if r['contents'] else (None, None) for r in rows]
-        hashes = a.reader.content_hashes({f for r in rows for f, _p in r['contents'] if f is not None})
+        wanted = {f for r in rows for f, _p in r['contents'] if f is not None}
+        # many contents: read every hash (one scan) rather than filter on a huge id list
+        hashes = a.reader.content_hashes(None if len(wanted) > 10_000 else wanted)
         paths = _full_paths(a, [p for _f, p in firsts])
     return {'ids': [r['id'] for r in rows],
             'parents': [f for f, _p in firsts],
