@@ -40,7 +40,7 @@ class LocalFileSourceReader(FileSourceReader):
         ]
 
     def ensure_source(self) -> int:
-        # D21: one local source per import root (an ancestor's source is reused)
+        # one local source per import root (an ancestor's source is reused)
         if self.file_source_id is None:
             self.file_source_id = self.project.local_source_for(self.root)
         return self.file_source_id

@@ -1,6 +1,6 @@
 import { reactive } from "vue";
 import { CollectionConfig, TAB_MODEL_VERSION, TabState, ViewState, ViewType } from "@/data/models";
-import { createClusterOptions, createGraphOptions, createMapOptions, createRecoOptions } from "@/data/lib/builders";
+import { createClusterOptions, createDendroOptions, createGraphOptions, createMapOptions, createRecoOptions } from "@/data/lib/builders";
 import { createFilterState } from "@/core/FilterManager";
 import { createSortState } from "@/core/SortManager";
 import { createGroupState } from "@/core/GroupManager";
@@ -25,6 +25,7 @@ export function createViewState(type: ViewType, collectionId: string): ViewState
         recoOptions: createRecoOptions(),
         clusterOptions: createClusterOptions(),
         graphOptions: createGraphOptions(),
+        dendroOptions: createDendroOptions(),
         showProperties: true,
         stickyGroups: true,
         collectionId,

@@ -1,4 +1,4 @@
-"""Rows by level (opti/sql-changes.md §7 step 2): `/rows/{level}/base`, `/rows/{level}/column`,
+"""Rows by level: `/rows/{level}/base`, `/rows/{level}/column`,
 `/commit/rows/{level}/values`, `/delta?levels=` and `/counts`, on the 10 images of
 test/data/images with one instance per path and subimages made through the plugin API."""
 import json
@@ -72,7 +72,7 @@ def _write(client, level, values, status=200):
 def _files(project) -> dict:
     """sha1 -> storage file id."""
     with project._data_reader() as r:
-        return r.reader.file_ids([i.sha1 for i in project.get_instances()])
+        return r.reader.content_ids([i.sha1 for i in project.get_instances()])
 
 
 def _subimages(project, n=2) -> tuple[int, list[int]]:
@@ -104,8 +104,8 @@ def test_base_per_level(project, client):
 
 def test_empty_subimage_level(client):
     lines = _lines(client.get('/projects/p/rows/subimage/base'))
-    assert lines == [{'ids': [], 'parents': [], 'hashes': [], 'x0': [], 'y0': [], 'x1': [], 'y1': [],
-                      'total': 0, 'level': 'subimage'}]
+    assert lines == [{'ids': [], 'parents': [], 'hashes': [], 'parent_ids': [], 'labels': [],
+                      'x0': [], 'y0': [], 'x1': [], 'y1': [], 'polygons': [], 'total': 0, 'level': 'subimage'}]
 
 
 def test_columns_apply_per_level(project, client):
@@ -211,7 +211,7 @@ def test_counts_subimages(project, client):
     assert c['subimages'] == 2 and c['files'] == 10
 
 
-# ---- step 4: views on the source -------------------------------------------------------------
+# ---- views on the source ---------------------------------------------------------------------
 
 def test_row_values_by_ids(project, client):
     fid, subs = _subimages(project)

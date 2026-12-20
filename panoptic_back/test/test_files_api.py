@@ -1,4 +1,4 @@
-"""File-level API (opti/sql-changes.md §6 step 2): routes by storage file id, the file-level
+"""File-level API: routes by storage file id, the file-level
 export and the `file_id` import key, on a real project (the 10 images of test/data/images).
 
 A file without an instance is made by deleting an instance: the file stays.
@@ -71,7 +71,7 @@ def _orphan(project) -> tuple[int, str]:
     inst = sorted(project.get_instances(), key=lambda i: i.id)[0]
     project.delete_instances([inst.id])
     with project._data_reader() as r:
-        return r.reader.file_ids([inst.sha1])[inst.sha1], inst.sha1
+        return r.reader.content_ids([inst.sha1])[inst.sha1], inst.sha1
 
 
 def _write(client, values) -> dict:
@@ -177,6 +177,23 @@ def test_delta_files(project, client):
     assert fd.get('empty_paths') or fd.get('empty_files')
 
 
+def test_delta_behind_the_delta_floor_resets(project, client):
+    """A client behind the erased dead cells cannot catch up by delta: `{"reset": true}`, and
+    it reloads. A client at the floor gets its delta."""
+    pid = _file_prop(project, client)
+    fid, _sha1 = _orphan(project)
+    old = project.get_next_sequence() - 1
+    _write(client, [{'property_id': pid, 'file_id': fid, 'value': 'v1'}])
+    _write(client, [{'property_id': pid, 'file_id': fid, 'value': None}])   # a dead cell
+    now = project.get_next_sequence() - 1
+    assert client.get('/projects/p/delta', params={'since': now}).json().get('reset') is None
+    project.erase_seen_dead_cells()   # the only client is at `now`: its dead cells go
+    with project._data_reader() as r:
+        assert r.conn.execute("SELECT COUNT(*) FROM content_values WHERE deleted = 1").fetchone()[0] == 0
+    assert client.get('/projects/p/delta', params={'since': old}).json() == {'reset': True}
+    assert 'reset' not in client.get('/projects/p/delta', params={'since': now}).json()
+
+
 def test_counts(project, client):
     _orphan(project)
     assert client.get('/projects/p/counts').json() == {
@@ -204,7 +221,7 @@ def test_export_file_level_and_file_id_column(project, client, tmp_path):
     assert rows[0] == ['id', 'file_id', 'note[text]']
     assert len(rows) == 10   # 9 instances
     with project._data_reader() as r:
-        by_hash = r.reader.file_ids([i.sha1 for i in project.get_instances()])
+        by_hash = r.reader.content_ids([i.sha1 for i in project.get_instances()])
     expected = {str(i.id): str(by_hash[i.sha1]) for i in project.get_instances()}
     assert {r[0]: r[1] for r in rows[1:]} == expected
 
@@ -257,7 +274,7 @@ def test_import_key_id_creates_instance_from_file_id(project, client, tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# Create instances from files (opti/sql-changes.md §6 step 5)
+# Create instances from files
 # ---------------------------------------------------------------------------
 
 def test_create_instances_from_files(tmp_path):

@@ -1,5 +1,5 @@
 /**
- * R4 — actions and clustering on the level's rows (opti/sql-changes.md §7 step 4).
+ * R4 — actions and clustering on the level's rows.
  *
  * - levelContext sends instance, file or subimage ids; contextIds reads them back.
  * - A clustering result by sha1 maps back to rows of the context's level: on file rows to the

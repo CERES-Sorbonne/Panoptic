@@ -1,5 +1,5 @@
-"""Layout 3 API adapter, write side: today's payloads and commit structs written through the
-step 3 writer, read back through the adapter (layout3_plan.md step 5)."""
+"""API adapter, write side: the API payloads and commit structs written through the writer,
+read back through the adapter."""
 import pytest
 
 from layout3_harness import SHA, make_api, set_values
@@ -93,12 +93,11 @@ def test_property_updates(api):
     assert api.a.get_properties(id=P['text'])[0].name == 'renamed'
     unchanged(api, lambda: api.w.upsert({'properties': [{'id': P['text'], 'type': 'number'}]}), WriteError)
     unchanged(api, lambda: api.w.upsert({'properties': [{'id': P['text'], 'mode': 'sha1'}]}), WriteError)
-    # tag <-> multi_tags is allowed; the cells keep their tags (one, the highest, as a tag)
-    set_values(api, iv=[(P['tags'], 1, [api.T['a'], api.T['b']])])
-    api.w.upsert({'properties': [{'id': P['tags'], 'type': 'tag'}]}, author='a')
-    p = api.a.get_properties(id=P['tags'])[0]
-    assert (p.dtype, p.tag_list_id) == ('tag', P['tags'])
-    assert cell(api, P['tags'], 1) == [max(api.T['a'], api.T['b'])]
+    # the type is set at creation, tag <-> multi_tags too (a copy of another type is a new
+    # property); re-sending it unchanged with an update is fine
+    unchanged(api, lambda: api.w.upsert({'properties': [{'id': P['tags'], 'type': 'tag'}]}), WriteError)
+    api.w.upsert({'properties': [{'id': P['tags'], 'type': 'multi_tags', 'name': 'again'}]}, author='a')
+    assert api.a.get_properties(id=P['tags'])[0].name == 'again'
 
 
 def test_refusals(api):
@@ -136,7 +135,7 @@ def test_allocate_then_write_with_the_reserved_ids(api):
     assert resp['property_groups'] == [{'id': g, 'name': 'G'}] and resp['tags'][0]['id'] == t2
     assert api.a.get_properties(id=api.P['num'])[0].property_group_id == g
     with pytest.raises(WriteError):
-        api.w.allocate('commits', 1)          # structural tables are allocatable since step 4
+        api.w.allocate('commits', 1)          # commits are not allocatable
 
 
 def test_property_delete_takes_its_tag_list_and_undo_restores_it(api):
@@ -167,7 +166,7 @@ def test_tag_and_group_deletes(api):
     api.w.upsert({'property_groups': [{'id': g, 'name': 'G'}]}, author='a')
     api.w.delete({'empty_property_groups': [g], 'empty_instance_values': [[P['tags'], 1]]}, author='a')
     assert api.a.get_property_groups() == []
-    assert cell(api, P['tags'], 1) == [T['b']]               # empty_*_values are ignored, as today
+    assert cell(api, P['tags'], 1) == [T['b']]               # empty_*_values are ignored
     assert api.w.delete({}, author='a') == {'ok': True, 'reload': False}
 
 
@@ -207,7 +206,7 @@ def test_upsert_and_delete_commits(api):
     assert c.source == 'import' and cell(api, P['text'], 2) == 'v2'
     d = api.w.apply_delete_commit('ui', DeleteCommit(properties={P['text']}), author='bob')
     assert d.author == 'bob' and P['text'] not in {p.id for p in api.a.get_properties()}
-    # structural parts are written since step 4 (test_layout3_adapter_structure.py)
+    # structural parts: test_layout3_adapter_structure.py
     api.w.apply_upsert_commit('import', UpsertCommit(files={1: File(id=1, name='x', folder_id=1, sha1=SHA[0])}))
     assert api.a.get_files(id=1)[0].name == 'x'
 

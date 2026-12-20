@@ -31,7 +31,7 @@ from panoptic.core.databases.data.models import Instance
 from panoptic.core.databases.entity_schema import OP_CREATE, OP_UPDATE
 from panoptic.core.databases.layout3 import codec
 from panoptic.core.databases.layout3.table_ids import INSTANCES, RESERVED_MAX_ID
-from panoptic.core.project.write_group import WriteGroup
+from panoptic.core.project.write_group import WriteGroup, held_open
 
 
 # ---------------------------------------------------------------------------
@@ -369,22 +369,22 @@ class Importer:
             if self.file_key == 'id':
                 self._map_ids(reader, key_data, path_data, file_id_data, relative, row_ids,
                               row_sha1, sha1s, creates, reasons)
-            elif self.file_key == 'file_id':   # storage file id → sha1
+            elif self.file_key == 'file_id':   # content id → sha1
                 wanted = {int(v) for v in key_data if v.strip().isdigit()}
-                hashes = reader.reader.file_hashes(wanted) if wanted else {}
+                hashes = reader.reader.content_hashes(wanted) if wanted else {}
                 sha1_index: dict[int, int] = {}
                 for row, val in enumerate(key_data):
                     val = val.strip()
                     if not val.isdigit():
                         reasons[row] = _MISSING_INVALID_ID
                         continue
-                    fid = int(val)
-                    if fid not in hashes:
+                    cid = int(val)
+                    if cid not in hashes:
                         reasons[row] = _MISSING_FILE_NOT_FOUND
                         continue
-                    i = sha1_index.setdefault(fid, len(sha1s))
+                    i = sha1_index.setdefault(cid, len(sha1s))
                     if i == len(sha1s):
-                        sha1s.append(hashes[fid])
+                        sha1s.append(hashes[cid])
                     row_ids[row] = i
                 row_sha1 = row_ids
             else:  # 'path': file path → sha1
@@ -427,9 +427,12 @@ class Importer:
 
         - the id is a whole number >= 1 (instance ids are not reserved for the system: only
           property and tag list ids are, see table_ids.RESERVED_MAX_ID);
-        - the id was never used: no entity_log row for it (a deleted instance, or one whose
-          creation was undone, keeps its log rows; the writer refuses to create it again),
-          and no instance has it as its key;
+        - the id is not in use: no row in ``instances`` (any row: a deleted or undone instance
+          keeps its dead row) and no entity_log row for it (the writer refuses to create it
+          again), else ``deleted``. An erased instance is forgotten (no row, no log row): its
+          id is like one never used;
+        - no instance holds it as its key: alive ``key_taken``, dead ``deleted`` (a dead row
+          keeps its key; an erased row is gone, its key free);
         - the row's file_id cell names a known file (the instance gets it, with its first
           path), or else its path cell names a known path (the instance gets that path's
           file and the path).
@@ -491,41 +494,38 @@ class Importer:
                 reasons[row] = _MISSING_INVALID_ID
                 continue
             if n not in created:
-                if reader.conn.execute("SELECT 1 FROM entity_log WHERE table_id = ? AND k1 = ? LIMIT 1",
-                                       (INSTANCES, n)).fetchone():
-                    reasons[row] = _MISSING_DELETED
-                    continue
-                if reader.conn.execute("SELECT 1 FROM instances WHERE key = ?", (str(n),)).fetchone():
-                    reasons[row] = _MISSING_KEY_TAKEN
+                why = _id_refused(reader.conn, n)
+                if why is not None:
+                    reasons[row] = why
                     continue
             found = row_file(row)
             if isinstance(found, str):
                 # a later row of a new instance with no file: it adds no image
                 reasons[row] = _MISSING_DUPLICATE if n in created and found == _MISSING_NO_PATH else found
                 continue
-            sha1, path_id = found
+            sha1, file_id = found
             if sha1 in created.get(n, ()):
                 reasons[row] = _MISSING_FILE_TWICE
                 continue
             created.setdefault(n, set()).add(sha1)
-            creates[row] = Instance(id=n, file_id=path_id, sha1=sha1)
+            creates[row] = Instance(id=n, file_id=file_id, sha1=sha1)
             row_ids[row] = n
             row_sha1[row] = sha1_at(sha1)
 
     @staticmethod
     def _files_by_id(reader, cells: list[str]) -> dict[int, tuple[str, int | None]]:
-        """Storage file id → (sha1, its first path id, present first; None without a path)
+        """Content id → (sha1, its first file id, present first; None without a path)
         for the file ids of ``cells`` that exist."""
         wanted = sorted({int(c.strip()) for c in cells if c.strip().isdigit()})
         if not wanted:
             return {}
-        hashes = reader.reader.file_hashes(wanted)
+        hashes = reader.reader.content_hashes(wanted)
         first: dict[int, int] = {}
-        for path_id, fid in reader.conn.execute(
-                "SELECT id, file_id FROM file_paths WHERE file_id IN (SELECT value FROM json_each(?)) "
-                "ORDER BY status, id", (str(list(hashes)),)):
-            first.setdefault(fid, path_id)
-        return {fid: (h, first.get(fid)) for fid, h in hashes.items()}
+        for file_id, cid in reader.conn.execute(
+                "SELECT id, content_id FROM files WHERE deleted = 0 AND content_id IN "
+                "(SELECT value FROM json_each(?)) ORDER BY status, id", (str(list(hashes)),)):
+            first.setdefault(cid, file_id)
+        return {cid: (h, first.get(cid)) for cid, h in hashes.items()}
 
     # ------------------------------------------------------------------
     # Step 3: read CSV data and commit to DB
@@ -762,10 +762,24 @@ def _created_counts(creates: dict[int, Instance]) -> tuple[int, int]:
     return n, len(creates) - n
 
 
+def _id_refused(conn, n: int) -> str | None:
+    """Why a CSV row cannot create the instance `n`, None when it can:
+    the id was used (a row, any state, or log rows) → ``deleted``; its key `str(n)` is held by
+    an alive instance → ``key_taken``, by a dead one → ``deleted`` (an erased row is gone)."""
+    if conn.execute("SELECT 1 FROM instances WHERE id = ?  -- any row", (n,)).fetchone() or \
+            conn.execute("SELECT 1 FROM entity_log WHERE table_id = ? AND k1 = ? LIMIT 1",
+                         (INSTANCES, n)).fetchone():
+        return _MISSING_DELETED
+    row = conn.execute("SELECT deleted FROM instances WHERE key = ?  -- any row", (str(n),)).fetchone()
+    if row is not None:
+        return _MISSING_DELETED if row[0] else _MISSING_KEY_TAKEN
+    return None
+
+
 def _existing(conn, table: str, ids) -> set[int]:
     """The ids of ``ids`` that ``table`` has (alive rows)."""
     return {r[0] for r in conn.execute(
-        f"SELECT id FROM {table} WHERE id IN (SELECT value FROM json_each(?))",
+        f"SELECT id FROM {table} WHERE deleted = 0 AND id IN (SELECT value FROM json_each(?))",
         (json.dumps(sorted(ids)),))}
 
 
@@ -916,17 +930,19 @@ class CsvImport:
         Stop iterating to stop the import.
         """
         try:
-            yield from self._run()
+            # the whole CSV import is one undoable group (explicit, not the thread's unit:
+            # this generator yields between commits); open until it ends, so no compaction
+            # splits it
+            group = WriteGroup()
+            with held_open(group):
+                yield from self._run(group)
         finally:
             if self.delete_file:
                 _delete_upload(self.file_path)
 
-    def _run(self) -> Iterator[tuple[int, int]]:
+    def _run(self, group: WriteGroup) -> Iterator[tuple[int, int]]:
         project = self.project
         props   = self.props
-        # D5: the whole CSV import is one undoable group (explicit, not the thread's unit:
-        # this generator yields between commits)
-        group   = WriteGroup()
         if not props and not self.creates:
             print("[import] no columns to import — aborting")
             return
@@ -1006,29 +1022,28 @@ class CsvImport:
         verify_mapping would give it now (``skipped``):
 
         - an instance deleted since: ``deleted``;
-        - a new id taken since: ``deleted`` (deleted, or its creation undone), ``key_taken``
-          (another instance has it as its key); an id created since (the same CSV imported
-          meanwhile) is no longer created, the row writes to that instance;
-        - an image purged since: ``file_not_found`` (key id: only the row's image values are
+        - a new id taken since: ``deleted`` (a row holds the id, alive or dead, or log rows; or
+          a dead instance holds it as its key), ``key_taken`` (an alive instance has it as its
+          key); an id created since (the same CSV imported meanwhile) is no longer created,
+          the row writes to that instance;
+        - a content deleted or erased since: ``file_not_found`` (key id: only the row's content values are
           dropped, unless the row creates its instance with that image).
 
         A file path deleted since is no longer given to the instance the row creates.
         """
         with self.project._data_reader() as reader, reader.snapshot():
             conn = reader.conn
-            images = reader.reader.file_ids(self.sha1s)
+            images = reader.reader.content_ids(self.sha1s)
             gone = {i for i, h in enumerate(self.sha1s) if h not in images}
             alive = logged = keyed = paths = set()
             if self.key == 'id':
                 ids = {n for n in self.row_ids if n != _NO_INSTANCE}
                 new = {i.id for i in self.creates.values()}
                 alive = _existing(conn, 'instances', ids)
-                logged = {n for n in new - alive if conn.execute(
-                    "SELECT 1 FROM entity_log WHERE table_id = ? AND k1 = ? LIMIT 1",
-                    (INSTANCES, n)).fetchone()}
-                keyed = {n for n in new - alive if conn.execute(
-                    "SELECT 1 FROM instances WHERE key = ?", (str(n),)).fetchone()}
-                paths = _existing(conn, 'file_paths',
+                why = {n: _id_refused(conn, n) for n in new - alive}
+                logged = {n for n, w in why.items() if w == _MISSING_DELETED}
+                keyed = {n for n, w in why.items() if w == _MISSING_KEY_TAKEN}
+                paths = _existing(conn, 'files',
                                   {i.file_id for i in self.creates.values() if i.file_id})
         for row, n in enumerate(self.row_ids):
             if n == _NO_INSTANCE:
@@ -1088,7 +1103,7 @@ class CsvImport:
                 try:
                     value = parse(cells_row[col] if col < len(cells_row) else '')
                     if value is not None and prop.dtype not in _TAG_TYPES:
-                        # 01 §7 rule 9, checked per cell: one bad cell must not refuse the
+                        # layout §7 rule 9, checked per cell: one bad cell must not refuse the
                         # whole commit (e.g. a date the writer cannot read)
                         codec.check_value(prop.dtype, value)
                 except ValueError:

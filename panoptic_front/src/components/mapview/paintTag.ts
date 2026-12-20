@@ -32,7 +32,7 @@ export async function paintTag(propertyId: number, tagId: number, sha1s: string[
     const columnStore = rows ?? useColumnStore()
     const property = data.properties[propertyId]
     if (!property || !paintableProperty(property)) return
-    // File and subimage rows (opti/sql-changes.md §7 step 4): the rows' own values, file
+    // File and subimage rows: the rows' own values, file
     // properties only; a subimage keeps its own value, not its file's.
     if (columnStore.rowKind !== 'instance') {
         if (property.mode === PropertyMode.id) return

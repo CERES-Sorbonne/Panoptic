@@ -68,10 +68,10 @@ export class CollectionManager implements GroupInspector {
     private stops: WatchStopHandle[] = []
     private boundUpdateInstances = this.updateInstances.bind(this)
 
-    // What the rows are: instances or files (opti/sql-changes.md §6 step 5). Persisted in the
+    // What the rows are: instances or files. Persisted in the
     // CollectionState; missing = 'instance' (tabs saved before file rows).
     get rowKind(): RowKind { return this.state.rowKind ?? 'instance' }
-    // The one place a collection resolves its rows (opti/sql-changes.md §7).
+    // The one place a collection resolves its rows.
     get source(): RowSource { return rowSource(this.rowKind) }
     get col(): RowStore { return this.source.rows }
 

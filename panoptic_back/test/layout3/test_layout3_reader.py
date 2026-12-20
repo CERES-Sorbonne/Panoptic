@@ -1,7 +1,7 @@
-"""Layout 3 reader: column loads, identity, schema and structure reads, changes since a
-sequence in one snapshot, tombstone cleanup (layout3_plan.md step 5).
+"""Reader: column loads, identity, schema and structure reads, changes since a
+sequence in one snapshot, dead-cell erase.
 
-Structural rows are inserted with plain SQL by the 01 §3 DDL (step 4 has no writer yet).
+Structural rows are inserted with plain SQL by the layout §3 DDL.
 """
 import sqlite3
 
@@ -9,11 +9,11 @@ import pytest
 
 from layout3_harness import SHA, Db, add_structure
 from panoptic.core.databases.layout3 import codec
-from panoptic.core.databases.layout3.reader import Reader, ReaderError, drop_tombstones
+from panoptic.core.databases.layout3.reader import Reader, ReaderError, erase_dead_cells
 from panoptic.core.databases.layout3.schema import open_data_db, write_transaction
 from panoptic.core.databases.layout3.table_ids import (
-    SET_PROPERTY_IDS, SYSTEM_PROPERTY_IDS, SYSTEM_PROPERTY_ROWS,
-    FILE_VALUES, INSTANCE_TAG_VALUES, INSTANCE_VALUES, PROPERTIES, TAGS, TAG_LISTS,
+    SYSTEM_PROPERTY_IDS, SYSTEM_PROPERTY_ROWS,
+    CONTENT_VALUES, INSTANCE_TAG_VALUES, INSTANCE_VALUES, PROPERTIES, TAGS, TAG_LISTS,
 )
 from panoptic.core.databases.layout3.writer import Delete, Create, Update, Value
 
@@ -66,9 +66,9 @@ def test_wrong_stored_type_is_skipped_and_counted(db):
     """An outside writer's value of the wrong SQLite type is no value (note 05 §3.2)."""
     r = Reader(db.conn)
     db.commit(Value(db.NUM, 1, 5))
-    db.conn.execute("INSERT INTO instance_values VALUES (?, 2, 'twelve', 1), (?, 3, X'00', 1)",
+    db.conn.execute("INSERT INTO instance_values (property_id, instance_id, value, sequence) VALUES (?, 2, 'twelve', 1), (?, 3, X'00', 1)",
                     (db.NUM, db.NUM))
-    db.conn.execute("INSERT INTO instance_values VALUES (?, 1, 2, 1)", (db.TEXT,))
+    db.conn.execute("INSERT INTO instance_values (property_id, instance_id, value, sequence) VALUES (?, 1, 2, 1)", (db.TEXT,))
     col = r.load_column(db.NUM, count_skipped=True)
     assert (col.ids, col.values, col.skipped) == ([1], [5], 2)
     assert r.load_column(db.TEXT, count_skipped=True).skipped == 1
@@ -80,8 +80,8 @@ def test_checkbox_and_tag_cells_need_their_exact_type(db):
     c = db.commit(Create(PROPERTIES, -1, {'dtype': 'checkbox', 'mode': 'instance', 'name': 'cb'}))
     cb = c.new_ids[(PROPERTIES, -1)]
     db.commit(Value(cb, 1, True), Value(cb, 2, False))
-    db.conn.execute("INSERT INTO instance_values VALUES (?, 3, 2, 1), (?, 4, 1.0, 1)", (cb, cb))
-    db.conn.execute("INSERT INTO instance_values VALUES (?, 3, 0, 1)", (db.MONO,))
+    db.conn.execute("INSERT INTO instance_values (property_id, instance_id, value, sequence) VALUES (?, 3, 2, 1), (?, 4, 1.0, 1)", (cb, cb))
+    db.conn.execute("INSERT INTO instance_values (property_id, instance_id, value, sequence) VALUES (?, 3, 0, 1)", (db.MONO,))
     col = r.load_column(cb, count_skipped=True)
     assert (col.ids, col.values, col.skipped) == ([1, 2], [1, 0], 2)
     assert r.load_column(db.MONO, count_skipped=True).skipped == 1   # tag ids start at 1
@@ -95,7 +95,7 @@ def test_column_of_unknown_or_dead_property_is_refused(db):
     with pytest.raises(ReaderError):
         r.load_column(db.NUM)
     with pytest.raises(ReaderError, match='system property'):
-        r.load_column(SYSTEM_PROPERTY_IDS['id'])   # created with the file (step 7)
+        r.load_column(SYSTEM_PROPERTY_IDS['id'])   # created with the file
 
 
 # ---------------------------------------------------------------------------------------------
@@ -109,17 +109,17 @@ def test_instance_image_map_and_hashes(db):
     m = r.instance_files()
     assert m.instance_ids == [*range(1, 10)]
     assert m.offsets == [*range(0, 9), 10]
-    assert m.file_ids == [*range(1, 9), 1, 3]               # position order
+    assert m.content_ids == [*range(1, 9), 1, 3]               # position order
     assert m.lists()[9] == [(1, None), (3, None)] and 10 not in m.lists()
     assert r.instance_files(ids=[9, 2]).lists() == {2: [(2, 2)], 9: [(1, None), (3, None)]}
-    assert r.instances(ids=[10])[0]['files'] == []
-    assert r.file_hashes([1, 3]) == {1: SHA[0], 3: SHA[2]}
-    assert r.file_ids([SHA[1], SHA[3], 'f' * 40]) == {SHA[1]: 2, SHA[3]: 4}
+    assert r.instances(ids=[10])[0]['contents'] == []
+    assert r.content_hashes([1, 3]) == {1: SHA[0], 3: SHA[2]}
+    assert r.content_ids([SHA[1], SHA[3], 'f' * 40]) == {SHA[1]: 2, SHA[3]: 4}
 
 
 def test_hash_of_another_algorithm_is_left_out(db):
-    db.conn.execute("INSERT INTO files (kind, id, hash, size, sequence) VALUES (1, 20, X'02AABB', 0, 1)")
-    assert 20 not in Reader(db.conn).file_hashes()
+    db.conn.execute("INSERT INTO contents (kind, id, hash, size, sequence) VALUES (1, 20, X'02AABB', 0, 1)")
+    assert 20 not in Reader(db.conn).content_hashes()
 
 
 def test_schema_reads(db):
@@ -129,9 +129,7 @@ def test_schema_reads(db):
     db.commit(Update(TAGS, db.A2, {'parents': [db.A1]}))
     tags = r.tags()
     assert tags[db.A2]['parents'] == [db.A1] and tags[db.A1]['parents'] == []
-    # the three set lists (1-3) are created with the file (01 §3 notes, sets)
-    assert set(r.tag_lists()) == {1, 2, 3, db.LIST_A, db.LIST_M, db.LIST_I}
-    assert set(r.set_properties()) == {'instance_sets', 'file_sets', 'subimage_sets'}
+    assert set(r.tag_lists()) == {db.LIST_A, db.LIST_M, db.LIST_I}
     assert r.property_groups() == {}
 
 
@@ -157,15 +155,15 @@ def test_structure_reads_filter(db):
     r = Reader(db.conn)
     assert [f['id'] for f in r.files(folder_ids=[2])] == [2, 4]
     assert [f['id'] for f in r.files(ids=[3, 4], folder_ids=[1])] == [3]
-    assert [i['id'] for i in r.instances(path_ids=[2, 3])] == [2, 3]
-    assert r.instances(ids=[1])[0] == {'id': 1, 'key': '1', 'files': [(1, 1)],
+    assert [i['id'] for i in r.instances(file_ids=[2, 3])] == [2, 3]
+    assert r.instances(ids=[1])[0] == {'id': 1, 'key': '1', 'contents': [(1, 1)],
                                        'sequence': r.instances(ids=[1])[0]['sequence']}
 
 
 # ---------------------------------------------------------------------------------------------
 # changes since
 
-def test_changes_since_values_tombstones_and_tag_cells(db):
+def test_changes_since_values_deletes_and_tag_cells(db):
     r = Reader(db.conn)
     db.commit(Value(db.NUM, 1, 1), Value(db.TAGS, 1, [db.A1, db.A2]), Value(db.TEXT, 2, 'x'))
     s = r.sequence()
@@ -173,11 +171,11 @@ def test_changes_since_values_tombstones_and_tag_cells(db):
               Value(db.IMG_MONO, 2, db.I1))
     ch = r.changes_since(s)
     assert ch.since == s and ch.sequence == r.sequence() == s + 1
-    assert sorted(t[:4] for t in ch.tombstones) == sorted([
+    assert sorted(t[:4] for t in ch.dead_rows) == sorted([
         (INSTANCE_VALUES, db.NUM, 1, 0), (INSTANCE_TAG_VALUES, db.TAGS, 1, db.A1)])
     assert [v[:3] for v in ch.values[INSTANCE_VALUES]] == [(db.TEXT, 3, 'y')]
-    assert [v[:3] for v in ch.values[FILE_VALUES]] == [(db.IMG_MONO, 2, db.I1)]
-    # the multi_tags cell touched (a tombstone, no new row) comes whole
+    assert [v[:3] for v in ch.values[CONTENT_VALUES]] == [(db.IMG_MONO, 2, db.I1)]
+    # the multi_tags cell touched (a dead row, no new row) comes whole
     assert ch.tag_cells == {(INSTANCE_TAG_VALUES, db.TAGS, 1): [db.A2]}
     assert ch.small == {}                  # no schema change in the window
     assert ch.instances == [] and ch.files == []
@@ -191,7 +189,7 @@ def test_changes_since_reads_small_tables_whole_when_changed(db):
     assert set(ch.small) == {'properties'}
     assert len(ch.small['properties']) == 7 + len(SYSTEM_PROPERTY_ROWS)   # whole (7 + the system rows)
     s = r.sequence()
-    db.delete(TAG_LISTS, db.LIST_M)                  # a tombstone, no row left
+    db.delete(TAG_LISTS, db.LIST_M)                  # a dead row, no live row left
     ch = r.changes_since(s)
     assert 'tag_lists' in ch.small and db.LIST_M not in ch.small['tag_lists']
     assert r.tags_of_lists([db.LIST_M]) == {db.M1, db.M2, db.M3}
@@ -201,32 +199,32 @@ def test_changes_since_structural_rows(db):
     r = Reader(db.conn)
     s = r.sequence()
     with write_transaction(db.conn) as (cur, seq):
-        cur.execute("INSERT INTO files (kind, id, hash, size, sequence) VALUES (1, 9, ?, 1, ?)",
+        cur.execute("INSERT INTO contents (kind, id, hash, size, sequence) VALUES (1, 9, ?, 1, ?)",
                     (codec.hash_from_hex(SHA[8]), seq))
-        cur.execute("INSERT INTO file_paths (id, folder_id, file_id, name, size, mtime, created_at, "
+        cur.execute("INSERT INTO files (id, folder_id, content_id, name, size, mtime, created_at, "
                     "status, sequence) VALUES (9, 2, 9, 'n.jpg', 0, 0, 0, 0, ?)", (seq,))
         cur.execute("INSERT INTO instances (id, key, sequence) VALUES (9, '9', ?)", (seq,))
         cur.execute("INSERT INTO instance_files VALUES (9, 0, 9, 9)")
         cur.execute("UPDATE file_sources SET name = 'renamed', sequence = ? WHERE id = 1", (seq,))
     ch = r.changes_since(s)
-    assert [x['id'] for x in ch.images] == [9]
+    assert [x['id'] for x in ch.contents] == [9]
     assert [x['id'] for x in ch.files] == [9]
     assert [x['id'] for x in ch.instances] == [9]
-    assert ch.instances[0]['files'] == [(9, 9)] and ch.instance_lists == {9: [(9, 9)]}
+    assert ch.instances[0]['contents'] == [(9, 9)] and ch.instance_lists == {9: [(9, 9)]}
     assert ch.small['file_sources'][1]['name'] == 'renamed'
 
 
-def test_deleted_then_set_again_is_a_tombstone_and_a_row(db):
-    """Readers rule 2: the window holds both; applied in order, the set wins."""
+def test_deleted_then_set_again_is_only_a_row(db):
+    """Readers rule 2: a cell that died and came back in the window is one row, alive (the dead
+    row is the same row, alive again): no delete."""
     r = Reader(db.conn)
     db.set_num(1)
     s = r.sequence()
     db.set_num(None)
     db.set_num(2)
     ch = r.changes_since(s)
-    assert [t[:4] for t in ch.tombstones] == [(INSTANCE_VALUES, db.NUM, 1, 0)]
+    assert ch.dead_rows == []
     assert [v[:3] for v in ch.values[INSTANCE_VALUES]] == [(db.NUM, 1, 2)]
-    assert ch.tombstones[0][4] < ch.values[INSTANCE_VALUES][0][3]
 
 
 def test_changes_since_reads_one_snapshot_while_a_writer_commits(db, tmp_path, monkeypatch):
@@ -245,12 +243,12 @@ def test_changes_since_reads_one_snapshot_while_a_writer_commits(db, tmp_path, m
 
     def write_in_the_middle(self, ch):
         if not wrote:
-            # values, tag rows and tombstones are already read; structure and schema are not
+            # values, tag rows and dead rows are already read; structure and schema are not
             c = other.writer.commit('ui', 'bob', [Value(db.NUM, 3, 3), Value(db.NUM, 1, None),
                                                   Value(db.TAGS, 2, [db.A1]),
                                                   Update(PROPERTIES, db.TEXT, {'name': 'late'})])
             with write_transaction(other.conn) as (cur, seq):
-                cur.execute("UPDATE instance_files SET path_id = NULL WHERE instance_id = 4")
+                cur.execute("UPDATE instance_files SET file_id = NULL WHERE instance_id = 4")
                 cur.execute("UPDATE instances SET sequence = ? WHERE id = 4", (seq,))
             wrote.append(c)
         return real(self, ch)
@@ -261,14 +259,14 @@ def test_changes_since_reads_one_snapshot_while_a_writer_commits(db, tmp_path, m
     assert wrote
     assert ch.sequence == s + 1                 # the sequence of what was read
     assert [v[:3] for v in ch.values[INSTANCE_VALUES]] == [(db.NUM, 2, 2)]
-    assert ch.tombstones == [] and ch.tag_cells == {} and ch.instances == [] and ch.small == {}
-    stamps = [t[4] for t in ch.tombstones] + [v[3] for rows in ch.values.values() for v in rows]
+    assert ch.dead_rows == [] and ch.tag_cells == {} and ch.instances == [] and ch.small == {}
+    stamps = [t[4] for t in ch.dead_rows] + [v[3] for rows in ch.values.values() for v in rows]
     assert max(stamps) <= ch.sequence
     # the next catch-up, from the returned sequence, gets the write and nothing twice
     nxt = r.changes_since(ch.sequence)
     assert nxt.sequence == ch.sequence + 2
     assert sorted(v[:3] for v in nxt.values[INSTANCE_VALUES]) == [(db.NUM, 3, 3)]
-    assert [t[:4] for t in nxt.tombstones] == [(INSTANCE_VALUES, db.NUM, 1, 0)]
+    assert [t[:4] for t in nxt.dead_rows] == [(INSTANCE_VALUES, db.NUM, 1, 0)]
     assert nxt.tag_cells == {(INSTANCE_TAG_VALUES, db.TAGS, 2): [db.A1]}
     assert [i['id'] for i in nxt.instances] == [4]
     assert nxt.small['properties'][db.TEXT]['name'] == 'late'
@@ -289,21 +287,42 @@ def test_snapshot_is_reentrant_and_stable(db, tmp_path):
 
 
 # ---------------------------------------------------------------------------------------------
-# tombstone cleanup
+# dead-cell erase
 
-def test_drop_tombstones_at_open_and_below_a_sequence(db):
+def test_erase_dead_cells_at_open_and_below_a_sequence(db):
     r = Reader(db.conn)
     db.set_num(1)
     db.set_num(None)
     mid = r.sequence()
     db.set_tags([db.A1])
     db.set_tags([])
-    assert len(db.tombstones()) == 2
-    assert drop_tombstones(db.conn, below=mid + 1) == 1
-    assert [t[0] for t in db.tombstones()] == [INSTANCE_TAG_VALUES]
+    assert len(db.dead_rows()) == 2
+    assert erase_dead_cells(db.conn, below=mid + 1) == 1
+    assert [t[0] for t in db.dead_rows()] == [INSTANCE_TAG_VALUES]
     seq = r.sequence()
-    assert drop_tombstones(db.conn) == 1
-    assert db.tombstones() == [] and r.sequence() == seq      # not a data change: no sequence
+    assert erase_dead_cells(db.conn) == 1
+    assert db.dead_rows() == [] and r.sequence() == seq      # not a data change: no sequence
     with r.snapshot():
         with pytest.raises(RuntimeError):
-            drop_tombstones(db.conn)
+            erase_dead_cells(db.conn)
+
+
+def test_tag_cells_of_a_dead_tag_stay_hidden(db):
+    """`hidden_cells` reads the dead tags (`tags_dead`); with no dead tag in the property's list
+    `load_column` adds no filter, and the column is the same."""
+    db.set_mono(db.M1, instance=1)
+    db.set_mono(db.M2, instance=2)
+    db.set_tags([db.A1, db.A2], instance=1)
+    r = Reader(db.conn)
+    before = r.load_column(db.MONO), r.load_column(db.TAGS)
+    db.delete(TAGS, db.A3)            # another list: MONO keeps its fast path
+    assert (r.load_column(db.MONO).ids, r.load_column(db.MONO).values) == (before[0].ids, before[0].values)
+    db.delete(TAGS, db.M1)
+    db.delete(TAGS, db.A1)
+    mono, tags = r.load_column(db.MONO), r.load_column(db.TAGS)
+    assert (mono.ids, mono.values) == ([2], [db.M2])
+    assert (tags.ids, tags.values) == ([1], [[db.A2]])
+    db.undo()
+    db.undo()
+    assert r.load_column(db.MONO).values == before[0].values
+    assert r.load_column(db.TAGS).values == before[1].values

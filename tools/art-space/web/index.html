@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Art space</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #0b0b0e; color: #ddd;
+    font: 12px/1.4 system-ui, sans-serif; }
+  canvas { display: block; }
+  #panel { position: fixed; top: 0; right: 0; bottom: 0; width: 290px; overflow-y: auto;
+    background: rgba(18, 18, 22, 0.92); border-left: 1px solid #2a2a30; padding: 10px 12px 40px;
+    box-sizing: border-box; transition: transform .2s; }
+  #panel.hidden { transform: translateX(100%); }
+  #panel h3 { margin: 14px 0 6px; font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: #8a8a96; }
+  .row { display: grid; grid-template-columns: 110px 1fr 46px; gap: 6px; align-items: center; margin: 3px 0; }
+  .row label { color: #bbb; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .row input[type=range] { width: 100%; }
+  .row select { grid-column: 2 / 4; background: #222; color: #ddd; border: 1px solid #333; }
+  .row input[type=color] { grid-column: 2 / 4; width: 100%; height: 20px; border: 0; background: none; }
+  .num { font-family: "JetBrains Mono", ui-monospace, monospace; color: #9ad; text-align: right; }
+  button { background: #2a2a32; color: #ddd; border: 1px solid #3a3a44; padding: 4px 10px; margin: 8px 6px 0 0; cursor: pointer; }
+  #hud { position: fixed; left: 14px; bottom: 12px; pointer-events: none; text-shadow: 0 1px 3px #000; }
+  #hud .name { font-size: 15px; color: #fff; }
+  #hud .style { color: #aaa; }
+  #help { position: fixed; left: 14px; top: 10px; color: #777; pointer-events: none; }
+  #cross { position: fixed; left: 50%; top: 50%; width: 10px; height: 10px; margin: -5px 0 0 -5px;
+    border: 1px solid rgba(255,255,255,.35); border-radius: 50%; pointer-events: none; }
+  #loading { position: fixed; inset: 0; display: grid; place-items: center; font-size: 14px; color: #888; }
+</style>
+</head>
+<body>
+<div id="loading">loading…</div>
+<div id="cross"></div>
+<div id="help">Z Q S D: pan · ↑ ↓: fly in / out · Shift: faster · R: reset · Tab: menu</div>
+<div id="hud"><div class="name"></div><div class="style"></div></div>
+<div id="panel"></div>
+<script type="importmap">{ "imports": { "three": "./vendor/three.module.js" } }</script>
+<script type="module" src="./main.js"></script>
+</body>
+</html>

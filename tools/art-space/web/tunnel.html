@@ -1,0 +1,387 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>How the tunnel works</title>
+<style>
+  body { margin: 0; background: #0b0b0e; color: #ddd; font: 14px/1.5 system-ui, sans-serif; }
+  main { max-width: 1100px; margin: 0 auto; padding: 24px; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  p { color: #aaa; max-width: 760px; }
+  .row { display: flex; gap: 32px; flex-wrap: wrap; align-items: flex-start; margin-top: 16px; }
+  .panel h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .08em; color: #888; margin: 0 0 8px; }
+  #front { position: relative; }
+  .c { position: absolute; width: 44px; height: 44px; border-radius: 4px; display: flex;
+       align-items: center; justify-content: center; font: 600 13px ui-monospace, monospace;
+       color: #000; transition: transform .45s ease, opacity .45s ease; }
+  .c.ring0 { box-shadow: 0 0 0 3px #fff, 0 0 14px 4px #fff8; z-index: 2; }
+  .c.new { outline: 2px dashed #000a; outline-offset: -4px; }
+  .c .z { position: absolute; right: 3px; bottom: 1px; font: 500 9px ui-monospace, monospace; opacity: .65; }
+  #arrows { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; z-index: 5; }
+  .c.mem { opacity: .3; pointer-events: none; }
+  .c.hl { box-shadow: 0 0 0 3px #ff0; z-index: 6; }
+  .ghost { pointer-events: none; }
+  button { background: #222; color: #eee; border: 1px solid #444; border-radius: 6px;
+           padding: 6px 14px; font: inherit; cursor: pointer; margin-right: 6px; }
+  button:hover { background: #333; }
+  .legend { display: flex; gap: 4px; align-items: center; margin-top: 10px; font-size: 12px; color: #888; }
+  .legend span { width: 22px; height: 14px; display: inline-block; border-radius: 2px; }
+  ol { color: #aaa; max-width: 760px; padding-left: 20px; }
+  ol b { color: #eee; }
+  kbd { background: #222; border: 1px solid #444; border-radius: 3px; padding: 0 5px; font-size: 12px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>How the tunnel works (ring mode)</h1>
+  <p>Each square is one image on screen. The big label names the <b>picture</b>: it stays with the picture when it moves, and a new picture
+     gets a new label (dashed outline). The small number in the corner and the colour show its <b>depth</b> (z) in the 3D grid.
+     Arrows show where each picture went in the last step. Orange arrows leave the screen but the picture is remembered
+     (the faded squares around the screen); red arrows leave and the picture is lost. Hover a square to light up its arrow.
+     Pressing <kbd>↑</kbd> pushes every ring of images one ring outward. The outer ring falls off the screen, and the centre
+     gets images one layer deeper. Repeat it and the screen becomes a funnel: deep in the middle, shallow at the edges.
+     Pan with <kbd>←</kbd> <kbd>→</kbd> or <kbd>A</kbd> <kbd>D</kbd> <kbd>W</kbd> <kbd>S</kbd>. The rings are squares around the one white-outlined centre cell, which is fixed to the screen.</p>
+
+  <div>
+    <button id="fw">↑ deeper</button>
+    <button id="bk">↓ back</button>
+    <button id="pl">← pan</button>
+    <button id="pr">pan →</button>
+    <button id="pu">pan up</button>
+    <button id="pd">pan down</button>
+    <button id="rs">reset</button>
+    <label style="color:#aaa;margin-right:10px"><input type="checkbox" id="showArrows" checked> arrows</label>
+    <label style="color:#aaa;margin-right:10px">pan mode
+      <select id="mode" style="background:#222;color:#eee;border:1px solid #444;border-radius:4px">
+        <option value="hole" selected>hole pans with the camera</option>
+        <option value="remember">remember off-screen images</option>
+        <option value="forget">forget off-screen images (viewer today)</option>
+      </select></label>
+    <span id="info" style="color:#888"></span>
+  </div>
+
+  <div class="row">
+    <div class="panel">
+      <h2>What you see (front)</h2>
+      <div id="front"></div>
+      <div class="legend" id="legend"></div>
+    </div>
+    <div class="panel">
+      <h2>Side cut through the middle row</h2>
+      <svg id="side"></svg>
+      <div style="font-size:12px;color:#888;max-width:420px">Columns = x across the screen, rows = depth going down.
+        Filled = the image shown on screen for that column. The eye looks down from above; the filled cells trace the tunnel's shape.</div>
+    </div>
+  </div>
+
+  <h2 style="font-size:15px;margin-top:28px">One ↑ step, in order</h2>
+  <ol>
+    <li><b>Outer ring leaves.</b> Images on the border have nowhere further out to go, so they fade out.</li>
+    <li><b>Every other image moves one ring out.</b> It keeps its picture, it just slides away from the centre (corner images move sideways).</li>
+    <li><b>Gaps are filled sideways.</b> An outer ring has more cells than the ring inside it, so some cells get no image from inside.
+        They take the 3D neighbour of the image next to them, at the same depth.</li>
+    <li><b>The centre goes one layer deeper.</b> The freed middle cells show the images right behind what was there (z + 1).</li>
+  </ol>
+  <p><kbd>↓</kbd> runs this backwards: the centre fades out, every image slides one ring inward, and the border gets images one layer shallower (z − 1).</p>
+  <h2 style="font-size:15px;margin-top:28px">Panning</h2>
+  <ol>
+    <li><b>Every image slides one cell</b>, like a camera moving. Images keep their depth. The row or column on the side you leave goes off screen.</li>
+    <li><b>The new edge comes from memory.</b> If you were there before, the images you saw come back. Only a cell never seen is new:
+        it shows the 3D neighbour of the image next to it, at that image's depth.</li>
+    <li><b>The rings stay on the screen.</b> Rings are always counted from the screen centre, not from the deep images.
+        After a pan the deep part sits off-centre, and the next <kbd>↑</kbd> starts a new hole at the screen centre,
+        one layer deeper than whatever image is there now. The old deep part keeps getting pushed outward, so the funnel goes lopsided.</li>
+  </ol>
+  <h2 style="font-size:15px;margin-top:28px">Pan modes</h2>
+  <p><b>Hole pans with the camera</b> (default): the view is only the camera position (x, y) and how many steps in you are (k).
+     The screen is always rebuilt as “flat at the camera, then k <kbd>↑</kbd> steps”. So the hole stays centred and straight,
+     neighbours never differ by more than one layer, and panning back or <kbd>↓</kbd> shows exactly what was there.
+     A pan moves the whole funnel through the volume: a picture keeps its name wherever it reappears, because names come from the 3D cell.</p>
+  <h2 style="font-size:15px;margin-top:28px">Remembering off-screen images</h2>
+  <p>With <b>remember off-screen images</b>, nothing that left the screen is thrown away. Pictures live on a plane larger than the screen,
+     and the screen is a window on it. Panning only moves the window, so panning back shows exactly what was there.
+     <kbd>↑</kbd> pushes every remembered picture one ring out from the screen centre, the off-screen ones too, and <kbd>↓</kbd> pulls them all back in,
+     so <kbd>↓</kbd> undoes <kbd>↑</kbd> exactly, even after panning away and back.
+     With <b>forget</b>, everything off screen is dropped after each move: that is how the viewer behaves today.
+     In both of these the hole stays where it was dug, so panning and going deeper makes slanted or jagged tunnels.</p>
+</main>
+<script>
+const W = 11, H = 7, S = 48, MAXZ = 8;
+const hx = (W - 1) / 2, hy = (H - 1) / 2;
+const color = z => `hsl(${200 - z * 22}, 70%, ${70 - z * 4}%)`;
+const ring = (x, y) => Math.max(Math.abs(x), Math.abs(y));   // square rings around the one centre cell
+const on = (x, y) => Math.abs(x) <= hx && Math.abs(y) <= hy;
+const idx = (x, y) => (y + hy) * W + (x + hx);
+// same rules as plane.js: one step toward the centre (ring r -> r - 1)
+const inward = (x, y) => {
+  const r = ring(x, y);
+  if (r === 0) return null;
+  return [Math.abs(x) >= r ? x - Math.sign(x) : x, Math.abs(y) >= r ? y - Math.sign(y) : y];
+};
+// one straight step outward: where the image at (x, y) goes on a forward step; corners leave sideways
+function outward(x, y) {
+  const r = ring(x, y);
+  let ax = Math.abs(x) === r && x !== 0 ? Math.sign(x) : 0, ay = Math.abs(y) === r && y !== 0 ? Math.sign(y) : 0;
+  if (!ax && !ay) ay = 1;   // the centre image moves down
+  if (ax && ay) ay = 0;
+  return [x + ax, y + ay];
+}
+
+const front = document.getElementById('front');
+front.style.width = W * S + 'px'; front.style.height = H * S + 'px';
+const M = 2;   // remembered cells drawn around the screen, in cells
+front.style.margin = `${M * S + 8}px ${M * S + 8}px`;
+
+// The view plane: every picture placed so far, by plane position. The screen is the W × H window around the camera (cu, cv).
+// Ring moves are centred on the camera. Without "remember", everything off screen is dropped after each move (the old behaviour).
+let plane = new Map();   // "u,v" -> { z, id, fresh }
+let cu = 0, cv = 0;
+const K = (u, v) => u + ',' + v;
+const unK = k => k.split(',').map(Number);
+const mode = () => document.getElementById('mode').value;
+const remember = () => mode() !== 'forget';
+// picture names: A..Z, AA..AZ, … in the order pictures appear
+let nextId = 0;
+const newId = () => { let n = nextId++, s = ''; do { s = String.fromCharCode(65 + n % 26) + s; n = Math.floor(n / 26) - 1; } while (n >= 0); return s; };
+let z = [];              // depth per screen cell, for the side cut
+let nodes = [];
+const each = f => { for (let y = -hy; y <= hy; y++) for (let x = -hx; x <= hx; x++) f(x, y, K(x + cu, y + cv)); };
+const trim = map => { for (const k of [...map.keys()]) { const [u, v] = unK(k); if (!on(u - cu, v - cv)) map.delete(k); } };
+
+function place(el, x, y) { el.style.left = (x + hx) * S + 'px'; el.style.top = (y + hy) * S + 'px'; }
+function make(x, y, e, cls) {
+  const el = document.createElement('div');
+  el.className = 'c' + (cls || '') + (e.fresh ? ' new' : '');
+  el.innerHTML = `${e.id}<span class="z">${e.z}</span>`; el.style.background = color(e.z);
+  place(el, x, y); front.appendChild(el); return el;
+}
+// from(x, y): [old x, old y] on screen for a picture that moved, [x, y, 1] to fade in
+function render(from, leaving = []) {
+  const old = nodes; nodes = [];
+  const moves = [];
+  each((x, y, k) => {
+    const el = make(x, y, plane.get(k), ring(x, y) === 0 ? ' ring0' : '');
+    const f = from && from(x, y);
+    if (f && !f[2] && (f[0] !== x || f[1] !== y)) { const m = { fx: f[0], fy: f[1], tx: x, ty: y, el }; moves.push(m); el.onmouseenter = () => hl(m, true); el.onmouseleave = () => hl(m, false); }
+    if (f) { // slide in from where this picture was
+      el.style.transition = 'none';
+      el.style.transform = `translate(${(f[0] - x) * S}px, ${(f[1] - y) * S}px)` + (f[2] ? ' scale(.6)' : '');
+      if (f[2]) el.style.opacity = 0;
+      requestAnimationFrame(() => requestAnimationFrame(() => { el.style.transition = ''; el.style.transform = ''; el.style.opacity = 1; }));
+    }
+    nodes.push(el);
+  });
+  // remembered pictures just around the screen, faded
+  for (let y = -hy - M; y <= hy + M; y++) for (let x = -hx - M; x <= hx + M; x++) {
+    const e = !on(x, y) && plane.get(K(x + cu, y + cv));
+    if (e) { const el = make(x, y, { ...e, fresh: false }, ' mem'); nodes.push(el); }
+  }
+  for (const el of old) { el.classList.add('ghost'); el.style.zIndex = -1; el.style.opacity = 0; setTimeout(() => el.remove(), 500); }
+  z = []; each((x, y, k) => z.push(plane.get(k).z));
+  drawArrows(moves, leaving);
+  drawSide();
+  info.textContent = mode() === 'hole' ? `camera x ${cu} y ${cv} · hole depth k = ${holeK}`
+    : `camera x ${cu} y ${cv} · centre z = ${z[idx(0, 0)]} · remembered off screen: ${plane.size - W * H}`;
+}
+
+// run a move: build(old) returns the new plane (entries keep prev = their plane position before the move); the camera may move
+function run(build) {
+  const old = plane, ou = cu, ov = cv;
+  const onOld = new Map(); each((x, y, k) => onOld.set(old.get(k).id, [x, y]));
+  const next = build(old);
+  if (!next) return;
+  // pictures that were on screen and are now off it
+  const leaving = [];
+  for (const [k, e] of next) {
+    const o = onOld.get(e.id); if (!o) continue;
+    const [u, v] = unK(k), x = u - cu, y = v - cv;
+    if (!on(x, y)) leaving.push({ fx: o[0], fy: o[1], tx: x, ty: y, id: e.id, kept: remember() });
+  }
+  if (mode() === 'forget') trim(next);
+  const src = new Map();
+  for (const [k, e] of next) {
+    const [u, v] = unK(k);
+    if (e.prev) src.set(k, [e.prev[0] - ou, e.prev[1] - ov]);
+    else if (e.slide) src.set(k, [e.slide[0] - cu, e.slide[1] - cv, 1]);
+    else src.set(k, [u - cu, v - cv, 1]);
+    delete e.prev; delete e.slide;
+  }
+  plane = next;
+  render((x, y) => src.get(K(x + cu, y + cv)), leaving);
+}
+const moved = (e, u, v) => ({ z: e.z, id: e.id, fresh: false, prev: [u, v] });
+
+// ---------- "hole" mode: the view is only (camera X, Y, depth k) ----------
+// The screen is always rebuilt as: flat at (X, Y), then k forward steps (plane.js rules, on 3D cells).
+// So the hole is always centred on the camera, and panning or ↓ shows exactly what was there before.
+let holeK = 0;
+const HX = hx + M, HY = hy + M;   // built a bit past the screen, to draw what is just outside
+const onExt = (x, y) => Math.abs(x) <= HX && Math.abs(y) <= HY;
+const C = c => c.join(',');
+// plane.js unique(): avoid one 3D cell twice, search sideways at the same depth
+function unique(c, used, dir) {
+  const tries = [dir, [1, 0], [-1, 0], [0, 1], [0, -1]].filter(d => d[0] || d[1]);
+  for (let k = 1; k <= 8 && used.has(C(c)); k++)
+    for (const d of tries) { const q = [c[0] + d[0] * k, c[1] + d[1] * k, c[2]]; if (!used.has(C(q))) { c = q; break; } }
+  used.add(C(c));
+  return c;
+}
+function holeStep(g) {
+  const next = new Map(), used = new Set([...g.values()].map(C));
+  const all = []; for (let y = -HY; y <= HY; y++) for (let x = -HX; x <= HX; x++) all.push([x, y]);
+  for (const [x, y] of all) { const o = outward(x, y); if (onExt(o[0], o[1])) next.set(K(o[0], o[1]), g.get(K(x, y))); }
+  for (const [x, y] of all) if (ring(x, y) === 0 && !next.has(K(x, y))) { const c = g.get(K(x, y)); next.set(K(x, y), unique([c[0], c[1], Math.min(MAXZ, c[2] + 1)], used, [0, 0])); }
+  for (const [x, y] of all) {
+    if (next.has(K(x, y))) continue;
+    const sIn = inward(x, y), c = g.get(K(sIn[0], sIn[1]));
+    next.set(K(x, y), unique([c[0] + x - sIn[0], c[1] + y - sIn[1], c[2]], used, [x - sIn[0], y - sIn[1]]));
+  }
+  return next;
+}
+const names = new Map();   // 3D cell -> name: the same picture always has the same name
+const nameOf = c => { const k = C(c); if (!names.has(k)) names.set(k, newId()); return names.get(k); };
+function holeView(old) {
+  let g = new Map();
+  for (let y = -HY; y <= HY; y++) for (let x = -HX; x <= HX; x++) g.set(K(x, y), [cu + x, cv + y, 0]);
+  for (let i = 0; i < holeK; i++) g = holeStep(g);
+  const where = new Map(); if (old) for (const [k, e] of old) where.set(e.id, unK(k));
+  const next = new Map();
+  for (const [k, c] of g) {
+    const [x, y] = unK(k), id = nameOf(c), p = where.get(id);
+    next.set(K(x + cu, y + cv), { z: c[2], id, fresh: !!old && !p, prev: p });
+  }
+  return next;
+}
+
+// same rules as plane.js, on the whole plane
+function forward() {
+  if (mode() === 'hole') return run(old => { if (holeK >= MAXZ) return null; holeK++; return holeView(old); });
+  run(old => {
+    if (old.get(K(cu, cv)).z >= MAXZ) return null;
+    const next = new Map();
+    // 1. every picture moves straight out by one ring around the camera
+    for (const [k, e] of old) {
+      const [u, v] = unK(k), [x, y] = outward(u - cu, v - cv);
+      next.set(K(x + cu, y + cv), moved(e, u, v));
+    }
+    each((x, y, k) => {
+      if (next.has(k)) return;
+      // 2. the centre goes one layer deeper
+      if (ring(x, y) === 0) { next.set(k, { z: Math.min(MAXZ, old.get(k).z + 1), id: newId(), fresh: true }); return; }
+      // 3. extra cells of a bigger ring: the 3D neighbour of the picture inside, same depth
+      const s = inward(x, y);
+      next.set(k, { z: old.get(K(s[0] + cu, s[1] + cv)).z, id: newId(), fresh: true });
+    });
+    return next;
+  });
+}
+function back() {
+  if (mode() === 'hole') return run(old => { if (!holeK) return null; holeK--; return holeView(old); });
+  run(old => {
+    let deep = false; each((x, y, k) => { if (old.get(k).z > 0) deep = true; });
+    if (!deep) return null;
+    const next = new Map();
+    // every picture moves straight in by one ring (the inverse of forward); the centre ones fall off
+    for (const [k, e] of old) {
+      const [u, v] = unK(k), x = u - cu, y = v - cv;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const [ox2, oy2] = outward(x + dx, y + dy);
+        if (ox2 === x && oy2 === y) next.set(K(x + dx + cu, y + dy + cv), moved(e, u, v));
+      }
+    }
+    // cells with nothing to pull in (the border, when nothing is remembered outside) get the nearer layer
+    each((x, y, k) => { if (!next.has(k)) next.set(k, { z: Math.max(0, old.get(k).z - 1), id: newId(), fresh: true }); });
+    return next;
+  });
+}
+// dx, dy: direction the camera moves; the plane stays put
+function pan(dx, dy) {
+  if (mode() === 'hole') return run(old => { cu += dx; cv += dy; return holeView(old); });
+  run(old => {
+    const next = new Map();
+    for (const [k, e] of old) { const [u, v] = unK(k); next.set(k, moved(e, u, v)); }
+    cu += dx; cv += dy;
+    // cells never seen: the 3D neighbour of the picture they continue, at its depth
+    each((x, y, k) => {
+      if (next.has(k)) return;
+      const u = x + cu, v = y + cv;
+      next.set(k, { z: next.get(K(u - dx, v - dy)).z, id: newId(), fresh: true, slide: [u + dx, v + dy] });
+    });
+    return next;
+  });
+}
+function reset() {
+  plane = new Map(); cu = cv = 0; nextId = 0; holeK = 0; names.clear();
+  if (mode() === 'hole') { plane = holeView(null); for (const e of plane.values()) delete e.prev; }
+  else each((x, y, k) => plane.set(k, { z: 0, id: newId(), fresh: false }));
+  render();
+}
+
+const arrows = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+arrows.id = 'arrows'; arrows.setAttribute('width', W * S); arrows.setAttribute('height', H * S);
+front.appendChild(arrows);
+const cx = x => (x + hx) * S + 22, cy = y => (y + hy) * S + 22;
+function arrow(m, col, cls) {
+  const x1 = cx(m.fx), y1 = cy(m.fy), x2 = cx(m.tx), y2 = cy(m.ty);
+  const L = Math.hypot(x2 - x1, y2 - y1), ux = (x2 - x1) / L, uy = (y2 - y1) / L;
+  // start/end a bit inside the squares so the head is visible
+  const a = 8, b = 10, ex = x2 - ux * b, ey = y2 - uy * b;
+  return `<g class="${cls}"><line x1="${x1 + ux * a}" y1="${y1 + uy * a}" x2="${ex}" y2="${ey}" stroke="${col}" stroke-width="2"/>
+    <polygon points="${ex + ux * 6},${ey + uy * 6} ${ex - uy * 4},${ey + ux * 4} ${ex + uy * 4},${ey - ux * 4}" fill="${col}"/></g>`;
+}
+let lastMoves = [], lastLeaving = [];
+function drawArrows(moves, leaving) {
+  lastMoves = moves; lastLeaving = leaving;
+  if (!document.getElementById('showArrows').checked) { arrows.innerHTML = ''; return; }
+  let s = '';
+  moves.forEach((m, k) => { m.k = k; s += arrow(m, '#fffc', 'mv mv' + k); });
+  for (const m of leaving) {
+    if (m.kept) { s += arrow(m, '#fb4', 'out'); continue; }
+    s += arrow(m, '#f55', 'out') + `<text x="${cx(m.tx)}" y="${cy(m.ty) + 4}" fill="#f55" font-size="11" font-family="ui-monospace,monospace" text-anchor="middle">${m.id}</text>`;
+  }
+  arrows.innerHTML = s;
+}
+function hl(m, on) {
+  m.el.classList.toggle('hl', on);
+  const g = arrows.querySelector('.mv' + m.k);
+  if (g) g.querySelectorAll('line,polygon').forEach(e => { e.setAttribute('stroke', on ? '#ff0' : '#fffc'); if (e.tagName === 'polygon') e.setAttribute('fill', on ? '#ff0' : '#fffc'); e.setAttribute('stroke-width', on ? 3 : 2); });
+}
+document.getElementById('showArrows').onchange = () => drawArrows(lastMoves, lastLeaving);
+
+const side = document.getElementById('side'), CS = 30;
+side.setAttribute('width', W * CS + 20); side.setAttribute('height', (MAXZ + 1) * CS + 50);
+function drawSide() {
+  let s = `<text x="${W * CS / 2 + 10}" y="14" fill="#888" font-size="12" text-anchor="middle">👁 eye</text>`;
+  for (let d = 0; d <= MAXZ; d++) {
+    s += `<text x="0" y="${36 + d * CS + 19}" fill="#555" font-size="10">${d}</text>`;
+    for (let x = -hx; x <= hx; x++) {
+      const vis = z[idx(x, 0)] === d;
+      const px = 14 + (x + hx) * CS, py = 36 + d * CS;
+      s += `<rect x="${px}" y="${py}" width="${CS - 3}" height="${CS - 3}" rx="3"
+             fill="${vis ? color(d) : (d < z[idx(x, 0)] ? '#1a1a20' : '#121216')}"
+             stroke="${vis ? '#fff' : 'none'}" stroke-width="${vis ? 1 : 0}"/>`;
+    }
+  }
+  // tunnel outline: line through visible cells
+  const pts = []; for (let x = -hx; x <= hx; x++) pts.push(`${14 + (x + hx) * CS + CS / 2 - 1.5},${36 + z[idx(x, 0)] * CS + CS / 2 - 1.5}`);
+  s += `<polyline points="${pts.join(' ')}" fill="none" stroke="#fff8" stroke-dasharray="4 3"/>`;
+  side.innerHTML = s;
+}
+const legend = document.getElementById('legend');
+legend.innerHTML = 'depth ' + Array.from({ length: MAXZ + 1 }, (_, d) => `<span style="background:${color(d)}"></span>`).join('') + ' deep';
+const info = document.getElementById('info');
+document.getElementById('fw').onclick = forward;
+document.getElementById('bk').onclick = back;
+document.getElementById('pl').onclick = () => pan(-1, 0);
+document.getElementById('pr').onclick = () => pan(1, 0);
+document.getElementById('pu').onclick = () => pan(0, -1);
+document.getElementById('pd').onclick = () => pan(0, 1);
+document.getElementById('rs').onclick = reset;
+document.getElementById('mode').onchange = reset;
+const keys = { ArrowUp: forward, ArrowDown: back, ArrowLeft: () => pan(-1, 0), ArrowRight: () => pan(1, 0),
+  a: () => pan(-1, 0), q: () => pan(-1, 0), d: () => pan(1, 0), w: () => pan(0, -1), z: () => pan(0, -1), s: () => pan(0, 1) };
+addEventListener('keydown', e => { const f = keys[e.key] || keys[e.key.toLowerCase()]; if (f) { f(); e.preventDefault(); } });
+reset();
+</script>
+</body>
+</html>

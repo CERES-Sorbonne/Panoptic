@@ -1,5 +1,5 @@
 /**
- * R2 — row sources (opti/sql-changes.md §7 step 1).
+ * R2 — row sources.
  *
  * - Instance rows read a file property through the cover index (instance slot → file slot) in
  *   the file rows: a view, so a write to the file shows on every instance of it at once.

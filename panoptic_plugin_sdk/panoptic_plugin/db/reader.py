@@ -75,7 +75,7 @@ def select_rows(conn, table: s.Table | str, columns, **filters) -> list[tuple]:
 
 def get_entities(conn, table: s.Table, state: int = 1, **filters) -> list:
     """Port of EntitySchema.get: on logged tables state=1 keeps live rows (create/update),
-    state=-1 tombstones, state=0 everything."""
+    state=-1 deleted rows, state=0 everything."""
     if table.logged and 'operation' not in filters:
         if state == 1:
             filters['operation'] = [s.OP_CREATE, s.OP_UPDATE]
@@ -85,7 +85,7 @@ def get_entities(conn, table: s.Table, state: int = 1, **filters) -> list:
 
 
 def get_by_pk(conn, table: s.Table, pks: list) -> list:
-    """Rows (tombstones included) for a list of pks (scalars or tuples)."""
+    """Rows (deleted rows included) for a list of pks (scalars or tuples)."""
     if not pks:
         return []
     n = len(table.pk)
@@ -110,7 +110,7 @@ class ProjectReader:
     """Read-only access to a project's databases.
 
     Each data.db read is one snapshot; ``with reader.snapshot():`` makes several reads of one
-    thread share one (01 §7 readers rule 1). Inside a write unit (``ProjectData.write_unit``)
+    thread share one (layout §7 readers rule 1). Inside a write unit (``ProjectData.write_unit``)
     ``property`` / ``find_property`` / ``get_tags(id=...)`` also answer from the unit's buffer
     (09 §5.3); the other reads show the file as it is.
     """
@@ -146,7 +146,7 @@ class ProjectReader:
     # ------------------------------------------------------------------
 
     def _get(self, name: str, filters: dict) -> list:
-        # v2 `state`: 1 alive rows (all layout 3 rows are), -1 tombstones (not served), 0 all
+        # v2 `state`: 1 alive rows (all layout 3 rows are), -1 deleted rows (not served), 0 all
         state = filters.pop('state', 1)
         if state == -1:
             return []
@@ -187,7 +187,7 @@ class ProjectReader:
         return self._get('get_sha1_values', filters)
 
     def get_file_values(self, **filters) -> list[m.FileValue]:
-        """Always empty: file-mode properties no longer exist (layout 3, D7)."""
+        """Always empty: file-mode properties no longer exist (layout 3)."""
         return []
 
     def get_instance_tag_values(self, **filters) -> list[m.InstanceTagValue]:
@@ -229,7 +229,7 @@ class ProjectReader:
     def folder_subtree(self, root_folder_id: int) -> list[int]:
         """Ids of a folder and all its descendants."""
         children: dict[int, list[int]] = {}
-        for fid, parent in self._data().execute("SELECT id, parent FROM folders").fetchall():
+        for fid, parent in self._data().execute("SELECT id, parent FROM folders WHERE deleted = 0").fetchall():
             if parent is not None:
                 children.setdefault(parent, []).append(fid)
         out, frontier = [root_folder_id], [root_folder_id]
@@ -269,25 +269,34 @@ class ProjectReader:
         return dict(zip(ids, vals))
 
     # ------------------------------------------------------------------
-    # data.db — layout 5: subimages, cells by row id, sets (09 §5.1, `layout3.plugin_api`)
-    # Rows are named by id; ``level`` is 'instance' | 'file' | 'subimage' (None: the
-    # property's first level; 'image' is accepted for 'file'); subimage coordinates are fractions 0..1.
+    # data.db — layout 7: subcontents, cells by row id (09 §5.1, `layout3.plugin_api`)
+    # Rows are named by id; ``level`` is 'instance' | 'file' | 'subcontent' (None: any content
+    # of a 'file' property; 'image' is accepted for 'file', 'subimage' for 'subcontent');
+    # subcontent coordinates are fractions 0..1 of the root content's frame.
     # ------------------------------------------------------------------
 
     def _reader(self) -> Reader:
         return Reader(self._data())
 
+    def subcontents(self, parent_ids: list[int] | None = None, ids: list[int] | None = None,
+                    root_ids: list[int] | None = None) -> list[dict]:
+        """Subcontent rows {id, parent_id, root_id, label, x0, y0, x1, y1, polygon}
+        (fractions 0..1 of the root's frame), by id."""
+        return l5.read_subcontents(self._reader(), None if parent_ids is None else list(parent_ids),
+                                   None if ids is None else list(ids),
+                                   None if root_ids is None else list(root_ids))
+
     def subimages(self, file_ids: list[int] | None = None, ids: list[int] | None = None, *,
                   image_ids: list[int] | None = None) -> list[dict]:
-        """Subimage rows {id, file_id, x0, y0, x1, y1} (fractions 0..1), by id. `image_id`
-        repeats `file_id`, and `image_ids=` is accepted for `file_ids=` (older names)."""
+        """`subcontents` under the root contents `file_ids`, at any depth (the layout 6 name;
+        `file_id` and `image_id` repeat `root_id`, `image_ids=` is accepted for `file_ids=`)."""
         if file_ids is None:
             file_ids = image_ids
         return l5.read_subimages(self._reader(), None if file_ids is None else list(file_ids),
                                  None if ids is None else list(ids))
 
     # ------------------------------------------------------------------
-    # data.db — files: the content, one per hash (`files.id`). A scan makes files and no
+    # data.db — files: the content, one per hash (`contents.id`). A scan makes files and no
     # instance, so a compute over the project's images walks files. Same names as the
     # backend's plugin interface.
     # ------------------------------------------------------------------
@@ -296,15 +305,15 @@ class ProjectReader:
         """Files by id: {file_id, sha1, kind, size, path_ids, paths} (hex sha1, full paths,
         present ones first). `ids`: only these files; `folder_id`: files with a path in that
         folder or under it. Files with no instance are listed."""
-        return l5.read_files(self._reader(), None if ids is None else list(ids), folder_id)
+        return l5.read_contents(self._reader(), None if ids is None else list(ids), folder_id)
 
     def file_sha1s(self, file_ids: list[int] | None = None) -> dict[int, str]:
         """{file id: hex sha1} (all files when None)."""
-        return self._reader().file_hashes(None if file_ids is None else list(file_ids))
+        return self._reader().content_hashes(None if file_ids is None else list(file_ids))
 
     def file_ids_of(self, sha1s: list[str]) -> dict[str, int]:
         """{hex sha1: file id} for the hashes that have a file."""
-        return self._reader().file_ids(list(sha1s))
+        return self._reader().content_ids(list(sha1s))
 
     def files_of(self, ctx) -> list[int]:
         """File ids an action was called on: `ctx.file_ids`, else the cover files of
@@ -313,8 +322,8 @@ class ProjectReader:
             return list(dict.fromkeys(ctx.file_ids))
         r = self._reader()
         if ctx.instance_ids:
-            return l5.cover_files(r, list(dict.fromkeys(ctx.instance_ids)))
-        return [fid for (fid,) in r.conn.execute("SELECT id FROM files ORDER BY id")]
+            return l5.cover_contents(r, list(dict.fromkeys(ctx.instance_ids)))
+        return [fid for (fid,) in r.conn.execute("SELECT id FROM contents WHERE deleted = 0 ORDER BY id")]
 
     def sha1s_of(self, ctx) -> list[str]:
         """Hex sha1s of files_of(ctx), distinct, in that order."""
@@ -331,14 +340,6 @@ class ProjectReader:
         """{row id: value} of one property at one level. Weighted cells are lists of
         (tag id, weight), multi_tags cells lists of tag ids."""
         return l5.read_values(self._reader(), property_id, level, ids)
-
-    def sets(self, kind: str) -> dict[str, int]:
-        """{set name: set id} of a kind ('instance' | 'file' | 'subimage'; 'image' = 'file')."""
-        return l5.read_sets(self._reader(), kind)
-
-    def set_members(self, kind: str, set_id: int, direct: bool = False) -> list[int]:
-        """Row ids in a set and its sub-sets, distinct, ascending (`direct=True`: own members only)."""
-        return l5.read_members(self._reader(), kind, set_id, direct)
 
     # ------------------------------------------------------------------
     # data.db — files on disk

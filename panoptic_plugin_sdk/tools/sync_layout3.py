@@ -1,4 +1,4 @@
-"""Copy the backend's data.db layout 3 core into the SDK (layout3_plan.md step 7b).
+"""Copy the backend's data.db layout 3 core into the SDK.
 
 The SDK cannot import `panoptic`, so `panoptic_plugin/db/layout3/` holds copies of the backend
 modules, with their imports rewritten: layout 3 imports become relative ones, the v2 structs,
@@ -17,7 +17,7 @@ BACKEND = SDK.parent / 'panoptic_back' / 'panoptic' / 'core' / 'databases' / 'la
 TARGET = SDK / 'panoptic_plugin' / 'db' / 'layout3'
 
 MODULES = ('errors', 'table_ids', 'codec', 'schema', 'resolver', 'writer', 'reader',
-           'adapter', 'adapter_writes', 'placeholders', 'plugin_api')
+           'adapter', 'adapter_writes', 'placeholders', 'plugin_api', 'schema_v7')
 
 HEADER = "# Copied from panoptic_back/panoptic/core/databases/layout3/{name}.py by tools/sync_layout3.py.\n" \
          "# Do not edit: change the backend module, then run the tool.\n"

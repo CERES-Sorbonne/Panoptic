@@ -1,6 +1,6 @@
-"""Scan bookkeeping in project.db (opti/02-storage.md §3, note 04).
+"""Scan bookkeeping in project.db (opti/02-storage.md §3).
 
-data.db holds the current facts about files (`file_paths.status`, `size`, `mtime`,
+data.db holds the current facts about files (`files.status`, `size`, `mtime`,
 `folders.status`); the history of the scans that found them is app state and lives here.
 Ids of data.db rows (`source_id`, `folder_id`, `path_id`, `old_file_id`) are plain integers:
 there is no foreign key across files.
@@ -30,8 +30,8 @@ PENDING_CHANGES_SQL = """
 CREATE TABLE IF NOT EXISTS pending_changes (
   id INTEGER PRIMARY KEY,
   scan_id INTEGER NOT NULL,           -- scans.id
-  path_id INTEGER NOT NULL,           -- data.db file_paths.id, already pointing to the new file
-  old_file_id INTEGER NOT NULL,       -- data.db files.id, the file before the change
+  path_id INTEGER NOT NULL,           -- data.db files.id, its content already the new one
+  old_file_id INTEGER NOT NULL,       -- data.db contents.id, the content before the change
   decision INTEGER                    -- NULL open, 0 values follow, 1 new picture
 ) STRICT;
 CREATE INDEX IF NOT EXISTS pending_changes_path ON pending_changes(path_id);
@@ -40,7 +40,7 @@ CREATE INDEX IF NOT EXISTS pending_changes_path ON pending_changes(path_id);
 # The scans that last set a path's status and that found it as new.
 PATH_SCANS_SQL = """
 CREATE TABLE IF NOT EXISTS path_scans (
-  path_id INTEGER PRIMARY KEY,        -- data.db file_paths.id
+  path_id INTEGER PRIMARY KEY,        -- data.db files.id
   added_scan_id INTEGER,              -- scans.id, the scan that found it as new
   status_scan_id INTEGER              -- scans.id, the scan or failed read that set its status
 ) STRICT;
@@ -96,11 +96,11 @@ def finish_scan(cur, scan_id: int, finished_at: int | None = None, new_count=Non
          changed_count, back_count, scan_id))
 
 
-def replace_pending_changes(cur, scan_id: int, scope_path_ids, changes) -> None:
+def replace_pending_changes(cur, scan_id: int, scope_file_ids, changes) -> None:
     """Rebuild `pending_changes` for the paths of a rescan's scope: `changes` is a list of
     `(path_id, old_file_id)`, open (no decision yet)."""
     cur.execute("DELETE FROM pending_changes WHERE path_id IN (SELECT value FROM json_each(?))",
-                (json.dumps(list(scope_path_ids)),))
+                (json.dumps(list(scope_file_ids)),))
     cur.executemany("INSERT INTO pending_changes (scan_id, path_id, old_file_id, decision) "
                     "VALUES (?, ?, ?, NULL)", [(scan_id, p, f) for p, f in changes])
 
@@ -146,7 +146,7 @@ def pending_changes(conn, open_only: bool = False) -> list[dict]:
         f"SELECT {', '.join(PENDING_CHANGE_COLUMNS)} FROM pending_changes{where} ORDER BY id").fetchall())
 
 
-def pending_old_file_ids(conn) -> set[int]:
+def pending_old_content_ids(conn) -> set[int]:
     """The old files of every pending change, decided or not: compaction keeps them."""
     return {r[0] for r in conn.execute("SELECT old_file_id FROM pending_changes")}
 

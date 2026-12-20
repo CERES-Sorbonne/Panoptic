@@ -1,5 +1,4 @@
-"""Layout 3 API adapter, structural writes (layout3_plan.md step 4): today's structural payloads
-through `ApiWriter` (D5, D8, D21, D24)."""
+"""API adapter, structural writes: the structural payloads through `ApiWriter`."""
 from datetime import datetime
 
 import pytest
@@ -9,7 +8,7 @@ from panoptic.core.databases.data.models import (
     DeleteCommit, File, FileSource, Folder, Instance, InstanceValue, UpsertCommit,
 )
 from panoptic.core.databases.layout3.errors import ConflictError, WriteError
-from panoptic.core.databases.layout3.reader import TombstoneFloor
+from panoptic.core.databases.layout3.reader import DeltaFloor
 from panoptic.core.databases.layout3.replay import replay, result_rows
 
 NEW = ['%040x' % (0xfeed00 + i) for i in range(10)]
@@ -26,7 +25,7 @@ def api(tmp_path):
 
 def v2_import(api, root='/data/new', iiif=False, n=3, author=None):
     """A v2-shaped import: source (root_url None for local), folder tree, files, instances,
-    with ids reserved through `allocate` (D14)."""
+    with ids reserved through `allocate`."""
     (sid,) = api.w.allocate('file_sources', 1)
     f_root, f_sub = api.w.allocate('folders', 2)
     files = api.w.allocate('files', n)
@@ -48,7 +47,7 @@ def test_a_v2_import_is_one_commit_with_d21_naming(api):
     c, sid, f_root, f_sub, files, insts = v2_import(api)
     assert c.source == 'import'
     src = api.a.get_file_sources(id=sid)[0]
-    assert src.root_url == '/data/new' and src.metadata == {'a': 1}      # from its root folder (D21)
+    assert src.root_url == '/data/new' and src.metadata == {'a': 1}      # from its root folder
     folders = {f.id: f for f in api.a.get_folders(source_id=sid)}
     assert api.conn.execute("SELECT name FROM folders WHERE id = ?", (f_root,)).fetchone()[0] == ''
     assert folders[f_root].path == '/data/new' and folders[f_sub].path == '/data/new/x'
@@ -58,7 +57,7 @@ def test_a_v2_import_is_one_commit_with_d21_naming(api):
     assert [(i.id, i.file_id, i.sha1) for i in api.a.get_instances(id=insts)] == \
         [(i, fid, NEW[k]) for k, (i, fid) in enumerate(zip(insts, files))]
     assert api.conn.execute("SELECT key FROM instances WHERE id = ?", (insts[0],)).fetchone()[0] == str(insts[0])
-    # D5: undo takes the whole import away, redo brings it back
+    # undo takes the whole import away, redo brings it back
     assert api.w.undo(None).id == c.id
     assert api.a.get_instances(id=insts) == [] and api.a.get_files(id=files) == []
     api.w.redo(None)
@@ -97,36 +96,37 @@ def test_upsert_commit_with_structure_and_values_is_one_commit(api):
 def test_deletes_are_undoable_commits(api):
     _c, sid, f_root, f_sub, files, insts = v2_import(api, author='alice')
     set_values(api, iv=[(api.P['num'], insts[1], 5)], sv=[(api.P['date'], NEW[1], '2024-01-01T00:00:00.000Z')])
-    # delete folder: one undoable commit for files, folders, their instances and the images
-    # left unused (D23, D24)
+    # delete folder: one undoable commit for its files and folders; the content left with no
+    # file goes too, and the instance that showed only it
     got = api.w.delete_folders([f_sub], author='alice')
-    # the commit id lets Project put the delete in an import's group (step 7, D5)
-    assert got == {'orphan_sha1s': [NEW[1]], 'orphan_file_ids': [], 'commit_id': got['commit_id']}
+    # the commit id lets Project put the delete in an import's group
+    assert got == {'deleted_sha1s': [NEW[1]], 'commit_id': got['commit_id']}
     assert api.a.get_commit_by_id(got['commit_id']).author == 'alice'
     assert api.a.get_instances(id=insts[1]) == []
-    assert api.a.get_sha1_values(sha1=NEW[1], property_id=api.P['date']) == []
-    # undo: instances, their values and the image values are back
     api.w.undo('alice')
     assert [i.id for i in api.a.get_instances(id=insts[1])] == [insts[1]]
     assert api.a.instance_values([insts[1]], [api.P['num']]) == {insts[1]: {api.P['num']: 5}}
     assert api.a.get_sha1_values(sha1=NEW[1], property_id=api.P['date'])[0].value == '2024-01-01T00:00:00.000Z'
     api.w.redo('alice')
     assert api.a.get_instances(id=insts[1]) == []
-    # delete files
+    api.w.undo('alice')
+    # delete files: the content left with no file goes, and its instance
     got = api.w.delete_files([files[0]], author='alice')
-    assert got == {'orphan_sha1s': [NEW[0]], 'orphan_file_ids': [], 'commit_id': got['commit_id']}
+    assert got == {'deleted_sha1s': [NEW[0]], 'commit_id': got['commit_id']}
+    assert api.a.get_instances(id=insts[0]) == []
+    api.w.undo('alice')
     # delete instances: /commit/delete answers reload; undone by the author's undo
     assert api.w.delete({'empty_instances': [1]}, author='alice') == {'ok': True, 'reload': True}
     assert api.a.get_instances(id=1) == []
     api.w.undo('alice')
     assert [i.id for i in api.a.get_instances(id=1)] == [1]
-    # delete a source: with the instances of its files, undoable
+    # delete a source: its folders and files, their contents and instances, undoable
     got = api.w.delete_file_sources([sid], author='alice')
-    assert got['orphan_sha1s'] == [NEW[2]]
+    assert got['deleted_sha1s'] == sorted(NEW[:3])
     assert api.a.get_file_sources(id=sid) == [] and api.a.get_instances(id=insts) == []
     api.w.undo('alice')
     assert [s.id for s in api.a.get_file_sources(id=sid)] == [sid]
-    assert [i.id for i in api.a.get_instances(id=insts[2])] == [insts[2]]
+    assert len(api.a.get_instances(id=insts)) == len(insts)
     # DeleteCommit with structural parts
     api.w.apply_delete_commit('ui', DeleteCommit(instances={2}, properties={api.P['cb']}))
     assert api.a.get_instances(id=2) == [] and api.P['cb'] not in {p.id for p in api.a.get_properties()}
@@ -172,14 +172,16 @@ def test_instances_in_an_upsert_body_are_refused(api):
         api.w.upsert({'instances': [{'id': 9}]})
 
 
-def test_tombstone_floor(api):
+def test_delta_floor(api):
     set_values(api, iv=[(api.P['num'], 1, 1)])
     set_values(api, iv=[(api.P['num'], 1, None)])
     seq = api.a.reader.sequence()
-    floor = TombstoneFloor()
-    assert floor.drop(api.conn) == 0                  # no front known: nothing dropped
+    floor = DeltaFloor()
+    assert floor.erase_seen(api.conn) == 0                  # no front known: nothing dropped
     floor.caught_up('front-a', seq)
     floor.caught_up('front-b', seq - 1)
-    assert floor.drop(api.conn) == 0                  # front-b has not seen the tombstone yet
+    assert floor.erase_seen(api.conn) == 0                  # front-b has not seen the delete yet
+    assert not floor.stale(seq - 1)
     floor.caught_up('front-b', seq)
-    assert floor.drop(api.conn) == 1
+    assert floor.erase_seen(api.conn) == 1
+    assert floor.stale(seq - 1) and not floor.stale(seq)   # a front behind must reload

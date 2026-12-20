@@ -72,7 +72,7 @@ def add_images(path: str | Path, images: list[tuple[str, str, str]], source_dtyp
                instances: bool = True) -> list[m.Instance]:
     """Add ``(folder_path, file_name, sha1)`` images: one ``import`` commit of file sources,
     folders, files and (with ``instances``, one per path) instances, ids reserved in data.db.
-    ``sha1`` is a 40-hex digest. Each new folder path is the root of a file source (D21: one
+    ``sha1`` is a 40-hex digest. Each new folder path is the root of a file source (one
     root per source; the empty default local source takes the first). A real scan makes no
     instance: ``instances=False`` builds such a project. Returns the new instances."""
     path = Path(path)

@@ -3,7 +3,7 @@
 Status 2026-11-06: specification, no implementation. The engine is written from these notes;
 the only code it builds on is the measured prototype in `bench/collection`. It is the compute
 block of the Rust backend (README): it runs in the backend process, next to the storage
-(notes 01, 02) and the web server (note 08).
+(datadb/, note 02) and the web server (note 08).
 
 ## 1. Why move it
 
@@ -27,13 +27,13 @@ the UI thread, and the front only needs the 0.1–0.4 ms slices it displays (not
 
 Moves to the backend, per collection:
 
-- the row kind (image, file or instance, note 03 §7) and the active row set: dead rows and
+- the row kind (image, file or instance, datadb/README.md) and the active row set: dead rows and
   `filterBySelection`;
 - filter (property tree, folders, text query, plugin query scores);
 - sort (property keys, score first);
 - the group tree: `groupBy`, date steps, group sort options, stable ids through the persistent
   value index, tag parent expansion;
-- piles (by image or by file, note 03 §7), the cluster overlay and custom groups (split, merge, move, rename,
+- piles (by image or by file, datadb/README.md), the cluster overlay and custom groups (split, merge, move, rename,
   delete, leftover bucket), and the plugin call that clusters a group;
 - selection, one bitset per selection namespace;
 - navigation: what the iterators do today (next/previous image or group, find an image, the
@@ -64,11 +64,11 @@ Stays in the front:
   (`CollectionState` with the row kind and `pile_by` + `FilterState` + `SortState` +
   `GroupState` + custom groups and cluster overlay), the computed stages and a revision.
 - **Scope**: the rows a collection starts from, set with the tab: every row of its kind, or the
-  union of one or more sets of that kind, each with its sub-sets (note 01 §3, sets). Several
-  sets are always a union: the scope is not a filter, it limits the starting rows, and the
-  filters refine within it. The `active` stage starts from the scope. A scope lets the store
-  load only the scope's cells (note 05 §10). Saving a selection as a set (`add_to_set` with the
-  selected ids) gives a scope back later.
+  union of the rows holding one or more tags of one tag property, each with its child tags
+  (datadb layout §3, members of a tag). Several tags are always a union: the scope is not a filter, it
+  limits the starting rows, and the filters refine within it. The `active` stage starts from the
+  scope. A scope lets the store load only the scope's cells (note 05 §10). Saving a selection as
+  a tag on the selected rows gives a scope back later.
 - **Stages**: `active → filtered → sorted → tree → piles/overlay`. Each stage is an immutable
   `Arc` value computed from the previous one. A state change recomputes from the first stage it
   affects.

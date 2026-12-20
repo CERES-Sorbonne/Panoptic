@@ -1,70 +1,104 @@
-"""Layout 6 plugin API, shared part (09 §5): subimages, cells by row id and level, weighted
-tags, sets. Used by the backend's in-process interface (`core/plugin/plugin_interface.py`)
+"""Plugin API, shared part (09 §5): subcontents, cells by row id and level, weighted
+tags. Used by the backend's in-process interface (`core/plugin/plugin_interface.py`)
 and by the SDK (`panoptic_plugin.project`, copied by tools/sync_layout3.py), so both take the
 same arguments and build the same writer changes.
 
 Conventions:
 
-- Rows are named by their layout id: instance, file or subimage id (never a sha1).
-- Files are the content (one per hash, `files.id`); instances are samples holding files.
-  A scan makes files only. `read_files` lists files, `cover_files` gives an instance's
-  first file.
-- `level` is 'instance', 'file' or 'subimage'; None = the property's mode's first level
-  (instances for an 'instance' property, files for a 'file' property). Subimage cells
-  belong to the 'file' properties. 'image' is accepted for 'file' (its name before the
-  user_version 6 rename), so plugins written against it keep working.
-- Subimage coordinates are fractions of the EXIF-rotated frame, 0..1, given and returned as
-  `(x0, y0, x1, y1)`. Stored as integers in 1/10000 (`codec.coord_from_fraction`, rounded once
-  at write; a read gives `stored / 10000`).
+- Rows are named by their layout id: instance or content id (never a sha1).
+- The plugin API's 'file' is a root content (one per hash, `contents.id`); instances are
+  samples holding them. A scan makes root contents only. `read_contents` lists them (with
+  their files, the API's paths), `cover_contents` gives an instance's first content.
+- A subcontent (layout §3 notes, subcontents) is a content with a parent (a root content or
+  another subcontent), a zone and a label: `subcontent_rows` creates them, `read_subcontents`
+  lists them. Its id is a content id, its cells are the 'file' properties' cells.
+  'subimage' is the name of the subcontents before user_version 7 (`subimage_rows`,
+  `read_subimages` and level 'subimage' still work).
+- `level` is 'instance', 'file' (root contents) or 'subcontent'. A read with None takes the
+  mode's first level (instances, or root contents); a write with None takes any row of the
+  property's mode. 'image' is accepted for 'file', 'subimage' for 'subcontent'.
+- Zone coordinates are fractions of the root content's EXIF-rotated frame, 0..1, given and
+  returned as `(x0, y0, x1, y1)`; a polygon as a flat `[x, y, x, y, …]` of fractions. Stored
+  as integers in 1/10000 (`codec.coord_from_fraction`, rounded once at write; a read gives
+  `stored / 10000`).
 - A weighted cell is a list of `(tag id, weight)`, weight in 0..1.
-- A set kind is 'instance', 'file' (or 'image', same) or 'subimage'; a set is a tag of the kind's set list,
-  membership a tag row of the kind's set property (01 §3 notes, sets).
 """
 import json
 import numbers
 
 from panoptic.core.databases.layout3 import codec
-from panoptic.core.databases.layout3.errors import WriteError
 from panoptic.core.databases.layout3.reader import Reader
 from panoptic.core.databases.layout3.table_ids import (
-    LEVEL_FILE, LEVEL_IMAGE_ALIAS, LEVEL_SUBIMAGE, MODE_LEVELS, SET_SYSTEM_KEYS, SUBIMAGES, SYSTEM_KEY_FILE_SETS,
-    SYSTEM_KEY_INSTANCE_SETS, SYSTEM_KEY_SUBIMAGE_SETS, TAGS,
+    CONTENTS, LEVEL_SUBCONTENT, MODE_LEVELS, canonical_level,
 )
-from panoptic.core.databases.layout3.writer import Create, Delete, TagRow, Value
+from panoptic.core.databases.layout3.writer import Create, Delete, Value
 
-SET_KINDS = {'instance': SYSTEM_KEY_INSTANCE_SETS, 'file': SYSTEM_KEY_FILE_SETS,
-             'image': SYSTEM_KEY_FILE_SETS, 'subimage': SYSTEM_KEY_SUBIMAGE_SETS}
 TAG_ROW_DTYPES = frozenset({codec.TAG, codec.MULTI_TAGS})
+LEVEL_SUBIMAGE = 'subimage'   # the subcontent level's name before user_version 7
 
 
-# --- subimages ---------------------------------------------------------------------------------
+# --- subcontents -------------------------------------------------------------------------------
 
 def rect(x0, y0, x1, y1) -> tuple:
     """Fractions 0..1 → stored coordinates (1/10000), checked."""
     return codec.check_rect(*(codec.coord_from_fraction(c) for c in (x0, y0, x1, y1)))
 
 
-def subimage_rows(ids, rects) -> list:
-    """`Create` writes of subimages `ids` (reserved ids) from `(file_id, x0, y0, x1, y1)`."""
+def polygon(points, box) -> list | None:
+    """A flat list of fractions `[x, y, x, y, …]` → stored coordinates, checked inside `box`
+    (stored coordinates); None stays None."""
+    if points is None:
+        return None
+    return codec.check_polygon([codec.coord_from_fraction(c) for c in points], box)
+
+
+def subcontent_rows(ids, parents, boxes, labels=None, polygons=None) -> list:
+    """`Create` writes of new subcontents `ids` (reserved content ids, or placeholders): each
+    with its parent content, its box `(x0, y0, x1, y1)` in fractions, and its label and polygon
+    (a flat list of fractions) when given."""
+    ids, parents, boxes = list(ids), list(parents), list(boxes)
+    labels = [None] * len(ids) if labels is None else list(labels)
+    polygons = [None] * len(ids) if polygons is None else list(polygons)
+    if not len(ids) == len(parents) == len(boxes) == len(labels) == len(polygons):
+        raise ValueError("subcontents: one parent, box, label and polygon per id")
     out = []
-    for sid, r in zip(ids, rects):
-        file_id, *coords = r
-        x0, y0, x1, y1 = rect(*coords)
-        out.append(Create(SUBIMAGES, sid, {'file_id': file_id, 'x0': x0, 'y0': y0, 'x1': x1, 'y1': y1}))
+    for sid, parent, box, label, points in zip(ids, parents, boxes, labels, polygons):
+        stored = rect(*box)
+        out.append(Create(CONTENTS, sid, {'parent_id': parent, 'label': label,
+                                          **dict(zip(('x0', 'y0', 'x1', 'y1'), stored)),
+                                          'polygon': polygon(points, stored)}))
     return out
 
 
-def subimage_deletes(ids) -> list:
-    return [Delete(SUBIMAGES, sid) for sid in dict.fromkeys(ids)]
+def subimage_rows(ids, rects, labels=None) -> list:
+    """`subcontent_rows` from `(content_id, x0, y0, x1, y1)` tuples (the layout 6 shape)."""
+    rects = [tuple(r) for r in rects]
+    return subcontent_rows(ids, [r[0] for r in rects], [r[1:] for r in rects], labels)
 
 
-def read_subimages(reader: Reader, file_ids=None, ids=None) -> list[dict]:
-    """Subimage rows `{id, file_id, x0, y0, x1, y1}`, coordinates as fractions, by id.
-    `image_id` repeats `file_id` (its name before the files rename), for older plugins."""
+def subcontent_deletes(ids) -> list:
+    """Deletes of subcontents (or any contents): their own subcontents die with them."""
+    return [Delete(CONTENTS, sid) for sid in dict.fromkeys(ids)]
+
+
+subimage_deletes = subcontent_deletes
+
+
+def read_subcontents(reader: Reader, parent_ids=None, ids=None, root_ids=None) -> list[dict]:
+    """The alive subcontents, by id: `{id, parent_id, root_id, label, x0, y0, x1, y1,
+    polygon}`, coordinates as fractions of the root's frame. `file_id` and `image_id` repeat
+    `root_id` (the layout 6 names), for older plugins."""
     m = codec.COORD_MAX
-    return [{'id': r['id'], 'file_id': r['file_id'], 'image_id': r['file_id'], 'x0': r['x0'] / m, 'y0': r['y0'] / m,
-             'x1': r['x1'] / m, 'y1': r['y1'] / m}
-            for r in reader.subimages(ids=ids, file_ids=file_ids)]
+    return [{'id': r['id'], 'parent_id': r['parent_id'], 'root_id': r['root_id'],
+             'file_id': r['root_id'], 'image_id': r['root_id'], 'label': r['label'],
+             'x0': r['x0'] / m, 'y0': r['y0'] / m, 'x1': r['x1'] / m, 'y1': r['y1'] / m,
+             'polygon': None if r['polygon'] is None else [c / m for c in r['polygon']]}
+            for r in reader.subcontents(ids=ids, parent_ids=parent_ids, root_ids=root_ids)]
+
+
+def read_subimages(reader: Reader, content_ids=None, ids=None) -> list[dict]:
+    """`read_subcontents` of the subcontents under the contents `content_ids` (at any depth)."""
+    return read_subcontents(reader, ids=ids, root_ids=content_ids)
 
 
 # --- files -------------------------------------------------------------------------------------
@@ -72,7 +106,7 @@ def read_subimages(reader: Reader, file_ids=None, ids=None) -> list[dict]:
 def folder_subtree(reader: Reader, root_folder_id: int) -> list[int]:
     """`root_folder_id` and the ids of every folder under it."""
     children: dict[int, list[int]] = {}
-    for fid, parent in reader.conn.execute("SELECT id, parent FROM folders"):
+    for fid, parent in reader.conn.execute("SELECT id, parent FROM folders WHERE deleted = 0"):
         if parent is not None:
             children.setdefault(parent, []).append(fid)
     out, seen, todo = [root_folder_id], {root_folder_id}, [root_folder_id]
@@ -85,7 +119,7 @@ def folder_subtree(reader: Reader, root_folder_id: int) -> list[int]:
     return out
 
 
-def read_files(reader: Reader, ids=None, folder_id=None) -> list[dict]:
+def read_contents(reader: Reader, ids=None, folder_id=None) -> list[dict]:
     """Files (the content, one per hash), by id: `{file_id, sha1, kind, size, path_ids,
     paths}`. `sha1` is hex (None for another hash algorithm); `path_ids` / `paths` list the
     file's paths (full paths), present ones first. `ids` keeps the given files;
@@ -93,38 +127,39 @@ def read_files(reader: Reader, ids=None, folder_id=None) -> list[dict]:
     listed too."""
     from .adapter import Adapter   # its path rule (IIIF names that are URLs)
     with reader.snapshot():
-        file_ids = None if ids is None else {int(i) for i in ids}
-        path_rows = None
+        content_ids = None if ids is None else {int(i) for i in ids}
+        file_rows = None
         if folder_id is not None:
-            path_rows = reader.files(folder_ids=folder_subtree(reader, folder_id))
-            under = {p['file_id'] for p in path_rows}
-            file_ids = under if file_ids is None else file_ids & under
-        if file_ids is not None and not file_ids:
+            file_rows = reader.files(folder_ids=folder_subtree(reader, folder_id))
+            under = {p['content_id'] for p in file_rows}
+            content_ids = under if content_ids is None else content_ids & under
+        if content_ids is not None and not content_ids:
             return []
         hashes = reader.conn.execute(
-            "SELECT id, kind, hash, size FROM files ORDER BY id").fetchall() if file_ids is None else \
-            reader.conn.execute("SELECT id, kind, hash, size FROM files WHERE id IN "
-                                "(SELECT value FROM json_each(?)) ORDER BY id",
-                                (_ids_json(sorted(file_ids)),)).fetchall()
-        if file_ids is None:
-            path_rows = reader.files()
+            "SELECT id, kind, hash, size FROM contents WHERE hash IS NOT NULL AND deleted = 0 ORDER BY id").fetchall() \
+            if content_ids is None else \
+            reader.conn.execute("SELECT id, kind, hash, size FROM contents WHERE id IN "
+                                "(SELECT value FROM json_each(?)) AND hash IS NOT NULL AND deleted = 0 ORDER BY id",
+                                (_ids_json(sorted(content_ids)),)).fetchall()
+        if content_ids is None:
+            file_rows = reader.files()
         else:
-            path_rows = [r for r in reader.conn.execute(
-                "SELECT id FROM file_paths WHERE file_id IN (SELECT value FROM json_each(?))",
-                (_ids_json(sorted(file_ids)),))]
-            path_rows = reader.files(ids=[r[0] for r in path_rows]) if path_rows else []
+            file_rows = [r for r in reader.conn.execute(
+                "SELECT id FROM files WHERE deleted = 0 AND content_id IN (SELECT value FROM json_each(?))",
+                (_ids_json(sorted(content_ids)),))]
+            file_rows = reader.files(ids=[r[0] for r in file_rows]) if file_rows else []
         sources = reader.file_sources()
         folders = reader.folders(sources)
     folder_paths = {fid: f['path'] for fid, f in folders.items()}
     dtypes = {fid: (sources.get(f['source_id']) or {}).get('dtype') for fid, f in folders.items()}
-    by_file: dict[int, list[dict]] = {}
-    for p in path_rows:
-        by_file.setdefault(p['file_id'], []).append(p)
+    by_content: dict[int, list[dict]] = {}
+    for p in file_rows:
+        by_content.setdefault(p['content_id'], []).append(p)
     out = []
-    for fid, kind, blob, size in hashes:
+    for cid, kind, blob, size in hashes:
         blob = bytes(blob)
-        ps = sorted(by_file.get(fid, []), key=lambda p: (p['status'], p['id']))
-        out.append({'file_id': fid,
+        ps = sorted(by_content.get(cid, []), key=lambda p: (p['status'], p['id']))
+        out.append({'file_id': cid,
                     'sha1': blob[1:].hex() if len(blob) == 21 and blob[0] == codec.HASH_SHA1 else None,
                     'kind': kind, 'size': size, 'path_ids': [p['id'] for p in ps],
                     'paths': [Adapter._file_path(p, folder_paths, dtypes) for p in ps]})
@@ -135,22 +170,25 @@ def _ids_json(ids) -> str:
     return json.dumps([int(i) for i in ids])
 
 
-def cover_files(reader: Reader, instance_ids) -> list[int]:
-    """The cover file (first file) of each instance, distinct, in instance order."""
+def cover_contents(reader: Reader, instance_ids) -> list[int]:
+    """The cover content (first content) of each instance, distinct, in instance order."""
     m = reader.instance_files(list(instance_ids))
-    covers = {iid: m.file_ids[m.offsets[k]] for k, iid in enumerate(m.instance_ids)
+    covers = {iid: m.content_ids[m.offsets[k]] for k, iid in enumerate(m.instance_ids)
               if m.offsets[k] < m.offsets[k + 1]}
     return list(dict.fromkeys(covers[i] for i in instance_ids if i in covers))
 
 
-def max_file_id(reader: Reader) -> int:
-    """The highest file id in use (0 when there is none): files made later have higher ids."""
-    return reader.conn.execute("SELECT COALESCE(MAX(id), 0) FROM files").fetchone()[0]
+def max_content_id(reader: Reader) -> int:
+    """The highest root content id in use (0 when there is none): contents made later have
+    higher ids."""
+    return reader.conn.execute(
+        "SELECT COALESCE(MAX(id), 0) FROM contents WHERE hash IS NOT NULL AND deleted = 0").fetchone()[0]
 
 
-def files_after(reader: Reader, after_id: int) -> list[int]:
-    """Ids of the files made after file `after_id` (`max_file_id`), ascending."""
-    return [r[0] for r in reader.conn.execute("SELECT id FROM files WHERE id > ? ORDER BY id", (after_id,))]
+def contents_after(reader: Reader, after_id: int) -> list[int]:
+    """Ids of the root contents made after content `after_id` (`max_content_id`), ascending."""
+    return [r[0] for r in reader.conn.execute(
+        "SELECT id FROM contents WHERE id > ? AND hash IS NOT NULL AND deleted = 0 ORDER BY id", (after_id,))]
 
 
 # --- cells -------------------------------------------------------------------------------------
@@ -163,10 +201,9 @@ def _prop(reader: Reader, pid: int, pending: dict | None = None) -> dict:
 
 
 def level_of(prop: dict, level) -> str:
-    """The row level of a write or read on `prop` (None: the mode's first level)."""
+    """The row level of a read on `prop` (None: the mode's first level), old names mapped."""
     levels = MODE_LEVELS.get(prop['mode'], ())
-    if level == LEVEL_IMAGE_ALIAS:
-        level = LEVEL_FILE
+    level = canonical_level(level)
     if level is None:
         return levels[0]
     if level not in levels:
@@ -182,7 +219,7 @@ def value_changes(reader: Reader, pid: int, cells, level=None, dtypes=None,
     prop = _prop(reader, pid, pending)
     if dtypes is not None and prop['dtype'] not in dtypes:
         raise ValueError(f"property {pid} has dtype {prop['dtype']!r}, not one of {sorted(dtypes)}")
-    lv = level_of(prop, level)
+    lv = None if level is None else level_of(prop, level)   # None: any row of the mode
     out = []
     for row_id, value in cells.items():
         if prop['dtype'] == codec.TAG and isinstance(value, (list, tuple, set, frozenset)):
@@ -206,56 +243,6 @@ def read_values(reader: Reader, pid: int, level=None, ids=None) -> dict:
     return dict(zip(col.ids, col.values))
 
 
-# --- sets --------------------------------------------------------------------------------------
-
-def set_property(reader: Reader, kind: str) -> dict:
-    if kind not in SET_KINDS:
-        raise ValueError(f"set kind is one of {sorted(SET_KINDS)}, not {kind!r}")
-    prop = reader.set_properties().get(SET_KINDS[kind])
-    if prop is None:
-        raise WriteError(f"no {SET_KINDS[kind]} property in this file")
-    return prop
-
-
-def read_sets(reader: Reader, kind: str) -> dict[str, int]:
-    """`{set name: set id}` of one kind (ties on a name: the lowest id)."""
-    list_id = set_property(reader, kind)['tag_list_id']
-    out: dict[str, int] = {}
-    for tid, t in sorted(reader.tags().items()):
-        if t['list_id'] == list_id:
-            out.setdefault(t['value'], tid)
-    return out
-
-
-def set_tag_row(reader: Reader, kind: str, tag_id: int, name: str, parent: int | None = None) -> Create:
-    """The `Create` of set `name` of `kind` under reserved tag id `tag_id`, a sub-set of
-    `parent` when given (the writer checks the tree)."""
-    if not isinstance(name, str) or not name:
-        raise ValueError("a set name is a non-empty string")
-    list_id = set_property(reader, kind)['tag_list_id']
-    return Create(TAGS, tag_id, {'list_id': list_id, 'value': name, 'parents': [] if parent is None else [parent]})
-
-
-def membership_changes(reader: Reader, kind: str, set_id: int, row_ids, add: bool,
-                       new_sets=()) -> list:
-    """`TagRow` writes adding (or removing) rows to set `set_id`: one tag row per row, op 1 if
-    absent / op 3 if present, decided by the writer inside its transaction (no read here).
-    `new_sets` are set ids created in the same unit."""
-    prop = set_property(reader, kind)
-    level = SET_SYSTEM_KEYS[prop['system_key']][1]
-    if set_id not in new_sets:
-        tag = reader.tags().get(set_id)
-        if tag is None or tag['list_id'] != prop['tag_list_id']:
-            raise ValueError(f"{set_id} is not a set of kind {kind!r}")
-    return [TagRow(prop['id'], r, set_id, add, level=level) for r in dict.fromkeys(row_ids)]
-
-
-def read_members(reader: Reader, kind: str, set_id: int, direct: bool = False) -> list[int]:
-    """Row ids in set `set_id` and its sub-sets (`direct=True`: its own members only)."""
-    set_property(reader, kind)   # checks the kind
-    return reader.set_members(SET_KINDS[kind], set_id, direct=direct)
-
-
 def check_row_ids(ids) -> list:
     out = list(ids)
     for i in out:
@@ -264,7 +251,7 @@ def check_row_ids(ids) -> list:
     return out
 
 
-__all__ = ['SET_KINDS', 'LEVEL_SUBIMAGE', 'rect', 'subimage_rows', 'subimage_deletes',
-           'read_subimages', 'folder_subtree', 'read_files', 'cover_files', 'max_file_id',
-           'files_after', 'level_of', 'value_changes', 'read_values', 'set_property',
-           'read_sets', 'set_tag_row', 'membership_changes', 'read_members', 'check_row_ids']
+__all__ = ['LEVEL_SUBIMAGE', 'LEVEL_SUBCONTENT', 'rect', 'polygon', 'subcontent_rows',
+           'subimage_rows', 'subcontent_deletes', 'subimage_deletes', 'read_subcontents',
+           'read_subimages', 'folder_subtree', 'read_contents', 'cover_contents', 'max_content_id',
+           'contents_after', 'level_of', 'value_changes', 'read_values', 'check_row_ids']

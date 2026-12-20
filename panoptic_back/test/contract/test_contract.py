@@ -434,7 +434,7 @@ def test_05_import_folder(ctx):
     assert all(e[2]['project_id'] == c.api.project_id for e in c.sock.since(m, 'tasks'))
     dismiss_finished(c)
 
-    # a scan creates files and paths, no instance (opti/sql-changes.md §6 step 3)
+    # a scan creates files and paths, no instance
     _, lines, _ = c.api.stream_ndjson('/instances/base')
     assert not lines or lines[0].get('total', 0) == 0, lines[:1]
     c.golden.check('05_counts_after_scan', c.api.pget('/counts').json())
@@ -853,15 +853,17 @@ def test_12_tasks_folders(ctx):
     check_error(c, '12_err_action_unknown', c.api.ppost('/action_execute', json={'function': 'nope.fn'}), 404)
     check_error(c, '12_err_plugin_stop_unknown', c.api.ppost('/plugin/stop', json={'name': 'nope'}), 404)
 
-    # deleting a folder is structural: hard delete + reload request
+    # deleting a folder is structural (undoable delete + reload request): the contents left with
+    # no file go, and the instances that showed only them
     deep = c.data['folder_by_path']['b/deep']
+    _, lines, _ = c.api.stream_ndjson('/instances/base')
+    total = lines[0]['total']
     check(c, '12_delete_folder', c.api.pdelete('/folder', params={'folder_id': deep}))
     check(c, '12_folders_after_delete', c.api.pget('/folders'))
     check(c, '12_folder_counts_after_delete', c.api.pget('/folders/counts'))
     _, lines, _ = c.api.stream_ndjson('/instances/base')
-    assert lines[0]['total'] == 25   # b/deep held 5 files
+    assert total == 30 and lines[0]['total'] == 26
 
-    check(c, '12_delete_empty_clones', c.api.ppost('/delete_empty_clones'))
     check(c, '12_project_state', c.api.pget('/project_state'),
           lambda d: {**d, 'tasks': stable_tasks(c, d['tasks'])})
 

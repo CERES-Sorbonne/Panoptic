@@ -111,7 +111,7 @@ class PluginProjectInterface:
         """The layout 3 read adapter on a connection of its own (v2 `DataReader` API)."""
         conn = open_data_db(self._data_path, create=False)
         try:
-            yield Adapter(conn, show_hidden=True)   # plugins see sets, weighted, subimages
+            yield Adapter(conn, show_hidden=True)   # plugins see weighted, subcontents
         finally:
             conn.close()
 
@@ -124,12 +124,12 @@ class PluginProjectInterface:
             conn.close()
 
     def __allocate(self, table: str, n: int) -> int:
-        """First of `n` new ids of a data.db table (D14: data.db hands them out)."""
+        """First of `n` new ids of a data.db table (data.db hands them out)."""
         with self.__data_writer() as w:
             return w.allocate(table, n)[0]
 
     def __write(self, fn, group_id: int | None):
-        """`fn(writer, group_id)`, joining the unit of the current action call (D4) when no
+        """`fn(writer, group_id)`, joining the unit of the current action call when no
         `group_id` is given; a unit whose first commit was undone starts a new group."""
         group = None if group_id is not None else current_group()
         with self.__data_writer() as w:
@@ -233,17 +233,17 @@ class PluginProjectInterface:
         paths, present ones first). `ids`: only these files; `folder_id`: files with a path
         in that folder or under it. Files with no instance are listed."""
         with self.__reader() as r:
-            return l5.read_files(r, None if ids is None else list(ids), folder_id)
+            return l5.read_contents(r, None if ids is None else list(ids), folder_id)
 
     def file_sha1s(self, file_ids: Iterable[int] | None = None) -> dict[int, str]:
         """{file id: hex sha1} (all files when None)."""
         with self.__reader() as r:
-            return r.file_hashes(None if file_ids is None else list(file_ids))
+            return r.content_hashes(None if file_ids is None else list(file_ids))
 
     def file_ids_of(self, sha1s: Iterable[str]) -> dict[str, int]:
         """{hex sha1: file id} for the hashes that have a file."""
         with self.__reader() as r:
-            return r.file_ids(list(sha1s))
+            return r.content_ids(list(sha1s))
 
     def files_of(self, ctx: ActionContext) -> list[int]:
         """File ids an action was called on: `ctx.file_ids`, else the cover files of
@@ -252,8 +252,8 @@ class PluginProjectInterface:
             return list(dict.fromkeys(ctx.file_ids))
         with self.__reader() as r:
             if ctx.instance_ids:
-                return l5.cover_files(r, list(dict.fromkeys(ctx.instance_ids)))
-            return [fid for (fid,) in r.conn.execute("SELECT id FROM files ORDER BY id")]
+                return l5.cover_contents(r, list(dict.fromkeys(ctx.instance_ids)))
+            return [fid for (fid,) in r.conn.execute("SELECT id FROM contents WHERE deleted = 0 ORDER BY id")]
 
     def file_values(self, property_id: int, file_ids: Iterable[int] | None = None) -> dict:
         """{file id: value} of a file (API mode 'sha1') property; a tag cell is a list of tag
@@ -514,10 +514,12 @@ class PluginProjectInterface:
                             group_id)
 
     # ------------------------------------------------------------------
-    # Layout 5: subimages, cells by row id, weighted tags, sets (09 §5, `plugin_api`)
-    # Rows are named by id; `level` is 'instance' | 'file' | 'subimage' (None: the
-    # property's first level; 'image' is accepted for 'file'); subimage coordinates are fractions 0..1. Each write is one
-    # commit (joining the action call's group, D4), undone as one.
+    # Layout 7: subcontents, cells by row id, weighted tags (09 §5, `plugin_api`)
+    # Rows are named by id; `level` is 'instance' | 'file' | 'subcontent' (a read with None:
+    # the property's first level; a write with None: any row of its mode; 'image' is accepted
+    # for 'file', 'subimage' for 'subcontent'); zone coordinates are fractions 0..1 of the root
+    # content's frame. Each write is one commit (joining the action call's group), undone
+    # as one.
     # ------------------------------------------------------------------
 
     @contextmanager
@@ -537,34 +539,57 @@ class PluginProjectInterface:
             return w._api_commit(w.writer.commit(self._name, None, changes, group_id=gid))
         return self.__write(fn, None)
 
+    def subcontents(self, parent_ids: Iterable[int] | None = None, ids: Iterable[int] | None = None,
+                    root_ids: Iterable[int] | None = None) -> list[dict]:
+        """Subcontent rows {id, parent_id, root_id, label, x0, y0, x1, y1, polygon}
+        (fractions 0..1 of the root's frame), by id."""
+        with self.__reader() as r:
+            return l5.read_subcontents(r, None if parent_ids is None else list(parent_ids),
+                                       None if ids is None else list(ids),
+                                       None if root_ids is None else list(root_ids))
+
+    def create_subcontents(self, parents: Iterable[int], boxes: Iterable[tuple],
+                           labels: Iterable[str | None] | None = None,
+                           polygons: Iterable[list | None] | None = None) -> list[int]:
+        """Create subcontents: one per parent content, with its box (x0, y0, x1, y1) and its
+        polygon (a flat [x, y, …]) as fractions 0..1 of the root's EXIF-rotated frame (rounded
+        to 1/10000), and its label. Returns the new content ids, in order."""
+        parents, boxes = list(parents), list(boxes)
+        if not parents:
+            return []
+        labels = None if labels is None else list(labels)
+        polygons = None if polygons is None else list(polygons)
+        made: list[int] = []
+
+        def build(r, writer):
+            made[:] = list(writer.reserve_ids('contents', len(parents)))
+            return l5.subcontent_rows(made, parents, boxes, labels, polygons)
+        self.__commit_changes(build)
+        return list(made)
+
+    def delete_subcontents(self, ids: Iterable[int]) -> Commit | None:
+        """Delete subcontents, with their values and their own subcontents (undoable)."""
+        ids = l5.check_row_ids(ids)
+        return self.__commit_changes(lambda r, w: l5.subcontent_deletes(ids))
+
     def subimages(self, file_ids: Iterable[int] | None = None,
                   ids: Iterable[int] | None = None, *, image_ids: Iterable[int] | None = None) -> list[dict]:
-        """Subimage rows {id, file_id, x0, y0, x1, y1} (fractions 0..1), by id. `image_id`
-        repeats `file_id`, and `image_ids=` is accepted for `file_ids=` (older names)."""
+        """`subcontents` under the root contents `file_ids` (the layout 6 name; `image_ids=`
+        is accepted for `file_ids=`)."""
         if file_ids is None:
             file_ids = image_ids
         with self.__reader() as r:
             return l5.read_subimages(r, None if file_ids is None else list(file_ids),
                                      None if ids is None else list(ids))
 
-    def create_subimages(self, rects: Iterable[tuple]) -> list[int]:
-        """Create subimages from (file_id, x0, y0, x1, y1), coordinates as fractions 0..1 of
-        the EXIF-rotated frame (rounded to 1/10000). Returns the new ids, in order."""
-        rects = list(rects)
-        if not rects:
-            return []
-        made: list[int] = []
-
-        def build(r, writer):
-            made[:] = list(writer.reserve_ids('subimages', len(rects)))
-            return l5.subimage_rows(made, rects)
-        self.__commit_changes(build)
-        return list(made)
+    def create_subimages(self, rects: Iterable[tuple], labels: Iterable[str | None] | None = None) -> list[int]:
+        """`create_subcontents` from (file_id, x0, y0, x1, y1) tuples (the layout 6 shape)."""
+        rects = [tuple(r) for r in rects]
+        return self.create_subcontents([r[0] for r in rects], [r[1:] for r in rects], labels)
 
     def delete_subimages(self, ids: Iterable[int]) -> Commit | None:
-        """Delete subimages with their values and memberships (undoable)."""
-        ids = l5.check_row_ids(ids)
-        return self.__commit_changes(lambda r, w: l5.subimage_deletes(ids))
+        """`delete_subcontents` (the layout 6 name)."""
+        return self.delete_subcontents(ids)
 
     def cell_values(self, property_id: int, level: str | None = None,
                     ids: Iterable[int] | None = None) -> dict:
@@ -576,7 +601,7 @@ class PluginProjectInterface:
     def set_values(self, property_id: int, values: Mapping, *, level: str | None = None) -> Commit | None:
         """Write {row: value} for one property in one commit; None clears a cell.
 
-        With `level`, rows are instance / file / subimage ids. Without it, the legacy keys:
+        With `level`, rows are instance / file / subcontent ids. Without it, the legacy keys:
         sha1 for a sha1-mode property, instance id for an id-mode one (set_sha1_values /
         set_instance_values)."""
         if level is None:
@@ -599,42 +624,6 @@ class PluginProjectInterface:
         """Write {row id: [(tag id, weight)]} for a weighted_multi_tags property (whole cell)."""
         return self.__commit_changes(
             lambda r, w: l5.value_changes(r, property_id, tags, level, {'weighted_multi_tags'}))
-
-    def sets(self, kind: str) -> dict[str, int]:
-        """{set name: set id} of a kind ('instance' | 'file' | 'subimage'; 'image' = 'file')."""
-        with self.__reader() as r:
-            return l5.read_sets(r, kind)
-
-    def ensure_set(self, kind: str, name: str, parent: int | None = None) -> int:
-        """The id of set `name` of `kind`, created (undoably) when missing, under set `parent`
-        if given (a found set keeps its parent). Thread-safe."""
-        with self.__lock:
-            found = self.sets(kind).get(name)
-            if found is not None:
-                return found
-            made: list[int] = []
-
-            def build(r, writer):
-                made[:] = list(writer.reserve_ids('tags', 1))
-                return [l5.set_tag_row(r, kind, made[0], name, parent)]
-            self.__commit_changes(build)
-            return made[0]
-
-    def add_to_set(self, kind: str, set_id: int, row_ids: Iterable[int]) -> Commit | None:
-        """Put rows (ids of `kind`) in a set. Rows already in it are skipped."""
-        rows = l5.check_row_ids(row_ids)
-        with self.__lock:
-            return self.__commit_changes(lambda r, w: l5.membership_changes(r, kind, set_id, rows, True))
-
-    def remove_from_set(self, kind: str, set_id: int, row_ids: Iterable[int]) -> Commit | None:
-        rows = l5.check_row_ids(row_ids)
-        with self.__lock:
-            return self.__commit_changes(lambda r, w: l5.membership_changes(r, kind, set_id, rows, False))
-
-    def set_members(self, kind: str, set_id: int, direct: bool = False) -> list[int]:
-        """Row ids in a set and its sub-sets, distinct, ascending (`direct=True`: own members only)."""
-        with self.__reader() as r:
-            return l5.read_members(r, kind, set_id, direct)
 
     def _fire_on_commit(self) -> None:
         # Writes bypass Project, so clients are told here to fetch the new delta.
@@ -781,7 +770,7 @@ class PluginProjectInterface:
         start = task.start
 
         def start_in_group(*args, **kwargs):
-            # queued during an action call: its writes join the call's group (D4); queued
+            # queued during an action call: its writes join the call's group; queued
             # outside a call (a hook, another task's thread): the task run is its own unit
             scope = joined(group) if group is not None else write_group()
             with scope:

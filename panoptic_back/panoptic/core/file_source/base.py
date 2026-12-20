@@ -1,3 +1,4 @@
+import logging
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -5,6 +6,8 @@ from typing import Any, Callable, Optional
 
 from panoptic.core.databases.data.models import File, FileSource, Folder, UpsertCommit
 from panoptic.core.databases.media.models import Image
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -61,13 +64,14 @@ class FileSourceReader(ABC):
         """
         raise NotImplementedError(f'{type(self).__name__} does not support fetch_bytes')
 
-    def on_import_complete(self, fs_id: int, done: int, failed: int, total: int, removed: int = 0) -> None:
+    def on_import_complete(self, fs_id: int, done: int, failed: int, total: int, removed: int = 0,
+                           skipped: int = 0) -> None:
         """Post-import hook: snapshots generic sync status onto the FileSource row.
 
         Subclasses that track dtype-specific history (e.g. IIIF) should call
         ``super().on_import_complete(...)`` first, then layer their own metadata.
         """
-        update_sync_status(self.project, fs_id, done, failed, total, removed)
+        update_sync_status(self.project, fs_id, done, failed, total, removed, skipped)
 
 
 # ---------------------------------------------------------------------------
@@ -89,8 +93,12 @@ def update_file_source(project, fs_id: int, commit_source: str, **overrides) -> 
     project.apply_upsert_commit(commit_source, commit)
 
 
-def update_sync_status(project, fs_id: int, done: int, failed: int, total: int, removed: int = 0) -> None:
-    """Compute and persist a generic last-sync snapshot for a FileSource."""
+def update_sync_status(project, fs_id: int, done: int, failed: int, total: int, removed: int = 0,
+                       skipped: int = 0) -> None:
+    """Compute and persist a generic last-sync snapshot for a FileSource. `removed`: the files
+    marked missing (a resync never deletes). `skipped`: files left out because a dead file holds
+    their place or their picture is dead (deleted in Panoptic: only undo or redo brings them
+    back)."""
     folders = project.get_folders(source_id=fs_id)
     folder_ids = [f.id for f in folders]
     file_count = len(project.get_files(folder_id=folder_ids)) if folder_ids else 0
@@ -104,17 +112,21 @@ def update_sync_status(project, fs_id: int, done: int, failed: int, total: int, 
         'failed_count': failed,
         'removed_count': removed,
     }
+    if skipped:
+        sync_status['skipped_count'] = skipped
     update_file_source(project, fs_id, 'sync_status', sync_status=sync_status)
 
 
 def import_folder_tree(
     project, fs_id: int, folder_nodes: list[FolderNode], commit_source: str,
+    report: dict | None = None,
 ) -> dict[str, int]:
     """Write the scanned folder tree under the file source `fs_id`; returns scan path → folder
-    id for every node it placed.
+    id for every node it placed. `report`, when given, gets `skipped_folders`: the folders left
+    out because a dead folder (deleted in Panoptic) holds their place.
 
     Layout 3 keeps a folder's name and parent only; its path is computed from the source's
-    root_url (01 §3, D21). The scan tree is therefore matched by (parent, name), from the
+    root_url (layout §3). The scan tree is therefore matched by (parent, name), from the
     source's root folder down:
 
     - the scan's root node is the source's root folder (made when the source has none; its
@@ -153,6 +165,7 @@ def import_folder_tree(
 
     placed: set[str] = set()
     root_paths = {n.path for n in roots}
+    wanted: dict[str, tuple] = {}   # new folder path -> its unique key (writer.held_keys)
 
     def parent_key(node):
         return path_to_id.get(node.parent_path, ('new', node.parent_path))
@@ -162,11 +175,12 @@ def import_folder_tree(
             continue   # a path scanned twice
         if node.path in root_paths:
             if node.path != roots[0].path:
-                continue   # one root folder per source (D21): extra roots are not placed
+                continue   # one root folder per source: extra roots are not placed
             if root_folder is not None:
                 path_to_id[node.path] = root_folder
             else:
                 new_folders.append((node, None, ''))
+                wanted[node.path] = ('root', fs_id)
             placed.add(node.path)
             continue
         if node.parent_path not in placed:
@@ -182,6 +196,28 @@ def import_folder_tree(
             path_to_id[node.path] = found
         else:
             new_folders.append((node, key, node.name))
+            if isinstance(key, int):   # under a new folder, nothing can hold the place
+                wanted[node.path] = (key, name)
+
+    # a folder deleted in Panoptic keeps its place for good (only undo or redo brings it back,
+    # erasing it frees the place): the scan leaves it out, with everything under it (the
+    # writer would refuse it)
+    held, _ = project.held_locations(folders=wanted.values())
+    if report is not None:
+        report['skipped_folders'] = 0
+    if held:
+        dropped: set[str] = set()
+        kept = []
+        for node, key, name in new_folders:
+            if wanted.get(node.path) in held or (isinstance(key, tuple) and key[1] in dropped):
+                dropped.add(node.path)
+            else:
+                kept.append((node, key, name))
+        new_folders = kept
+        if report is not None:
+            report['skipped_folders'] = len(dropped)
+        logger.warning('Scan: %d folders left out: deleted in Panoptic (undo or redo brings them '
+                       'back; erasing them frees the place)', len(dropped))
 
     if not new_folders:
         return path_to_id
@@ -209,7 +245,7 @@ def import_folder_tree(
 
 def _local_tree(source, sources: dict, nodes: list[FolderNode], roots: list[FolderNode]):
     """The local scan tree as the source holds it: the folders between the source's root and
-    the scanned root are added, the subtrees other local sources own are left out (D21)."""
+    the scanned root are added, the subtrees other local sources own are left out."""
     import os
     root_url = source.root_url
     out = list(nodes)
@@ -242,13 +278,22 @@ def _local_tree(source, sources: dict, nodes: list[FolderNode], roots: list[Fold
     return out
 
 
-def write_batch(project, results: list[dict], commit_source: str) -> None:
+def write_batch(project, results: list[dict], commit_source: str) -> int:
     """results: dicts produced by a reader's worker_fn, each augmented with
     'folder_id' and 'name' (-> File.name) before being passed here.
     Writes files and paths only: a scan creates no instance (instances come from a CSV
-    import, a plugin or an explicit action)."""
+    import, a plugin or an explicit action). A file whose picture is dead in Panoptic (deleted,
+    or its import undone) is left out, with its media: only undo or redo brings the picture
+    back. Returns the number left out."""
     if not results:
-        return
+        return 0
+    dead = project.dead_contents([info['sha1'] for info in results])
+    skipped = 0
+    if dead:
+        kept = [info for info in results if info['sha1'] not in dead]
+        skipped, results = len(results) - len(kept), kept
+        if not results:
+            return skipped
 
     n = len(results)
     file_ids = project.allocate_files(n)
@@ -261,7 +306,7 @@ def write_batch(project, results: list[dict], commit_source: str) -> None:
 
     for info, fid in zip(results, file_ids):
         if info.get('size') is not None:
-            sizes[fid] = info['size']   # D18: observed file size
+            sizes[fid] = info['size']   # observed file size
         commit.files[fid] = File(
             id=fid,
             name=info['name'],
@@ -278,3 +323,4 @@ def write_batch(project, results: list[dict], commit_source: str) -> None:
     project.apply_upsert_commit(commit_source, commit, sizes=sizes)
     if media:
         project.upsert_images(media)
+    return skipped

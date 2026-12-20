@@ -207,12 +207,9 @@ never drifts.
 
 ## Undo / redo
 
-The backend has `DataWriter.set_commit_active(commit_id, active)` which toggles a commit on
-or off and re-computes the current state of all affected rows.
-
-**The undo stack lives in the UI.** The client tracks which commit IDs have been applied and
-calls `set_commit_active` to reverse them. The backend has no undo queue. This removes all
-state management from `Project2` and makes undo transparent to the backend.
+Undo and redo live in the backend, per author: `/undo` undoes the author's newest active
+commit (with its group), `/redo` redoes their oldest undone one that is still redoable, and
+`set_commit_active` flips one commit. The rules are in `opti/datadb/`.
 
 ---
 

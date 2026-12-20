@@ -31,7 +31,7 @@ Every file that is **used** is listed in exactly one zone note below, as a check
 | 1 | [[01 Entry point server and API]] | `cli.py`, `main.py`, Socket.IO server, DB watcher, routes, wire models |
 | 2 | [[02 Panoptic home users and legacy discovery]] | `Panoptic`, `panoptic.db`, users, 0.x discovery |
 | 3 | [[03 Project runtime tasks import export]] | `Project`, task queue and tasks, CSV importer/exporter |
-| 4 | [[04 Data DB and versioning]] | `entity_schema` ORM, SQLite reader/writer, `data.db`, undo resolver |
+| 4 | (removed) | `data.db` is documented in `opti/datadb/` |
 | 5 | [[05 Media and project DBs]] | `media.db`, `project.db` |
 | 6 | [[06 File sources and IIIF]] | local and IIIF readers, thumbnail processing |
 | 7 | [[07 Plugin system]] | plugin base, interface, loader, installer, watcher, action models |

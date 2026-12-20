@@ -16,7 +16,7 @@ export type { RowKind }
 
 // A file row: `instanceIds()` holds file ids, `sha1s()` the file hashes and `fileIds()` the
 // file ids again. Only file properties have values there: an instance property is a loaded
-// column of nulls (03 §7: a file view does not read instance columns).
+// column of nulls (a file view does not read instance columns).
 function createRowStore(rowKind: RowKind) {
 
     let _instanceIdPropId: number | null = null
@@ -66,8 +66,8 @@ function createRowStore(rowKind: RowKind) {
     let fileChains: SlotChains<number> | null = null
 
     // Instance rows: a file property (mode sha1) has no column of its own here. It is read in
-    // the file rows through the cover index (instance slot -> file slot, opti/sql-changes.md
-    // §7): a view, not a copy, so one write to a file shows on all its instances. The cover
+    // the file rows through the cover index (instance slot -> file slot):
+    // a view, not a copy, so one write to a file shows on all its instances. The cover
     // file is the parent index (`parents`, storage file ids); a row whose parent is not known
     // yet (an instance added by the old delta before its level delta) falls back to its hash.
     const isView = (propId: number) => readsThroughCover(rowKind, _propModes[propId])
@@ -591,7 +591,7 @@ function createRowStore(rowKind: RowKind) {
         return _fullColumnPromise[propId]
     }
 
-    // An instance property has no value on a file row (03 §7); a subimage row has the user
+    // An instance property has no value on a file row; a subimage row has the user
     // file properties only.
     function propertyHasRows(propId: number): boolean {
         return propertyApplies(rowKind, _propModes[propId], _propSystem[propId])
@@ -1056,7 +1056,7 @@ export function rowStore(kind: RowKind | undefined): RowStore {
 }
 
 /**
- * The rows of one level, as the engine and the components see them (opti/sql-changes.md §7).
+ * The rows of one level, as the engine and the components see them.
  * The slots `0..n-1`, the columns and the selection live in `rows`; `parent` links a level to
  * the level above it (instance → file, through the cover index). Each source keeps its own id
  * space. A collection resolves its source once, from its row kind (CollectionManager.source;

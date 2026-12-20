@@ -1,5 +1,5 @@
 """Made test/data/layout3/v5/data.db: a layout 5 file (user_version 5, names before the rename
-of opti/sql-changes.md §6 step 1). Runs only against the layout3 package as it was before that
+of images to contents and paths to files). Runs only against the layout3 package as it was before that
 rename (PYTHONPATH to a copy of it), then:
     sqlite3 data.db "INSERT INTO pending_changes (scan_id, file_id, old_image_id, decision, sequence)
                      VALUES (1, 1, 1, NULL, 1); PRAGMA wal_checkpoint(TRUNCATE);"

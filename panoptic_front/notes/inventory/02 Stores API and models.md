@@ -59,7 +59,7 @@ Importer counts below only include files that are actually used. Dead files are 
 
   Translate them if the codebase should be English-only.
 - [ ] **Store members exposed but never used outside their store.** This list comes from a heuristic scan, so check each name before deleting.
-  - `dataStore`: `applyMultipleCommits`, `computePropertyTree`, `deleteEmptyClones`, `fetchTagCounts`, `importFileSources`, `importIiif`, `propertyGroupsList`
+  - `dataStore`: `applyMultipleCommits`, `computePropertyTree`, `fetchTagCounts`, `importFileSources`, `importIiif`, `propertyGroupsList`
   - `columnStore`: `columnFetched`, `ensureColumn`, `isFetched`, `requireTagInverted`, `selectionMask`, `tagInverted`
   - `panopticStore`: `clearNotif`, `failedConnected`, `getLegacyReport`, `isConnected`, `isUserValid`, `migratableLegacyProjects`
   - `projectStore`: `hasGroupFunction`, `isImportingImages`, `setActionFunctions`, `updateSettings`, `uploadPropFile`

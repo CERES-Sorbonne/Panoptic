@@ -1,9 +1,9 @@
 # 05: The column store
 
 Status 2026-11-06: specification, no implementation. Sources: the `data.db` layout of
-[01-sqlite-layout.md](01-sqlite-layout.md), the front's `columnStore` / `dataStore`
+[datadb/layout.md](datadb/layout.md), the front's `columnStore` / `dataStore`
 (`panoptic_front/src/data/stores`) as the reference behaviour, and the `bench/collection`
-measurements. The levels and row kinds are those of [03-elements.md](03-elements.md). Builds on
+measurements. The levels and row kinds are those of [datadb/README.md](datadb/README.md). Builds on
 [06-collection-manager.md](06-collection-manager.md) and [07-slice-sending.md](07-slice-sending.md).
 
 ## 1. Role
@@ -24,24 +24,28 @@ collection computes. Thumbnails and media. Writing to `data.db`: the store only 
 
 ## 2. Terms
 
-- **Level**: image, file, instance or subimage (note 03 §1, note 01 §3). Each level has its own id
+- **Level**: image, file, instance or subimage (datadb/README.md, datadb layout §3). Each level has its own id
   space and its own columns.
-- **Row kind**: the level a collection shows as rows: image, file or instance (note 03 §7).
+- **Row kind**: the level a collection shows as rows: image, file or instance (datadb/README.md).
   Subimages are a level for values but not a row kind yet (§10).
 - **Slot**: the position of a row in the columns of its level. A slot is the row's id, so a
-  column is indexed by id and cell 0 is "no value" (ids start at 1, note 01 §3). Ids are never
-  reused, so a slot never denotes another row. Deleted ids leave holes. When the holes of a
-  level pass a threshold (25% of its max id, note 04 §6.5), the next full reload (§6.5) maps
+  column is indexed by id and cell 0 is "no value" (ids start at 1, datadb layout §3). A deleted id keeps
+  its row, so its slot never denotes another row. An erased id is free for a create that
+  names it (datadb layout §7 rule 4): its slot may then hold a new row. An erase that touched alive
+  rows resets every client (reload); after an erase of dead rows only, the slot was already
+  dead, and a later create reaches the client as a new row in it. Deleted ids leave holes. When the holes of a
+  level pass a threshold (25% of its max id, datadb/README.md), the next full reload (§6.5) maps
   ids to dense slots, in memory only.
 - **Property mode**: the levels a property's values live on. `instance` → `instance_values`;
-  `image` → `image_values` for images and `subimage_values` for subimages (note 01 §3,
-  subimages). `multi_tags`, `weighted_multi_tags` and set properties use the matching
-  `*_tag_values` table; a `tag` cell is a plain value (its tag id, note 01 §4). Files carry
-  system properties only.
-- **Column**: the values of one property for every slot of one level. An `image` property has
+  `file` → `content_values`, for images and subimages alike: an image is a root content
+  (`contents` with a hash), a subimage a subcontent (a `contents` row with a zone in
+  `content_zones`, datadb layout §3, subcontents). `multi_tags` and `weighted_multi_tags` use
+  the matching `*_tag_values` table; a `tag` cell is a plain value (its tag id, datadb layout
+  §4). Files carry system properties only.
+- **Column**: the values of one property for every slot of one level. A `file` property has
   up to two columns, image and subimage, loaded separately.
 - **Sequence**: the `data.db` write clock. Every write transaction takes the next sequence
-  (note 01 §7), and every sequenced row carries the sequence of the write that last touched it.
+  (datadb layout §7), and every sequenced row carries the sequence of the write that last touched it.
 - **Version**: one state of the store. Each version reflects `data.db` exactly up to one sequence.
 
 ## 3. What the store holds
@@ -50,12 +54,12 @@ collection computes. Thumbnails and media. Writing to `data.db`: the store only 
 
 | level | per id | from |
 |---|---|---|
-| image | alive or not | `images` |
+| image | alive or not | `contents` with a hash |
 | file | image, folder, alive or not | `files` |
-| instance | image, file (a hint), alive or not | `instances` |
-| subimage | image, four coordinates, alive or not | `subimages` |
+| instance | its images in order, each with a file hint; alive or not | `instances`, `instance_files` |
+| subimage | image, four coordinates, alive or not | `contents` without a hash, `content_zones` |
 
-These links are the row spaces of note 03 §8: a column at the image level is read from a file
+These links are the row spaces of datadb/README.md: a column at the image level is read from a file
 or instance row through its image id. The reverse lookups (image → files, image → instances,
 image → subimages, folder → files) are built when an operator needs them and cost the size of their
 answer, not a scan of every slot.
@@ -63,7 +67,7 @@ answer, not a scan of every slot.
 ### 3.2 Value domain per property type
 
 The values the store gives to the engine must be the values the front reads today, so that the
-golden tests of note 06 §6 hold. Values are stored natively (note 01 §4), so a load does no
+golden tests of note 06 §6 hold. Values are stored natively (datadb layout §4), so a load does no
 parsing:
 
 | property type | stored | value | "no value" |
@@ -73,7 +77,7 @@ parsing:
 | `checkbox` | INTEGER 0 / 1 | true / false | distinct from false |
 | `text`, `url`, `path`, `image_link` | TEXT | string | distinct from the empty string |
 | `tag` | INTEGER tag id in the value table | list of one tag id | an empty list. The front treats `[]` and no value alike |
-| `multi_tags`, sets | `*_tag_values` rows, `weight` NULL | list of tag ids | same |
+| `multi_tags` | `*_tag_values` rows, `weight` NULL | list of tag ids | same |
 | `weighted_multi_tags` | `*_tag_values` rows, `weight` REAL 0..1 | list of (tag id, f32 weight) | same |
 
 A cell whose stored type does not match its property (TEXT in a number column, written by an
@@ -87,9 +91,9 @@ derived:
 
 | level | key | type | from |
 |---|---|---|---|
-| image | `hash` | text | `images.hash`, as hex |
-| image | `size` | number | `images.size` |
-| image | `width`, `height`, `format` | number / text | `image_values`, properties with a `system_key` (note 01 §3) |
+| image | `hash` | text | `contents.hash`, as hex |
+| image | `size` | number | `contents.size` |
+| image | `width`, `height`, `format` | number / text | `content_values`, properties with a `system_key` (datadb layout §3) |
 | image | `files`, `missing files`, `instances` | number | derived (§3.4) |
 | file | `folder` | folder | `files.folder_id` |
 | file | `name`, `size` | text / number | `files` |
@@ -98,11 +102,10 @@ derived:
 | file | `path` | path | derived (§3.4) |
 | instance | `key` | text | `instances.key` |
 | instance | `has file` | checkbox | derived (§3.4) |
-| subimage | `image` | image id | `subimages.image_id` |
-| subimage | `x0`, `y0`, `x1`, `y1` | number | `subimages`, in 1/10000 of the frame |
-| instance, image, subimage | sets | `multi_tags` | the kind's set property (note 01 §3, sets) |
+| subimage | `image` | image id | `content_zones.parent_id` |
+| subimage | `x0`, `y0`, `x1`, `y1` | number | `content_zones`, in 1/10000 of the frame |
 
-A file or instance row also reads every image column through its image (note 03 §8).
+A file or instance row also reads every image column through its image (datadb/README.md).
 
 ### 3.4 Derived columns
 
@@ -113,11 +116,11 @@ its change is notified like any other.
 | column | level | computed from |
 |---|---|---|
 | `path` | file | the folder's path (folder names up to the source's `root_url`) + `name` (today `dataStore.ts`, `_registerPathColumn`) |
-| `status` | file | missing when its own `status` or any parent folder's is 1 (note 04 §4) |
+| `status` | file | missing when its own `status` or any parent folder's is 1 (datadb/README.md) |
 | `files`, `missing files` | image | count of present / missing files per image |
 | `instances` | image | count of instances per image |
 | `has file` | instance | `file_id` set and that file present |
-| subimage count, subimage tags | image | the number of subimages, and per tag property the union of its subimages' tags, for filters such as "has a subimage tagged cat" (note 01 §3, subimages). Never copied into image values |
+| subimage count, subimage tags | image | the number of subimages, and per tag property the union of its subimages' tags, for filters such as "has a subimage tagged cat" (datadb layout §3, subimages). Never copied into image values |
 
 ### 3.5 The schema
 
@@ -157,14 +160,15 @@ per-cell dispatch. Each level has its own columns, indexed by its slots.
 
 Read in one read transaction, so that everything is at the same sequence `S`:
 
-1. `S` = `sequence.id`, the last sequence handed out (note 01 §7);
+1. `S` = `sequence.id`, the last sequence handed out (datadb layout §7);
 2. the schema (§3.5);
-3. the identity of every level (§3.1): `images`, `files`, `instances`, `subimages`, each ordered by
-   `id`. The id order is the input order of every collection, and sort ties keep it, so it must
+3. the identity of every level (§3.1): `contents` (with `content_zones`), `files`, `instances`
+   (with `instance_files`), each ordered by `id`. The id order is the input order of every collection, and sort ties keep it, so it must
    be stated and not left to the query plan.
 
-Then delete the tombstones (note 01 §2): the store is complete at `S` without them. No property
-column is loaded at open. The first version is at `S`.
+Every identity read filters `deleted = 0`: dead rows stay in their tables (datadb layout §2,
+dead rows). The open erases the dead cells first (dead value and tag cells), so the store
+is complete at `S` without them. No property column is loaded at open. The first version is at `S`.
 
 ### 5.2 Loading columns on demand
 
@@ -180,19 +184,19 @@ them all.
   at startup with 6 columns computes once and not 6 times.
 - **Built directly from the rows** into the typed layout. The bench measured the path through a
   generic JSON value per cell at 2× the direct one (1.70 s against 916 ms for 7 columns at 1M).
-- The reads, one range of one table each (note 01 §3):
+- The reads, one range of one table each (datadb layout §3):
 
 | property | rows |
 |---|---|
-| `image` mode | `image_values WHERE property_id = ?` |
+| `file` mode | `content_values WHERE property_id = ?`: the image column and the subimage column, split by whether the content has a zone |
 | `instance` mode | `instance_values WHERE property_id = ?` |
-| `image` mode, subimage column | `subimage_values WHERE property_id = ?` |
-| `multi_tags`, `weighted_multi_tags`, sets | the matching `*_tag_values WHERE property_id = ?` |
-| subimage identity | `subimages`: image → subimage ids and the coordinates |
+| `multi_tags`, `weighted_multi_tags` | the matching `*_tag_values WHERE property_id = ?` |
+| subimage identity | `content_zones`: image → subimage ids and the coordinates |
 | system | the identity tables (§3.3) |
 
-- Value tables hold live rows only, so a load filters nothing. A deleted property has no rows
-  and no column.
+- A load filters `deleted = 0`: value and tag tables also hold dead cells until they are
+  erased, and the tag tables hold the hidden rows of dead tags, which a load leaves out
+  (datadb layout §3, hidden rows). A deleted property has no rows and no column.
 - A `multi_tags` column is read in key order, so each row's tags arrive together. The store must keep
   each row's tags whole. (The Python route today splits a row across two batches when a batch
   fills up, `bench/collection` README, Load.)
@@ -211,7 +215,7 @@ published column (§9).
 ### 5.4 Targets
 
 At 1M rows, warm OS cache. Measured by `bench/collection/load` on the Python backend's current
-`data.db` format. Note 01 §5 measured the new layout's scans 30–40% faster, so these targets are
+`data.db` format. Note datadb layout §5 measured the new layout's scans 30–40% faster, so these targets are
 upper bounds:
 
 | | target | measured by the bench |
@@ -219,11 +223,11 @@ upper bounds:
 | open (identity) | ≤ 300 ms | 276 ms, mostly sha1 interning that integer image ids remove |
 | one scalar column (number, label, checkbox) | ≤ 100 ms | 84–98 ms |
 | text, ~1M distinct values | ≤ 260 ms | 253 ms |
-| date | ≤ 130 ms | 129 ms (≈ 85 ms with dates stored as integers, note 01) |
+| date | ≤ 130 ms | 129 ms (≈ 85 ms with dates stored as integers, datadb/layout.md) |
 | tags, 2.5M rows | ≤ 200 ms | 182 ms |
 | 7 columns | < 1 s | 916 ms |
 
-SQLite alone is 65–70 ms of a scalar column. The rest is decoding and string interning. Note 01's
+SQLite alone is 65–70 ms of a scalar column. The rest is decoding and string interning. The data.db layout's
 layout lowers both.
 
 ## 6. Updates
@@ -232,11 +236,11 @@ layout lowers both.
 
 `data.db` changes through:
 
-- the backend's writer: commits from the UI, imports, scans and report options (note 04);
+- the backend's writer: commits from the UI, imports, scans and report options (datadb/README.md);
 - undo and redo, which enable or disable commits and re-resolve the rows they touched;
 - plugins, which write `data.db` directly through the Python plugin API while the backend runs
   one of their functions (note 09);
-- a script that writes despite note 01 §7 (scripts should only read).
+- a script that writes despite datadb layout §7 (scripts should only read).
 
 All of them reach the store by one path: read the changes since the store's sequence, turn them
 into store changes, publish one new version. The Project's change follower (note 00 §5.2)
@@ -246,8 +250,8 @@ catch-up schedules exactly one more, so a burst of writes costs a few catch-ups 
 write. Our own writes are not applied to the store directly: one path keeps one order of
 application.
 
-A catch-up reads, for the window `(T, S]`: the tombstones, then the rows with a newer
-`sequence` of every sequenced table (note 01 §2), in one read transaction.
+A catch-up reads, for the window `(T, S]`: the dead rows, then the live rows with a newer
+`sequence` of every sequenced table (datadb layout §2), in one read transaction.
 
 `wait_for(sequence)` resolves once the store has a version at that sequence or later. A route
 that writes and then reads (and the engine's `settle`, note 06 §4.2) uses it.
@@ -257,20 +261,21 @@ that writes and then reads (and the engine's `settle`, note 06 §4.2) uses it.
 | change in `data.db` | in the store |
 |---|---|
 | new image, file, instance or subimage | its slot becomes alive. A new file or instance shows the loaded image columns of its image at once |
-| row deleted (tombstone) | the slot is marked dead, and so is every row the tombstone stands for: an image's subimages, an instance's or a property's cells (note 01, table ids) |
+| row deleted (its dead row) | the slot is marked dead, and so is every row the dead row stands for: an image's subimages, an instance's or a property's cells (datadb/layout.md, owned rows) |
 | row re-inserted with its old id (undo) | the slot is alive again: deletes apply before sets (§6.3) |
 | file or instance re-pointed to another image | its image link changes; every image column it reads changes for that row |
 | value written, loaded property | the cell of its row |
-| value deleted (tombstone), loaded property | the cell becomes "no value" |
+| value deleted (a dead cell), loaded property | the cell becomes "no value" |
 | tag rows, loaded property | the tag list of each touched (row, property), read again |
 | any change to a property that is not loaded | nothing loaded. It is still reported (§7) |
 | subimage created or deleted | the image → subimages list of its image, and the derived subimage columns |
-| tag deleted | the tag id is removed from every loaded tag column |
+| tag deleted | the tag id is removed from every loaded tag column. Its rows stay hidden in `data.db` |
+| tag back (undo or redo: a new `tags.born`) | its cells are read again for every loaded tag column (datadb layout §3, hidden rows) |
 | tag parents changed | columns unchanged, the schema changes (the engine's tag expansion depends on it) |
 | folder renamed or moved | `path` is recomputed for its subtree |
 | folder or file status changed | the file `status` column, and the image counts through it |
 | property created | nothing to load. It can be known empty right away |
-| property deleted (`properties` tombstone) | its columns (image and subimage) are dropped |
+| property deleted (its `properties` dead row) | its columns (image and subimage) are dropped |
 | property type changed to another kind of value (text ↔ number ↔ tags), or mode changed | its column is dropped and loaded again on the next `ensure` |
 | property type changed within a kind (number ↔ date) | values unchanged, the change is reported so the engine drops what it derived from them |
 
@@ -279,7 +284,7 @@ rows and often rewrite identical values, and these must not make collections rec
 
 ### 6.3 Ordering and idempotency
 
-- Inside one catch-up, tombstones are applied first, then new rows, then values. A cell or row
+- Inside one catch-up, dead rows are applied first, then new rows, then values. A cell or row
   deleted then set again in the window ends alive, and a value for a new row always finds its
   slot.
 - A catch-up may deliver a row the store already has. Applying it again must change nothing.
@@ -372,7 +377,7 @@ cache stays valid across versions that do not touch its column.
    The same fixture data loaded by the front's `columnStore` from today's format gives the same
    values, so the golden tests of note 06 §6 compare like with like.
 2. **Replay**: after a random sequence of commits, undos, redos, scans, imports, deletes, tag
-   and property deletes, purges and schema changes, the current version equals a fresh load at
+   and property deletes, erases and schema changes, the current version equals a fresh load at
    the same sequence. The most important test.
 3. **Interleaving**: writes between the read of a column and its publication end up in the column
    (§5.3).
@@ -394,10 +399,10 @@ cache stays valid across versions that do not touch its column.
 - Thresholds: the catch-up coalescing delay, the dictionary rebuild ratio, the remap share of
   holes, the encoding switch of changed slots between a list and a bitset.
 - Subimages as a row kind: a view of subimages (one tile per subimage, cropped from the
-  image's thumbnail), typically one set of them, needs subimage rows in the engine. The store
+  image's thumbnail), typically one run of them, needs subimage rows in the engine. The store
   already holds subimage columns; is the row kind wanted?
-- Scoped loads: a tab scoped to sets (note 06 §3, scope) must open without loading the whole
-  corpus. Loading only the scope's cells pays below about half the rows (note 01 §3, sets), but
+- Scoped loads: a tab scoped to some tags (note 06 §3, scope) must open without loading the whole
+  corpus. Loading only the scope's cells pays below about half the rows (datadb layout §3, members of a tag), but
   breaks "one column per property, shared by every collection" (§1): partial columns need their
   own versioning, or a column grows from the scopes loaded so far. Measure in
   `bench/collection` and choose.

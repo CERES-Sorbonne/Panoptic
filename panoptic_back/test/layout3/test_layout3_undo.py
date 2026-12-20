@@ -1,9 +1,11 @@
-"""Layout 3 writer: undo / redo stacks (layout3_plan.md step 3).
+"""Writer: undo / redo stacks.
 
-The semantics of test/test_undo_redo.py, ported to the layout 3 writer: undo is LIFO over
+Undo is LIFO over
 your own active commits and redo its mirror, per author (`author` None is its own stack); a
-new edit ends the author's undone branch; a write that changes nothing makes no commit.
-Compaction is step 4 and not tested here.
+new edit ends the author's undone branch. A value write and a row update log the intent, not
+the diff: a write that sets what is already there is a commit (it asserts it), so it outlives
+the undo of an older write. Only a payload that names nothing to log makes no commit.
+Compaction is tested in test_layout3_compaction.py.
 """
 import random
 
@@ -177,16 +179,43 @@ def test_only_the_discarded_branch_leaves_the_stack(db):
 
 
 # ---------------------------------------------------------------------------------------------
-# a write that changes nothing makes no commit (and takes no sequence)
+# intent, not diff: a write that sets what is already there is a commit of its own
 
-def test_setting_the_same_value_makes_no_commit(db):
+def test_setting_the_same_value_asserts_it(db):
     first = db.set_num(5)
-    seq = db.seq()
-    assert db.set_num(5) is None
-    assert db.seq() == seq
-    assert db.commit_ids() == [db.setup, first.id]
+    second = db.set_num(5)
+    assert second is not None
+    assert db.commit_ids() == [db.setup, first.id, second.id]
+    db.undo()
+    assert db.num() == 5          # the first write still holds
     db.undo()
     assert db.num() is None
+
+
+def test_two_users_setting_the_same_value_both_have_to_undo(db):
+    a = db.set_num(5, author='u1')
+    db.set_num(5, author='u2')
+    db.flip(a, False)
+    assert db.num() == 5          # u2 asked for 5 too
+
+
+def test_two_users_adding_the_same_tag_both_have_to_undo(db):
+    from panoptic.core.databases.layout3.writer import TagRow
+    a = db.set_tags([db.A1], author='u1')
+    db.set_tags([db.A1], author='u2')
+    db.flip(a, False)
+    assert db.tags() == [db.A1]
+    b = db.commit(TagRow(db.TAGS, 1, db.A2), author='u1')
+    db.commit(TagRow(db.TAGS, 1, db.A2), author='u2')
+    db.flip(b, False)
+    assert db.tags() == [db.A1, db.A2]
+
+
+def test_two_users_renaming_the_same_way_both_have_to_undo(db):
+    a = db.rename_prop('x', author='u1')
+    db.rename_prop('x', author='u2')
+    db.flip(a, False)
+    assert db.prop_name() == 'x'
 
 
 def test_setting_the_same_value_on_a_cleared_cell_does_commit(db):
@@ -196,11 +225,14 @@ def test_setting_the_same_value_on_a_cleared_cell_does_commit(db):
     assert db.num() == 5
 
 
-def test_unchanged_property_update_makes_no_commit(db):
-    db.rename_prop('renamed')
-    before = db.commit_ids()
-    assert db.rename_prop('renamed') is None
-    assert db.commit_ids() == before
+def test_a_re_sent_mode_is_not_logged(db):
+    """Fields that only make sense as a change (`_LOGGED_ON_CHANGE`) are not asserted."""
+    from panoptic.core.databases.layout3.writer import Update
+    from panoptic.core.databases.layout3.table_ids import PROPERTIES
+    c = db.commit(Update(PROPERTIES, db.NUM, {'mode': 'instance', 'dtype': 'number', 'name': 'z'}))
+    assert db.conn.execute("SELECT changes FROM entity_log WHERE commit_id = ?",
+                           (c.id,)).fetchone() == ('{"name":"z"}',)
+    assert db.commit(Update(PROPERTIES, db.NUM, {'mode': 'instance'})) is None
 
 
 def test_deleting_what_is_already_deleted_makes_no_commit(db):
@@ -213,22 +245,22 @@ def test_deleting_what_is_already_deleted_makes_no_commit(db):
     assert db.row('tags', tag) is not None
 
 
-def test_re_removing_a_tag_that_is_already_gone_makes_no_commit(db):
+def test_an_empty_tag_set_on_an_empty_cell_makes_no_commit(db):
     db.set_tags([db.A1])
     db.set_tags([])
     before = db.commit_ids()
-    assert db.set_tags([]) is None
-    assert db.set(db.NUM, 1, None) is None      # deleting an empty cell
+    assert db.set_tags([]) is None              # the whole set: no stored tag to remove
     assert db.commit_ids() == before
+    assert db.set(db.NUM, 1, None) is not None  # clearing an empty cell asserts it empty
 
 
-def test_a_real_change_among_no_ops_still_commits(db):
+def test_an_unchanged_cell_is_logged_beside_a_change(db):
     db.set_num(5)
     c = db.commit(Value(db.NUM, 1, 5), Value(db.NUM, 2, 8))
     assert c is not None
     assert (db.num(1), db.num(2)) == (5, 8)
     assert db.conn.execute("SELECT count(*) FROM entity_log WHERE commit_id = ?",
-                           (c.id,)).fetchone() == (1,)
+                           (c.id,)).fetchone() == (2,)
     db.undo()
     assert (db.num(1), db.num(2)) == (5, None)
 
@@ -236,7 +268,7 @@ def test_a_real_change_among_no_ops_still_commits(db):
 def test_every_undo_in_a_long_session_does_something(db):
     db.set_num(1); db.set_num(2)
     db.set_tags([db.A1]); db.set_tags([db.A1, db.A2]); db.set_tags([db.A2])
-    db.undo(); db.set_tags([db.A1, db.A2])
+    db.undo(); db.set_tags([db.A1, db.A3])
     db.rename_prop('x'); db.rename_prop('y')
     db.undo(); db.undo(); db.redo()
     db.set_mono(db.M1); db.set_mono(db.M2)
@@ -366,8 +398,6 @@ class Model:
         return max(live, key=lambda c: c['id'])['value'] if live else None
 
     def edit(self, author, value):
-        if value == self.value():
-            return None
         for c in self.commits:
             if c['author'] == author and not c['active']:
                 c['redoable'] = False
@@ -452,11 +482,11 @@ def test_random_session_undoes_all_the_way_back(tmp_path, seed):
                 db.undo()
             else:
                 db.redo()
-        db.walk_redo()
+        db.walk_redo(visible=False)
         end = db.state()
-        undone = db.walk_undo()
+        undone = db.walk_undo(visible=False)   # a re-assert's undo shows nothing
         assert (db.num(), db.tags(), db.mono(), db.prop_name()) == (None, [], None, 'num')
-        assert db.walk_redo() == sorted(undone)
+        assert db.walk_redo(visible=False) == sorted(undone)
         assert db.state() == end
         db.check()
     finally:

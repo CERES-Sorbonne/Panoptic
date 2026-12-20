@@ -1,5 +1,5 @@
 /**
- * R1 — file rows (opti/sql-changes.md §6 step 5).
+ * R1 — file rows.
  *
  * A collection is either over instance rows or over file rows, and each kind has its own row
  * store. File ids and instance ids both start low, so the same number means two different rows:

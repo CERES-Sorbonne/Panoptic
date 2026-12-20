@@ -1,4 +1,4 @@
-"""Project check and conversion of an old data DB (layout3_plan.md step 7).
+"""Project check and conversion of an old data DB.
 
 `data/old_layout_data_db.sql` is a dump of a DB produced by the pre-rewrite writer
 (commit 0f293319^): per-entity `_log` tables, a deleted property (14), a deleted tag (103)
@@ -37,29 +37,9 @@ def _adapter(folder):
     return Adapter(open_data_db(folder / 'data.db', create=False))
 
 
-@pytest.mark.skip(reason='migration to layout 5 deferred (step 7)')
 def test_old_layout_is_migrated_when_opened(old_project):
     status = check_project(old_project)
     assert status.status == STATUS_OK and status.reason == MIGRATED_WHEN_OPENED
-
-
-def test_old_layout_is_refused_until_the_migration_is_redone(old_project):
-    """Step 7: the migration would collide with the reserved ids, so it is refused."""
-    from panoptic.core.databases.layout3.migrate import MigrationError
-    from panoptic.core.project.project import Project
-    before = (old_project / 'data.db').read_bytes()
-    status = check_project(old_project)
-    assert status.status == STATUS_INCOMPATIBLE and MIGRATION_DEFERRED in status.reason
-    with pytest.raises(MigrationError, match=MIGRATION_DEFERRED):
-        convert_project(old_project)
-    project = Project(old_project)
-    try:
-        with pytest.raises(MigrationError, match=MIGRATION_DEFERRED):
-            project._open_data_db()
-    finally:
-        project.close()
-    assert (old_project / 'data.db').read_bytes() == before
-    assert not list(old_project.glob('data.db.backup-*'))
 
 
 def test_missing_project(tmp_path):
@@ -78,13 +58,12 @@ def test_new_project_is_ok(tmp_path):
 def test_unknown_layout_is_incompatible(tmp_path):
     (tmp_path / 'project.db').touch()
     conn = sqlite3.connect(tmp_path / 'data.db')
-    conn.execute("PRAGMA user_version = 7")
+    conn.execute("PRAGMA user_version = 99")
     conn.execute("CREATE TABLE x (a)")
     conn.close()
     assert check_project(tmp_path).status == STATUS_INCOMPATIBLE
 
 
-@pytest.mark.skip(reason='migration to layout 5 deferred (step 7)')
 def test_conversion_keeps_current_state(old_project):
     backup = convert_project(old_project)
     assert backup.is_file()
@@ -95,29 +74,30 @@ def test_conversion_keeps_current_state(old_project):
 
     a = _adapter(old_project)
     try:
-        assert {10, 11, 12, 13} <= {p.id for p in a.get_properties()}
-        assert 14 not in {p.id for p in a.get_properties()}
+        # v2 ids moved off the reserved ones: user property n is now 1000 + n
+        assert {1010, 1011, 1012, 1013} <= {p.id for p in a.get_properties()}
+        assert 1014 not in {p.id for p in a.get_properties()}
+        assert all(p.id > 1000 for p in a.get_properties() if not p.system_key)
         assert [g.name for g in a.get_property_groups()] == ['grp']
         assert {t.id: t.parents for t in a.get_tags()} == {100: [], 101: [100], 102: []}
         values = {(v.property_id, v.instance_id): v.value for v in a.get_instance_values()}
-        # the file value of property 15 became an instance value (D7: no file mode)
-        assert values == {(10, 1): 'hello', (11, 1): 3.5, (11, 2): 7, (15, 1): 'fv'}
+        # the file value of property 15 became an instance value (no file mode)
+        assert values == {(1010, 1): 'hello', (1011, 1): 3.5, (1011, 2): 7, (1015, 1): 'fv'}
         # everything is baseline: nothing to undo
         assert a.get_undo_redo(all_authors=True) == ([], [])
     finally:
         a.conn.close()
 
 
-@pytest.mark.skip(reason='migration to layout 5 deferred (step 7)')
 def test_first_edit_after_conversion_keeps_rows(old_project):
     convert_project(old_project)
     conn = open_data_db(old_project / 'data.db', create=False)
     try:
         ApiWriter(conn).apply_commit('t', DataCommit(instance_values=[
-            InstanceValue(property_id=11, instance_id=1, value=4.0)]))
+            InstanceValue(property_id=1011, instance_id=1, value=4.0)]))
         a = Adapter(conn)
         values = {(v.property_id, v.instance_id): v.value for v in a.get_instance_values()}
-        assert values[(11, 1)] == 4.0 and values[(10, 1)] == 'hello'
+        assert values[(1011, 1)] == 4.0 and values[(1010, 1)] == 'hello'
     finally:
         conn.close()
 

@@ -73,7 +73,7 @@ class Panoptic:
         for k in self.db.get_projects():
             # a loaded project was checked when it was opened; its `problem` then tells about a
             # migration done at that open (backup and report paths), the only channel the front
-            # already shows for a project (layout3_plan.md step 7)
+            # already shows for a project
             compat = check_project(k.path) if k.id not in loaded else None
             problem = compat.reason if compat else _migration_note(loaded[k.id])
             states.append(ProjectState(

@@ -10,7 +10,7 @@ install-level manager opens and closes projects. Sources: today's `Project`
 
 ## 1. Role
 
-The other blocks each do one thing: Storage is files and rules (notes 01–04), the engine
+The other blocks each do one thing: Storage is files and rules (datadb/ and note 02), the engine
 computes over a store version (notes 05–07), the web server translates between the outside and
 the backend (note 08), plugins compute in their own process (note 09). The Project is what ties
 them for one project:
@@ -84,9 +84,9 @@ A project folder is opened by one backend at a time. The Project takes an exclus
 when it closes. A second backend that finds the lock taken refuses to open the project, and
 says which host and process hold it (written in the file).
 
-Why: the open deletes `data.db`'s tombstones (§4.1), and the backend deletes them again while it
-runs, below its store's sequence (note 01 §2). A second backend on the same folder would delete
-tombstones the first one has not read yet, and the first store would keep deleted rows.
+Why: the open erases `data.db`'s dead cells (§4.1), and the backend erases them again while it
+runs, below its store's sequence (datadb layout §2). A second backend on the same folder would erase
+dead cells the first one has not read yet, and the first store would keep cells that are gone.
 
 Plugins and scripts are not backends: they open the files without this lock, as note 02 §5
 says. An OS lock is released when the process dies, so a crash leaves no stale lock.
@@ -98,7 +98,7 @@ As today's `Panoptic.load_project`:
 - the project is registered in `panoptic.db`;
 - `project.db`'s `project_config.id` matches the registered id. A copied or moved folder fails
   this check and has to be imported again;
-- the files are in the format of notes 01 and 02. An older format is refused (migration is out
+- the files are in the format of datadb/ and note 02. An older format is refused (migration is out
   of scope for now).
 
 ## 4. Lifecycle
@@ -113,7 +113,7 @@ In order. The project is visible to sessions only after step 5.
 3. **Seed** what a project always has: the default image types (`media.db`), the system
    properties and the local file source (`data.db`), each in one transaction. Seeding an
    existing project writes nothing.
-4. **Load the store**: identity and schema at sequence `S`, then delete the tombstones
+4. **Load the store**: erase the dead cells, then identity and schema at sequence `S`
    (note 05 §5.1). No property column is loaded yet.
 5. **Start** the change follower (§5), the engine and the task list. Register the project in
    the manager.
@@ -150,16 +150,16 @@ The operations that change a project, all on the Project:
 
 | operation | writes | note |
 |---|---|---|
-| commit (upsert, delete), values, tag merge | `data.db`: one commit | 01 §7 |
-| undo, redo, set commit active, compact | `data.db` | 01 §7 rules 7 and 11; 04 §6.4 |
-| schema: properties, tags, folders, file sources, id allocation | `data.db` | 01 §3 |
-| import of a source, rescan, failed-read check | `data.db`: observed state and commits; then `media.db` (thumbnails) as a task | 04 §3, §6.3 |
-| report options: match, relink, remove, values follow | `data.db`: one commit each | 04 §5.2 |
-| purge | `data.db`, then `media.db` cleanup, then `on_purge` hooks | 04 §6.6 |
+| commit (upsert, delete), values, tag merge | `data.db`: one commit | datadb layout §7 |
+| undo, redo, set commit active, compact | `data.db` | datadb layout §7 rules 7 and 11; datadb/README.md |
+| schema: properties, tags, folders, file sources, id allocation | `data.db` | datadb layout §3 |
+| import of a source, rescan, failed-read check | `data.db`: observed state and commits; then `media.db` (thumbnails) as a task | datadb/README.md |
+| report options: match, relink, remove, values follow | `data.db`: one commit each | datadb/README.md |
+| erase | `data.db`, then `media.db` cleanup, then `on_erase` hooks | datadb/README.md |
 | media: image types, vector types, atlas, maps | `media.db` | 02 §2 |
 | UI state: tabs, user defaults, settings | `project.db` | 02 §3 |
 
-Each operation runs its transaction on the file's writer thread, by the rules of note 01 §7,
+Each operation runs its transaction on the file's writer thread, by the rules of datadb layout §7,
 and returns the sequence it wrote (for `data.db`) once it has committed. The web server awaits
 that, never the transaction itself.
 
@@ -190,8 +190,9 @@ note 05 says *what* a catch-up does.
   A burst of writes costs a few catch-ups, not one per write.
 - **Reload.** A `sequence.id` below the store's sequence means the file was replaced: the
   follower asks the store for a full reload (note 05 §6.5).
-- **Tombstone cleanup.** At a quiet moment, it deletes the tombstones below the store's
-  sequence (note 01 §2), as one short write on the `data.db` writer.
+- **Dead-cell erase.** At a quiet moment, it erases the dead cells below the store's
+  sequence (datadb layout §2), as one short write on the `data.db` writer. Dead entity rows
+  (contents, files, instances…) are never erased this way: only an erase removes them.
 
 The follower runs on a blocking thread, as every SQLite read does (note 02 §5).
 
@@ -221,7 +222,7 @@ open, as the socket.io events of note 08 §4.
 ### 7.1 What runs as a task
 
 Any work that can take more than a moment, or that runs in a plugin: imports, rescans,
-thumbnail generation and backfill, atlas generation, purges with their media cleanup, CSV
+thumbnail generation and backfill, atlas generation, erases with their media cleanup, CSV
 imports and exports, plugin functions and hooks.
 
 ### 7.2 Queues
@@ -231,7 +232,7 @@ Today's `TaskManager` runs one task at a time, with two priorities. Here a task 
 
 | lane | tasks | why one at a time |
 |---|---|---|
-| `disk` | imports, rescans, thumbnails, atlas, purge, exports | they read the image files and use every core; two at once only slow both |
+| `disk` | imports, rescans, thumbnails, atlas, erase, exports | they read the image files and use every core; two at once only slow both |
 | `plugin:<name>` | that plugin's calls and hooks | a plugin process takes one call at a time (note 09 §3), unless it says it is reentrant |
 
 Tasks in different lanes run at the same time: a CLIP plugin computing vectors does not wait
@@ -250,7 +251,7 @@ normal one (start tasks, hooks), as today.
   the task ends as cancelled, and the process restarts on its next call. A Rust task cannot be
   killed, so every Rust task checks its token at least once per batch.
 - Work already committed by a cancelled Rust task stays, as one undoable group of commits
-  (note 01 §7 rule 2). A cancelled plugin call writes nothing to `data.db` (note 01 §7 rule
+  (datadb layout §7 rule 2). A cancelled plugin call writes nothing to `data.db` (datadb layout §7 rule
   10).
 - **Finished** tasks stay in the list until dismissed (`/task/dismiss`,
   `/tasks/dismiss_finished`, note 08 §2).
@@ -276,7 +277,7 @@ that declares the hook, after the event:
 | hook | queued by |
 |---|---|
 | `on_import` | the end of an import or rescan that added images |
-| `on_purge` | the end of a purge, after its media cleanup |
+| `on_erase` | the end of an erase, after its media cleanup |
 | `on_project_open` | the open (§4.1 step 6) |
 
 ### 8.3 Descriptions without a process
@@ -306,7 +307,7 @@ writes.
 - Should the poll in §5.2 use SQLite's `data_version` pragma instead of reading
   `sequence.id`? It costs nothing, but it only works on a connection kept open.
 - Can a `disk` task and a plugin call that writes `data.db` heavily run at once without the
-  writers waiting too long on each other? Measure with the plugin commit of note 01 §7
+  writers waiting too long on each other? Measure with the plugin commit of datadb layout §7
   rule 10.
 - Should a plugin process be shared by several open projects to save memory (one CLIP model
   loaded once)? The call context already carries the project folder (note 09 §3).

@@ -1,0 +1,100 @@
+"""POST /projects/{id}/dendro/tree: binary response, disk cache, statuses."""
+import os
+
+import numpy as np
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from panoptic.core.databases.media.models import Vector, VectorType
+from panoptic.core.dendro import cache
+from panoptic.core.dendro.tree import MAGIC, STATUS_NO_SCIPY, STATUS_NO_VECTORS, STATUS_OK, ScipyMissing
+from panoptic.core.project.project import Project
+from panoptic.routes import project_routes
+
+SHA1S = [f's{i:02d}' for i in range(30)]
+
+
+@pytest.fixture
+def project(tmp_path):
+    p = Project(tmp_path / 'proj')
+    p.start()
+    p.upsert_vector_type(VectorType(id=1, source='test', params={}))
+    p.upsert_vector_type(VectorType(id=2, source='empty', params={}))
+    rng = np.random.default_rng(0)
+    p.upsert_vectors([Vector(type_id=1, sha1=s, data=rng.normal(size=8).astype(np.float32)) for s in SHA1S])
+    yield p
+    p.close()
+
+
+@pytest.fixture
+def client(project):
+    app = FastAPI()
+    app.include_router(project_routes.project_router)
+    app.dependency_overrides[project_routes._dep] = lambda: project
+    return TestClient(app)
+
+
+def _post(client, sha1s, type_id=1, force=False):
+    return client.post('/projects/p/dendro/tree', json={'vector_type_id': type_id, 'sha1s': sha1s, 'force': force})
+
+
+def _parse(body):
+    h = np.frombuffer(body[:32], '<i4')
+    if h[1] != STATUS_OK:
+        return h, None
+    n, m = int(h[2]), int(h[4])
+    a = np.frombuffer(body[32:], '<i4')
+    return h, {'order': a[6 * m:6 * m + n], 'leaf_src': a[6 * m + n:6 * m + 2 * n]}
+
+
+def test_ok_response(client):
+    req = ['zz', *SHA1S[:20], SHA1S[3], 'yy']
+    r = _post(client, req)
+    assert r.status_code == 200 and r.headers['content-type'] == 'application/octet-stream'
+    h, body = _parse(r.content)
+    assert h[0] == MAGIC and h[1] == STATUS_OK and h[7] == 1
+    n, m = int(h[2]), int(h[4])
+    assert n == 20 and m == 19 and h[3] == n + m - 1
+    assert h[5] == 2 and h[6] == 22
+    assert len(r.content) == 32 + 4 * (6 * m + 2 * n)
+    assert sorted(req[i] for i in body['leaf_src']) == sorted(SHA1S[:20])
+
+
+def test_cache_hit_and_force(client, monkeypatch):
+    first = _post(client, SHA1S).content
+    calls = []
+    real = cache.build_tree
+    monkeypatch.setattr(cache, 'build_tree', lambda emb, **k: calls.append(1) or real(emb, **k))
+    assert _post(client, list(reversed(SHA1S))).status_code == 200
+    assert _post(client, SHA1S).content == first and calls == []
+    assert _post(client, SHA1S, force=True).content == first and calls == [1]
+
+
+def test_unknown_type(client):
+    assert _post(client, SHA1S, type_id=99).status_code == 404
+
+
+def test_no_vectors(client):
+    h, _ = _parse(_post(client, SHA1S, type_id=2).content)
+    assert h[1] == STATUS_NO_VECTORS and h[5] == 30 and h[6] == 30
+
+
+def test_scipy_missing(client, monkeypatch):
+    def boom(emb, **k):
+        raise ScipyMissing()
+    monkeypatch.setattr(cache, 'build_tree', boom)
+    r = _post(client, SHA1S)
+    assert len(r.content) == 32 and _parse(r.content)[0][1] == STATUS_NO_SCIPY
+
+
+def test_prune(client, project):
+    folder = project.folder / 'dendro'
+    for i in range(cache.MAX_FILES):
+        _post(client, SHA1S[i:i + 5])
+        f = folder / f'{cache.cache_key(1, sorted(SHA1S[i:i + 5]))}.npz'
+        os.utime(f, (1000 + i, 1000 + i))
+    oldest = folder / f'{cache.cache_key(1, sorted(SHA1S[0:5]))}.npz'
+    assert oldest.exists()
+    _post(client, SHA1S[20:25])
+    assert len(list(folder.glob('*.npz'))) == cache.MAX_FILES and not oldest.exists()

@@ -1,7 +1,7 @@
-"""`migrate_project` / `needs_migration` and the other sources of the layout 3 migration
-(layout3_plan.md step 6): the in-place swap and its backup, crash safety, a WAL left next to
-the file, v1 files, old per-entity-log files, the legacy chain (vendored migrator → v2 →
-layout 3), and the value conversions (D22) and timestamps.
+"""`migrate_project` / `needs_migration` and the other sources of the migration: the in-place
+swap and its backup, crash safety, a WAL left next to the file, v1 files, old per-entity-log
+files, the legacy chain (vendored migrator → v2 → current layout), and the value conversions and
+timestamps.
 """
 import json
 import os
@@ -23,7 +23,6 @@ from panoptic.core.databases.layout3.migrate_source import (
 from panoptic.core.databases.layout3.replay import result_rows
 from panoptic.core.databases.layout3.schema import open_data_db
 
-pytestmark = pytest.mark.skip(reason='migration to layout 5 deferred (step 7)')
 
 TEST_DATA = Path(__file__).resolve().parents[1] / 'data'
 FIXTURES = TEST_DATA / 'layout3' / 'v2'
@@ -49,8 +48,9 @@ def table_dump(path) -> list:
 
 
 def leftovers(folder: Path) -> list:
-    return sorted(p.name for p in folder.iterdir()
-                  if p.name.startswith('data.db.') or p.name.endswith(('-wal', '-shm')))
+    # the empty lock file stays on purpose (migrate.LOCK)
+    return sorted(p.name for p in folder.iterdir() if p.name != 'data.db.migration.lock'
+                  and (p.name.startswith('data.db.') or p.name.endswith(('-wal', '-shm'))))
 
 
 def make_old_layout(folder: Path) -> Path:
@@ -96,7 +96,7 @@ def test_migrate_project_swaps_and_keeps_a_backup(tmp_path):
     assert saved['verification']['state']['differences'] == 0
     assert saved['source_kind'] == 'v2' and saved['changes'] == json.loads(json.dumps(report.changes))
     assert files == sorted([backup.name, report_file.name])
-    assert (folder / 'project.db').read_bytes() == project_db   # D3
+    assert (folder / 'project.db').read_bytes() == project_db
     with pytest.raises(MigrationError):
         migrate_project(folder)                              # already layout 3
 
@@ -285,3 +285,56 @@ def test_timestamp_ms():
     assert timestamp_ms(naive) == round(datetime.fromisoformat(naive).timestamp() * 1000)   # local
     assert timestamp_ms('2024-01-01T00:00:00+00:00') == 1704067200000
     assert timestamp_ms(None) is None and timestamp_ms('not a date') is None
+
+
+def test_project_files_follow_the_moved_property_ids(tmp_path):
+    """Step 7: project.db (tab states, user defaults) and a plugin's properties.json get the
+    migrated property ids; each changed file keeps a backup."""
+    import sqlite3
+    from panoptic.core.databases.layout3.migrate import move_project_ids
+    db = sqlite3.connect(tmp_path / 'project.db')
+    db.execute("CREATE TABLE tab_data (id TEXT PRIMARY KEY, user_id TEXT, state JSON, selection JSON)")
+    db.execute("CREATE TABLE user_defaults (user_id TEXT, key TEXT, data JSON, PRIMARY KEY (user_id, key))")
+    state = {'collections': [{'filterState': {'filter': {'filters': [{'propertyId': 11, 'value': [2]}]}},
+                              'sortState': {'sortBy': [12], 'options': {'12': {'direction': 1}}},
+                              'groupState': {'groupBy': [11], 'options': {'11': {'type': 1}}}}],
+             'visibleProperties': {'1': True, '11': True}, 'propertyOptions': {'12': {'size': 200}},
+             'timePropertyId': 12, 'id': 7}
+    db.execute("INSERT INTO tab_data VALUES ('t', 'u', ?, NULL)", (json.dumps(state),))
+    db.execute("INSERT INTO user_defaults VALUES ('u', 'propertyOrder', ?)",
+               (json.dumps({'groups': {'1': 0}, 'properties': {'1': 3, '11': 4}}),))
+    db.commit()
+    db.close()
+    (tmp_path / 'plugin_data' / 'faces').mkdir(parents=True)
+    (tmp_path / 'plugin_data' / 'faces' / 'properties.json').write_text(
+        json.dumps({'group_id': 1, 'properties': {'persons': 11}}))
+
+    moved = move_project_ids(tmp_path, {1: 10, 11: 1011, 12: 1012}, 'x')
+
+    assert moved == ['project.db', 'plugin_data/faces/properties.json']
+    db = sqlite3.connect(tmp_path / 'project.db')
+    got = json.loads(db.execute("SELECT state FROM tab_data").fetchone()[0])
+    order = json.loads(db.execute("SELECT data FROM user_defaults").fetchone()[0])
+    db.close()
+    c = got['collections'][0]
+    assert c['filterState']['filter']['filters'][0] == {'propertyId': 1011, 'value': [2]}   # tag ids kept
+    assert c['sortState'] == {'sortBy': [1012], 'options': {'1012': {'direction': 1}}}
+    assert c['groupState'] == {'groupBy': [1011], 'options': {'1011': {'type': 1}}}
+    assert got['visibleProperties'] == {'10': True, '1011': True}
+    assert got['propertyOptions'] == {'1012': {'size': 200}}
+    assert got['timePropertyId'] == 1012 and got['id'] == 7
+    assert order == {'groups': {'1': 0}, 'properties': {'10': 3, '1011': 4}}   # group ids kept
+    assert json.loads((tmp_path / 'plugin_data' / 'faces' / 'properties.json').read_text()) == \
+        {'group_id': 1, 'properties': {'persons': 1011}}
+    assert (tmp_path / 'project.db.backup-x').is_file()
+    assert (tmp_path / 'plugin_data' / 'faces' / 'properties.json.backup-x').is_file()
+
+
+def test_a_second_migration_of_the_same_folder_is_refused(tmp_path):
+    """Two openers at once must not both migrate: the second is refused, the file untouched."""
+    from panoptic.core.databases.layout3.migrate import LOCK, MigrationError, _try_lock, migrate_project
+    (tmp_path / 'data.db').write_bytes(b'')
+    with open(tmp_path / LOCK, 'a+b') as held:
+        assert _try_lock(held)
+        with pytest.raises(MigrationError, match='already running'):
+            migrate_project(tmp_path)

@@ -10,6 +10,7 @@ import ViewSelectionDropdown from '@/components/layoutpanels/ViewSelectionDropdo
 import TreeScroller from '@/components/scrollers/tree/TreeScroller.vue'
 import GridScroller from '@/components/scrollers/grid/GridScroller.vue'
 import GraphView from '@/components/graphview/GraphView.vue'
+import DendroView from '@/components/dendroview/DendroView.vue'
 import MapView from '@/components/mapview/MapView.vue'
 import RecommendView from '@/components/layoutpanels/RecommendView.vue'
 import GroupView from '@/components/layoutpanels/GroupView.vue'
@@ -34,7 +35,7 @@ const collection = computed(() => tab.value?.collectionForView(props.viewIndex) 
 // they are rebuilt on the matching row store when it changes.
 const rowKind = computed(() => collection.value?.rowKind ?? 'instance')
 provide(rowKindKey, () => rowKind.value)
-// Every view reads the rows of the collection's level (opti/sql-changes.md §7 step 4). No view
+// Every view reads the rows of the collection's level. No view
 // is refused on a level today; this is where one would be (it then shows
 // main.rows.level_view_unavailable instead of the view).
 const instanceOnlyView = computed(() => false)
@@ -83,7 +84,7 @@ function closeReco() {
 
 const containerRef = ref<HTMLElement>()
 const dimensions = ref({ width: 0, height: 0 })
-// A file row has no instance property (03 §7), a subimage row only the user file properties:
+// A file row has no instance property, a subimage row only the user file properties:
 // the others are left out of the view.
 const visibleProperties = computed(() => {
     const all = tab.value?.getVisibleProperties() ?? []
@@ -189,6 +190,8 @@ onUnmounted(() => {
                 style="padding-left: 0.45rem; padding-top: var(--spacing-xs);">
                 <GraphView :key="rowKind" :collection="collection" :height="dimensions.height - 15" :view="view" />
             </div>
+            <DendroView v-if="tab && view && collection && view.type == 'dendro' && dimensions.width > 0" :key="rowKind"
+                :collection="collection" :view="view" :width="dimensions.width" :height="dimensions.height - 15" />
             <div v-if="instanceOnlyView" class="p-3 text-secondary">{{ $t('main.rows.level_view_unavailable') }}</div>
             <div v-if="mapParentNotice" class="map-level-notice text-secondary">{{ $t('main.rows.map_parent_file') }}</div>
             <MapView v-if="tab && view && collection && view.type == 'map' && !instanceOnlyView" :key="rowKind" :collection="collection"

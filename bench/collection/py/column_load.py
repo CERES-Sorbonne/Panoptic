@@ -109,7 +109,7 @@ def stream_stats(raw):
 
 def main():
     with DataReader(DB) as r:
-        n = r.conn.execute('SELECT COUNT(*) FROM instances').fetchone()[0]
+        n = r.conn.execute('SELECT COUNT(*) FROM instances WHERE deleted = 0').fetchone()[0]
     reps = int(arg('reps', 3 if n >= 5_000_000 else 5))
     manifest = []
 

@@ -229,7 +229,7 @@ class PanopticServer:
             if not sids:
                 self._connection_id_to_sids.pop(connection_id, None)
                 self._connection_states.pop(connection_id, None)
-                # its tombstone floor no longer holds tombstones back (01 §7 readers rule 4)
+                # its floor no longer holds dead cells back (layout §7 readers rule 4)
                 for project in list(self._panoptic._loaded_projects.values()):
                     project.forget_client(connection_id)
                 logging.info(f"connection {connection_id} fully disconnected")

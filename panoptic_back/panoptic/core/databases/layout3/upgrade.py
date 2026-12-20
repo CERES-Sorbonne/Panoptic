@@ -1,4 +1,4 @@
-"""Upgrade of a layout 3 data.db (`user_version` 3) to the current layout (6), in place.
+"""Upgrade of a layout 3 data.db (`user_version` 3) to the current layout, in place.
 
 Layout 3 files were written by the first Python port (one image per instance, box tables).
 `upgrade_project(folder)` (called by `migrate.migrate_project` for such a file) keeps a backup
@@ -6,7 +6,7 @@ Layout 3 files were written by the first Python port (one image per instance, bo
 then runs `upgrade_file` on data.db itself. Everything is one transaction, checked before its
 COMMIT: on any failure the file is left as it was (and the backup and report are removed).
 
-The steps (opti/sql-changes.md §3 step 4):
+The steps:
 
 1. Refuse a file with any box: a row in `boxes`, `box_values` or `box_tag_values`, a log row of
    their table ids (6, 7, 8 had the box meaning) or a property with dtype or mode 'box'.
@@ -20,11 +20,11 @@ The steps (opti/sql-changes.md §3 step 4):
    rows of active commits, the state layout 3 applied that row on. A row with neither keeps no
    `images` key.
 5. `weight REAL` on the three tag tables; the subimage tables with their indexes.
-6. The three set properties and their tag lists, under commit 0 with one new sequence
-   (`schema.create_set_properties`), with ids above every property / tag list id ever used.
-7. The rename of layout 5 to 6 (`schema._rename_5_to_6`: images → files, files →
-   file_paths…): steps 1–6 build layout 5 under its old names, with the layout 5 DDL below.
-8. `user_version = 6`, then the checks: the schema equals a new file's (`schema_signature`)
+6. The rename of layout 5 to 6 (`schema._rename_5_to_6`: images → contents, image_id →
+   content_id…): the steps above build layout 5 under its old names, with the layout 5 DDL below.
+7. Layout 6 to 7 (`schema.convert_subimages`): the empty subimage tables go, `contents` takes a
+   nullable hash and `content_zones` comes.
+8. `user_version = 7`, then the checks: the schema equals a new file's (`schema_signature`)
    and the result tables are a replay of the log (`migrate_check.check_replay`).
 """
 import json
@@ -42,12 +42,12 @@ from panoptic.core.databases.layout3.migrate_build import MigrationError, Migrat
 from panoptic.core.databases.layout3.migrate_check import check_replay
 from panoptic.core.databases.layout3.migrate_source import KIND_LAYOUT3_V3, detect
 from panoptic.core.databases.layout3.schema import (
-    CONNECTION_PRAGMAS, DDL, LAYOUT_VERSION, _rename_5_to_6, check_sqlite_version, create_set_properties,
-    ddl_statements,
+    CONNECTION_PRAGMAS, LAYOUT_V7, LAYOUT_VERSION, V6_SUBIMAGE_TAG_VALUES, V6_SUBIMAGE_VALUES, V6_SUBIMAGES,
+    _rename_5_to_6, check_sqlite_version, convert_subimages, ddl_statements, upgrade_7_to_8,
 )
+from panoptic.core.databases.layout3.schema_v7 import DDL_V7
 from panoptic.core.databases.layout3.table_ids import (
-    INSTANCES, OP_CREATE, OP_DELETE, PROPERTIES, SUBIMAGE_TAG_VALUES, SUBIMAGE_VALUES, SUBIMAGES,
-    TAG_LISTS,
+    INSTANCES, OP_CREATE, OP_DELETE, PROPERTIES,
 )
 
 __all__ = ['upgrade_project', 'upgrade_file', 'schema_signature', 'SOURCE_VERSION']
@@ -56,11 +56,11 @@ logger = logging.getLogger(__name__)
 
 SOURCE_VERSION = 3
 BOX_TABLES = ('boxes', 'box_values', 'box_tag_values')
-BOX_TABLE_IDS = (SUBIMAGE_VALUES, SUBIMAGE_TAG_VALUES, SUBIMAGES)   # 6, 7, 8 meant boxes in layout 3
+BOX_TABLE_IDS = (V6_SUBIMAGE_VALUES, V6_SUBIMAGE_TAG_VALUES, V6_SUBIMAGES)   # 6, 7, 8 meant boxes in layout 3
 TAG_TABLES = ('image_tag_values', 'instance_tag_values')            # subimage_tag_values is new
 NEW_TABLES = ('subimages', 'subimage_values', 'subimage_tag_values')
-_COUNTED_AFTER = ('commits', 'entity_log', 'instances', 'instance_files', 'files', 'properties',
-                  'tag_lists', 'tags', 'tombstones')
+_COUNTED_AFTER = ('commits', 'entity_log', 'instances', 'instance_files', 'contents', 'properties',
+                  'tag_lists', 'tags')
 _COUNTED = ('commits', 'entity_log', 'instances', 'instance_images', 'images', 'properties',
             'tag_lists', 'tags', 'tombstones', *BOX_TABLES)
 
@@ -140,9 +140,10 @@ def _upgrade(conn, report: MigrationReport) -> None:
     for table in NEW_TABLES:
         for statement in ddl_for(table):
             conn.execute(statement)
-    _create_sets(conn, report)
-    _rename_5_to_6(conn)
-    conn.execute(f"PRAGMA user_version = {LAYOUT_VERSION}")
+    _rename_5_to_6(conn)   # also logs the contents (`schema.log_contents`)
+    convert_subimages(conn)   # no subimage yet: drops their tables
+    conn.execute(f"PRAGMA user_version = {LAYOUT_V7}")
+    upgrade_7_to_8(conn)
     # checks, inside the transaction: a failure rolls everything back
     want, have = fresh_signature(), schema_signature(conn)
     if want != have:
@@ -198,9 +199,9 @@ _LAYOUT5_TABLES = ('instance_images', 'subimages')
 
 def ddl_for(table: str) -> list[str]:
     """The CREATE TABLE and CREATE INDEX statements of `table`, in order: from `LAYOUT5_DDL`
-    for the layout 5 tables the steps build under their old names, else the current DDL."""
+    for the layout 5 tables the steps build under their old names, else the layout 7 DDL."""
     out = []
-    for statement in ddl_statements(LAYOUT5_DDL if table in _LAYOUT5_TABLES else DDL):
+    for statement in ddl_statements(LAYOUT5_DDL if table in _LAYOUT5_TABLES else DDL_V7):
         bare = _normalize(statement)   # statements may start with comments
         m = _CREATE_TABLE.match(bare) or _CREATE_INDEX.match(bare)
         if m and m.group(1) == table:
@@ -234,7 +235,7 @@ def _rebuild_instances(conn, report: MigrationReport) -> None:
 
 
 def _rewrite_instance_log(conn, report: MigrationReport) -> None:
-    """`image_id` / `file_id` in instance `changes` → `images` (module docstring, step 4)."""
+    """`image_id` / `file_id` in instance `changes` → `images` (module docstring)."""
     active = {cid: a == 1 for cid, a in conn.execute("SELECT id, active FROM commits")}
     rows = conn.execute("SELECT k1, commit_id, op, changes FROM entity_log WHERE table_id = ? "
                         "ORDER BY k1, commit_id", (INSTANCES,)).fetchall()
@@ -266,21 +267,6 @@ def _rewrite_instance_log(conn, report: MigrationReport) -> None:
     report.count('instance_log_rows_rewritten', len(updates))
     if partial:
         report.count('instance_log_rows_completed_from_earlier_rows', partial)
-
-
-def _create_sets(conn, report: MigrationReport) -> None:
-    """Set properties above every property / tag list id of the tables, the log and the
-    counter (AUTOINCREMENT already covers the tables and the counter)."""
-    for table, table_id in (('properties', PROPERTIES), ('tag_lists', TAG_LISTS)):
-        top = conn.execute("SELECT COALESCE(MAX(k1), 0) FROM entity_log WHERE table_id = ?",
-                           (table_id,)).fetchone()[0]
-        row = conn.execute("SELECT seq FROM sqlite_sequence WHERE name = ?", (table,)).fetchone()
-        if row is None and top:
-            conn.execute("INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)", (table, top))
-        elif row is not None and row[0] < top:
-            conn.execute("UPDATE sqlite_sequence SET seq = ? WHERE name = ?", (top, table))
-    ids = create_set_properties(conn)
-    report.changes['set_properties_created'] = ids
 
 
 # --- schema comparison ---------------------------------------------------------------------------

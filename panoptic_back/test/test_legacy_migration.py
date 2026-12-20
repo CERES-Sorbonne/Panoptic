@@ -244,7 +244,6 @@ def test_refuse_destination_equal_to_source(panoptic, tmp_path):
 # End to end
 # ---------------------------------------------------------------------------
 
-@pytest.mark.skip(reason='migration to layout 5 deferred (step 7)')
 def test_migrate_fixture_end_to_end(panoptic, tmp_path):
     """migrate v7c → import_project → load_project reads real content."""
     datadir = tmp_path / 'legacy_home'
@@ -272,7 +271,7 @@ def test_migrate_fixture_end_to_end(panoptic, tmp_path):
     # every pipeline stage was reported
     stages = [stage for _, stage in states]
     assert 'read-legacy' in stages and 'check' in stages
-    # the migrator's v2 data.db is brought to layout 3 right away (step 7)
+    # the migrator's v2 data.db is brought to layout 3 right away
     assert 'data_layout3' in stages
     from panoptic.core.databases.layout3.migrate_source import KIND_LAYOUT3, detect
     assert detect(dest / 'data.db')[0] == KIND_LAYOUT3

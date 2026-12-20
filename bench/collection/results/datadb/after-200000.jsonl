@@ -1,0 +1,36 @@
+{"measure": "B0 build", "n": 200000, "tag": "after", "seconds": 24.131121}
+{"measure": "B1 load_column number", "n": 200000, "tag": "after", "seconds": 0.049584}
+{"measure": "B1 load_column text", "n": 200000, "tag": "after", "seconds": 0.05656}
+{"measure": "B1 load_column date", "n": 200000, "tag": "after", "seconds": 0.049315}
+{"measure": "B1 load_column checkbox", "n": 200000, "tag": "after", "seconds": 0.048813}
+{"measure": "B1 load_column tag", "n": 200000, "tag": "after", "seconds": 0.05998}
+{"measure": "B1 load_column multi_tags", "n": 200000, "tag": "after", "seconds": 0.123791}
+{"measure": "B1 load_column file_number", "n": 200000, "tag": "after", "seconds": 0.051304}
+{"measure": "B2 2000 one-cell commits + changes_since", "n": 200000, "tag": "after", "seconds": 0.687304}
+{"measure": "B2 changes_since over a 100k-cell clear", "n": 200000, "tag": "after", "seconds": 0.034012}
+{"measure": "B3 count instances", "n": 200000, "tag": "after", "seconds": 0.000831}
+{"measure": "B3 count contents", "n": 200000, "tag": "after", "seconds": 0.003231}
+{"measure": "B3 count files", "n": 200000, "tag": "after", "seconds": 0.00083}
+{"measure": "B3 level_counts", "n": 200000, "tag": "after", "seconds": 0.008908}
+{"measure": "B4 import 50k", "n": 200000, "tag": "after", "seconds": 3.513126}
+{"measure": "B5 undo 50k import", "n": 200000, "tag": "after", "seconds": 0.716381}
+{"measure": "B5 redo 50k import", "n": 200000, "tag": "after", "seconds": 1.149513}
+{"measure": "B5 after undo: B1 load_column number", "n": 200000, "tag": "after", "seconds": 0.049127}
+{"measure": "B5 after undo: B1 load_column text", "n": 200000, "tag": "after", "seconds": 0.058699}
+{"measure": "B5 after undo: B1 load_column date", "n": 200000, "tag": "after", "seconds": 0.049463}
+{"measure": "B5 after undo: B1 load_column checkbox", "n": 200000, "tag": "after", "seconds": 0.048926}
+{"measure": "B5 after undo: B1 load_column tag", "n": 200000, "tag": "after", "seconds": 0.060553}
+{"measure": "B5 after undo: B1 load_column multi_tags", "n": 200000, "tag": "after", "seconds": 0.124627}
+{"measure": "B5 after undo: B1 load_column file_number", "n": 200000, "tag": "after", "seconds": 0.050177}
+{"measure": "B5 after undo: B3 count instances", "n": 200000, "tag": "after", "seconds": 0.00083}
+{"measure": "B5 after undo: B3 count contents", "n": 200000, "tag": "after", "seconds": 0.003896}
+{"measure": "B5 after undo: B3 count files", "n": 200000, "tag": "after", "seconds": 0.000831}
+{"measure": "B5 after undo: B3 level_counts", "n": 200000, "tag": "after", "seconds": 0.00962}
+{"measure": "B6 delete number property", "n": 200000, "tag": "after", "seconds": 0.054482}
+{"measure": "B6 undo property delete", "n": 200000, "tag": "after", "seconds": 0.47612}
+{"measure": "B7 remove 10% instances", "n": 200000, "tag": "after", "seconds": 0.618253, "rows": 20000}
+{"measure": "B7 undo remove", "n": 200000, "tag": "after", "seconds": 0.705507}
+{"measure": "B8 clear 100k cells", "n": 200000, "tag": "after", "seconds": 0.6195}
+{"measure": "B8 open-time cleanup", "n": 200000, "tag": "after", "seconds": 0.04112}
+{"measure": "B9 upgrade 7 -> 8", "n": 200000, "tag": "after", "seconds": 1.782067}
+{"measure": "B10 file size", "n": 200000, "tag": "after", "seconds": 0, "bytes": 311533568, "per_object": {"entity_log": 118931456, "entity_log_commit": 46120960, "instance_values_all": 19161088, "instance_values_seq": 15040512, "files_all": 12066816, "contents_all": 10330112, "instance_tag_values_all": 9641984, "entity_log_tag": 9486336, "instance_tag_values_seq": 9232384, "sqlite_autoindex_contents_all_1": 8208384, "instance_tag_values_tag": 7274496, "files_location": 5562368, "instances_all": 4718592, "content_values_all": 4071424, "instance_files": 3801088, "instances_key": 3194880, "instances_seq": 3145728, "content_values_seq": 2940928, "instance_files_file": 2908160, "instance_files_content": 2908160, "contents_seq": 2899968, "files_seq": 2891776, "files_content": 2678784, "commits": 73728, "commits_undo": 49152, "sqlite_schema": 32768, "vacuumed_tags": 8192, "tags_seq": 8192, "tags_list": 8192, "tags_all": 8192, "tag_lists_all": 8192, "sqlite_sequence": 8192, "sequence": 8192, "property_groups_all": 8192, "properties_all": 8192, "instance_values_dead": 8192, "instance_tag_values_dead": 8192, "hidden_links_row": 8192, "hidden_links": 8192, "folders_seq": 8192, "folders_root": 8192, "folders_location": 8192, "folders_all": 8192, "files_missing": 8192, "file_sources_all": 8192, "content_zones_parent": 8192, "content_zones": 8192, "content_values_dead": 8192, "content_tag_values_tag": 8192, "content_tag_values_seq": 8192, "content_tag_values_dead": 8192, "content_tag_values_all": 8192, "commits_redo": 8192, "baseline": 8192}}

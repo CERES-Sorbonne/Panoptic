@@ -2,7 +2,7 @@
 
 Status 2026-11-06: proposal. The storage block of the Rust backend (README): the database files,
 what each holds, and who reads and writes them. `data.db` has its own note,
-[01-sqlite-layout.md](01-sqlite-layout.md); this note covers the other files and the rules
+[datadb/layout.md](datadb/layout.md); this note covers the other files and the rules
 shared by all of them. Sources: today's formats (`panoptic_back/panoptic/core/databases/media`,
 `project`, `panoptic`).
 
@@ -10,7 +10,7 @@ shared by all of them. Sources: today's formats (`panoptic_back/panoptic/core/da
 
 | file | where | holds | written by | read by |
 |---|---|---|---|---|
-| `data.db` | project folder | the annotated data: images, files, instances, subimages, values, history (note 01) | backend, plugins | engine, backend, plugins, scripts |
+| `data.db` | project folder | the annotated data: images, files, instances, subimages, values, history (datadb/) | backend, plugins | engine, backend, plugins, scripts |
 | `media.db` | project folder | derived data: thumbnails, vectors, atlas descriptions, maps (§2) | backend tasks, plugins | web server, engine (maps), plugins |
 | `project.db` | project folder | the project's UI and settings: tabs, user defaults, plugin data, config, scan history (§3) | backend, plugins (their own data) | backend, plugins |
 | `panoptic.db` | `~/.panoptic` | the install: users, known projects, installed plugins (§4) | backend | backend |
@@ -20,14 +20,15 @@ All files are SQLite in WAL mode with `synchronous=NORMAL`. Ids come from `AUTOI
 the table that owns them (today's `id_registry` in `project.db` is gone): every id is then
 allocated in the same file and transaction as its row, by whichever writer inserts it.
 
-Only `data.db` has a sequence, history and tombstones (note 01 §7). The other files hold
+Only `data.db` has a sequence and a history (datadb layout §7). The other files hold
 derived data or UI state: they are not undoable, and their changes reach the clients through
 events of the web server (note 08 §4), not through a change feed.
 
 ## 2. media.db
 
 Everything in it can be rebuilt from the image files and the plugins, so losing it costs time,
-not data. It is keyed by `data.db` ids: an image id or a subimage id (never reused, note 01 §3).
+not data. It is keyed by `data.db` ids: an image id or a subimage id. An id is never handed out twice; only after an erase, which
+removes its media, can a create that names it take it again (datadb layout §7 rule 4).
 
 ```sql
 CREATE TABLE image_types (               -- thumbnail sizes
@@ -97,10 +98,10 @@ CREATE TABLE map_points (
   (type, image id) (note 08 §2). Hashes are built from `images.hash` when a plugin needs one.
 - **Atlas and maps as rows.** Today `image_atlas.sha1_mapping` and `maps.data` are JSON blobs.
   As rows, the map frame of note 07 §8 is one range read of `map_points`, and an outside reader
-  needs no decoder (note 01 §1, goal 4).
-- **Cleanup.** A purge deletes the media rows of the purged images and their subimages after the
-  data commit (note 04 §6.6). A later pass deletes rows whose image or subimage is gone.
-- **Missing thumbnails.** Tasks that need the bytes skip missing files (note 04 §5.2). Today's
+  needs no decoder (datadb layout §1, goal 4).
+- **Cleanup.** An erase deletes the media rows of the erased contents and their subimages after the
+  data commit (datadb/README.md). A later pass deletes rows whose image or subimage is gone.
+- **Missing thumbnails.** Tasks that need the bytes skip missing files (datadb/README.md). Today's
   `project_flags.thumbnails_dirty` stays the marker that a backfill is due (§3).
 
 ## 3. project.db
@@ -132,7 +133,7 @@ CREATE TABLE plugin_data (               -- a plugin's own state in this project
   PRIMARY KEY (plugin, key)
 ) STRICT;
 
--- Scan history (note 04). Ids of data.db rows are plain integers: no foreign key across files.
+-- Scan history (datadb/README.md). Ids of data.db rows are plain integers: no foreign key across files.
 CREATE TABLE scans (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   source_id INTEGER NOT NULL,            -- data.db file_sources.id
@@ -173,7 +174,7 @@ CREATE TABLE folder_scans (
   `folders.status`); the scan history above is app state. It takes no `data.db` sequence and
   the engine does not read it. Each write is one plain transaction.
 - Compaction of `data.db` keeps the old files of the pending changes, decided or not: the Project reads
-  them here and passes them to it (note 01 §7 rule 11).
+  them here and passes them to it (datadb layout §7 rule 11).
 
 ## 4. panoptic.db
 
@@ -212,13 +213,13 @@ Today's `legacy_migrations` table (0.x projects) is left out: migration is out o
   and settings on others. Reads and writes run on blocking threads, never on the async runtime.
 - **Plugins** open `data.db`, `media.db` and `project.db` themselves, through the Python plugin
   API, while the backend runs one of their functions (note 09). They write `data.db` as one
-  commit per call (note 01 §7, rule 10), `media.db` rows they compute (vectors, maps), and their own
+  commit per call (datadb layout §7, rule 10), `media.db` rows they compute (vectors, maps), and their own
   `plugin_data`. `panoptic.db` is not theirs.
 - **Locks.** SQLite has one writer per file. Every connection sets a `busy_timeout`, and
-  every writer keeps its transactions short (note 01 §7, rule 6). A plugin writing vectors for
+  every writer keeps its transactions short (datadb layout §7, rule 6). A plugin writing vectors for
   100k images writes in batches.
 - **Scripts** read any file with plain SQL. They should not write: a write to `data.db` that
-  breaks note 01 §7 can be lost on the next undo.
+  breaks datadb layout §7 can be lost on the next undo.
 
 ## 6. Open questions
 

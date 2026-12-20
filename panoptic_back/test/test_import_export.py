@@ -390,7 +390,7 @@ def _instance_paths(project, inst_id: int) -> list[str]:
     """File names of an instance's images, in their order (layout 5 instance_files)."""
     names = {f.id: f.name for f in project.get_files()}
     with project._data_reader() as reader:
-        rows = reader.conn.execute("SELECT path_id FROM instance_files WHERE instance_id = ? "
+        rows = reader.conn.execute("SELECT file_id FROM instance_files WHERE instance_id = ? "
                                    "ORDER BY position", (inst_id,)).fetchall()
     return [names.get(r[0]) for r in rows]
 
@@ -456,6 +456,52 @@ def test_id_reimport_refuses_deleted_and_pathless_ids(project, tmp_path):
     assert reasons == {0: 'deleted', 1: 'no_path', 2: 'path_not_found', 3: 'invalid_id'}
     ids = {i.id for i in project.get_instances()}
     assert gone not in ids and 6000 not in ids and 6001 not in ids
+
+
+def _instance_with_key(project, key: str) -> int:
+    """A new instance holding `key` on the first picture, written straight to data.db."""
+    from panoptic.core.databases.layout3.table_ids import INSTANCES
+    from panoptic.core.databases.layout3.writer import Create
+    with project._data_writer() as w:
+        cid = w.conn.execute("SELECT id FROM contents WHERE deleted = 0 AND hash IS NOT NULL "
+                             "ORDER BY id LIMIT 1").fetchone()[0]
+        i = w.writer.reserve_ids('instances', 1)[0]
+        w.writer.commit('ui', None, [Create(INSTANCES, i, {'key': key, 'contents': [[cid, None]]})])
+    return i
+
+
+def test_id_import_refuses_erased_ids_and_keys_of_dead_instances(project, tmp_path):
+    """A deleted instance's id is refused (`deleted`), and so is a key held by a dead instance.
+    Erased, both are forgotten: the id is like one never used, the key is free. The instances the CSV
+    creates name alive pictures only: the import logs no content create."""
+    gone = project.get_instances()[0].id
+    project.delete_instances([gone])
+    held = _instance_with_key(project, '7000')
+    project.delete_instances([held])
+    csv_path = tmp_path / 'create.csv'
+    csv_path.write_text(f'id;path;note[text]\n{gone};images/number_1.png;back\n'
+                        f'7000;images/number_1.png;dead key\n')
+    project.importer.parse_headers(str(csv_path))
+    mapping = project.importer.verify_mapping(relative=True)
+    reasons = {row: reason for row, _key, reason in mapping['missing_rows']}
+    assert reasons == {0: 'deleted', 1: 'deleted'}
+    assert project.erase_deleted() >= 2
+    before = max(c.id for c in project.get_commits())
+    mapping, _job = _import_by_id(project, csv_path)
+    reasons = {row: reason for row, _key, reason in mapping['missing_rows']}
+    assert reasons == {}                                     # erase forgets: id and key are free
+    assert {gone, 7000} <= {i.id for i in project.get_instances()}
+    with project._data_reader() as r:
+        assert r.conn.execute("SELECT COUNT(*) FROM entity_log WHERE table_id = 14 AND op = 1 "
+                              "AND commit_id > ?", (before,)).fetchone()[0] == 0
+
+
+def test_id_import_refuses_a_key_held_by_an_alive_instance(project, tmp_path):
+    _instance_with_key(project, '7100')
+    csv_path = tmp_path / 'create.csv'
+    csv_path.write_text('id;path;note[text]\n7100;images/number_1.png;taken\n')
+    mapping, _job = _import_by_id(project, csv_path)
+    assert {row: reason for row, _key, reason in mapping['missing_rows']} == {0: 'key_taken'}
 
 
 def test_id_import_skips_rows_changed_since_the_check(project, tmp_path):

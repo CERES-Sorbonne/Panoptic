@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Art space — cluster map</title>
+<style>
+  /* terminal-of-an-underground-command-centre look: black, warning orange, terminal green, alarm red,
+     heavy condensed serif titles, thin mono numbers, hazard stripes and bracketed panels */
+  :root { --or: #ff7a1a; --or2: #ffb066; --gr: #5cff8a; --rd: #ff2a3a; --bg: #050403; --sb: 272px; --ink: #f0e6d8;
+    --panel: #000; --cellbg: #120c08; --on-or: #000; --shade: rgba(0,0,0,.8); --eva: rgba(8,5,3,.88);
+    --mono: "JetBrains Mono", ui-monospace, monospace;
+    --serif: "Times New Roman", "Noto Serif", Georgia, serif; }
+  /* light mode: paper background, darker accents so they read on white */
+  body.light { --or: #d9570a; --or2: #9a4a10; --gr: #0d8a3a; --rd: #d01a2a; --bg: #ecebe6; --ink: #1d1712;
+    --panel: #f7f5f0; --cellbg: #dcd8d0; --on-or: #fff; --shade: rgba(255,255,255,.85); --eva: rgba(255,253,249,.92); }
+  body.light .cell.center { box-shadow: 0 0 0 6px rgba(255,255,255,.75), 0 0 28px 6px rgba(217,87,10,.4); }
+  body.light .cell.zonehi .edge { background: rgba(60,55,50,.25); }
+  body.light .cell .seen.all { box-shadow: inset 0 0 0 3px #1a8fd0; }
+  body.light .cell .seen.done { box-shadow: inset 0 0 0 3px #c99a00, inset 0 0 0 5px #fff, inset 0 0 0 6px #c99a00; }
+  body.light .cell .seen.in { box-shadow: inset 0 0 0 1.5px rgba(26,143,208,.8); }
+  body.light #help { color: rgba(154,74,16,.7); }
+  body.light #crumbs .crumb img { filter: none; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); color: var(--ink);
+    font: 12px/1.4 var(--mono); }
+  #view { position: fixed; top: 0; right: 0; bottom: 0; left: var(--sb); overflow: hidden; }
+  #view.zoomIn { animation: zoomIn .22s ease-out; }
+  #view.zoomOut { animation: zoomOut .22s ease-out; }
+  @keyframes zoomIn { from { transform: scale(.55); opacity: .2; filter: hue-rotate(-30deg) saturate(3); } to { transform: none; opacity: 1; } }
+  @keyframes zoomOut { from { transform: scale(1.6); opacity: .2; filter: hue-rotate(-30deg) saturate(3); } to { transform: none; opacity: 1; } }
+  @keyframes blink { 50% { opacity: .25; } }
+  .cell { position: absolute; background: var(--cellbg); cursor: pointer; }
+  .cell.off { background: transparent; cursor: default; }
+  .cell img { width: 100%; height: 100%; object-fit: contain; display: block; }
+  .cell.cover img, #view.ratio .cell img { object-fit: cover; }
+  .cell.center { outline: 2px solid var(--or); outline-offset: 2px; z-index: 1;
+    box-shadow: 0 0 0 6px rgba(0,0,0,.7), 0 0 28px 6px rgba(255,122,26,.45); }
+  .cell.center::before, .cell.center::after { content: ''; position: absolute; width: 16px; height: 16px; z-index: 3; pointer-events: none; }
+  .cell.center::before { left: -9px; top: -9px; border-left: 3px solid var(--rd); border-top: 3px solid var(--rd); }
+  .cell.center::after { right: -9px; bottom: -9px; border-right: 3px solid var(--rd); border-bottom: 3px solid var(--rd); }
+  .cell .count { position: absolute; right: 4px; bottom: 4px; padding: 0 5px;
+    background: var(--shade); color: var(--or); border-left: 2px solid var(--or); font: 11px/16px var(--mono); }
+  .cell:not(.group) .count, .nocount .cell .count { display: none; }
+  .cell .edge { position: absolute; inset: calc(var(--gap, 0px) / -2); pointer-events: none; border: 0 solid rgba(255,122,26,.75); z-index: 2; }
+  /* zones: told apart by the gutter between them; the zone under the pointer gets a lighter
+     background, one panel made of the cells' edge spans (behind the cells, reaching into the gaps) */
+  .cell .edge { border: 0 !important; }
+  .cell.zonehi .edge { z-index: -1; background: rgba(200,200,205,.45); }
+
+  /* bracketed panel */
+  .eva { background: var(--eva); border: 1px solid rgba(255,122,26,.55); position: relative; }
+  .eva::before { content: attr(data-tag); position: absolute; left: -1px; top: -15px; padding: 0 6px;
+    background: var(--or); color: var(--on-or); font: 700 10px/14px var(--mono); letter-spacing: .12em; }
+
+  #panel h3 { margin: 16px 0 6px; font: 900 17px/1 var(--serif); transform: scaleX(.82); transform-origin: left;
+    letter-spacing: .02em; color: var(--ink); text-transform: uppercase; border-bottom: 1px solid var(--or); padding-bottom: 3px; }
+  .row { display: grid; grid-template-columns: 110px 1fr 46px; gap: 6px; align-items: center; margin: 3px 0; }
+  .row label { color: var(--or2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-transform: uppercase; font-size: 10px; }
+  .row input[type=range] { width: 100%; accent-color: var(--or); }
+  .row input[type=checkbox] { accent-color: var(--or); }
+  .row select { grid-column: 2 / 4; background: var(--panel); color: var(--gr); border: 1px solid var(--or); font: 11px var(--mono); }
+  .row input[type=color] { grid-column: 2 / 4; width: 100%; height: 20px; border: 0; background: none; }
+  .num { font-family: var(--mono); color: var(--gr); text-align: right; }
+  button { background: var(--panel); color: var(--or); border: 1px solid var(--or); padding: 3px 10px; margin: 8px 6px 0 0;
+    cursor: pointer; font: 700 11px var(--mono); text-transform: uppercase; letter-spacing: .08em; }
+  button:hover { background: var(--or); color: var(--on-or); }
+
+  /* title block */
+  
+  #title .stripe { flex: 1; height: 8px; background: repeating-linear-gradient(-45deg, var(--or) 0 8px, var(--panel) 8px 16px); opacity: .85; }
+  #title .stat { color: var(--gr); font-size: 10px; letter-spacing: .15em; }
+  #title .stat::before { content: '■ '; color: var(--rd); animation: blink 1s steps(1) infinite; }
+
+
+  .cell .pick { position: absolute; inset: 0; pointer-events: none; z-index: 1; }
+  .cell .pick.all { background: rgba(92,255,138,.18); box-shadow: inset 0 0 0 3px var(--gr); }
+  .cell .pick.some { box-shadow: inset 0 0 0 2px rgba(92,255,138,.7); }
+  .cell .pick.some::after { content: ''; position: absolute; left: 0; bottom: 0; height: 5px; width: calc(var(--f) * 100%); background: var(--gr); }
+  #rubber { position: fixed; display: none; z-index: 6; pointer-events: none; border: 1.5px dashed var(--gr); background: rgba(92,255,138,.1); }
+  #rubber.remove { border-color: var(--rd); background: rgba(255,42,58,.15); }
+  #picked button { margin: 0 0 0 6px; padding: 1px 8px; }
+  #view { user-select: none; touch-action: none; }
+
+  #crumbs .crumb { width: 46px; height: 46px; position: relative; cursor: pointer; background: var(--cellbg);
+    outline: 1px solid rgba(255,122,26,.5); opacity: .75; }
+  #crumbs .crumb:hover { opacity: 1; outline-color: var(--or); }
+  #crumbs .crumb.here { outline: 2px solid var(--rd); opacity: 1; cursor: default; }
+  #crumbs .crumb img { width: 100%; height: 100%; object-fit: cover; display: block; filter: sepia(.25); }
+  #crumbs .crumb .num { position: absolute; left: 0; right: 0; bottom: -15px; font-size: 10px; text-align: center; }
+  #crumbs .crumb.many { box-shadow: 3px -3px 0 -1px #7a3a0d, 6px -6px 0 -2px #3a1e0a; }
+  #crumbs .crumb .roots { left: auto; right: 2px; bottom: auto; top: 2px; padding: 0 3px; background: var(--or); color: var(--on-or); }
+  #tree3d { display: block; cursor: grab; }
+  #treebox .lbl { position: absolute; right: 6px; bottom: 4px; font-size: 9px; color: var(--or2); letter-spacing: .15em; pointer-events: none; }
+  #legend { padding: 5px 8px; pointer-events: none; font-size: 11px; line-height: 1.5; }
+  #legend:empty { display: none; }
+  #legend .t { display: none; }
+  #legend i { display: inline-block; width: 9px; height: 9px; margin-right: 6px; vertical-align: -1px; }
+  #legend .num { margin-left: 6px; }
+  /* the one info rect: everything that is not an image lives here */
+  #side { position: fixed; left: 0; top: 0; bottom: 0; width: var(--sb); box-sizing: border-box; z-index: 5;
+    overflow-y: auto; overflow-x: hidden; background: var(--panel); border-right: 2px solid var(--or);
+    display: flex; flex-direction: column; gap: 10px; padding: 0 8px 10px; scrollbar-width: thin; }
+  #title { display: flex; align-items: center; gap: 8px; height: 28px; flex: none; }
+  #title .stripe { flex: 1; height: 6px; background: repeating-linear-gradient(-45deg, var(--or) 0 6px, var(--panel) 6px 12px); }
+  #title .stat { color: var(--gr); font-size: 9px; letter-spacing: .12em; white-space: nowrap; }
+  #title b { font: 900 20px/1 var(--serif); color: var(--ink); white-space: nowrap; }
+  #hud { border-left: 3px solid var(--or); padding-left: 8px; }
+  #hud .name { overflow-wrap: anywhere; font: 900 20px/1.05 var(--serif); color: var(--ink); text-transform: uppercase; }
+  #hud .style { color: var(--or); text-transform: uppercase; letter-spacing: .15em; font-size: 10px; margin: 4px 0 2px; }
+  #hud .pos { color: var(--gr); font-size: 10px; }
+  #crumbs { display: flex; flex-wrap: wrap; gap: 6px 6px; padding-bottom: 14px; }
+  #side .eva { margin-top: 12px; }
+  #minimap { cursor: crosshair; padding: 3px; align-self: flex-start; }
+  #treebox { line-height: 0; }
+  #picked { padding: 4px 4px 4px 8px; color: var(--gr); display: flex; align-items: center; justify-content: space-between; }
+  #picked button { margin: 0; padding: 1px 8px; }
+  #help { color: rgba(255,176,102,.55); font-size: 9px; text-transform: uppercase; letter-spacing: .03em; margin-top: auto; }
+  #panel { border-top: 1px solid var(--or); padding-top: 4px; }
+  #panel.hidden { display: none; }
+  .key { font-size: 10px; color: var(--or2); display: flex; align-items: center; gap: 4px; margin-top: -4px; }
+  .key i { flex: none; width: 8px; height: 8px; display: inline-block; margin-left: 4px; }
+  .key { flex-wrap: wrap; }
+  .key button { margin: 0 0 0 auto; padding: 0 6px; font-size: 9px; }
+  /* already explored, drawn like the selection frame in light blue: the group was opened (thick)
+     or only a group inside it was (thin) */
+  .cell .seen { position: absolute; inset: 0; z-index: 2; pointer-events: none; display: none; }
+  .cell .seen.all { display: block; box-shadow: inset 0 0 0 3px #7fd4ff; }
+  .cell .seen.done { display: block; box-shadow: inset 0 0 0 3px #ffd84a, inset 0 0 0 5px #000, inset 0 0 0 6px #ffd84a; }
+  .cell .seen.in { display: block; box-shadow: inset 0 0 0 1.5px rgba(127,212,255,.8); }
+  #flatc { position: fixed; top: 0; left: var(--sb); cursor: grab; touch-action: none; }
+</style>
+</head>
+<body>
+<div id="view"></div>
+<canvas id="flatc" style="display:none"></canvas>
+<div id="side">
+  <div id="title"><b>CLUSTER MAP</b><span class="stripe"></span><span class="stat">LINK</span></div>
+  <canvas id="minimap" class="eva" data-tag="SECTOR"></canvas>
+  <div id="treebox" class="eva" data-tag="TREE · DEPTH"><canvas id="tree3d"></canvas><span class="lbl">DRAG · DBLCLICK SPIN</span></div>
+  <div class="key"><i style="background:#3ad8ff"></i>explored <i style="background:#ff7a1a"></i>here <i style="background:#ff2a3a"></i>highlight <i style="background:#ffd84a"></i>cleared <button id="forget">forget</button></div>
+  <div id="crumbs"></div>
+  <div id="picked" class="eva" data-tag="SELECTED" style="display:none"><span class="num"></span><button>clear</button></div>
+  <div id="hud"><div class="name"></div><div class="style"></div><div class="pos"></div></div>
+  <div id="legend" class="eva" data-tag="COMPOSITION"></div>
+  <div id="help">Z Q S D / ← →: move one cell (the highlight, when a map is one screen) · ↑ / Enter: into the group · ↓ / Backspace: back out · click: highlight, click again: into it · F: flatten the map into all its images · R: top · Tab: menu</div>
+  <div id="panel"></div>
+</div>
+<div id="rubber"></div>
+<script type="importmap">{ "imports": { "three": "./vendor/three.module.js" } }</script>
+<script type="module" src="./dendro.js"></script>
+</body>
+</html>

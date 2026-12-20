@@ -1,11 +1,11 @@
 """ProjectData: what a plugin sees of the project it runs for (``plugin.project``).
 
 * reads go straight to the SQLite files (read-only connections; data.db layout 3 only),
-* data.db writes follow 09 §5.3 / 01 §7 rule 10: the writes of a *write unit* (an action call,
+* data.db writes follow 09 §5.3 / layout §7 rule 10: the writes of a *write unit* (an action call,
   a hook, a task run, or one ``commit()`` made outside any unit) are buffered and written as
   one commit (``Writer.commit``) when the unit ends, then announced with ``db.changed`` when
-  connected. New property, tag and group ids are reserved in data.db when written (01 §7
-  rule 4, D14),
+  connected. New property, tag and group ids are reserved in data.db when written (layout §7
+  rule 4),
 * media.db vectors and maps are written directly, followed by a coalesced ``db.changed``,
 * vector types go through ``vector_type.upsert`` (the backend allocates, writes, refreshes UIs),
 * vector type and map ids come from ``ids.allocate`` (project.db).
@@ -27,6 +27,7 @@ from .db.connection import ConnectionPool, ProjectVersionError  # noqa: F401 (re
 from .db.layout3 import placeholders, plugin_api as l5
 from .db.layout3.adapter import L3_MODE, Adapter
 from .db.layout3.adapter_writes import ApiWriter, _Translation
+from .db.layout3.errors import ContentHashTaken
 from .db.layout3.writer import TagRow, Value, Writer
 from .db.reader import ProjectReader
 from .db.writer import MediaWriter, allocate_ids, assign_placeholder_ids
@@ -68,15 +69,15 @@ class ProjectData(ProjectReader):
 
     def allocate_ids(self, kind: str, count: int = 1) -> int:
         """Reserve ``count`` consecutive ids of ``kind`` (properties, tags, property_groups,
-        vector_types, maps); returns the first one. data.db ids are reserved in data.db (01 §7
-        rule 4, D14), vector type and map ids in project.db (by the backend when connected)."""
+        vector_types, maps); returns the first one. data.db ids are reserved in data.db (layout §7
+        rule 4), vector type and map ids in project.db (by the backend when connected)."""
         if kind not in s.PLUGIN_ID_KINDS:
             raise ValueError(f"plugins cannot allocate {kind!r} ids")
         if count < 1:
             raise ValueError("count must be >= 1")
         if kind in DATA_ID_KINDS:
             with self.pool.data_writer() as conn:
-                return ApiWriter(conn, show_hidden=True).allocate(kind, count)[0]
+                return ApiWriter(conn, show_hidden=True).allocate_range(kind, count).start
         if self._bridge is not None:
             return int(self._bridge.call('ids.allocate', {'kind': kind, 'count': count})['start'])
         with self.pool.write('project') as cur:
@@ -212,8 +213,8 @@ class ProjectData(ProjectReader):
         return self.set_values(property_id, {sha1s[f]: v for f, v in values.items()}, group_id=group_id)
 
     # ------------------------------------------------------------------
-    # data.db writes — layout 5 (09 §5.2, `layout3.plugin_api`): subimages, tags by row id,
-    # weighted tags, sets. Same names and arguments as the backend's plugin interface.
+    # data.db writes — layout 7 (09 §5.2, `layout3.plugin_api`): subcontents, tags by row id,
+    # weighted tags. Same names and arguments as the backend's plugin interface.
     # ------------------------------------------------------------------
 
     def _layout_write(self, fn, group_id: int | None = None) -> m.CommitResult:
@@ -231,22 +232,36 @@ class ProjectData(ProjectReader):
         with self.pool.data_writer() as conn:
             return list(Writer(conn).reserve_ids(table, n))
 
-    def create_subimages(self, rects) -> list[int]:
-        """Create subimages from (image_id, x0, y0, x1, y1), coordinates as fractions 0..1 of
-        the EXIF-rotated frame (rounded to 1/10000). Returns the new ids, in order."""
-        rects = list(rects)
-        if not rects:
+    def create_subcontents(self, parents, boxes, labels=None, polygons=None) -> list[int]:
+        """Create subcontents: one per parent content (a root content or a subcontent), with
+        its box (x0, y0, x1, y1) and its polygon (a flat [x, y, …]) as fractions 0..1 of the
+        root's EXIF-rotated frame (rounded to 1/10000), and its label. Returns the new content
+        ids, in order."""
+        parents, boxes = list(parents), list(boxes)
+        if not parents:
             return []
-        for rect in rects:
-            l5.rect(*rect[1:])   # refuse bad coordinates before reserving ids
-        ids = self._reserve('subimages', len(rects))
-        self._layout_write(lambda unit, r: unit.add_rows(l5.subimage_rows(ids, rects)))
+        labels = None if labels is None else list(labels)
+        polygons = None if polygons is None else list(polygons)
+        # refuse bad zones before reserving ids
+        l5.subcontent_rows(list(range(-1, -len(parents) - 1, -1)), parents, boxes, labels, polygons)
+        ids = self._reserve('contents', len(parents))
+        self._layout_write(lambda unit, r: unit.add_rows(
+            l5.subcontent_rows(ids, parents, boxes, labels, polygons)))
         return ids
 
-    def delete_subimages(self, ids) -> m.CommitResult:
-        """Delete subimages with their values and memberships (undoable)."""
+    def delete_subcontents(self, ids) -> m.CommitResult:
+        """Delete subcontents with their values, memberships and own subcontents (undoable)."""
         ids = l5.check_row_ids(ids)
-        return self._layout_write(lambda unit, r: unit.add_rows(l5.subimage_deletes(ids)))
+        return self._layout_write(lambda unit, r: unit.add_rows(l5.subcontent_deletes(ids)))
+
+    def create_subimages(self, rects, labels=None) -> list[int]:
+        """`create_subcontents` from (file_id, x0, y0, x1, y1) tuples (the layout 6 shape)."""
+        rects = [tuple(r) for r in rects]
+        return self.create_subcontents([r[0] for r in rects], [r[1:] for r in rects], labels)
+
+    def delete_subimages(self, ids) -> m.CommitResult:
+        """`delete_subcontents` (the layout 6 name)."""
+        return self.delete_subcontents(ids)
 
     def set_tags(self, property_id: int, tags: dict, level: str | None = None) -> m.CommitResult:
         """Write {row id: [tag ids]} for a tag / multi_tags property (the whole cell)."""
@@ -258,34 +273,6 @@ class ProjectData(ProjectReader):
         return self._layout_write(lambda unit, r: unit.add_values(
             l5.value_changes(r, property_id, tags, level, {'weighted_multi_tags'},
                              unit.pending_properties())))
-
-    def ensure_set(self, kind: str, name: str, parent: int | None = None) -> int:
-        """The id of set `name` of `kind`, created (undoably) when missing, under set `parent`
-        if given (a found set keeps its parent)."""
-        unit = self._unit_overlay()
-        if unit is not None and (kind, name) in unit.new_sets:
-            return unit.new_sets[(kind, name)]
-        found = self.sets(kind).get(name)
-        if found is not None:
-            return found
-        (tag_id,) = self._reserve('tags', 1)
-
-        def add(unit, r):
-            unit.add_rows([l5.set_tag_row(r, kind, tag_id, name, parent)])
-            unit.new_sets[(kind, name)] = tag_id
-        self._layout_write(add)
-        return tag_id
-
-    def add_to_set(self, kind: str, set_id: int, row_ids) -> m.CommitResult:
-        """Put rows (ids of `kind`) in a set. Rows already in it are skipped."""
-        rows = l5.check_row_ids(row_ids)
-        return self._layout_write(lambda unit, r: unit.add_values(l5.membership_changes(
-            r, kind, set_id, rows, True, set(unit.new_sets.values()))))
-
-    def remove_from_set(self, kind: str, set_id: int, row_ids) -> m.CommitResult:
-        rows = l5.check_row_ids(row_ids)
-        return self._layout_write(lambda unit, r: unit.add_values(l5.membership_changes(
-            r, kind, set_id, rows, False, set(unit.new_sets.values()))))
 
     # ------------------------------------------------------------------
     # media.db writes
@@ -408,7 +395,7 @@ DATA_ID_KINDS = ('properties', 'tags', 'property_groups')
 
 
 class WriteUnit:
-    """The buffered data.db writes of one unit, one commit (01 §7 rule 10, 09 §5.3).
+    """The buffered data.db writes of one unit, one commit (layout §7 rule 10, 09 §5.3).
 
     The writes are translated by the backend's own translation (`adapter_writes._Translation`,
     the v2 DataCommit rules) into one list of writer changes, written with `Writer.commit`
@@ -424,10 +411,9 @@ class WriteUnit:
         self.translation: _Translation | None = None
         self.properties: dict[int, m.Property | None] = {}
         self.tags: dict[int, m.Tag | None] = {}
-        self.rows: list = []           # layout 5 writer rows / deletes (subimages, sets)
+        self.rows: list = []           # layout 5 writer rows / deletes (subcontents)
         self.cells: dict = {}          # (property id, level, row id) -> writer Value
         self.tag_rows: dict = {}       # (property id, level, row id, tag id) -> writer TagRow
-        self.new_sets: dict = {}       # (kind, name) -> set id created in this unit
         self.result_commit: m.Commit | None = None
         self.result_sequence: int | None = None
 
@@ -505,9 +491,19 @@ class WriteUnit:
         changes += [*self.rows, *self.cells.values(), *self.tag_rows.values()]
         with self.data.pool.data_writer() as conn:
             writer = Writer(conn)
-            # the translation's own placeholders (the tag list of a new tag property)
-            changes, _ids = placeholders.resolve(conn, writer.reserve_ids, changes)
-            applied = writer.commit(self.data.plugin_name, self.author, changes, self.group_id)
+            # the translation's own placeholders (the tag list of a new tag property) and the
+            # files it names by hash (their ids from the register)
+            # a lost race on a new content hash (another writer created it first): resolve
+            # again, once; the hash then names the holder
+            for attempt in (0, 1):
+                resolved, _ids = placeholders.resolve(conn, writer.reserve_ids, changes,
+                                                      register=writer.register_contents)
+                try:
+                    applied = writer.commit(self.data.plugin_name, self.author, resolved, self.group_id)
+                    break
+                except ContentHashTaken:
+                    if attempt:
+                        raise
             adapter = Adapter(conn, show_hidden=True)
             self.result_sequence = adapter.get_next_sequence()
             if applied is not None:

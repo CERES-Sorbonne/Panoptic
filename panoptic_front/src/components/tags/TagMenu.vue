@@ -53,7 +53,7 @@ const isCreatePossible = computed(() => tagFilter.value.length > 0 && !filteredT
 const isCreateSelected = computed(() => selectedIndex.value == filteredTagList.value.length && isCreatePossible.value)
 
 // A deleted tag is not removed from data.tags; the store marks it in place (id -> deletedID,
-// value -> deletedName). Exclude both markers so tombstoned / undone tags never appear.
+// value -> deletedName). Exclude both markers so deleted / undone tags never appear.
 const isDeleted = (t: Tag) => t.id == deletedID || t.value == deletedName || t.deleted
 const tags = computed(() => {
     const res: TagIndex = {}

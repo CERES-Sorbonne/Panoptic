@@ -104,7 +104,7 @@ history stacks are **per author**.
 | POST | `/compact` | Fold commits up to an id into the frozen baseline (irreversible) |
 
 A commit that asserts state the DB already holds writes no row and returns nothing to undo;
-writing a new commit clears the author's redo stack. See `notes/versioning_multiuser_undo.md`.
+writing a new commit clears the author's redo stack. See `opti/datadb/layout.md` §7 rule 7.
 
 ### Images & renditions
 
@@ -169,7 +169,6 @@ writing a new commit clears the author's redo stack. See `notes/versioning_multi
 | POST | `/export` | Export properties, optionally with images |
 | GET | `/settings` | Project settings |
 | POST | `/settings` | Update them |
-| POST | `/delete_empty_clones` | Drop instance clones that carry no values |
 
 ---
 

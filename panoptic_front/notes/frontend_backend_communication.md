@@ -147,7 +147,7 @@ Uses native `fetch` with a `ReadableStream` reader (not axios). Reads the respon
 
 ## Data mutation pattern
 
-All writes go through REST POST `/commit` (or `/undo`, `/redo`). The request is a `DbCommit` with only the changed entities; the response is a `DbCommit` with the server-confirmed state. The store then applies the response via `dataStore.applyCommit()`. Concurrently, the server pushes the same changes to all other connected tabs via `socket.emit('commit', ...)`.
+All writes go through REST POST `/commit/upsert` or `/commit/delete` (or `/undo`, `/redo`). The request is a `DbCommit` with only the changed entities; the response is a `DbCommit` with the server-confirmed state. The store then applies the response via `dataStore.applyCommit()`. Concurrently, the server pushes the same changes to all other connected tabs via `socket.emit('commit', ...)`.
 
 ---
 

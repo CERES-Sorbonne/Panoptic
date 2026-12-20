@@ -77,7 +77,7 @@ export function buildCSR(sparse: TagSparse, count: number): TagCSR {
 /**
  * Drop deleted tag ids out of one tag column, in place. Returns the slots whose value changed.
  *
- * A tag delete is soft — the tag object is tombstoned so anything still holding its id can
+ * A tag delete is soft — the tag object is marked deleted so anything still holding its id can
  * resolve a label — but the loaded column keeps the id, and a column that names a tag which no
  * longer exists is wrong data: the tree keeps a group for it until something recomputes, and
  * the group has no label to draw. Scrubbing here is what makes the stored value honest and

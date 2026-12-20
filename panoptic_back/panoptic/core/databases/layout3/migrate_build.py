@@ -1,5 +1,4 @@
-"""Build a layout 3 data.db from a `migrate_source.Source` (layout3_plan.md step 6, D7, D8, D9,
-D12, D15, D16, D17, D18, D21, D22).
+"""Build a current-layout data.db from a `migrate_source.Source`.
 
 Everything is written in one write transaction of a fresh file (`schema.open_data_db`):
 
@@ -8,24 +7,24 @@ Everything is written in one write transaction of a fresh file (`schema.open_dat
    baseline made with the file; `baseline.horizon` = the first remaining commit - 1 (a v2
    compaction deleted the commits below it).
 2. **Structure** has no v2 history: one commit-0 op 1 row per entity, in the `changes` shape of
-   the writer (step 4). One file source per root folder (D21: `root_url` = the root's path,
+   the writer. One file source per root folder (`root_url` = the root's path,
    root folder named ''), folders by name below it, files with `created_at` (local naive →
-   UTC ms, D18), instances with `key = str(id)` (D8). Images (D9: 0x01 + sha1) are not logged;
-   `images.size`, `files.size` and `files.mtime` come from the file on disk when it can be
-   read (observed state, D18).
+   UTC ms), instances with `key = str(id)`. Images (0x01 + sha1) are not logged;
+   `contents.size`, `files.size` and `files.mtime` come from the file on disk when it can be
+   read (observed state).
 3. **Schema**: properties, groups and tags keep their history, op 1 / 2 / 3 with partial
    changes. A property's dtype and mode are pinned to its final ones (layout 3 cannot change
    them in history); its mode is layout 3's (`image` / `instance`; file mode becomes
-   instance, D7); `tag_list_id` = its id for a tag property. One tag list per tag property,
-   id = property id (D15), created in the baseline. A reference to a dead group becomes NULL.
+   instance); `tag_list_id` = its id for a tag property. One tag list per tag property,
+   id = property id, created in the baseline. A reference to a dead group becomes NULL.
    `tags.parents` is folded from v2's add / remove deltas into the whole list after each op.
 4. **Values**: keys become integers (sha1 → image id), values native (`{"value": x}` → x),
-   a set is op 1, a delete op 3 (step 3); `null` is no value (op 3, D16). Mono `tag` cells,
+   a set is op 1, a delete op 3; `null` is no value (op 3). Mono `tag` cells,
    junction rows in v2, become one value row per cell and commit, elected by v2's rule (the
    tag asserted by the newest enabled commit, then the highest tag id). `multi_tags` rows map
    to tables 4 / 5. File values are copied, with their history, to every instance of their
-   file (D7). A value the dtype refuses is converted when nothing is lost; a property that
-   still holds one that cannot be converted becomes `text`, history included (D22).
+   file. A value the dtype refuses is converted when nothing is lost; a property that
+   still holds one that cannot be converted becomes `text`, history included.
 5. **Result tables** come from one resolver pass over every key of the new log, so they are
    a replay of it by construction; `sqlite_sequence` is set for every AUTOINCREMENT table.
 
@@ -48,23 +47,23 @@ from panoptic.core.databases.layout3.migrate_source import (
     V2_OP_CREATE, V2_OP_DELETE, Source, timestamp_ms,
 )
 from panoptic.core.databases.layout3.resolver import Resolver
-from panoptic.core.databases.layout3.schema import create_set_properties, write_transaction
+from panoptic.core.databases.layout3.schema import ensure_dead_rows, log_contents, write_transaction
 from panoptic.core.databases.layout3.table_ids import (
-    KIND_IMAGE, FILE_PATHS, FILE_SOURCES, FOLDERS, FILE_TAG_VALUES, FILE_VALUES, INSTANCES, INSTANCE_TAG_VALUES,
+    KIND_IMAGE, FILES, FILE_SOURCES, FOLDERS, CONTENT_TAG_VALUES, CONTENT_VALUES, INSTANCES, INSTANCE_TAG_VALUES,
     INSTANCE_VALUES, MODE_FILE, MODE_INSTANCE, OP_CREATE, OP_DELETE, OP_UPDATE, PROPERTIES,
-    PROPERTY_GROUPS, TABLES, TAGS, TAG_LISTS,
+    PROPERTY_GROUPS, RESERVED_MAX_ID, SYSTEM_PROPERTY_IDS, TABLES, TAGS, TAG_LISTS,
 )
 
 TAG_DTYPES = frozenset({codec.TAG, codec.MULTI_TAGS})
 SYSTEM_DTYPES = frozenset({'id', 'sha1', 'folder'})
 KNOWN_DTYPES = codec.VALUE_DTYPES | {codec.MULTI_TAGS} | SYSTEM_DTYPES
-# image system values (01 §3 notes): width, height and format live in file_values
+# image system values (layout §3 notes): width, height and format live in content_values
 IMAGE_SYSTEM_KEYS = ('width', 'height', 'format')
 
-# the AUTOINCREMENT tables of 01 §3 and the v2 table holding the same ids
+# the AUTOINCREMENT tables of layout §3 and the v2 table holding the same ids
 SEQUENCE_TABLES = {
-    'files': None, 'file_paths': 'files', 'instances': 'instances', 'subimages': None,
-    'file_sources': 'file_sources', 'folders': 'folders', 'scans': None,
+    'contents': None, 'files': 'files', 'instances': 'instances',
+    'file_sources': 'file_sources', 'folders': 'folders',
     'property_groups': 'property_groups', 'properties': 'properties', 'tag_lists': None,
     'tags': 'tags', 'commits': 'commits',
 }
@@ -93,6 +92,8 @@ class MigrationReport:
     verification: dict = field(default_factory=dict)
     size_before: int = 0
     size_after: int = 0
+    property_ids: dict = field(default_factory=dict)   # v2 property id -> new id
+    moved_files: list = field(default_factory=list)    # project files whose ids were moved
 
     def count(self, kind: str, n: int = 1) -> None:
         self.changes[kind] = self.changes.get(kind, 0) + n
@@ -112,14 +113,24 @@ class MigrationReport:
             'size_before': self.size_before, 'size_after': self.size_after,
             'counts_before': self.counts_before, 'counts_after': self.counts_after,
             'changes': self.changes, 'notes': self.notes, 'verification': self.verification,
+            'property_ids': {str(k): v for k, v in self.property_ids.items()},
+            'moved_files': self.moved_files,
         }
+
+
+def user_id(v2_id: int) -> int:
+    """The id of a v2 user property or tag list: shifted above the reserved system ids
+    (layout §3 notes, reserved system ids). The same shift for both keeps a tag property's list on
+    the property's id."""
+    return v2_id + RESERVED_MAX_ID
 
 
 @dataclass
 class _Prop:
-    id: int
+    id: int               # the new id: a fixed system id or `user_id(v2_id)`
+    v2_id: int
     rows: list
-    dtype: str            # the layout 3 dtype (pinned, maybe made text by D22)
+    dtype: str            # the stored dtype (pinned; text when a value does not fit the dtype)
     v2_dtype: str | None
     mode: str             # layout 3 mode
     v2_mode: str | None
@@ -141,11 +152,11 @@ class _Prop:
 
 
 # ---------------------------------------------------------------------------------------------
-# value conversions (D16, D22)
+# value conversions
 
 _INT_RE = re.compile(r'-?\d+')
 _FLOAT_RE = re.compile(r'-?\d+\.\d+([eE][-+]?\d+)?|-?\d+[eE][-+]?\d+')
-# dates D10 refuses but that convert without loss: sub-ms digits that are all zero, a +00:00 zone
+# dates `codec.parse_date` refuses but that convert without loss: sub-ms digits that are all zero, a +00:00 zone
 _LONG_DATE_RE = re.compile(
     r'(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?(Z|[+-]00:?00)?', re.ASCII)
 
@@ -179,7 +190,7 @@ def _date(v):
 
 def convert(dtype: str, v):
     """A v2 value (decoded JSON) → the native layout 3 value, or `_REFUSED`. None is no value.
-    Converts only when nothing is lost (D22)."""
+    Converts only when nothing is lost."""
     if v is None:
         return None
     if isinstance(v, float) and v.is_integer() and _int64(v):
@@ -220,7 +231,7 @@ def convert(dtype: str, v):
     if dtype in codec.TEXT_DTYPES:
         return text_form(v)
     if dtype == codec.TAG:
-        # a file-mode `tag` cell, a list in v2: the highest tag id (D16)
+        # a file-mode `tag` cell, a list in v2: the highest tag id
         tags = v if isinstance(v, list) else [v]
         tags = [t for t in tags if _is_int(t) and t >= 1]
         if len(tags) != (len(v) if isinstance(v, list) else 1):
@@ -230,7 +241,7 @@ def convert(dtype: str, v):
 
 
 def text_form(v) -> str:
-    """A value as text (D22): strings as they are, numbers in their decimal form, booleans as
+    """A value as text: strings as they are, numbers in their decimal form, booleans as
     `true` / `false`, anything else as JSON."""
     if isinstance(v, str):
         return v
@@ -240,7 +251,7 @@ def text_form(v) -> str:
 
 
 def valid_sha1(value) -> str | None:
-    """A v2 sha1 as layout 3 takes it (D9): 40 hex digits, lowercased. None otherwise."""
+    """A v2 sha1 as layout 3 takes it: 40 hex digits, lowercased. None otherwise."""
     if isinstance(value, str) and len(value) == 40:
         try:
             bytes.fromhex(value)
@@ -278,7 +289,7 @@ def _v2_fold(rows, enabled):
 
 def _value_fold(rows, enabled):
     """`(alive, value)` of a v2 value entity over the enabled rows. v2 may hold an alive
-    `null` (D16: no value in layout 3)."""
+    `null` (no value in layout 3)."""
     value, alive = None, False
     for c, op, ch in rows:
         if not enabled(c):
@@ -307,8 +318,8 @@ class Builder:
         self.active: dict[int, int] = {}
         self.props: dict[int, _Prop] = {}
         self.dead_groups: set = set()
-        self.images: dict[str, int] = {}          # sha1 -> image id
-        self.image_size: dict[int, int] = {}
+        self.contents: dict[str, int] = {}          # sha1 -> content id
+        self.content_size: dict[int, int] = {}
         self.instances: set[int] = set()
         self.file_instances: dict[int, list[int]] = defaultdict(list)   # v2 file id -> instances
         self.observed: dict[int, tuple[int, int]] = {}                  # file id -> (size, mtime)
@@ -344,12 +355,12 @@ class Builder:
             self.log_rows += len(self.log)
             self.log = []
 
-    def image_id(self, sha1: str) -> int:
-        """The image id of a (valid, lowercase) sha1, registering a new image."""
-        image = self.images.get(sha1)
-        if image is None:
-            image = self.images[sha1] = len(self.images) + 1
-        return image
+    def content_id(self, sha1: str) -> int:
+        """The content id of a (valid, lowercase) sha1, registering a new content."""
+        content = self.contents.get(sha1)
+        if content is None:
+            content = self.contents[sha1] = len(self.contents) + 1
+        return content
 
     # --- run -----------------------------------------------------------------------------------
 
@@ -363,15 +374,15 @@ class Builder:
                 self._decide_text_properties()
                 self._write_schema()
                 self._write_values()
-                self._image_system_values()
+                self._content_system_values()
                 self._flush()
-                self._write_images()
+                self._write_contents()
+                log_contents(self.cur)   # contents are logged entities: their commit-0 creation, the register
                 self._resolve()
                 self._write_observed()
                 self._sequences()
-                # the set properties come last, so their ids are above every v2 id (D12 keeps
-                # those); they take a sequence of their own, in the same transaction
-                create_set_properties(self.conn)
+            # v2 id -> new id, for the project's other files (migrate.move_project_ids)
+            self.report.property_ids = {v2: p.id for v2, p in sorted(self.props.items())}
         except ConflictError as e:
             raise MigrationError(f"the migrated structure is not valid: {e}") from None
 
@@ -430,11 +441,17 @@ class Builder:
                 l3_mode = MODE_FILE if system_key in IMAGE_SYSTEM_KEYS else MODE_INSTANCE
             else:
                 l3_mode = MODE_FILE if mode == 'sha1' else MODE_INSTANCE
-            prop = _Prop(pid, rows, l3_dtype, dtype, l3_mode, mode, system_key,
+            new_id = SYSTEM_PROPERTY_IDS.get(system_key) if system_key is not None else None
+            if new_id is None:
+                if system_key is not None:
+                    rep.item('unknown_system_key_made_user', {'property': pid, 'system_key': system_key})
+                    system_key = None
+                new_id = user_id(pid)
+            prop = _Prop(new_id, pid, rows, l3_dtype, dtype, l3_mode, mode, system_key,
                          scalars.get('name'), alive)
             self.props[pid] = prop
             if prop.file_mode:
-                rep.item('file_mode_properties_made_instance', pid)   # D7
+                rep.item('file_mode_properties_made_instance', pid)
 
     def _group_ref(self, gid):
         """A property's group reference; a dead (or unknown) group becomes None."""
@@ -494,14 +511,14 @@ class Builder:
             s = sources[sid]
             meta = s.get('metadata')
             sync = s.get('sync_status')
-            if sync is not None:   # D18: sync_status moves into metadata
+            if sync is not None:   # sync_status moves into metadata
                 meta = {**(meta if isinstance(meta, dict) else ({} if meta is None else {'value': meta})),
                         'sync_status': sync}
             if not roots_of_source[sid]:
                 add_source(sid, s.get('dtype'), s.get('name'), s.get('root_url'), meta)
             for k, r in enumerate(roots_of_source[sid]):
                 new_id = sid
-                if k > 0:   # D21: one file source per root
+                if k > 0:   # one file source per root
                     next_source += 1
                     new_id = next_source
                     rep.item('sources_split', {'root_folder': r, 'from_source': sid, 'new_source': new_id})
@@ -560,14 +577,14 @@ class Builder:
                 continue
             location[(folder_id, name)] = fid
             kept_files.add(fid)
-            image = self.image_id(sha1)
+            content = self.content_id(sha1)
             self.first_files.setdefault(sha1, f)
             created = timestamp_ms(f.get('created_at'))
             if created is None and f.get('created_at') is not None:
                 rep.count('file_created_at_unreadable')
             created = created or 0
-            self.emit(FILE_PATHS, fid, 0, 0, 0, OP_CREATE, changes={
-                'folder_id': folder_id, 'file_id': image, 'name': name, 'created_at': created})
+            self.emit(FILES, fid, 0, 0, 0, OP_CREATE, changes={
+                'folder_id': folder_id, 'content_id': content, 'name': name, 'created_at': created})
             size, mtime = 0, created
             if self.stat_files and source_dtype.get(folder_source[folder_id]) == 'local' \
                     and folders[folder_id].get('path'):
@@ -578,10 +595,10 @@ class Builder:
                 except (OSError, ValueError):
                     pass
             self.observed[fid] = (size, mtime)
-            if size and not self.image_size.get(image):
-                self.image_size[image] = size
+            if size and not self.content_size.get(content):
+                self.content_size[content] = size
 
-        # instances (D8: key = str(id))
+        # instances (key = str(id))
         no_image = 0
         for i in src.instances:
             iid = i['id']
@@ -593,7 +610,7 @@ class Builder:
             changes = {'key': str(iid)}
             if sha1 is not None:
                 # one image per migrated instance: position 0, with its file hint
-                changes['files'] = [[self.image_id(sha1),
+                changes['contents'] = [[self.content_id(sha1),
                                       file_id if file_id in kept_files else None]]
             else:
                 no_image += 1
@@ -602,7 +619,7 @@ class Builder:
         if no_image:
             rep.count('instances_without_image', no_image)
 
-    # --- 4. D22: properties made text ----------------------------------------------------------
+    # --- 4. properties made text ----------------------------------------------------------
 
     def _value_entities(self):
         """`(entity_type, key, rows)` of the scalar value entities the migration writes."""
@@ -634,7 +651,7 @@ class Builder:
         return prop, None
 
     def _decide_text_properties(self) -> None:
-        """D22: a property whose current value (the fold of a cell over the active commits)
+        """a property whose current value (the fold of a cell over the active commits)
         cannot be converted to its dtype becomes `text`."""
         for entity_type, key, rows in self._value_entities():
             prop, _why = self._route(entity_type, key)
@@ -646,9 +663,10 @@ class Builder:
             _alive, current = _value_fold(rows, self.enabled)
             if current is not None and convert(prop.dtype, current) is _REFUSED:
                 self.textified[prop.id] = [current]
+        by_id = {p.id: p for p in self.props.values()}   # textified is keyed by the new id
         for pid, examples in sorted(self.textified.items()):
-            prop = self.props[pid]
-            self.report.item('properties_made_text', {'property': pid, 'name': prop.name,
+            prop = by_id[pid]
+            self.report.item('properties_made_text', {'property': prop.v2_id, 'name': prop.name,
                                                       'dtype': prop.dtype, 'example': examples[0]})
             prop.dtype = codec.TEXT
 
@@ -666,20 +684,23 @@ class Builder:
                 elif ch and 'name' in ch:
                     self.emit(PROPERTY_GROUPS, gid, 0, 0, c, OP_UPDATE, changes={'name': ch['name']})
 
-        for pid, prop in sorted(self.props.items()):
+        for _v2, prop in sorted(self.props.items()):
+            if prop.system:
+                continue   # the file's fixed system row (schema.create_system_rows)
+            pid = prop.id
             for c, op, ch in prop.rows:
                 ch = ch or {}
                 if op == V2_OP_DELETE:
                     self.emit(PROPERTIES, pid, 0, 0, c, OP_DELETE)
                 elif op == V2_OP_CREATE:
                     fields = {'dtype': prop.dtype, 'mode': prop.mode, 'name': ch.get('name'),
-                              'access': ch.get('access'), 'system_key': ch.get('system_key'),
+                              'access': ch.get('access'),
                               'property_group_id': self._group_ref(ch.get('property_group_id')),
                               'tag_list_id': pid if prop.tag else None}
                     self.emit(PROPERTIES, pid, 0, 0, c, OP_CREATE,
                               changes={k: v for k, v in fields.items() if v is not None})
                 else:
-                    fields = {k: ch[k] for k in ('name', 'access', 'system_key') if k in ch}
+                    fields = {k: ch[k] for k in ('name', 'access') if k in ch}
                     if 'property_group_id' in ch:
                         fields['property_group_id'] = self._group_ref(ch['property_group_id'])
                     if fields:
@@ -690,15 +711,16 @@ class Builder:
         for pid in affected:
             self.report.item('dead_group_references_dropped', pid)
 
-        # D15: one tag list per tag property, id = property id, in the baseline. Tags may also
+        # one tag list per tag property, id = property id, in the baseline. Tags may also
         # name the id of another property as their list: it gets a list too.
-        list_ids = {pid for pid, p in self.props.items() if p.tag}
+        list_ids = {v2 for v2, p in self.props.items() if p.tag}
         for _tid, rows in self.tags:
             list_ids |= {ch['list_id'] for _c, _op, ch in rows if ch and _is_int(ch.get('list_id'))}
         for lid in sorted(list_ids):
             prop = self.props.get(lid)
             name = prop.name if prop is not None else None
-            self.emit(TAG_LISTS, lid, 0, 0, 0, OP_CREATE, changes={} if name is None else {'name': name})
+            self.emit(TAG_LISTS, user_id(lid), 0, 0, 0, OP_CREATE,
+                      changes={} if name is None else {'name': name})
             if prop is None or not prop.tag:
                 self.report.item('tag_lists_for_non_tag_properties', lid)
 
@@ -709,6 +731,8 @@ class Builder:
                     self.emit(TAGS, tid, 0, 0, c, OP_DELETE)
                     continue
                 fields = {k: ch[k] for k in ('list_id', 'value', 'color') if k in ch}
+                if _is_int(fields.get('list_id')):
+                    fields['list_id'] = user_id(fields['list_id'])
                 if op == V2_OP_CREATE or 'parents' in ch:
                     fields['parents'] = self._parents_after(rows, i)
                 if op == V2_OP_CREATE:
@@ -727,7 +751,7 @@ class Builder:
     # --- 6. values -----------------------------------------------------------------------------
 
     def _value_row(self, prop: _Prop, v):
-        """`(op, native)` of a v2 value set on a property (D16, D22)."""
+        """`(op, native)` of a v2 value set on a property."""
         if v is None:
             return OP_DELETE, None
         if prop.id in self.textified:
@@ -741,7 +765,7 @@ class Builder:
         if native is None:
             return OP_DELETE, None
         if prop.dtype == codec.DATE:
-            if codec.format_date(native) != v:   # D10: read back as ...sssZ
+            if codec.format_date(native) != v:   # read back as ...sssZ
                 self.report.per_property('dates_normalized', prop.id, 'date')
         elif prop.dtype == codec.CHECKBOX:
             if not isinstance(v, bool):
@@ -761,14 +785,14 @@ class Builder:
             pid = prop.id
             alive, current = _value_fold(rows, self.enabled)
             if alive and current is None:
-                null_now += 1   # D16: an alive null in v2 is no value
+                null_now += 1   # an alive null in v2 is no value
             if entity_type == 'file_value':
                 self._file_value(prop, key[1], rows)
                 continue
             if entity_type == 'instance_value':
                 table, row_id = INSTANCE_VALUES, key[1]
             else:
-                table, row_id = FILE_VALUES, self.image_id(valid_sha1(key[1]))
+                table, row_id = CONTENT_VALUES, self.content_id(valid_sha1(key[1]))
             for c, op, ch in rows:
                 if op == V2_OP_DELETE:
                     self.emit(table, pid, row_id, 0, c, OP_DELETE)
@@ -778,10 +802,10 @@ class Builder:
         if null_now:
             rep.count('null_cells_now_no_value', null_now)
         self._tag_rows('instance_tag_value', INSTANCE_VALUES, INSTANCE_TAG_VALUES)
-        self._tag_rows('sha1_tag_value', FILE_VALUES, FILE_TAG_VALUES)
+        self._tag_rows('sha1_tag_value', CONTENT_VALUES, CONTENT_TAG_VALUES)
 
     def _file_value(self, prop: _Prop, file_id, rows) -> None:
-        """D7: a file value and its history, copied to every instance of the file."""
+        """a file value and its history, copied to every instance of the file."""
         instances = self.file_instances.get(file_id, [])
         if not instances:
             self.report.count('file_values_dropped_no_instance', len(rows))
@@ -844,7 +868,7 @@ class Builder:
                 if sha1 is None:
                     rep.count('tag_rows_dropped_bad_hash', len(rows))
                     continue
-                row_id = self.image_id(sha1)
+                row_id = self.content_id(sha1)
             else:
                 if anchor not in self.instances:
                     rep.count('tag_rows_dropped_missing_instance', len(rows))
@@ -852,10 +876,10 @@ class Builder:
                 row_id = anchor
             if prop.dtype == codec.MULTI_TAGS:
                 for c, op, _ch in rows:
-                    self.emit(table_multi, pid, row_id, tid, c,
+                    self.emit(table_multi, prop.id, row_id, tid, c,
                               OP_DELETE if op == V2_OP_DELETE else OP_CREATE)
                 continue
-            this = (pid, row_id)
+            this = (prop.id, row_id)
             if this != cell_key:
                 finish()
                 if this in cells_seen:
@@ -893,12 +917,12 @@ class Builder:
                 self.emit(table, pid, row_id, 0, c, OP_CREATE, best[1])
         self.report.count('mono_tag_cells')
 
-    def _image_system_values(self) -> None:
-        """width, height and format as image system values (01 §3 notes) from each image's
+    def _content_system_values(self) -> None:
+        """width, height and format as image system values (layout §3 notes) from each image's
         first v2 file, in the baseline. An unknown one is no value."""
         system = {p.system_key: p for p in self.props.values() if p.system_key in IMAGE_SYSTEM_KEYS}
         for sha1, f in self.first_files.items():
-            image = self.images[sha1]
+            content = self.contents[sha1]
             for key, prop in system.items():
                 v = f.get(key)
                 if v is None:
@@ -907,46 +931,49 @@ class Builder:
                 if native is _REFUSED or native is None:
                     self.report.count('image_system_values_unconvertible')
                     continue
-                self.emit(FILE_VALUES, prop.id, image, 0, 0, OP_CREATE, native)
+                self.emit(CONTENT_VALUES, prop.id, content, 0, 0, OP_CREATE, native)
 
     # --- 7. images, resolution, observed state, ids --------------------------------------------
 
-    def _write_images(self) -> None:
+    def _write_contents(self) -> None:
         self.cur.executemany(
-            "INSERT INTO files (id, kind, hash, size, sequence) VALUES (?, ?, ?, ?, ?)",
-            [(i, KIND_IMAGE, codec.hash_from_hex(sha1), self.image_size.get(i, 0), self.seq)
-             for sha1, i in self.images.items()])
+            "INSERT INTO contents (id, kind, hash, size, sequence) VALUES (?, ?, ?, ?, ?)",
+            [(i, KIND_IMAGE, codec.hash_from_hex(sha1), self.content_size.get(i, 0), self.seq)
+             for sha1, i in self.contents.items()])
 
     def _resolve(self) -> None:
         resolver = Resolver(self.cur, self.seq)
         resolver.add_commits([0, *sorted(self.src.commits)])
         self.report.verification['resolver'] = dict(resolver.run())
+        # entities dead by their log get no row from the resolver: a dead row keeps each id
+        self.report.verification['dead_rows'] = ensure_dead_rows(self.cur)
 
     def _write_observed(self) -> None:
-        self.cur.executemany("UPDATE file_paths SET size = ?, mtime = ? WHERE id = ?",
+        self.cur.executemany("UPDATE files SET size = ?, mtime = ? WHERE id = ?",
                              [(size, mtime, fid) for fid, (size, mtime) in self.observed.items()])
 
     def _sequences(self) -> None:
-        """`sqlite_sequence` for every AUTOINCREMENT table (01 §7 rule 4): above every id in
-        the new tables and log, the v2 tables and the project.db id registry (D14), so an id
+        """`sqlite_sequence` for every AUTOINCREMENT table (layout §7 rule 4): above every id in
+        the new tables and log, the v2 tables and the project.db id registry, so an id
         is never handed out twice."""
         table_id = {t.table: t.id for t in TABLES.values()}
         for table, v2_table in SEQUENCE_TABLES.items():
-            want = self.cur.execute(f"SELECT COALESCE(MAX(id), 0) FROM {table}").fetchone()[0]
+            name = table
+            want = self.cur.execute(f"SELECT COALESCE(MAX(id), 0) FROM {name}").fetchone()[0]
             if table in table_id:
                 want = max(want, self.cur.execute(
                     "SELECT COALESCE(MAX(k1), 0) FROM entity_log WHERE table_id = ?",
                     (table_id[table],)).fetchone()[0])
             if v2_table is not None:
                 want = max(want, self.src.max_id(v2_table))
-            # the registry has v2 / API names: its `files` are paths; content files have none
-            registry_name = {'file_paths': 'files', 'files': None}.get(table, table)
+            # the registry has v2 / API names: its `files` are paths too; contents have none
+            registry_name = None if table == 'contents' else table
             if registry_name is not None:
                 want = max(want, self.registry.get(registry_name, 0))
             if table == 'commits':
                 want = max(want, self.horizon)
-            row = self.cur.execute("SELECT seq FROM sqlite_sequence WHERE name = ?", (table,)).fetchone()
+            row = self.cur.execute("SELECT seq FROM sqlite_sequence WHERE name = ?", (name,)).fetchone()
             if row is None:
-                self.cur.execute("INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)", (table, want))
+                self.cur.execute("INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)", (name, want))
             elif row[0] < want:
-                self.cur.execute("UPDATE sqlite_sequence SET seq = ? WHERE name = ?", (want, table))
+                self.cur.execute("UPDATE sqlite_sequence SET seq = ? WHERE name = ?", (want, name))

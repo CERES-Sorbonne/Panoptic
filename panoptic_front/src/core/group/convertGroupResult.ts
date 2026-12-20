@@ -5,7 +5,7 @@ import { buildGroup } from "./builders"
 import { ClusterParam, Group, GroupType } from "./types"
 
 /**
- * The action context of rows of one level (opti/sql-changes.md §7 step 4): instance rows send
+ * The action context of rows of one level: instance rows send
  * instance ids, file rows file ids, subimage rows subimage ids (the backend fills the files
  * and their sha1s). `rowKind` stays in the front: it tells which store the result ids belong to.
  */

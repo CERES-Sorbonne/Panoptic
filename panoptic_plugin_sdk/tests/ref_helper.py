@@ -19,7 +19,7 @@ from panoptic.core.project.project import Project
 
 def create(path: Path, images_file: str):
     """A new project made by the backend (system properties, default source), then one folder
-    per image folder, each in the source Project picks for it (D21)."""
+    per image folder, each in the source Project picks for it."""
     images = json.loads(Path(images_file).read_text())
     p = Project(path)
     p.start()

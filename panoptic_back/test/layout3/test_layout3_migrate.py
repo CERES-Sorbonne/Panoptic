@@ -1,4 +1,4 @@
-"""The migration to layout 3 against the step 1 v2 fixtures (layout3_plan.md step 6, D12, D20).
+"""The migration of the v2 fixtures to the current layout.
 
 Each fixture's v2 data.db goes through `migrate.migrate_file` (history included); the adapter's
 API reads of the migrated file must equal what v2 served (`expected.json`), and undo / redo
@@ -6,27 +6,32 @@ after the migration must behave like v2 (`full/undo_redo.json`, frozen with the 
 
 Intended differences, each checked as such, never skipped silently:
 
-- D7: file-mode user properties are instance-mode (API mode 'id'); their values are on the
+- file-mode user properties are instance-mode (API mode 'id'); their values are on the
   instances, as v2 served them.
-- D10: a date value that is not `…sssZ` is read back normalized.
-- D16: a v2 "alive" null cell is no value; so is an unknown width, height or format.
-- D22: a property holding a value its dtype cannot hold becomes `text`, with every value as
+- a date value that is not `…sssZ` is read back normalized.
+- a v2 "alive" null cell is no value; so is an unknown width, height or format.
+- a property holding a value its dtype cannot hold becomes `text`, with every value as
   text (`full`: date_sha1, checkbox_sha1, mistyped).
 - A property's reference to a deleted group is dropped (`full`, property 35).
-- D21: one file source per root; the split sources get new ids.
-- D5 history: `tags` / `values` counts of a history entry count layout 3 log rows (the v2
+- one file source per root; the split sources get new ids.
+- history: `tags` / `values` counts of a history entry count the new log rows (the v2
   cascade rows of a delete, the mono cells, the structure differ); ids, authors, sources and
   stacks are equal. Timestamps are stored in ms (v2 kept µs).
-- D17: undo honours `group_id`: the authorless stack undoes the plugin group 28-29 in one step
+- undo honours `group_id`: the authorless stack undoes the plugin group 28-29 in one step
   where v2 took two.
 - `converted`: its fixture's image hashes are not sha1s ("A", "B"): its files are dropped and
   its instances have no image (reported), so the file-sourced system values and the image
   values are not there.
 - v2 counted a deleted tag in /tag_counts: not copied.
+- Reserved system ids: v2 property and tag list ids move (system properties to their
+  fixed ids, the others to v2 id + 1000; `report.property_ids`). `expected.json` and
+  `undo_redo.json` keep v2 ids: `M` translates them once. The system rows come with the file,
+  under the baseline (commit 0): no undo removes them (v2's undo of its `system` commit 1 did),
+  and a file whose v2 data had none (`converted`) has them too.
+- A tag's `parents` leave out a deleted tag (v2 kept it).
 """
 import json
 import shutil
-import sqlite3
 from datetime import datetime
 from pathlib import Path
 
@@ -39,18 +44,47 @@ from panoptic.core.databases.layout3.adapter_writes import ApiWriter
 from panoptic.core.databases.layout3.migrate import migrate_file
 from panoptic.core.databases.layout3.migrate_build import text_form
 from panoptic.core.databases.layout3.replay import replay, result_rows
-from panoptic.core.databases.layout3.schema import open_data_db
+from panoptic.core.databases.layout3.schema import LAYOUT_VERSION, open_data_db
+from panoptic.core.databases.layout3.table_ids import SYSTEM_PROPERTY_ROWS
 
-pytestmark = pytest.mark.skip(reason='migration to layout 5 deferred (step 7)')
 
 FIXTURES_DIR = Path(__file__).resolve().parents[1] / 'data' / 'layout3' / 'v2'
 NAMES = ['full', 'compacted', 'import', 'empty', 'converted']
+FIXED_SYSTEM_IDS = {p.id for p in SYSTEM_PROPERTY_ROWS}
 STORED_SYSTEM = (None, 'width', 'height', 'format')   # system values that are stored values
 FILE_SYSTEM = ('name', 'path', 'created_at', 'folder')
 
 
 def expected(name):
     return json.loads((FIXTURES_DIR / name / 'expected.json').read_text())
+
+
+def moved(exp: dict, ids: dict) -> dict:
+    """`expected.json` with its v2 property and tag list ids replaced by the migrated ones
+    (a tag list has its property's id; v2 id + 1000 when no property has it)."""
+    pid = lambda v: ids.get(v, v + 1000) if isinstance(v, int) else v
+    exp = dict(exp)
+    state = dict(exp['init_state'])
+    system = set()
+    props = []
+    for p in state['properties']:
+        if p['system_key']:
+            system.add(ids[p['id']])
+        props.append({**p, 'id': ids[p['id']], 'tag_list_id': pid(p['tag_list_id'])})
+    state['properties'] = props
+    alive = {t['id'] for t in state['tags']}
+    state['tags'] = [{**t, 'list_id': pid(t['list_id']), 'parents': [x for x in t['parents'] if x in alive]}
+                     for t in state['tags']]
+    exp['init_state'] = state
+    exp['instance_values'] = {i: {str(ids[int(k)]): v for k, v in row.items()}
+                              for i, row in exp['instance_values'].items()}
+    # GET /property rows: [id, dtype, mode, name, access, tag_list_id, system_key, group, commit, …];
+    # the system rows are the file's, under the baseline
+    exp['property'] = [[ids[r[0]], *r[1:5], pid(r[5]), r[6], r[7], 0 if ids[r[0]] in system else r[8], *r[9:]]
+                       for r in exp['property']]
+    exp['tags'] = [[t[0], pid(t[1]), [x for x in t[2] if x in alive], *t[3:]] for t in exp['tags']]
+    exp['system_ids'] = system
+    return exp
 
 
 @pytest.fixture(scope='module')
@@ -75,12 +109,13 @@ class M:
         self.name = name
         self.conn = open_data_db(path)
         self.adapter = Adapter(self.conn)
-        self.exp = expected(name)
+        self.ids = self.report.property_ids          # v2 id -> migrated id
+        self.exp = moved(expected(name), self.ids)
         self.props = {p['id']: p for p in self.exp['init_state']['properties']}
-        ch = self.report.changes
-        self.text_props = {x['property'] for x in ch.get('properties_made_text', [])}
-        self.file_props = set(ch.get('file_mode_properties_made_instance', []))
-        self.dead_group_refs = set(ch.get('dead_group_references_dropped', []))
+        ch = self.report.changes                       # the report names v2 ids
+        self.text_props = {self.ids[x['property']] for x in ch.get('properties_made_text', [])}
+        self.file_props = {self.ids[x] for x in ch.get('file_mode_properties_made_instance', [])}
+        self.dead_group_refs = {self.ids[x] for x in ch.get('dead_group_references_dropped', [])}
         self.split = {x['root_folder']: x['new_source'] for x in ch.get('sources_split', [])}
         self.no_files = name == 'converted'
 
@@ -105,9 +140,9 @@ def _ms(text):
 
 def same_cell(dtype, system_key, ours, theirs) -> bool:
     if system_key == 'created_at' and ours is not None and theirs is not None:
-        return abs(_ms(ours) - _ms(theirs)) <= 0.5          # stored in ms (D18)
+        return abs(_ms(ours) - _ms(theirs)) <= 0.5          # stored in ms
     if dtype == 'date' and isinstance(theirs, str):
-        theirs = codec.format_date(codec.parse_date(theirs))  # D10
+        theirs = codec.format_date(codec.parse_date(theirs))
     if dtype == 'multi_tags' and isinstance(theirs, list) and isinstance(ours, list):
         return sorted(ours) == sorted(theirs)
     return ours == theirs
@@ -122,7 +157,7 @@ def expected_cell(m: M, pid, v):
                        or (p['mode'] == 'sha1' and not p['system_key'])):
         raise KeyError('converted: no file, no image, so no image value')
     if pid in m.text_props:
-        return text_form(v)                                  # D22
+        return text_form(v)
     return v
 
 
@@ -164,7 +199,7 @@ def test_checks_passed(m):
     assert v['state']['differences'] == 0
     assert v['replay']['rows'] == sum(len(r) for r in result_rows(m.conn).values())
     assert replay(m.conn) == result_rows(m.conn)
-    assert m.conn.execute("PRAGMA user_version").fetchone()[0] == 6
+    assert m.conn.execute("PRAGMA user_version").fetchone()[0] == LAYOUT_VERSION
 
 
 def test_report_lists_the_full_fixture_changes(migrated):
@@ -178,7 +213,7 @@ def test_report_lists_the_full_fixture_changes(migrated):
 
 
 # ---------------------------------------------------------------------------------------------
-# (b) API reads against expected.json (D20)
+# (b) API reads against expected.json
 
 def test_instance_values(m):
     assert_cells(m, our_cells(m), expected_cells(m, m.exp['instance_values']))
@@ -193,13 +228,15 @@ def test_init_state(m):
     for p in exp['properties']:
         p = dict(p)
         if p['id'] in m.file_props:
-            p['mode'] = 'id'                      # D7
+            p['mode'] = 'id'
         if p['id'] in m.dead_group_refs:
             p['property_group_id'] = None         # deleted group
         if p['id'] in m.text_props:
-            p['dtype'] = 'text'                   # D22
+            p['dtype'] = 'text'
         want.append(p)
-    assert state['properties'] == want
+    ours = [p for p in state['properties'] if p['id'] in m.props]   # `converted`: v2 had no system rows
+    assert {p['id'] for p in state['properties']} - set(m.props) <= FIXED_SYSTEM_IDS
+    assert ours == want
     by_id = {f['id']: f for f in exp['folders']}
 
     def root(fid):
@@ -237,7 +274,8 @@ def test_property_and_tag_rows(m):
         if r[0] in m.text_props:
             r[1] = 'text'
         want.append(r)
-    assert rows == want
+    assert [r for r in rows if r[0] in m.props] == want
+    assert {r[0] for r in rows} - set(m.props) <= FIXED_SYSTEM_IDS
     assert wire(m.adapter.get_tags()) == [_folded(m, list(t), 5) for t in m.exp['tags']]
 
 
@@ -263,7 +301,7 @@ def test_history_and_stacks(m):
         for stack in ('undo', 'redo'):
             assert [e['id'] for e in ours[stack]] == [e['id'] for e in theirs[stack]], (label, stack)
             for a, b in zip(ours[stack], theirs[stack]):
-                a = {k: v for k, v in a.items() if k not in ('tags', 'values')}   # D5 counts
+                a = {k: v for k, v in a.items() if k not in ('tags', 'values')}   # history counts differ (see the module doc)
                 b = {k: v for k, v in b.items() if k not in ('tags', 'values')}
                 _same_commit(a, b)
 
@@ -286,7 +324,7 @@ def test_instances_base_folder_and_tag_counts(m):
     # a tag counted nowhere has no row in layout 3 (converted: tag 102 was only on a non-sha1 hash)
     theirs = [c for c in theirs if c['instance_count'] or c['sha1_count']]
     file_tags = {t['id'] for t in m.exp['init_state']['tags'] if t['list_id'] in m.file_props}
-    # D7: file-mode tags count as instance tags in layout 3; v2 counted none of them
+    # file-mode tags count as instance tags in layout 3; v2 counted none of them
     assert [c for c in ours if c['tag_id'] not in file_tags] == [c for c in theirs if c['tag_id'] not in file_tags]
 
 
@@ -295,19 +333,22 @@ def test_structure_and_ids(migrated):
     conn = open_data_db(path)
     try:
         keys = conn.execute("SELECT id, key FROM instances").fetchall()
-        assert all(key == str(i) for i, key in keys)                         # D8
-        hashes = [bytes(h) for (h,) in conn.execute("SELECT hash FROM images")]
-        assert all(len(h) == 21 and h[0] == 1 for h in hashes)               # D9
+        assert all(key == str(i) for i, key in keys)
+        hashes = [bytes(h) for (h,) in conn.execute("SELECT hash FROM contents")]
+        assert all(len(h) == 21 and h[0] == 1 for h in hashes)
         roots = conn.execute("SELECT source_id, name FROM folders WHERE parent IS NULL").fetchall()
-        assert len(roots) == len({s for s, _ in roots}) and all(n == '' for _s, n in roots)   # D21
+        assert len(roots) == len({s for s, _ in roots}) and all(n == '' for _s, n in roots)
         # structure is baseline history (commit 0)
         assert conn.execute("SELECT COUNT(*) FROM entity_log WHERE table_id IN (10, 11, 12, 13) "
                             "AND commit_id != 0").fetchone()[0] == 0
         # every AUTOINCREMENT table has its counter at or above every id in data.db and project.db
         seq = dict(conn.execute("SELECT name, seq FROM sqlite_sequence"))
-        assert seq['properties'] >= 39 and seq['tags'] >= 34 and seq['instances'] >= 10
-        assert seq['tag_lists'] >= 39 and seq['commits'] == 34
-        # one tag list per tag property, id = property id (D15)
+        assert seq['properties'] >= 1039 and seq['tags'] >= 34 and seq['instances'] >= 10
+        assert seq['tag_lists'] >= 1039 and seq['commits'] == 34
+        # no user row on a reserved id
+        assert conn.execute("SELECT COUNT(*) FROM properties WHERE id <= 1000 AND system_key IS NULL").fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM tag_lists WHERE id <= 1000").fetchone()[0] == 0
+        # one tag list per tag property, id = property id
         tag_props = {r[0] for r in conn.execute(
             "SELECT id FROM properties WHERE dtype IN ('tag', 'multi_tags') AND system_key IS NULL")}
         assert tag_props <= {r[0] for r in conn.execute("SELECT id FROM tag_lists")}
@@ -330,6 +371,11 @@ def test_structure_and_ids(migrated):
 # ---------------------------------------------------------------------------------------------
 # (c) undo and redo after the migration behave like v2
 
+def _moved_cell(m: M, key: str) -> str:
+    iid, pid = key.split(':')
+    return f'{iid}:{m.ids[int(pid)]}'
+
+
 def _apply(cells: dict, step: dict) -> dict:
     cells = dict(cells)
     for k in step['cleared']:
@@ -347,13 +393,18 @@ def test_undo_redo_like_v2(author, migrated, tmp_path):
         groups = {cid: g for cid, g in m.conn.execute("SELECT id, group_id FROM commits") if g is not None}
         cells = {f'{i}:{p}': v for i, row in m.exp['instance_values'].items()
                  for p, v in row.items() if v is not None}
+        # a system cell is never cleared: the system rows are baseline rows, not undone
+        system = m.exp['system_ids']
+        steps = [{**st, 'cleared': [k for k in map(lambda k: _moved_cell(m, k), st['cleared'])
+                                    if int(k.split(':')[1]) not in system],
+                  'set': {_moved_cell(m, k): v for k, v in st['set'].items()}} for st in steps]
         i = 0
         while i < len(steps):
             step = steps[i]
             flipped = (api.undo if step['op'] == 'undo' else api.redo)(author)
             assert flipped is not None, step
             cells = _apply(cells, step)
-            # D17: v2 flipped a group's commits one by one, layout 3 flips the group at once
+            # v2 flipped a group's commits one by one, layout 3 flips the group at once
             members = {c for c, g in groups.items() if g == groups.get(step['commit'])} \
                 if step['commit'] in groups else {step['commit']}
             assert flipped.id in members, (step, flipped.id)
@@ -377,18 +428,3 @@ def test_undo_redo_like_v2(author, migrated, tmp_path):
         m.conn.close()
 
 
-def test_set_properties_come_after_the_v2_ids(m):
-    """D12 keeps v2 property ids: the set properties and their lists take ids above every v2
-    property / tag list id, logged under commit 0 with one sequence of their own."""
-    v2 = sqlite3.connect(f"file:{FIXTURES_DIR / m.name / 'data.db'}?mode=ro", uri=True)
-    v2_max = v2.execute("SELECT COALESCE(MAX(id), 0) FROM properties").fetchone()[0]
-    v2.close()
-    sets = m.conn.execute("SELECT id, tag_list_id, system_key, sequence FROM properties "
-                          "WHERE system_key IN ('instance_sets', 'image_sets', 'subimage_sets')").fetchall()
-    assert len(sets) == 3
-    other_lists = m.conn.execute("SELECT COALESCE(MAX(id), 0) FROM tag_lists WHERE id NOT IN (?, ?, ?)",
-                                 [s[1] for s in sets]).fetchone()[0]
-    assert all(pid > v2_max for pid, *_ in sets) and all(lid > other_lists for _p, lid, *_ in sets)
-    assert len({s[3] for s in sets}) == 1
-    assert m.conn.execute("SELECT DISTINCT commit_id FROM entity_log WHERE table_id = 20 AND k1 IN (?, ?, ?)",
-                          [s[0] for s in sets]).fetchall() == [(0,)]

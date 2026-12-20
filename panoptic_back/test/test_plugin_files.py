@@ -1,4 +1,4 @@
-"""Plugin API on files (opti/sql-changes.md §6 step 4): file listing, file values by file id,
+"""Plugin API on files: file listing, file values by file id,
 file ids in the action context, the new-files hook. A scan makes files and no instance.
 """
 from pathlib import Path
@@ -150,4 +150,3 @@ def test_subimages_give_file_id(project, iface):
     (row,) = iface.subimages(file_ids=[fid])
     assert row['id'] == sub and row['file_id'] == fid and row['image_id'] == fid
     assert iface.subimages(image_ids=[fid]) == [row]                  # older keyword
-    assert iface.sets('file') == iface.sets('image')

@@ -22,6 +22,7 @@ const viewOptions: ViewOption[] = [
     { id: 'tree', icon: 'grid-3x3-gap-fill', label: 'main.menu.grid_view', tooltip: 'main.menu.grid_tooltip' },
     { id: 'grid', icon: 'table', label: 'main.menu.table_view', tooltip: 'main.menu.table_tooltip' },
     { id: 'graph', icon: 'bar-chart', label: 'main.menu.graph_view', tooltip: 'main.menu.graph_tooltip' },
+    { id: 'dendro', icon: 'diagram-3', label: 'main.menu.dendro_view', tooltip: 'main.menu.dendro_tooltip' },
     { id: 'map', icon: 'map', label: 'main.menu.map_view', tooltip: 'main.menu.map_tooltip' },
     { id: 'reco', icon: 'magic', label: 'main.menu.reco_view', tooltip: 'main.menu.reco_tooltip' },
     { id: 'group', icon: 'intersect', label: 'main.menu.group_view', tooltip: 'main.menu.cluster_tooltip' },

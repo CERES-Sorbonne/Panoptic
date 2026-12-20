@@ -852,7 +852,7 @@ async function showMap(mapId: number, force = false) {
     }
     if (!media.maps[mapId].data) track(reactive({ done: false }), media.loadMapData(mapId))
     const timePropId = layout.value === 'timeline' ? timeProperty.value?.id : undefined
-    // File and subimage rows (opti/sql-changes.md §7 step 4): a point's aspect is its file's,
+    // File and subimage rows: a point's aspect is its file's,
     // read from the file rows (a subimage sits at its file's point).
     const files = rowStore('file')
     const sizeStore = columnStore.rowKind === 'instance' ? columnStore : files

@@ -23,7 +23,7 @@ const state = reactive({
     key: 'id',
     properties: {},
     exportImages: false,
-    // Rows of the export (opti/sql-changes.md §7 step 4): one per instance or one per file.
+    // Rows of the export: one per instance or one per file.
     level: 'instance' as 'instance' | 'file',
     fileIdColumn: false,
 })

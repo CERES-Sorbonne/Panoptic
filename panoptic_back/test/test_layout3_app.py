@@ -1,6 +1,6 @@
-"""The app on data.db layout 3 (layout3_plan.md step 7): open and migration, new projects, file
-sources per root (D21), import and plugin-call groups (D4, D5), observed sizes (D18), undo
-conflicts, tombstone cleanup, CSV cell checks, plugin dates."""
+"""The app on data.db: open and migration, new projects, file
+sources per root, import and plugin-call groups, observed sizes, undo
+conflicts, dead-cell erase, CSV cell checks, plugin dates."""
 import hashlib
 import shutil
 import sqlite3
@@ -71,7 +71,6 @@ def test_new_project_is_layout3_with_one_system_commit(project):
     assert [(s.dtype, s.root_url) for s in sources] == [('local', None)]
 
 
-@pytest.mark.skip(reason='migration to layout 5 deferred (step 7)')
 def test_open_migrates_a_v2_project(tmp_path):
     folder = tmp_path / 'p'
     shutil.copytree(V2 / 'full', folder)
@@ -113,7 +112,7 @@ def test_failed_migration_does_not_open_and_leaves_the_file(tmp_path, monkeypatc
 
 
 # ---------------------------------------------------------------------------------------------
-# file sources: one per root (D21), sizes (D18), one group per import (D5)
+# file sources: one per root, sizes, one group per import
 
 def test_one_local_source_per_root(project, tmp_path):
     x = _tree(tmp_path / 'x', {'a': ['number_1.png'], 'a/sub': ['number_2.png']})
@@ -147,30 +146,110 @@ def test_import_is_one_group_with_observed_sizes(project, tmp_path):
     root = _tree(tmp_path / 'imgs', {'.': ['number_1.png', 'number_2.png'], 'b': ['number_3.png']})
     project.import_folder(str(root)).wait()
     imports = [c for c in project.get_commits() if c.source != 'system']
-    assert imports and len({c.group_id for c in imports}) == 1      # D5
+    assert imports and len({c.group_id for c in imports}) == 1
 
     with project._data_reader() as r:
         rows = r.conn.execute(
-            "SELECT f.name, f.size, i.size FROM file_paths f JOIN files i ON i.id = f.file_id").fetchall()
+            "SELECT f.name, f.size, i.size FROM files f JOIN contents i ON i.id = f.content_id").fetchall()
     sizes = {name: (fsize, isize) for name, fsize, isize in rows}
     for name in ('number_1.png', 'number_2.png', 'number_3.png'):
         disk = _image(name).stat().st_size
-        assert sizes[name] == (disk, disk)                              # D18
-    # width / height / format are image system values, shown on the files as before (D7)
+        assert sizes[name] == (disk, disk)
+    # width / height / format are image system values, shown on the files as before
     f = next(f for f in project.get_files() if f.name == 'number_1.png')
     assert f.width and f.height and f.format == 'png'
 
 
-def test_resync_removes_files_gone_from_disk(project, tmp_path):
-    root = _tree(tmp_path / 'imgs', {'.': ['number_1.png', 'number_2.png']})
-    project.import_folder(str(root)).wait()
-    add_instance_per_path(project)          # a scan creates no instance
-    (root / 'number_2.png').unlink()
+def _resync(project, root):
     source = next(s for s in project.get_file_sources() if s.root_url == str(root))
     for task in project.resync_file_source(source.id):
         task.wait()
-    assert sorted(f.name for f in project.get_files()) == ['number_1.png']
-    assert len(project.get_instances()) == 1
+    return next(s for s in project.get_file_sources() if s.id == source.id)
+
+
+def _status(project, table, row_id):
+    with project._data_reader() as r:
+        return r.conn.execute(f"SELECT status, deleted FROM {table} WHERE id = ?", (row_id,)).fetchone()
+
+
+def _log_rows(project):
+    with project._data_reader() as r:
+        # files and folders only: the sync status is a logged field of the source
+        return r.conn.execute("SELECT COUNT(*) FROM entity_log WHERE table_id IN (11, 12)").fetchone()[0]
+
+
+def test_resync_marks_files_gone_from_disk_missing(project, tmp_path):
+    """A resync never deletes: the file gone from disk stays, marked missing (`status` 1),
+    and so does its instance."""
+    root = _tree(tmp_path / 'imgs', {'.': ['number_1.png', 'number_2.png']})
+    project.import_folder(str(root)).wait()
+    add_instance_per_path(project)          # a scan creates no instance
+    gone = next(f for f in project.get_files() if f.name == 'number_2.png')
+    (root / 'number_2.png').unlink()
+    source = _resync(project, root)
+    assert sorted(f.name for f in project.get_files()) == ['number_1.png', 'number_2.png']
+    assert _status(project, 'files', gone.id) == (1, 0)
+    assert len(project.get_instances()) == 2
+    assert source.sync_status['removed_count'] == 1
+
+
+def test_file_moved_on_disk_keeps_its_picture(project, tmp_path):
+    """A file moved to another folder: the old path stays (missing), the picture stays alive
+    and the new path references it, with its values."""
+    root = _tree(tmp_path / 'imgs', {'a': ['number_1.png'], 'b': ['number_2.png']})
+    project.import_folder(str(root)).wait()
+    old = next(f for f in project.get_files() if f.name == 'number_1.png')
+    with project._data_reader() as r:
+        cid = r.conn.execute("SELECT content_id FROM files WHERE id = ?", (old.id,)).fetchone()[0]
+    shutil.move(str(root / 'a' / 'number_1.png'), str(root / 'b' / 'number_1.png'))
+    _resync(project, root)
+    moved = [f for f in project.get_files() if f.name == 'number_1.png' and f.id != old.id]
+    assert len(moved) == 1
+    with project._data_reader() as r:
+        assert r.conn.execute("SELECT content_id FROM files WHERE id = ?", (moved[0].id,)).fetchone()[0] == cid
+        assert r.conn.execute("SELECT deleted FROM contents WHERE id = ?", (cid,)).fetchone()[0] == 0
+    assert _status(project, 'files', old.id) == (1, 0)
+
+
+def test_file_back_on_disk_is_present_again(project, tmp_path):
+    """Missing, then back: the same row is present again, no new row, no commit."""
+    root = _tree(tmp_path / 'imgs', {'.': ['number_1.png', 'number_2.png']})
+    project.import_folder(str(root)).wait()
+    f = next(f for f in project.get_files() if f.name == 'number_2.png')
+    keep = tmp_path / 'keep.png'
+    shutil.move(str(root / 'number_2.png'), str(keep))
+    _resync(project, root)
+    assert _status(project, 'files', f.id) == (1, 0)
+    log = _log_rows(project)
+    shutil.move(str(keep), str(root / 'number_2.png'))
+    _resync(project, root)
+    assert _status(project, 'files', f.id) == (0, 0)
+    assert [x.id for x in project.get_files() if x.name == 'number_2.png'] == [f.id]
+    assert _log_rows(project) == log
+
+
+def test_folder_back_on_disk_is_present_again(project, tmp_path):
+    root = _tree(tmp_path / 'imgs', {'sub': ['number_1.png'], 'other': ['number_2.png']})
+    project.import_folder(str(root)).wait()
+    sub = next(f for f in project.get_folders() if f.name == 'sub')
+    shutil.move(str(root / 'sub'), str(tmp_path / 'sub'))
+    _resync(project, root)
+    assert _status(project, 'folders', sub.id) == (1, 0)
+    log = _log_rows(project)
+    shutil.move(str(tmp_path / 'sub'), str(root / 'sub'))
+    _resync(project, root)
+    assert _status(project, 'folders', sub.id) == (0, 0)
+    assert [f.id for f in project.get_folders() if f.name == 'sub'] == [sub.id]
+    assert _log_rows(project) == log
+
+
+def test_resync_never_creates_a_second_row_for_a_known_path(project, tmp_path):
+    root = _tree(tmp_path / 'imgs', {'.': ['number_1.png', 'number_2.png']})
+    project.import_folder(str(root)).wait()
+    ids = sorted(f.id for f in project.get_files())
+    for _ in range(2):
+        _resync(project, root)
+    assert sorted(f.id for f in project.get_files()) == ids
 
 
 def test_iiif_tree_matches_repeated_labels(project):
@@ -190,7 +269,7 @@ def test_iiif_tree_matches_repeated_labels(project):
 
 
 # ---------------------------------------------------------------------------------------------
-# plugin calls (D4), dates
+# plugin calls, dates
 
 def _instances(project, tmp_path, n=2) -> list[int]:
     names = [f'number_{i}.png' for i in range(1, n + 1)]
@@ -251,47 +330,156 @@ def test_plugin_dates_are_api_strings(project, tmp_path):
 
 
 # ---------------------------------------------------------------------------------------------
-# undo conflicts, tombstones, CSV checks
+# undo conflicts, dead cells, CSV checks
 
-def test_undo_conflict_is_refused_with_409(project, tmp_path):
-    """Undoing a folder delete whose folder name was taken again meanwhile would put two
-    folders on one name: the writer refuses, the route answers 409, nothing changes."""
-    from fastapi import HTTPException
-    from panoptic.routes.project_routes import undo_route
-    root = _tree(tmp_path / 'imgs', {'sub': ['number_1.png']})
+def test_reimport_leaves_out_a_folder_whose_delete_undo_can_revert(project, tmp_path):
+    """A deleted folder keeps its place while undo can bring it back: a re-import leaves it
+    out (and its files), and the undo then brings it back without a conflict."""
+    root = _tree(tmp_path / 'imgs', {'sub': ['number_1.png'], 'other': ['number_2.png']})
     project.import_folder(str(root)).wait()
     sub = next(f for f in project.get_folders() if f.name == 'sub')
+    n_files = len(project.get_files())
     project.delete_folders([sub.id], author='u1')
-    project.import_folder(str(root)).wait()              # 'sub' is imported again
-    with pytest.raises(ConflictError):
-        project.undo(author='u1')
+    project.import_folder(str(root)).wait()              # 'sub' is still on disk
+    assert [f for f in project.get_folders() if f.name == 'sub'] == []
+    assert len(project.get_files()) == n_files - 1
+    project.undo(author='u1')
+    assert [f.id for f in project.get_folders() if f.name == 'sub'] == [sub.id]
+    assert len(project.get_files()) == n_files
+
+
+def test_reimport_leaves_out_a_file_whose_delete_undo_can_revert(project, tmp_path):
+    root = _tree(tmp_path / 'imgs', {'sub': ['number_1.png', 'number_2.png']})
+    project.import_folder(str(root)).wait()
+    f = next(f for f in project.get_files() if f.name == 'number_1.png')
+    project.delete_files([f.id], author='u1')
+    project.import_folder(str(root)).wait()
+    assert [x.id for x in project.get_files() if x.name == 'number_1.png'] == []
+    source = next(s for s in project.get_file_sources())
+    assert source.sync_status['skipped_count'] == 1
+    project.undo(author='u1')
+    assert [x.id for x in project.get_files() if x.name == 'number_1.png'] == [f.id]
+
+
+def test_reimport_after_compaction_still_leaves_out_a_deleted_file(project, tmp_path):
+    """Past a compaction the delete can no longer be undone: the dead file still holds its
+    path, so a scan keeps leaving it out."""
+    root = _tree(tmp_path / 'imgs', {'sub': ['number_1.png', 'number_2.png']})
+    project.import_folder(str(root)).wait()
+    f = next(f for f in project.get_files() if f.name == 'number_1.png')
+    project.delete_files([f.id], author='u1')
+    project.compact(max(c.id for c in project.get_commits()))
+    project.import_folder(str(root)).wait()
+    assert [x for x in project.get_files() if x.name == 'number_1.png'] == []
+    source = next(s for s in project.get_file_sources())
+    assert source.sync_status['skipped_count'] == 1
+
+
+def test_scan_skips_a_picture_deleted_in_panoptic(project, tmp_path):
+    """The picture of a deleted file is dead: copied under a new name, a rescan leaves it out
+    (no crash), counted in `skipped_count`."""
+    root = _tree(tmp_path / 'imgs', {'.': ['number_1.png', 'number_2.png']})
+    project.import_folder(str(root)).wait()
+    f = next(f for f in project.get_files() if f.name == 'number_1.png')
+    project.delete_files([f.id], author='u1')
+    shutil.copy(root / 'number_1.png', root / 'copy.png')
+    project.import_folder(str(root)).wait()
+    assert sorted(x.name for x in project.get_files()) == ['number_2.png']
+    source = next(s for s in project.get_file_sources())
+    assert source.sync_status['skipped_count'] == 2   # the dead path and the dead picture
+
+
+def test_scan_after_erase_imports_again(project, tmp_path):
+    """Erased, the file's path and its picture's hash are free: a rescan imports them under
+    new ids (the old rows are gone; the counter never goes back)."""
+    root = _tree(tmp_path / 'imgs', {'.': ['number_1.png', 'number_2.png']})
+    project.import_folder(str(root)).wait()
+    f = next(f for f in project.get_files() if f.name == 'number_1.png')
+    project.delete_files([f.id], author='u1')
+    assert project.erase_deleted() >= 1
+    project.import_folder(str(root)).wait()
+    again = next(x for x in project.get_files() if x.name == 'number_1.png')
+    assert again.id > f.id
+    with project._data_reader() as r:
+        assert r.conn.execute("SELECT 1 FROM files WHERE id = ?", (f.id,)).fetchone() is None
+        assert r.conn.execute("SELECT COUNT(*) FROM contents WHERE deleted = 1").fetchone()[0] == 0
+
+
+def test_reimport_after_undone_import_skips_until_redo(project, tmp_path):
+    """An undone import leaves its pictures dead: importing the folder again imports none of
+    them; re-enabling the first import (the timeline) brings it all back."""
+    root = _tree(tmp_path / 'imgs', {'.': ['number_1.png', 'number_2.png']})
+    project.import_folder(str(root)).wait()
+    first = sorted(c.id for c in project.get_commits() if c.source == 'import')
+    project.undo()
+    assert project.get_files() == []
+    project.import_folder(str(root)).wait()
+    assert project.get_files() == []
+    project.set_commit_active(first[0], True)
+    assert sorted(x.name for x in project.get_files()) == ['number_1.png', 'number_2.png']
+
+
+def test_undo_conflict_is_refused_with_409(project, monkeypatch):
+    """A structure the writer refuses on undo answers 409, nothing changes."""
+    from fastapi import HTTPException
+    from panoptic.routes.project_routes import undo_route
+
+    def refuse(**_kw):
+        raise ConflictError('the result would break a unique key')
+    monkeypatch.setattr(project, 'undo', refuse)
     with pytest.raises(HTTPException) as e:
         undo_route(project, user_id='u1')
     assert e.value.status_code == 409
-    assert len([f for f in project.get_folders() if f.name == 'sub']) == 1
 
 
-def test_tombstones_dropped_below_every_client(project, tmp_path):
+def test_dead_cells_erased_below_every_client(project, tmp_path):
     ids = _instances(project, tmp_path)
     prop = project.apply_upsert_commit('ui', _prop_commit(project))
     pid = max(p.id for p in project.get_properties())
     project.apply_commit('ui', DataCommit(instance_values=[
         InstanceValue(property_id=pid, instance_id=ids[0], value='a')]))
     project.apply_commit('ui', DataCommit(instance_values=[
-        InstanceValue(property_id=pid, instance_id=ids[0], value=None)]))   # a tombstone
+        InstanceValue(property_id=pid, instance_id=ids[0], value=None)]))   # a dead cell
     assert prop is not None
 
-    def tombstones():
+    def dead_cells():
         with project._data_reader() as r:
-            return r.conn.execute("SELECT COUNT(*) FROM tombstones").fetchone()[0]
+            return r.conn.execute("SELECT COUNT(*) FROM instance_values WHERE deleted = 1").fetchone()[0]
 
-    assert tombstones() == 1
+    assert dead_cells() == 1
     seq = project.get_next_sequence() - 1
     project.client_caught_up('c2', 0)        # c2 has not seen it yet
     project.client_caught_up('c1', seq)
-    assert project.drop_seen_tombstones() == 0 and tombstones() == 1
+    assert project.erase_seen_dead_cells() == 0 and dead_cells() == 1
     project.forget_client('c2')              # c2 left
-    assert project.drop_seen_tombstones() == 1 and tombstones() == 0
+    assert project.erase_seen_dead_cells() == 1 and dead_cells() == 0
+
+
+def test_dead_cells_erased_at_open(tmp_path):
+    """Project open erases every dead cell (dead entity rows stay); a client from before the
+    open is behind the horizon and must reload."""
+    p = _start(tmp_path / 'proj')
+    try:
+        ids = _instances(p, tmp_path)
+        p.apply_upsert_commit('ui', _prop_commit(p))
+        pid = max(x.id for x in p.get_properties())
+        p.apply_commit('ui', DataCommit(instance_values=[
+            InstanceValue(property_id=pid, instance_id=ids[0], value='a')]))
+        before = p.get_next_sequence() - 1
+        p.apply_commit('ui', DataCommit(instance_values=[
+            InstanceValue(property_id=pid, instance_id=ids[0], value=None)]))
+        with p._data_reader() as r:
+            assert r.conn.execute("SELECT COUNT(*) FROM instance_values WHERE deleted = 1").fetchone()[0] == 1
+    finally:
+        p.close()
+    p = _start(tmp_path / 'proj')
+    try:
+        with p._data_reader() as r:
+            assert r.conn.execute("SELECT COUNT(*) FROM instance_values WHERE deleted = 1").fetchone()[0] == 0
+        assert p.delta_floor.stale(before)
+        assert not p.delta_floor.stale(p.get_next_sequence() - 1)
+    finally:
+        p.close()
 
 
 def _prop_commit(project):

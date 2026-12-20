@@ -1,5 +1,5 @@
 /**
- * R3 — the subimage source (opti/sql-changes.md §7 step 3).
+ * R3 — the subimage source.
  *
  * - Subimage rows have the user file properties only, with their own values (not the file's).
  * - media(slot) is the file's hash plus the rectangle.

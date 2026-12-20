@@ -22,12 +22,14 @@ import { apiGetDelta, mapVectorType } from '../api/projectApi'
 
 const CONNECTION_ID_KEY = 'panoptic_connection_id'
 
+// per tab (sessionStorage): the backend keeps each connection's sequence for the dead-cell
+// erase, so two tabs must not share one id
 function getConnectionId(): string | null {
-    return localStorage.getItem(CONNECTION_ID_KEY)
+    return sessionStorage.getItem(CONNECTION_ID_KEY)
 }
 
 function setConnectionId(id: string) {
-    localStorage.setItem(CONNECTION_ID_KEY, id)
+    sessionStorage.setItem(CONNECTION_ID_KEY, id)
 }
 
 export const useSocketStore = defineStore('socketStore', () => {

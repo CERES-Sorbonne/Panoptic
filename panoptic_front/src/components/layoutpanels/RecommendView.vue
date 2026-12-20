@@ -31,7 +31,7 @@ import { apiGetUIData, apiSetUIData } from '@/data/api/projectApi'
 const data = useDataStore()
 const actions = useActionStore()
 const col = useRowColumnStore()
-// Rows of the collection's level (opti/sql-changes.md §7 step 4): instance, file or subimage.
+// Rows of the collection's level: instance, file or subimage.
 // Ids below are of that level; the view is rebuilt when the level changes.
 const rowKind = useRowKind()
 const entries = useRowEntryStore()

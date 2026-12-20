@@ -1,36 +1,35 @@
-"""API adapter of data.db layout 3, read side: today's route shapes on top of `reader.Reader`
-(D2, D10, D11, D16; inventory §1).
+"""API adapter, read side: the shapes the routes and plugins read, built on `reader.Reader`.
 
-`Adapter` has one method per read of the former v2 data layer the app uses, returning the v2 structs
-(`core/databases/data/models.py`, the API and plugin shapes, D4), so a route keeps its code:
+`Adapter` has one method per read the app uses. It returns the API structs of
+`core/databases/data/models.py`, in these shapes:
 
-- images are hex sha1 strings, dates ISO strings (`…sssZ`, D10), a `tag` cell a list of one id;
-- modes are `'id'` / `'sha1'` (layout 3's `instance` / `image`); system properties keep the v2
-  mode of `SYSTEM_PROPERTY_MAP`, so `name`, `path` and `created_at` still read as `'file'`;
+- contents are hex sha1 strings, dates ISO strings (`…sssZ`), a `tag` cell a list of one id;
+- modes are `'id'` / `'sha1'` (stored `instance` / `file`); system properties keep the API
+  mode of `SYSTEM_PROPERTY_MAP`, so `name`, `path` and `created_at` read as `'file'`;
 - a tag's `list_id` is the id of the property owning its list, and `tag_list_id` the property's
-  own id for every user property (what v2 shows, D15);
-- files carry width, height and format from the image system values, `created_at` as a naive
-  local datetime (today's format, inventory §2.14);
+  own id for every user property;
+- files carry width, height and format from the content system values, and `created_at` as a
+  naive local datetime;
 - commit timestamps are naive local datetimes (structs) or `YYYY-MM-DDTHH:MM:SS.ffffff`
-  strings (route dicts), D11.
+  strings (route dicts).
 
 Routes that read with raw SQL or build subtle shapes get a payload builder here: `init_state`,
 `delta_result` / `get_delta`, `instances_base_lines`, `column_lines`, `instance_values`,
 `history`, `commits`, `commit_info`.
 
-v2 read bugs are not copied: undone values and dangling tags are never served (inventory §2,
-end). File-mode properties no longer exist (D7): a read that names file mode raises
-`FileModeError`; "all file values" reads answer that there are none.
+Undone values and tags that name a dead tag are never served. The API's old file mode has no
+data: a read that names it raises `FileModeError`; "all file values" reads answer that there
+are none.
 
-Layout 5 (01 §3, opti/sql-changes.md §1 "left out"): an instance's single image and file at the
-API are position 0 of its `instance_files` list (none when the list is empty, as before).
-`front_hidden` names what the front never sees: the set properties and their tags,
-`weighted_multi_tags` properties and their values, subimages and subimage cells. An
+An instance's single content and file at the API are position 0 of its `instance_files` list
+(none when the list is empty; layout §3 notes, instances). `front_hidden` names what the front
+never sees: `weighted_multi_tags` properties and their values, subcontents and their cells.
 `Adapter(conn)` hides them (the routes); `Adapter(conn, show_hidden=True)` shows them (the
-plugin path, switched over in step 5).
+plugin path).
 
 One `Adapter` serves one thread at a time: a snapshot is a transaction of its connection.
 """
+import threading
 import os
 from datetime import datetime, timezone
 
@@ -44,23 +43,23 @@ from panoptic.core.databases.data.system_properties import SYSTEM_PROPERTY_MAP
 from panoptic.core.databases.layout3 import codec
 from panoptic.core.databases.layout3.reader import Reader
 from panoptic.core.databases.layout3.table_ids import (
-    FILE_TAG_VALUES, FILE_VALUES, INSTANCES, KIND_IMAGE, INSTANCE_TAG_VALUES, INSTANCE_VALUES, MODE_FILE,
-    MODE_INSTANCE, PROPERTIES, PROPERTY_GROUPS, SET_SYSTEM_KEYS, TAGS, TAG_LISTS,
+    CONTENT_TAG_VALUES, CONTENT_VALUES, INSTANCES, KIND_IMAGE, INSTANCE_TAG_VALUES, INSTANCE_VALUES, MODE_FILE,
+    MODE_INSTANCE, PROPERTIES, PROPERTY_GROUPS, TAGS, TAG_LISTS,
 )
 from panoptic.core.databases.layout3.writer import SYSTEM_DTYPES
 from panoptic.models.stream_models import (
     FullInstance, ImageValuesColumn, InstanceValuesColumn, LoadState, StreamChunk, StreamResult,
 )
 
-OP_ALIVE = 1      # v2 `operation` of an alive row
-OP_DELETED = -1   # v2 `operation` of a delete row (the routes split on it)
+OP_ALIVE = 1      # the struct `operation` of an alive row
+OP_DELETED = -1   # the struct `operation` of a delete row (the routes split on it)
 
 API_MODE = {MODE_INSTANCE: 'id', MODE_FILE: 'sha1'}
 L3_MODE = {'id': MODE_INSTANCE, 'sha1': MODE_FILE}
 TAG_DTYPES = frozenset({codec.TAG, codec.MULTI_TAGS})
 
-# System properties computed from the structural tables. width, height and format are image
-# system values instead: plain image values under their system property (01 §3 notes).
+# System properties computed from the structural tables. width, height and format are content
+# system values instead: plain content values under their system property (layout §3 notes).
 COMPUTED_SYSTEM_KEYS = frozenset({'id', 'sha1', 'file_id', 'folder', 'name', 'path', 'created_at'})
 IMAGE_SYSTEM_KEYS = ('width', 'height', 'format')
 _FILE_SYSTEM_KEYS = frozenset({'folder', 'name', 'path', 'created_at'})
@@ -69,7 +68,7 @@ _STREAM_BATCH = 10_000
 
 
 class FileModeError(ValueError):
-    """File-mode properties no longer exist (D7): their values are instance values."""
+    """A read or write named the API's old file mode, which holds no data."""
 
     def __init__(self, what: str):
         super().__init__(f"{what}: file-mode properties no longer exist (layout 3, D7); "
@@ -80,19 +79,18 @@ class FileModeError(ValueError):
 # small conversions
 
 def local_datetime(ms: int) -> datetime:
-    """UTC unix ms → naive local datetime (v2 `commits.timestamp`, `files.created_at`)."""
+    """UTC unix ms → naive local datetime (the API's `commits.timestamp`, `files.created_at`)."""
     return datetime.fromtimestamp(ms // 1000, tz=timezone.utc).astimezone().replace(
         tzinfo=None, microsecond=(ms % 1000) * 1000)
 
 
 def commit_timestamp(ms: int) -> str:
-    """UTC unix ms → `YYYY-MM-DDTHH:MM:SS.ffffff`, naive local time: what the front reads today
-    (inventory §1, timestamps; D11)."""
+    """UTC unix ms → `YYYY-MM-DDTHH:MM:SS.ffffff`, naive local time: what the front reads."""
     return local_datetime(ms).strftime('%Y-%m-%dT%H:%M:%S.%f')
 
 
 def api_value(dtype: str, native):
-    """A native stored value → the API value (D10, D16): dates as `…sssZ`, checkboxes as
+    """A native stored value → the API value: dates as `…sssZ`, checkboxes as
     booleans, a `tag` cell as `[id]`, `multi_tags` as a list. Wrong stored type → None."""
     if dtype == codec.MULTI_TAGS:
         return list(native) if native else None
@@ -125,13 +123,13 @@ def api_values(dtype: str, natives: list) -> list:
 
 def dumps(value) -> str:
     """One value as a JSON string (the routes send column values as strings the front
-    `JSON.parse`s); datetimes as orjson writes them (today's `created_at` format)."""
+    `JSON.parse`s); datetimes as orjson writes them (the API's `created_at` format)."""
     return orjson.dumps(value, option=orjson.OPT_SERIALIZE_NUMPY).decode()
 
 
 def _matches(obj, filters: dict) -> bool:
-    """v2 `**filters`: a field equals a value, or is in a list. `operation` 1 (or 0, update)
-    keeps every row: layout 3 result tables hold alive rows only; -1 keeps none."""
+    """The reads' `**filters`: a field equals a value, or is in a list. `operation` 1 (or 0,
+    update) keeps every row, since the reads return alive rows only; -1 keeps none."""
     for name, wanted in filters.items():
         many = isinstance(wanted, (list, tuple, set, frozenset))
         if name == 'operation':
@@ -159,21 +157,20 @@ def _as_list(value):
 
 
 def front_hidden(properties: dict) -> tuple[set, set]:
-    """(property ids, tag list ids) the front never sees (D2, layout 5): the set properties and
+    """(property ids, tag list ids) the front never sees: the
     `weighted_multi_tags` properties, and the tag lists only they use."""
     hidden = {pid for pid, p in properties.items()
-              if p['system_key'] in SET_SYSTEM_KEYS or p['dtype'] == codec.WEIGHTED_MULTI_TAGS}
+              if p['dtype'] == codec.WEIGHTED_MULTI_TAGS}
     shown_lists = {p['tag_list_id'] for pid, p in properties.items() if pid not in hidden}
     lists = {properties[pid]['tag_list_id'] for pid in hidden} - shown_lists - {None}
     return hidden, lists
 
 
-def _first_image(row: dict) -> tuple:
-    """(image_id, file_id) of an instance at the API: position 0 of its list, (None, None)
-    for an empty list. The API's `image_id` is the storage file id (`instance_files.file_id`)
-    and its `file_id` the storage path id (`instance_files.path_id`, `file_paths.id`): the API
-    keeps its v2 names (opti/sql-changes.md §6 step 1)."""
-    return row['files'][0] if row['files'] else (None, None)
+def _first_content(row: dict) -> tuple:
+    """(content_id, file_id) of an instance at the API: position 0 of its list, (None, None)
+    for an empty list. The API shows the content by its sha1 and keeps `file_id` (`files.id`)
+    as the file."""
+    return row['contents'][0] if row['contents'] else (None, None)
 
 
 class _Schema:
@@ -208,8 +205,39 @@ class _Schema:
         return self.list_owner.get(list_id, list_id)
 
 
+class CommitCounts:
+    """The log row counts `Adapter.commit_counts` gives, kept per commit for `/history`, which
+    the front asks after every edit: a commit's log rows never change once written, so each
+    commit is counted once. Only a compaction or an erase rewrites or removes log rows: its
+    caller calls `clear`. A count read before a `clear` is not kept (`_gen`)."""
+
+    def __init__(self):
+        self._rows: dict[int, list] = {}
+        self._gen = 0
+        self._lock = threading.Lock()
+
+    def clear(self) -> None:
+        with self._lock:
+            self._rows.clear()
+            self._gen += 1
+
+    def get(self, commit_ids, load) -> dict:
+        """`{commit_id: rows}` for `commit_ids`; `load(missing_ids)` counts the unknown ones."""
+        with self._lock:
+            gen = self._gen
+            out = {cid: self._rows[cid] for cid in commit_ids if cid in self._rows}
+        missing = [cid for cid in commit_ids if cid not in out]
+        if missing:
+            fresh = load(missing)
+            with self._lock:
+                if self._gen == gen:
+                    self._rows.update(fresh)
+            out.update(fresh)
+        return out
+
+
 class Adapter:
-    """The reads the routes use, in their v2 shapes, on a layout 3 connection (`schema.open_data_db`)."""
+    """The reads the routes use, in their API shapes, on a data.db connection (`schema.open_data_db`)."""
 
     def __init__(self, conn, show_hidden: bool = False):
         self.conn = conn
@@ -222,7 +250,7 @@ class Adapter:
     # --- sequence and commits ------------------------------------------------------------------
 
     def get_next_sequence(self) -> int:
-        """v2 meaning: one more than the last sequence stamped (inventory §2.18)."""
+        """One more than the last sequence stamped."""
         return self.reader.sequence() + 1
 
     def get_max_commit_id(self) -> int:
@@ -231,7 +259,7 @@ class Adapter:
     @staticmethod
     def _commit(row) -> Commit:
         cid, group_id, source, ts, active, redoable, _undoable, author = row
-        # v2 gives an ungrouped commit group_id = its own id
+        # the API gives an ungrouped commit group_id = its own id
         return Commit(id=cid, group_id=group_id if group_id is not None else cid, source=source,
                       timestamp=local_datetime(ts), active=active, author=author,
                       redoable=redoable)
@@ -241,12 +269,13 @@ class Adapter:
 
     def get_commits_since(self, last_commit_id: int) -> list[Commit]:
         return [self._commit(r) for r in self.conn.execute(
-            f"{self._COMMIT_SQL} WHERE id > ? ORDER BY id",
+            f"{self._COMMIT_SQL} WHERE id > MAX(?, (SELECT horizon FROM baseline)) ORDER BY id",
             (last_commit_id,))]
 
     def get_commits(self, offset: int = None, limit: int = None, group_id: int = None) -> list[Commit]:
-        """Newest first; commit 0 (the baseline) is never listed."""
-        sql, params = f"{self._COMMIT_SQL} WHERE id > 0", []
+        """Newest first; the baseline (commit 0 and the frozen commits up to the horizon) is
+        never listed."""
+        sql, params = f"{self._COMMIT_SQL} WHERE id > (SELECT horizon FROM baseline)", []
         if group_id is not None:
             sql += " AND COALESCE(group_id, id) = ?"
             params.append(group_id)
@@ -270,48 +299,60 @@ class Adapter:
     def get_undo_redo(self, author: str = None, all_authors: bool = False) -> tuple[list[Commit], list[Commit]]:
         """(undo, redo), ascending. Only commits an undo or redo may flip (`undoable = 1`, as
         `writer.stacks`); `all_authors` keeps everyone's, for display."""
-        sql = f"{self._COMMIT_SQL} WHERE id > 0 AND undoable = 1"
-        params = []
-        if not all_authors:
-            sql += " AND author IS ?"
-            params.append(author)
-        commits = [self._commit(r) for r in self.conn.execute(sql + " ORDER BY id", params)]
-        return ([c for c in commits if c.active],
-                [c for c in commits if not c.active and c.redoable])
+        # each stack read from its partial index (`commits_undo`, `commits_redo`), not every commit
+        mine, params = ("", ()) if all_authors else (" AND author IS ?", (author,))
+        undo = [self._commit(r) for r in self.conn.execute(
+            f"{self._COMMIT_SQL} INDEXED BY commits_undo WHERE active = 1 AND undoable = 1"
+            f"{mine} AND id > 0 ORDER BY id", params)]
+        redo = [self._commit(r) for r in self.conn.execute(
+            f"{self._COMMIT_SQL} INDEXED BY commits_redo WHERE active = 0 AND redoable = 1 "
+            f"AND undoable = 1{mine} AND id > 0 ORDER BY id", params)]
+        return undo, redo
 
-    def get_commit_stats(self, commit_ids) -> dict:
+    def get_commit_stats(self, commit_ids, counts: 'CommitCounts | None' = None) -> dict:
         """`{commit_id: {'tags': n, 'values': m}}`: log rows of tag cells (`multi_tags` rows and
-        `tag` cells, as v2 counted mono tags) and of the other values."""
+        `tag` cells count as tags) and of the other values. `counts` keeps the log
+        row counts of commits already seen, so only new commits are counted."""
         stats = {cid: {'tags': 0, 'values': 0} for cid in commit_ids}
         if not stats:
             return stats
-        rows = self.conn.execute(
-            "SELECT commit_id, table_id, k1, COUNT(*) FROM entity_log "
-            "WHERE commit_id IN (SELECT value FROM json_each(?)) AND table_id IN (?, ?, ?, ?) "
-            "GROUP BY commit_id, table_id, k1",
-            (orjson.dumps(list(stats)).decode(), INSTANCE_VALUES, FILE_VALUES,
-             INSTANCE_TAG_VALUES, FILE_TAG_VALUES)).fetchall()
-        dtypes = self._logged_dtypes({k1 for _c, t, k1, _n in rows if t in (INSTANCE_VALUES, FILE_VALUES)})
-        # the image system values an import writes (width, height, format) are not user edits
+        ids = list(stats)
+        per_commit = counts.get(ids, self.commit_counts) if counts else self.commit_counts(ids)
+        rows = [(cid, t, k1, n) for cid in ids for t, k1, n in per_commit[cid]]
+        dtypes = self._logged_dtypes({k1 for _c, t, k1, _n in rows if t in (INSTANCE_VALUES, CONTENT_VALUES)})
+        # the content system values an import writes (width, height, format) are not user edits
         system = {r[0] for r in self.conn.execute(
-            "SELECT id FROM properties WHERE system_key IS NOT NULL")}
+            "SELECT id FROM properties WHERE system_key IS NOT NULL AND deleted = 0")}
         if not self.show_hidden:
             system |= {pid for pid, d in dtypes.items() if d == codec.WEIGHTED_MULTI_TAGS}
             system |= {pid for pid, d in self._logged_dtypes(
-                {k1 for _c, t, k1, _n in rows if t in (INSTANCE_TAG_VALUES, FILE_TAG_VALUES)}).items()
+                {k1 for _c, t, k1, _n in rows if t in (INSTANCE_TAG_VALUES, CONTENT_TAG_VALUES)}).items()
                 if d == codec.WEIGHTED_MULTI_TAGS}
         for cid, table_id, k1, n in rows:
             if k1 in system:
                 continue
-            is_tag = table_id in (INSTANCE_TAG_VALUES, FILE_TAG_VALUES) or dtypes.get(k1) == codec.TAG
+            is_tag = table_id in (INSTANCE_TAG_VALUES, CONTENT_TAG_VALUES) or dtypes.get(k1) == codec.TAG
             stats[cid]['tags' if is_tag else 'values'] += n
         return stats
+
+    def commit_counts(self, commit_ids) -> dict:
+        """`{commit_id: [(table_id, property_id, n)]}`: the log rows of value and tag cells each
+        commit wrote, per table and property (empty list for a commit with none)."""
+        out = {cid: [] for cid in commit_ids}
+        for cid, table_id, k1, n in self.conn.execute(
+                "SELECT commit_id, table_id, k1, COUNT(*) FROM entity_log "
+                "WHERE commit_id IN (SELECT value FROM json_each(?)) AND table_id IN (?, ?, ?, ?) "
+                "GROUP BY commit_id, table_id, k1",
+                (orjson.dumps(list(out)).decode(), INSTANCE_VALUES, CONTENT_VALUES,
+                 INSTANCE_TAG_VALUES, CONTENT_TAG_VALUES)):
+            out[cid].append((table_id, k1, n))
+        return out
 
     def _logged_dtypes(self, pids) -> dict:
         """dtype of each property, alive or not (the last dtype its log rows set)."""
         out = {}
         for pid in pids:
-            row = self.conn.execute("SELECT dtype FROM properties WHERE id = ?", (pid,)).fetchone()
+            row = self.conn.execute("SELECT dtype FROM properties WHERE id = ? AND deleted = 0", (pid,)).fetchone()
             if row is None:
                 row = self.conn.execute(
                     "SELECT json_extract(changes, '$.dtype') FROM entity_log WHERE table_id = ? "
@@ -319,21 +360,6 @@ class Adapter:
                     "ORDER BY commit_id DESC LIMIT 1", (PROPERTIES, pid)).fetchone()
             out[pid] = row[0] if row else None
         return out
-
-    def _was_shown(self, pid: int) -> bool:
-        """A property once of a dtype the front sees (a multi_tags property turned weighted)."""
-        return self.conn.execute(
-            "SELECT EXISTS (SELECT 1 FROM entity_log WHERE table_id = ? AND k1 = ? "
-            "AND json_extract(changes, '$.dtype') NOT IN (?, ?) "
-            "AND json_extract(changes, '$.system_key') IS NULL)",
-            (PROPERTIES, pid, codec.WEIGHTED_MULTI_TAGS, '')).fetchone()[0] == 1
-
-    def _was_weighted(self, pid: int) -> bool:
-        """A property that had dtype `weighted_multi_tags` at some point of its log."""
-        return self.conn.execute(
-            "SELECT EXISTS (SELECT 1 FROM entity_log WHERE table_id = ? AND k1 = ? "
-            "AND json_extract(changes, '$.dtype') = ?)",
-            (PROPERTIES, pid, codec.WEIGHTED_MULTI_TAGS)).fetchone()[0] == 1
 
     def _last_list(self, tid: int):
         """The last tag list a dead tag's log rows name."""
@@ -379,7 +405,7 @@ class Adapter:
         return None if pid in front_hidden({pid: p})[0] else p
 
     def _last_commits(self, table_id: int) -> dict:
-        """k1 → the last active commit with a log row for it (v2 `commit_id` of a row)."""
+        """k1 → the last active commit with a log row for it (the API `commit_id` of a row)."""
         return dict(self.conn.execute(
             "SELECT e.k1, MAX(e.commit_id) FROM entity_log e JOIN commits c ON c.id = e.commit_id "
             "WHERE e.table_id = ? AND c.active = 1 GROUP BY e.k1", (table_id,)).fetchall())
@@ -427,13 +453,13 @@ class Adapter:
         p = self._property(prop_id)
         return p is not None and p['dtype'] in TAG_DTYPES
 
-    _is_tag_property = is_tag_property   # the name the column route uses today
+    _is_tag_property = is_tag_property   # the name the column route uses
 
     # --- structure -----------------------------------------------------------------------------
 
     @staticmethod
     def _root_name(source: dict | None) -> str | None:
-        """API name of a source's root folder (stored as '' by 01 §3): the last part of a local
+        """API name of a source's root folder (stored as '' by layout §3): the last part of a local
         root's path, the source's name for the others (IIIF: the manifest label)."""
         if source is None:
             return None
@@ -448,7 +474,7 @@ class Adapter:
             meta = dict(s['metadata']) if isinstance(s['metadata'], dict) else s['metadata']
             sync = meta.pop('sync_status', None) if isinstance(meta, dict) else None
             # '' is the root_url of a local source whose root folder is not imported yet (the
-            # empty default source of a new project): the API shows it as v2 did, None
+            # empty default source of a new project): the API shows it as None
             out.append(FileSource(id=sid, dtype=s['dtype'], name=s['name'],
                                   root_url=s['root_url'] or None,
                                   metadata=meta or None, sync_status=sync))
@@ -464,29 +490,29 @@ class Adapter:
                for f in folders.values()]
         return _filtered(out, filters)
 
-    def _image_system_values(self, schema: _Schema, image_ids) -> dict[str, dict]:
-        """`{width|height|format: {image_id: value}}`, read from the image system values."""
+    def _content_system_values(self, schema: _Schema, content_ids) -> dict[str, dict]:
+        """`{width|height|format: {content_id: value}}`, read from the image system values."""
         out = {}
         for key in IMAGE_SYSTEM_KEYS:
             pid = schema.system.get(key)
             out[key] = {}
-            if pid is not None and schema.properties[pid]['mode'] == MODE_FILE and image_ids:
-                col = self.reader.load_column(pid, rows=image_ids)
+            if pid is not None and schema.properties[pid]['mode'] == MODE_FILE and content_ids:
+                col = self.reader.load_column(pid, rows=content_ids)
                 out[key] = dict(zip(col.ids, api_values(col.dtype, col.values)))
         return out
 
     @staticmethod
     def _created_at(ms):
-        # 0 is "unknown" (v2 had NULL, e.g. IIIF files)
+        # 0 is "unknown" (e.g. IIIF files): the API shows None
         return None if not ms else local_datetime(ms)
 
     def _files(self, rows: list[dict], schema: _Schema) -> list[File]:
-        image_ids = list({r['file_id'] for r in rows})   # API File = a `file_paths` row
-        hashes = self.reader.file_hashes(image_ids)
-        sysv = self._image_system_values(schema, image_ids)
+        content_ids = list({r['content_id'] for r in rows})   # API File = a `files` row
+        hashes = self.reader.content_hashes(content_ids)
+        sysv = self._content_system_values(schema, content_ids)
         return [File(id=r['id'], name=r['name'], folder_id=r['folder_id'],
-                     sha1=hashes.get(r['file_id']), width=sysv['width'].get(r['file_id']),
-                     height=sysv['height'].get(r['file_id']), format=sysv['format'].get(r['file_id']),
+                     sha1=hashes.get(r['content_id']), width=sysv['width'].get(r['content_id']),
+                     height=sysv['height'].get(r['content_id']), format=sysv['format'].get(r['content_id']),
                      created_at=self._created_at(r['created_at']))
                 for r in rows]
 
@@ -498,32 +524,32 @@ class Adapter:
         return _filtered(files, filters)
 
     def _instances(self, rows: list[dict]) -> list[Instance]:
-        firsts = [_first_image(r) for r in rows]
-        hashes = self.reader.file_hashes({img for img, _f in firsts if img is not None})
-        return [Instance(id=r['id'], file_id=f, sha1=hashes.get(img))
-                for r, (img, f) in zip(rows, firsts)]
+        firsts = [_first_content(r) for r in rows]
+        hashes = self.reader.content_hashes({cid for cid, _f in firsts if cid is not None})
+        return [Instance(id=r['id'], file_id=f, sha1=hashes.get(cid))
+                for r, (cid, f) in zip(rows, firsts)]
 
     def get_instances(self, **filters) -> list[Instance]:
         with self.snapshot():
             # the reader narrows on any entry's file; `_filtered` keeps the API file (position 0)
             rows = self.reader.instances(ids=_as_list(filters.pop('id', None)),
-                                         path_ids=_as_list(filters.get('file_id')))
+                                         file_ids=_as_list(filters.get('file_id')))
             instances = self._instances(rows)
         return _filtered(instances, filters)
 
     def count_image_files(self) -> int:
         """Image files of the project, with or without an instance: a scan makes files and
-        no instance, and images and vectors are computed per file (`get_image_stats`,
+        no instance, and thumbnails and vectors are computed per file (`get_image_stats`,
         `get_vector_stats`)."""
         return self.conn.execute(
-            "SELECT COUNT(*) FROM files WHERE kind = ?", (KIND_IMAGE,)).fetchone()[0]
+            "SELECT COUNT(*) FROM contents WHERE kind = ? AND hash IS NOT NULL AND deleted = 0", (KIND_IMAGE,)).fetchone()[0]
 
-    # --- value rows (v2 value structs) ---------------------------------------------------------
+    # --- value rows (API value structs) --------------------------------------------------------
 
     def _value_props(self, schema: _Schema, mode: str, tags: bool, pids) -> list[dict]:
         """User value properties of a mode: tag ones (`tags`) or the others. System properties
-        are left out: width, height and format are image values in layout 3 but were file
-        columns in v2, never value rows (D2: the value listings keep v2's shape)."""
+        are left out: the API sends width, height and format as file columns, never as value
+        rows."""
         out = []
         for p in schema.properties.values():
             if p['mode'] != mode or p['dtype'] in SYSTEM_DTYPES:
@@ -538,8 +564,8 @@ class Adapter:
         return out
 
     def get_instance_values(self, **filters) -> list[InstanceValue]:
-        """Alive scalar values of instance-mode properties (tag cells are tag value rows, as
-        in v2: see `get_instance_tag_values`)."""
+        """Alive scalar values of instance-mode properties (tag cells are tag value rows:
+        see `get_instance_tag_values`)."""
         pids = _as_list(filters.pop('property_id', None))
         rows = _as_list(filters.pop('instance_id', None))
         out = []
@@ -555,12 +581,12 @@ class Adapter:
         sha1s = _as_list(filters.pop('sha1', None))
         out = []
         with self.snapshot():
-            image_rows = None
+            content_rows = None
             if sha1s is not None:
-                image_rows = list(self.reader.file_ids(sha1s).values())
+                content_rows = list(self.reader.content_ids(sha1s).values())
             props = self._value_props(self.schema(), MODE_FILE, False, pids)
-            cols = [self.reader.load_column(p['id'], rows=image_rows) for p in props]
-            hashes = self.reader.file_hashes({i for c in cols for i in c.ids})
+            cols = [self.reader.load_column(p['id'], rows=content_rows) for p in props]
+            hashes = self.reader.content_hashes({i for c in cols for i in c.ids})
             for col in cols:
                 out += [Sha1Value(property_id=col.property_id, sha1=hashes.get(i), value=v,
                                   operation=OP_ALIVE)
@@ -568,7 +594,7 @@ class Adapter:
         return _filtered(out, filters)
 
     def get_file_values(self, **filters) -> list:
-        """There are no file values in layout 3 (D7)."""
+        """The API's old file mode holds no values."""
         return []
 
     def _tag_rows(self, mode: str, pids, rows):
@@ -594,9 +620,9 @@ class Adapter:
         pids = _as_list(filters.pop('property_id', None))
         sha1s = _as_list(filters.pop('sha1', None))
         with self.snapshot():
-            rows = None if sha1s is None else list(self.reader.file_ids(sha1s).values())
+            rows = None if sha1s is None else list(self.reader.content_ids(sha1s).values())
             found = self._tag_rows(MODE_FILE, pids, rows)
-            hashes = self.reader.file_hashes({r for _p, r, _t in found})
+            hashes = self.reader.content_hashes({r for _p, r, _t in found})
             out = [Sha1TagValue(sha1=hashes.get(r), property_id=p, tag_id=t, operation=OP_ALIVE)
                    for p, r, t in found]
         return _filtered(out, filters)
@@ -627,16 +653,16 @@ class Adapter:
         """Batches of (ids, sha1s, file_ids) of every instance, in id order."""
         with self.snapshot():
             rows = self.reader.instances()
-            hashes = self.reader.file_hashes()
+            hashes = self.reader.content_hashes()
         for start in range(0, len(rows), batch_size):
             batch = rows[start:start + batch_size]
-            firsts = [_first_image(r) for r in batch]
-            yield ([r['id'] for r in batch], [hashes.get(img) for img, _f in firsts],
+            firsts = [_first_content(r) for r in batch]
+            yield ([r['id'] for r in batch], [hashes.get(cid) for cid, _f in firsts],
                    [f for _img, f in firsts])
 
     def instances_base_lines(self, batch_size: int = _STREAM_BATCH):
         """`GET /instances/base` lines: `{ids, sha1s, file_ids}`, `total` on the first."""
-        total = self.conn.execute("SELECT COUNT(*) FROM instances").fetchone()[0]
+        total = self.conn.execute("SELECT COUNT(*) FROM instances WHERE deleted = 0").fetchone()[0]
         first = True
         for ids, sha1s, file_ids in self.iter_instance_base(batch_size):
             line = {'ids': ids, 'sha1s': sha1s, 'file_ids': file_ids}
@@ -659,7 +685,7 @@ class Adapter:
     @staticmethod
     def _file_path(f: dict, paths: dict, dtypes: dict):
         """A file's full path: folder path + '/' + name; an IIIF file name that already is a
-        URL is used alone (v2 `_file_paths`)."""
+        URL is used alone."""
         name = f['name']
         if name is None:
             return None
@@ -669,7 +695,7 @@ class Adapter:
         return None if base is None else base.rstrip('/') + '/' + name
 
     def file_system_values(self, system_key: str, file_ids) -> dict:
-        """`{file_id: value}` of a file-sourced system property (v2 `_file_system_values`)."""
+        """`{file_id: value}` of a file-sourced system property."""
         files, paths, dtypes = self._file_info(list(file_ids))
         if system_key == 'path':
             return {fid: self._file_path(f, paths, dtypes) for fid, f in files.items()}
@@ -683,16 +709,16 @@ class Adapter:
 
     def _system_values(self, system_key: str, instance_ids=None, with_missing_files=False) -> dict:
         """`{instance_id: value}` of a computed system property. File-sourced ones only list
-        instances with a file (v2), unless `with_missing_files` (then None for the others)."""
-        rows = [{'id': r['id'], 'image_id': img, 'file_id': f}
-                for r in self.reader.instances(ids=instance_ids) for img, f in (_first_image(r),)]
+        instances with a file, unless `with_missing_files` (then None for the others)."""
+        rows = [{'id': r['id'], 'content_id': cid, 'file_id': f}
+                for r in self.reader.instances(ids=instance_ids) for cid, f in (_first_content(r),)]
         if system_key == 'id':
             return {r['id']: r['id'] for r in rows}
         if system_key == 'file_id':
             return {r['id']: r['file_id'] for r in rows}
         if system_key == 'sha1':
-            hashes = self.reader.file_hashes({r['image_id'] for r in rows if r['image_id'] is not None})
-            return {r['id']: hashes.get(r['image_id']) for r in rows}
+            hashes = self.reader.content_hashes({r['content_id'] for r in rows if r['content_id'] is not None})
+            return {r['id']: hashes.get(r['content_id']) for r in rows}
         with_file = [r for r in rows if r['file_id'] is not None]
         by_file = self.file_system_values(system_key, {r['file_id'] for r in with_file}) if with_file else {}
         out = {r['id']: by_file.get(r['file_id']) for r in with_file}
@@ -703,21 +729,21 @@ class Adapter:
     # --- columns -------------------------------------------------------------------------------
 
     def _expanded(self, prop: dict, instance_ids=None) -> tuple[list, list]:
-        """(instance ids, API values) of a value property; image values expanded to every
-        instance whose API image (position 0) it is."""
+        """(instance ids, API values) of a value property; content values expanded to every
+        instance whose API content (position 0) it is."""
         if prop['mode'] == MODE_INSTANCE:
             col = self.reader.load_column(prop['id'], rows=instance_ids)
             return col.ids, api_values(col.dtype, col.values)
         m = self.reader.instance_files(instance_ids)
-        firsts = [m.file_ids[m.offsets[k]] for k in range(len(m.instance_ids))]
+        firsts = [m.content_ids[m.offsets[k]] for k in range(len(m.instance_ids))]
         wanted = None if instance_ids is None else set(firsts)
         col = self.reader.load_column(prop['id'], rows=wanted)
-        by_image = dict(zip(col.ids, api_values(col.dtype, col.values)))
+        by_content = dict(zip(col.ids, api_values(col.dtype, col.values)))
         ids, values = [], []
-        for i, img in zip(m.instance_ids, firsts):
-            if img in by_image:
+        for i, cid in zip(m.instance_ids, firsts):
+            if cid in by_content:
                 ids.append(i)
-                values.append(by_image[img])
+                values.append(by_content[cid])
         return ids, values
 
     def _system_key(self, prop: dict | None, system_key):
@@ -761,7 +787,7 @@ class Adapter:
             prop = self._property(prop_id)
             key = self._system_key(prop, None)
             if key:
-                return self.conn.execute("SELECT COUNT(*) FROM instances").fetchone()[0], 'id'
+                return self.conn.execute("SELECT COUNT(*) FROM instances WHERE deleted = 0").fetchone()[0], 'id'
             if prop is None:
                 return 0, 'id'
             ids, _ = self._expanded(prop)
@@ -806,25 +832,25 @@ class Adapter:
                     out.setdefault(iid, {})[pid] = v
         return out
 
-    # --- images and paths ----------------------------------------------------------------------
+    # --- contents and paths --------------------------------------------------------------------
 
     def resolve_image_ref(self, sha1: str) -> dict | None:
         """`{'kind': 'local', 'path'}` or `{'kind': 'iiif', 'url', 'source_id'}` of the first
-        file of an image (present files first), None when it has none."""
+        file of a content (present files first), None when it has none."""
         try:
             blob = codec.hash_from_hex(sha1)
         except codec.ValueTypeError:
             return None
         with self.snapshot():
             row = self.conn.execute(
-                "SELECT f.id, f.folder_id, f.name FROM files i JOIN file_paths f ON f.file_id = i.id "
-                "WHERE i.hash = ? ORDER BY f.status, f.id LIMIT 1", (blob,)).fetchone()
+                "SELECT f.id, f.folder_id, f.name FROM contents i JOIN files f ON f.content_id = i.id "
+                "WHERE i.hash = ? AND i.deleted = 0 AND f.deleted = 0 ORDER BY f.status, f.id LIMIT 1", (blob,)).fetchone()
             if row is None:
                 return None
             file_id = row[0]
             files, paths, dtypes = self._file_info([file_id])
             source_id = self.conn.execute(
-                "SELECT source_id FROM folders WHERE id = ?", (row[1],)).fetchone()
+                "SELECT source_id FROM folders WHERE id = ? AND deleted = 0", (row[1],)).fetchone()
         path = self._file_path(files[file_id], paths, dtypes)
         if dtypes.get(row[1]) == 'iiif':
             return {'kind': 'iiif', 'url': path, 'source_id': source_id[0] if source_id else None}
@@ -835,19 +861,19 @@ class Adapter:
         return ref['path'] if ref and ref['kind'] == 'local' else None
 
     def get_local_paths(self) -> dict[str, str]:
-        """`{sha1: local path}` for every image with a local file (first file wins)."""
+        """`{sha1: local path}` for every content with a local file (first file wins)."""
         with self.snapshot():
             files = self.reader.files()
             sources = self.reader.file_sources()
             folders = self.reader.folders(sources)
-            hashes = self.reader.file_hashes()
+            hashes = self.reader.content_hashes()
         paths = {fid: f['path'] for fid, f in folders.items()}
         dtypes = {fid: (sources.get(f['source_id']) or {}).get('dtype') for fid, f in folders.items()}
         out = {}
         for f in sorted(files, key=lambda f: (f['status'], f['id'])):
             if dtypes.get(f['folder_id']) == 'iiif':
                 continue
-            sha1 = hashes.get(f['file_id'])
+            sha1 = hashes.get(f['content_id'])
             path = self._file_path(f, paths, dtypes)
             if sha1 is not None and path is not None:
                 out.setdefault(sha1, path)
@@ -857,7 +883,7 @@ class Adapter:
 
     def get_tag_counts(self, property_id: int | None = None) -> list[dict]:
         """`[{tag_id, instance_count, sha1_count}]` by tag id: cells holding each tag
-        (`multi_tags` rows and `tag` cells), instance-mode and image-mode."""
+        (`multi_tags` rows and `tag` cells), instance-mode and content-mode."""
         counts: dict[int, list[int]] = {}
         with self.snapshot():
             schema = self.schema()
@@ -888,9 +914,9 @@ class Adapter:
         with self.snapshot():
             direct = dict(self.conn.execute(
                 "SELECT f.folder_id, COUNT(DISTINCT ii.instance_id) FROM instance_files ii "
-                "JOIN file_paths f ON f.id = ii.path_id WHERE ii.position = 0 "
+                "JOIN files f ON f.id = ii.file_id WHERE ii.position = 0 AND f.deleted = 0 "
                 "GROUP BY f.folder_id").fetchall())
-            parents = dict(self.conn.execute("SELECT id, parent FROM folders").fetchall())
+            parents = dict(self.conn.execute("SELECT id, parent FROM folders WHERE deleted = 0").fetchall())
         totals = dict(direct)
         for folder_id, n in direct.items():
             seen = {folder_id}
@@ -905,7 +931,7 @@ class Adapter:
 
     @staticmethod
     def _to_dict(obj) -> dict:
-        """A v2 struct as the routes send it (`_db_to_dict`: no `commit_id`, `operation`)."""
+        """An API struct as the routes send it (`_db_to_dict`: no `commit_id`, `operation`)."""
         import msgspec
         return {f.name: getattr(obj, f.name) for f in msgspec.structs.fields(obj)
                 if f.name not in ('commit_id', 'operation')}
@@ -925,14 +951,14 @@ class Adapter:
     # --- delta ---------------------------------------------------------------------------------
 
     def get_delta(self, since: int, full_prop_ids=None, point_prop_ids=None, instance_ids=None) -> dict:
-        """v2 `get_delta`: rows changed after `since`, deletes as structs with `operation = -1`,
+        """Rows changed after `since`, deletes as structs with `operation = -1`,
         in one snapshot (readers rules 1 and 2). Keys: instances, empty_instances, files, folders, properties,
         property_groups, tags, instance_values, image_values, file_values, sequence.
 
-        Rules (inventory §1): a scalar cell deleted is an `operation = -1` row, sent whatever the
+        Rules: a scalar cell deleted is an `operation = -1` row, sent whatever the
         property filters, unless set again since; a `tag` / `multi_tags` cell touched is sent
         whole, `None` when empty, unfiltered; values of a property that is not alive are left
-        out; the tags of a deleted tag list are deletes (they have no tombstone of their own).
+        out; the tags of a deleted tag list are deletes (dead rows, also found from the log).
         `files` holds the files changed since and those of the changed instances.
         """
         filtering = full_prop_ids is not None or point_prop_ids is not None
@@ -947,28 +973,26 @@ class Adapter:
             def kept(pid, row_id, table_id):
                 if not filtering:
                     return True
-                if table_id == FILE_VALUES:
+                if table_id == CONTENT_VALUES:
                     return pid in full or pid in point
                 return pid in full or (pid in point and row_id in point_rows)
 
-            # schema rows: upserts newer than `since`, deletes from tombstones (deletes before
+            # schema rows: upserts newer than `since`, deletes from dead rows (deletes before
             # sets: an entity alive again is an upsert)
             dead = {t: [] for t in (PROPERTIES, PROPERTY_GROUPS, TAGS, TAG_LISTS)}
-            for table_id, k1, _k2, _k3, _seq in ch.tombstones:
+            for table_id, k1, _k2, _k3, _seq in ch.dead_rows:
                 if table_id in dead and k1 not in dead[table_id]:
                     dead[table_id].append(k1)
             last_p, last_g, last_t = (self._last_commits(t) for t in (PROPERTIES, PROPERTY_GROUPS, TAGS))
             # a group or a parent tag back (or renamed) re-sends the rows naming it: readers
-            # hide a reference to a dead row, so the front lost it (opti/datadb-deletions.md §4 A)
+            # hide a reference to a dead row, so the front lost it (layout §3 notes, references)
             groups_back = {gid for gid, g in schema.groups.items() if g['sequence'] > since}
             properties = [self.api_property(p, last_p.get(pid)) for pid, p in props.items()
                           if p['sequence'] > since or p['property_group_id'] in groups_back]
-            # a property hidden now (dtype changed to weighted) leaves the front as a delete
+            # a dead property leaves as a delete, unless the front never saw it (hidden)
             gone = [pid for pid in dead[PROPERTIES] if pid not in schema.hidden_properties]
             if not self.show_hidden:
                 gone = [pid for pid in gone if self._logged_dtypes([pid])[pid] != codec.WEIGHTED_MULTI_TAGS]
-                gone += [pid for pid in sorted(schema.hidden_properties)
-                         if self.reader.property(pid)['sequence'] > since and self._was_shown(pid)]
             properties += [Property(id=pid, operation=OP_DELETED) for pid in gone if pid not in props]
             groups = [PropertyGroup(id=gid, name=g['name'], commit_id=last_g.get(gid), operation=OP_ALIVE)
                       for gid, g in schema.groups.items() if g['sequence'] > since]
@@ -977,15 +1001,6 @@ class Adapter:
             tags_back = {tid for tid, t in schema.tags.items() if t['sequence'] > since}
             tags = [self.api_tag(t, schema, last_t.get(tid)) for tid, t in schema.tags.items()
                     if t['sequence'] > since or tags_back.intersection(t['parents'] or ())]
-            if not self.show_hidden:
-                # a property shown again (weighted → multi_tags) brings its whole tag list:
-                # the front dropped those tags when it was hidden (any later change of a
-                # once-weighted property re-sends them: harmless upserts)
-                back = {p['tag_list_id'] for pid, p in props.items()
-                        if p['sequence'] > since and p['dtype'] in TAG_DTYPES and self._was_weighted(pid)}
-                sent = {t.id for t in tags}
-                tags += [self.api_tag(t, schema, last_t.get(tid)) for tid, t in schema.tags.items()
-                         if t['list_id'] in back and tid not in sent]
             dead_tags = list(dead[TAGS])
             dead_lists = [lid for lid in dead[TAG_LISTS] if lid not in schema.lists]
             dead_tags += sorted(self.reader.tags_of_lists(dead_lists) - set(dead_tags))
@@ -994,20 +1009,20 @@ class Adapter:
             tags += [Tag(id=tid, operation=OP_DELETED) for tid in dead_tags if tid not in schema.tags]
 
             # values: (table_id, pid, row_id) -> API value, or _GONE for a scalar delete. The
-            # image system values (width, height, format) are not sent: v2 had them as file
-            # columns, and the files of changed instances carry them (D2)
+            # content system values (width, height, format) are not sent: the API has them as
+            # file columns, and the files of changed instances carry them
             system_pids = set(schema.system.values())
             cells: dict[tuple, object] = {}
-            for table_id, k1, k2, _k3, _seq in ch.tombstones:
-                if table_id in (INSTANCE_VALUES, FILE_VALUES) and k1 not in system_pids:
+            for table_id, k1, k2, _k3, _seq in ch.dead_rows:
+                if table_id in (INSTANCE_VALUES, CONTENT_VALUES) and k1 not in system_pids:
                     dtype = schema.dtype(k1)
                     if dtype == codec.TAG:
                         cells[(table_id, k1, k2)] = None    # a tag cell emptied: an upsert of null
                     elif dtype is not None and dtype not in TAG_DTYPES and dtype not in codec.ROW_DTYPES:
                         cells[(table_id, k1, k2)] = _GONE
             for table_id, rows in ch.values.items():
-                if table_id not in (INSTANCE_VALUES, FILE_VALUES):
-                    continue   # subimage cells: not in the v2 delta
+                if table_id not in (INSTANCE_VALUES, CONTENT_VALUES):
+                    continue
                 for pid, row_id, value, _seq in rows:
                     dtype = schema.dtype(pid)
                     if dtype is None or dtype in codec.ROW_DTYPES or pid in system_pids:
@@ -1017,23 +1032,23 @@ class Adapter:
                     elif cells.get((table_id, pid, row_id)) is _GONE:
                         del cells[(table_id, pid, row_id)]   # set again: no longer a delete
             for (table_id, pid, row_id), tag_ids in ch.tag_cells.items():
-                if table_id not in (INSTANCE_TAG_VALUES, FILE_TAG_VALUES):
-                    continue   # subimage cells: not in the v2 delta
-                value_table = INSTANCE_VALUES if table_id == INSTANCE_TAG_VALUES else FILE_VALUES
+                if table_id not in (INSTANCE_TAG_VALUES, CONTENT_TAG_VALUES):
+                    continue
+                value_table = INSTANCE_VALUES if table_id == INSTANCE_TAG_VALUES else CONTENT_VALUES
                 if schema.dtype(pid) == codec.MULTI_TAGS:
                     cells[(value_table, pid, row_id)] = sorted(tag_ids) or None
                 elif schema.dtype(pid) == codec.WEIGHTED_MULTI_TAGS:   # plugin path only
                     cells[(value_table, pid, row_id)] = api_value(codec.WEIGHTED_MULTI_TAGS, sorted(tag_ids))
 
-            image_ids = {row for (t, _p, row) in cells if t == FILE_VALUES}
-            changed_instances = [{'id': r['id'], 'image_id': img, 'file_id': f}
-                                 for r in ch.instances for img, f in (_first_image(r),)]
+            content_ids = {row for (t, _p, row) in cells if t == CONTENT_VALUES}
+            changed_instances = [{'id': r['id'], 'content_id': cid, 'file_id': f}
+                                 for r in ch.instances for cid, f in (_first_content(r),)]
             # instances deleted in the window and not alive again (deletes before sets)
             alive_again = {r['id'] for r in changed_instances}
-            dead_instances = sorted({k1 for table_id, k1, _k2, _k3, _seq in ch.tombstones
+            dead_instances = sorted({k1 for table_id, k1, _k2, _k3, _seq in ch.dead_rows
                                      if table_id == INSTANCES and k1 not in alive_again})
-            hashes = self.reader.file_hashes(image_ids | {r['image_id'] for r in changed_instances
-                                                           if r['image_id'] is not None})
+            hashes = self.reader.content_hashes(content_ids | {r['content_id'] for r in changed_instances
+                                                           if r['content_id'] is not None})
             file_ids = {f['id'] for f in ch.files} | {r['file_id'] for r in changed_instances
                                                      if r['file_id'] is not None}
             files = self._files(self.reader.files(ids=file_ids), schema) if file_ids else []
@@ -1049,6 +1064,8 @@ class Adapter:
                     InstanceValue(property_id=pid, instance_id=row_id, value=value, operation=OP_ALIVE))
             else:
                 sha1 = hashes.get(row_id)
+                if sha1 is None:
+                    continue   # a subcontent's cell: not in the API delta
                 image_values.append(
                     Sha1Value(property_id=pid, sha1=sha1, operation=OP_DELETED)
                     if value is _GONE else
@@ -1056,7 +1073,7 @@ class Adapter:
         folders = [Folder(id=f['id'], source_id=f['source_id'], path=folders_now.get(f['id'], {}).get('path'),
                           name=f['name'], parent=f['parent']) for f in ch.folders]
         return {
-            'instances': [Instance(id=r['id'], file_id=r['file_id'], sha1=hashes.get(r['image_id']))
+            'instances': [Instance(id=r['id'], file_id=r['file_id'], sha1=hashes.get(r['content_id']))
                           for r in changed_instances],
             'empty_instances': dead_instances,
             'files': files,
@@ -1072,8 +1089,7 @@ class Adapter:
 
     def delta_result(self, since: int, full_prop_ids=None, point_prop_ids=None,
                      instance_ids=None) -> StreamResult:
-        """`GET /delta`: the StreamResult the route sends, built from `get_delta` the way the
-        route builds it today."""
+        """`GET /delta`: the StreamResult the route sends, built from `get_delta`."""
         raw = self.get_delta(since, full_prop_ids, point_prop_ids, instance_ids)
         file_map = {f.id: f for f in raw['files']}
 

@@ -29,9 +29,9 @@ class ImportSourceTask(Task):
         reader.is_cancelled = self._cancel_event.is_set
 
     def start(self):
-        # D5: every commit of one import (source, folders, file batches, removals, sync
+        # every commit of one import (source, folders, file batches, removals, sync
         # status) is one undoable group; plugins hear about it after the group is closed
-        before = self._project.max_file_id()
+        before = self._project.max_content_id()
         with write_group():
             root_folder_id = self._import()
         self._project._trigger_import_complete(root_folder_id)
@@ -45,9 +45,10 @@ class ImportSourceTask(Task):
         fs_id = reader.ensure_source()
 
         # Resync support: if this root was already imported, capture its previous
-        # folder/file tree before rescanning, so we can reconcile deletions below.
+        # folder/file tree before rescanning (missing ones included: a path or folder found
+        # again is matched to its row, never created twice), to reconcile below.
         # Scoped to reader.root's subtree (not the whole file source): a local import of a
-        # folder inside a source's root reuses that source (D21). Folder paths are computed
+        # folder inside a source's root reuses that source. Folder paths are computed
         # from the source's root_url and the folder names.
         pre_existing_folders = self._project.get_folders(source_id=fs_id)
         root_folder = next((f for f in pre_existing_folders if f.path == reader.root), None)
@@ -71,7 +72,9 @@ class ImportSourceTask(Task):
 
         folder_nodes, items = reader.scan()
 
-        path_to_folder_id = import_folder_tree(self._project, fs_id, folder_nodes, self._commit_source)
+        tree_report: dict = {}
+        path_to_folder_id = import_folder_tree(self._project, fs_id, folder_nodes, self._commit_source,
+                                               report=tree_report)
 
         pending = []
         for item in items:
@@ -79,26 +82,34 @@ class ImportSourceTask(Task):
             if folder_id is None or (folder_id, item.name) in old_files_by_key:
                 continue
             pending.append((folder_id, item))
+        # a file deleted in Panoptic keeps its place for good (only undo or redo brings it
+        # back, erasing it frees the place): left out
+        _, held = self._project.held_locations(files=[(f, item.name) for f, item in pending])
+        if held:
+            pending = [(f, item) for f, item in pending if (f, item.name) not in held]
+            logger.warning('Import: %d files left out: deleted in Panoptic (undo or redo brings '
+                           'them back; erasing them frees the place)', len(held))
+        dead_pictures = 0   # files left out because their picture is dead (`write_batch`)
 
+        # a resync marks what it no longer finds missing (`status = 1`), never deletes it: a
+        # delete could only be undone, never scanned again (a moved file, an unplugged disk).
+        # What it finds again is present (`status = 0`). `removed_files` (the front's
+        # `removed_count`) counts the files marked missing.
         removed_files = 0
         if old_folder_ids:
             self.set_step('Reconciling removed files')
             current_folder_ids = {path_to_folder_id[n.path] for n in folder_nodes if n.path in path_to_folder_id}
             missing_folder_ids = old_folder_ids - current_folder_ids
-            if missing_folder_ids:
-                removed_files += len([
-                    k for k in old_files_by_key if k[0] in missing_folder_ids
-                ])
-                self._project.delete_folders(list(missing_folder_ids))
-
             seen_now = {(path_to_folder_id.get(item.folder_path), item.name) for item in items}
-            missing_file_ids = [
-                fid for key, fid in old_files_by_key.items()
-                if key not in seen_now and key[0] not in missing_folder_ids
-            ]
-            if missing_file_ids:
-                removed_files += len(missing_file_ids)
-                self._project.delete_files(missing_file_ids)
+            missing_file_ids = [fid for key, fid in old_files_by_key.items()
+                                if key not in seen_now or key[0] in missing_folder_ids]
+            removed_files = len(missing_file_ids)
+            present = {fid for key, fid in old_files_by_key.items() if key in seen_now}
+            self._project.observe(
+                files={**{fid: {'status': 1} for fid in missing_file_ids},
+                       **{fid: {'status': 0} for fid in present}},
+                folders={**{fid: {'status': 1} for fid in missing_folder_ids},
+                         **{fid: {'status': 0} for fid in old_folder_ids & current_folder_ids}})
 
         self.state.total = len(pending)
         self.set_step('Importing files')
@@ -132,7 +143,7 @@ class ImportSourceTask(Task):
                     result['name'] = item.name
                     batch.append(result)
                     if len(batch) >= WRITE_BATCH:
-                        write_batch(self._project, batch, self._commit_source)
+                        dead_pictures += write_batch(self._project, batch, self._commit_source)
                         batch.clear()
                 else:
                     self.state.failed += 1
@@ -141,14 +152,18 @@ class ImportSourceTask(Task):
                 self._notify()
 
         if batch:
-            write_batch(self._project, batch, self._commit_source)
+            dead_pictures += write_batch(self._project, batch, self._commit_source)
+        if dead_pictures:
+            logger.warning('Import: %d files left out: their picture was deleted in Panoptic',
+                           dead_pictures)
 
         elapsed = time.monotonic() - t0
         rate = self.state.done / elapsed if elapsed > 0 else 0
         logger.info('Import done: %s items in %.1fs (%.1f/s, %s failed, %s removed)',
                      self.state.done, elapsed, rate, self.state.failed, removed_files)
 
-        reader.on_import_complete(fs_id, self.state.done, self.state.failed, self.state.total, removed_files)
+        reader.on_import_complete(fs_id, self.state.done, self.state.failed, self.state.total, removed_files,
+                                  skipped=len(held) + dead_pictures)
 
         # Plugins run their own follow-up compute tasks (e.g. vector computation) scoped to
         # this import's root folder subtree (the scan's root node; for IIIF its id may not be

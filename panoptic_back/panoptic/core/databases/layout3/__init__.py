@@ -1,1 +1,2 @@
-"""data.db layout 3 (opti/01-sqlite-layout.md): built beside the v2 data layer (layout3_plan.md, D13)."""
+"""data.db: format, writer, readers, compaction and migration (opti/datadb/). The package name
+comes from its first layout; the format is layout 8."""

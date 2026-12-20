@@ -1,19 +1,21 @@
-"""Shared harness of the layout 3 writer tests: a scratch data.db with a few properties and
+"""Shared harness of the data.db tests: a scratch data.db with a few properties and
 tags, edits and reads in the shape the tests talk about, and the replay check."""
 from types import SimpleNamespace
 
 from panoptic.core.databases.data.models import Property, UpsertCommit
 from panoptic.core.databases.data.system_properties import SYSTEM_PROPERTIES
-from panoptic.core.databases.layout3 import codec, placeholders
+from panoptic.core.databases.layout3 import codec, placeholders, schema
 from panoptic.core.databases.layout3.adapter import Adapter
 from panoptic.core.databases.layout3.adapter_writes import ApiWriter
+from panoptic.core.databases.layout3.reader import dead_rows
 from panoptic.core.databases.layout3.replay import replay, result_rows
 from panoptic.core.databases.layout3.schema import open_data_db, write_transaction
+from panoptic.core.databases.layout3.schema_v7 import DDL_V7
 from panoptic.core.databases.layout3.table_ids import (
-    FILE_PATHS, FILE_SOURCES, FILE_TAG_VALUES, FILE_VALUES, FOLDERS, INSTANCE_TAG_VALUES,
-    INSTANCE_VALUES, INSTANCES, PROPERTIES, TABLES, TAGS, TAG_LISTS, visible_cells,
+    FILES, FILE_SOURCES, CONTENT_TAG_VALUES, CONTENT_VALUES, FOLDERS, INSTANCE_TAG_VALUES,
+    CONTENTS, INSTANCE_VALUES, INSTANCES, PROPERTIES, TABLES, TAGS, TAG_LISTS, visible_cells,
 )
-from panoptic.core.databases.layout3.writer import Delete, Image, Create, Update, Value, Writer, stacks
+from panoptic.core.databases.layout3.writer import Delete, Create, Update, Value, Writer, stacks
 
 N_ROWS = 8   # instances 1..8 on images 1..8, made by the Db setup commit
 
@@ -21,11 +23,26 @@ N_ROWS = 8   # instances 1..8 on images 1..8, made by the Db setup commit
 SHA = ['%040x' % (i + 1) for i in range(10)]
 
 
+def Content(h: bytes, size: int = 0) -> Create:
+    """A content named by its hash: `Create(CONTENTS, hash, {size})`, its id from the
+    register when the payload is resolved (`commit`)."""
+    return Create(CONTENTS, h, {'size': size} if size else {})
+
+
+def add_contents(writer, items, author=None) -> dict[bytes, int]:
+    """Create the contents `(hash, size)` in one commit: `{hash: id}`."""
+    items = list(items)
+    c = commit(writer, 'import', author, [Content(h, s) for h, s in items])
+    return {h: writer.register_contents([h])[h] for h, _s in items} if c is None else \
+        {h: c.new_ids[(CONTENTS, h)] for h, _s in items}
+
+
 def commit(writer, source, author, writes, group_id=None):
-    """`writer.commit` of `writes` whose negative ids are placeholders, resolved as the API
-    does (`placeholders.resolve`). The commit (or None) gets `new_ids`, the map
-    `{(table_id, placeholder): id}`."""
-    changes, new_ids = placeholders.resolve(writer.conn, writer.reserve_ids, writes)
+    """`writer.commit` of `writes` whose negative ids are placeholders and whose files are
+    named by hash, resolved as the API does (`placeholders.resolve`). The commit (or None)
+    gets `new_ids`, the map `{(table_id, placeholder or hash): id}`."""
+    changes, new_ids = placeholders.resolve(writer.conn, writer.reserve_ids, writes,
+                                            register=writer.register_contents)
     c = writer.commit(source, author, changes, group_id=group_id)
     if c is not None:
         c.new_ids = new_ids
@@ -70,8 +87,8 @@ class Db:
               for i, (lst, name) in enumerate([(-1, 'a1'), (-1, 'a2'), (-1, 'a3'),
                                                (-2, 'm1'), (-2, 'm2'), (-2, 'm3'),
                                                (-3, 'i1'), (-3, 'i2')])],
-            *[Image(codec.hash_from_hex(SHA[i]), 10) for i in range(N_ROWS)],
-            *[Create(INSTANCES, -(i + 1), {'files': [[codec.hash_from_hex(SHA[i]), None]]})
+            *[Content(codec.hash_from_hex(SHA[i]), 10) for i in range(N_ROWS)],
+            *[Create(INSTANCES, -(i + 1), {'contents': [[codec.hash_from_hex(SHA[i]), None]]})
               for i in range(N_ROWS)],
         ])
         self.setup = c.id
@@ -126,11 +143,11 @@ class Db:
 
     def value(self, prop, row):
         """A scalar cell (instance or image, by the property's mode), as readers see it: a
-        `tag` cell holding a dead tag is empty (01 §3, hidden rows)."""
-        p = self.conn.execute("SELECT mode, dtype FROM properties WHERE id = ?", (prop,)).fetchone()
-        table_id, col = (FILE_VALUES, 'file_id') if p and p[0] == 'file' else (INSTANCE_VALUES, 'instance_id')
+        `tag` cell holding a dead tag is empty (layout §3, hidden rows)."""
+        p = self.conn.execute("SELECT mode, dtype FROM properties WHERE id = ? AND deleted = 0", (prop,)).fetchone()
+        table_id, col = (CONTENT_VALUES, 'content_id') if p and p[0] == 'file' else (INSTANCE_VALUES, 'instance_id')
         r = self.conn.execute(f"SELECT value FROM {TABLES[table_id].table} WHERE property_id = ? "
-                              f"AND {col} = ?" + visible_cells(table_id, p and p[1]), (prop, row)).fetchone()
+                              f"AND {col} = ? AND deleted = 0" + visible_cells(table_id, p and p[1]), (prop, row)).fetchone()
         return r[0] if r else None
 
     def num(self, instance=1):
@@ -138,41 +155,47 @@ class Db:
 
     def tags(self, instance=1, prop=None):
         return sorted(r[0] for r in self.conn.execute(
-            "SELECT tag_id FROM instance_tag_values WHERE property_id = ? AND instance_id = ?"
+            "SELECT tag_id FROM instance_tag_values WHERE property_id = ? AND instance_id = ? AND deleted = 0"
             + visible_cells(INSTANCE_TAG_VALUES, None), (prop or self.TAGS, instance)))
 
     def image_tags(self, image=1, prop=None):
         return sorted(r[0] for r in self.conn.execute(
-            "SELECT tag_id FROM file_tag_values WHERE property_id = ? AND file_id = ?"
-            + visible_cells(FILE_TAG_VALUES, None), (prop or self.IMG_TAGS, image)))
+            "SELECT tag_id FROM content_tag_values WHERE property_id = ? AND content_id = ? AND deleted = 0"
+            + visible_cells(CONTENT_TAG_VALUES, None), (prop or self.IMG_TAGS, image)))
 
     def mono(self, instance=1):
         return self.value(self.MONO, instance)
 
     def row(self, table, row_id):
-        r = self.conn.execute(f"SELECT * FROM {table} WHERE id = ?", (row_id,)).fetchone()
+        cols = [c[1] for c in self.conn.execute(f"PRAGMA table_info({table})")]
+        live = " AND deleted = 0" if 'deleted' in cols else ""   # the live row, as readers see it
+        r = self.conn.execute(f"SELECT * FROM {table} WHERE id = ?{live}", (row_id,)).fetchone()
+        if r is not None and 'deleted' in cols:   # layout 8: the live/dead marker, not a field
+            r = tuple(v for c, v in zip(cols, r) if c != 'deleted')
         return r
 
     def prop_name(self, pid=None):
-        r = self.conn.execute("SELECT name FROM properties WHERE id = ?",
+        r = self.conn.execute("SELECT name FROM properties WHERE id = ? AND deleted = 0",
                               (pid or self.NUM,)).fetchone()
         return r[0] if r else None
 
     def tag_ids(self):
-        return sorted(r[0] for r in self.conn.execute("SELECT id FROM tags"))
+        return sorted(r[0] for r in self.conn.execute("SELECT id FROM tags WHERE deleted = 0"))
 
     def stacks(self, author='u1'):
         return stacks(self.conn, author)
 
     def commit_ids(self):
-        return [r[0] for r in self.conn.execute("SELECT id FROM commits WHERE id > 0 ORDER BY id")]
+        """The commits above the horizon (the frozen ones below it are the baseline)."""
+        return [r[0] for r in self.conn.execute(
+            "SELECT id FROM commits WHERE id > (SELECT horizon FROM baseline) ORDER BY id")]
 
     def seq(self):
         return self.conn.execute("SELECT id FROM sequence").fetchone()[0]
 
-    def tombstones(self, since=0):
-        return sorted(tuple(r) for r in self.conn.execute(
-            "SELECT table_id, k1, k2, k3, sequence FROM tombstones WHERE sequence > ?", (since,)))
+    def dead_rows(self, since=0):
+        """The deletes readers see after `since`: the dead rows, as (table_id, k1, k2, k3, sequence)."""
+        return sorted(tuple(r) for r in dead_rows(self.conn, since))
 
     def state(self):
         """Everything the stack tests look at, as one comparable snapshot."""
@@ -183,12 +206,15 @@ class Db:
 
     def check(self):
         """The result tables equal a from-scratch resolution of the whole log."""
-        for hidden in (False, True):   # what readers see, then every row (01 §3, hidden rows)
+        for hidden in (False, True):   # what readers see, then every row (layout §3, hidden rows)
             expected, got = replay(self.conn, hidden=hidden), result_rows(self.conn, hidden=hidden)
             for table in expected:
                 assert got[table] == expected[table], (
                     f"{table} (hidden={hidden}): extra {got[table] - expected[table]}, "
                     f"missing {expected[table] - got[table]}")
+        assert_ids_kept(self.conn)
+        if not getattr(self, 'legacy', False):   # histories from layout 7 / v2 may hold several
+            assert_one_create_per_entity(self.conn)
 
     def shadowed_commits(self):
         """Commits whose enabled bit changes nothing in the resolved state."""
@@ -197,54 +223,55 @@ class Db:
         return [cid for cid in self.commit_ids()
                 if replay(self.conn, active ^ {cid}) == now]
 
-    def walk_undo(self):
-        """Undo to the bottom of the stack, asserting every step changes something."""
+    def walk_undo(self, visible=True):
+        """Undo to the bottom of the stack, asserting every step changes something (`visible`;
+        an undo of a write that re-asserted what a cell already held changes nothing)."""
         steps = []
         while True:
             before = self.state()
             commit = ids(self.undo())
             if commit is None:
                 return steps
-            assert self.state() != before, f'undo of commit {commit} changed nothing'
+            assert not visible or self.state() != before, f'undo of commit {commit} changed nothing'
             steps.append(commit)
 
-    def walk_redo(self):
+    def walk_redo(self, visible=True):
         steps = []
         while True:
             before = self.state()
             commit = ids(self.redo())
             if commit is None:
                 return steps
-            assert self.state() != before, f'redo of commit {commit} changed nothing'
+            assert not visible or self.state() != before, f'redo of commit {commit} changed nothing'
             steps.append(commit)
 
 
 # ---------------------------------------------------------------------------------------------
-# structure through the structural writer (step 4)
+# structure through the structural writer
 
 def add_structure(conn, n_instances=4, sources=(('local', 'loc', '/data/photos'),)):
     """Images 1..n, a source with root folder 1 and subfolder 2, file i in folder 1 or 2,
     instance i on image i and file i. One commit (source 'import', no author), one sequence.
     Instances that already exist (made by `Db`) get their file."""
-    have = {r[0] for r in conn.execute("SELECT id FROM instances")}
+    have = {r[0] for r in conn.execute("SELECT id FROM instances WHERE deleted = 0")}
     writes = [Create(FILE_SOURCES, -(sid + 1), {'dtype': dtype, 'name': name, 'root_url': root})
               for sid, (dtype, name, root) in enumerate(sources)]
     writes += [Create(FOLDERS, -1, {'source_id': -1, 'parent': None, 'name': ''}),
                Create(FOLDERS, -2, {'source_id': -1, 'parent': -1, 'name': 'sub'})]
     for i in range(1, n_instances + 1):
         h = codec.hash_from_hex(SHA[i - 1])
-        writes += [Image(h, 10),
-                   Create(FILE_PATHS, -i, {'folder_id': -1 if i % 2 else -2, 'file_id': h,
+        writes += [Content(h, 10),
+                   Create(FILES, -i, {'folder_id': -1 if i % 2 else -2, 'content_id': h,
                                    'name': f'f{i}.jpg', 'created_at': 0})]
         if i in have:
-            writes.append(Update(INSTANCES, i, {'files': [[h, -i]]}))
+            writes.append(Update(INSTANCES, i, {'contents': [[h, -i]]}))
         else:
-            writes.append(Create(INSTANCES, -i, {'files': [[h, -i]]}))
+            writes.append(Create(INSTANCES, -i, {'contents': [[h, -i]]}))
     commit(Writer(conn), 'import', None, writes)
     return conn.execute("SELECT id FROM sequence").fetchone()[0]
 
 
-# --- API adapter tests (step 5) ----------------------------------------------------------
+# --- API adapter tests ----------------------------------------------------------
 
 def make_api(path, n_instances=4):
     """A data.db with `add_structure`, the system properties and, through the API writer,
@@ -254,7 +281,7 @@ def make_api(path, n_instances=4):
     conn = open_data_db(path)
     add_structure(conn, n_instances)
     w, a = ApiWriter(conn), Adapter(conn)
-    # the system properties are created with the file at fixed ids (step 7)
+    # the system properties are created with the file at fixed ids
     resp = w.upsert({
         'properties': [
             {'id': -1, 'name': 'num', 'type': 'number', 'mode': 'id'},
@@ -279,3 +306,62 @@ def set_values(api, iv=(), sv=(), author='alice'):
     return api.w.upsert({'instance_values': [{'property_id': p, 'instance_id': i, 'value': v} for p, i, v in iv],
                          'image_values': [{'property_id': p, 'sha1': s, 'value': v} for p, s, v in sv]},
                         author=author)
+
+
+def to_layout7(conn):
+    """Turn a layout 8 file into layout 7, inside the caller's transaction (the reverse of
+    `schema.upgrade_7_to_8`): the dead rows go (`content_ids` rebuilt from every hash first),
+    each result table loses `deleted`, `files`, `folders` and `instances` are copied back with
+    their NOT NULL keys (and `key UNIQUE`), and the layout 7 indexes are made again. Ids and `sqlite_sequence` values are kept."""
+    for statement in schema.ddl_statements(DDL_V7):   # the register, from every hash (dead too)
+        if 'CREATE TABLE content_ids' in statement:
+            conn.execute(statement)
+    conn.execute("INSERT INTO content_ids (hash, id) SELECT hash, id FROM contents "
+                 "WHERE hash IS NOT NULL")
+    for table in schema.RESULT_TABLES:
+        conn.execute(f"DELETE FROM {table} WHERE deleted = 1")
+    for (name,) in conn.execute("SELECT name FROM sqlite_master WHERE type = 'index' "
+                                "AND sql LIKE '%deleted%'").fetchall():
+        conn.execute(f"DROP INDEX {name}")
+    rebuilt = ('files', 'folders', 'instances')   # nullable keys in 8: copied back NOT NULL
+    for table in schema.RESULT_TABLES:
+        if table not in rebuilt:
+            conn.execute(f"ALTER TABLE {table} DROP COLUMN deleted")
+    for table in rebuilt:
+        seq = conn.execute("SELECT seq FROM sqlite_sequence WHERE name = ?", (table,)).fetchone()
+        conn.execute(f"ALTER TABLE {table} RENAME TO {table}_v8")
+        for (name,) in conn.execute("SELECT name FROM sqlite_master WHERE type = 'index' "
+                                    "AND tbl_name = ? AND sql IS NOT NULL", (f"{table}_v8",)).fetchall():
+            conn.execute(f"DROP INDEX {name}")
+        for statement in schema.ddl_statements(DDL_V7):
+            if f'CREATE TABLE {table} (' in statement:
+                conn.execute(statement)
+        cols = ', '.join(r[1] for r in conn.execute(f"PRAGMA table_info({table})"))
+        conn.execute(f"INSERT INTO {table} ({cols}) SELECT {cols} FROM {table}_v8 ORDER BY id")
+        conn.execute(f"DROP TABLE {table}_v8")
+        conn.execute("DELETE FROM sqlite_sequence WHERE name IN (?, ?)", (table, f"{table}_v8"))
+        if seq is not None:
+            conn.execute("INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)", (table, seq[0]))
+    schema._create_missing(conn, DDL_V7)
+    conn.execute("PRAGMA user_version = 7")
+
+
+def assert_one_create_per_entity(conn):
+    """At most one op 1 per entity, ever."""
+    entity = ', '.join(str(t) for t, info in TABLES.items() if info.fields)
+    twice = conn.execute(
+        f"SELECT table_id, k1, k2, k3 FROM entity_log WHERE op = 1 AND table_id IN ({entity}) "
+        "GROUP BY 1, 2, 3, 4 HAVING COUNT(*) > 1 LIMIT 10").fetchall()
+    assert twice == [], f"entities created more than once: {twice}"
+
+
+def assert_ids_kept(conn):
+    """Every object id the log knows, and every subcontent, has a base row (live or dead), so
+    no logged id is handed out again; no two rows share a non-NULL unique key, and no dead row
+    is left without log rows (an erase removes the row)."""
+    from panoptic.core.databases.layout3.schema import ids_without_row
+    lost = ids_without_row(conn)
+    assert lost == [], f"logged ids without a base row: {lost[:10]}"
+    from panoptic.core.databases.layout3.schema import key_rule_violations
+    keys = key_rule_violations(conn)   # no two rows on a key; no erased row left
+    assert keys == [], f"key rule broken: {keys}"

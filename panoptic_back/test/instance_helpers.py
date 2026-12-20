@@ -1,4 +1,4 @@
-"""A scan creates files and paths only (opti/sql-changes.md §6 step 3). Tests about instances
+"""A scan creates files and paths only. Tests about instances
 create them explicitly with this helper: one instance per path, as a scan did before."""
 from panoptic.core.databases.data.models import Instance, UpsertCommit
 

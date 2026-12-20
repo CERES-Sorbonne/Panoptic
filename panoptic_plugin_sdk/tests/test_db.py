@@ -47,8 +47,8 @@ def test_add_property_and_values(data):
     dups = [i.id for i in data.instances(sha1s=[SHA['dup']])]
     assert vals[dups[0]] == 3 and vals[dups[1]] == 3
     assert len(vals) == 3
-    # re-asserting the same values creates no commit
-    assert data.set_values(prop.id, {SHA['a1']: 1.5}).commit is None
+    # re-asserting the same values is a commit (intent, not diff): it outlives an older undo
+    assert data.set_values(prop.id, {SHA['a1']: 1.5}).commit is not None
     # instance subset
     first = data.get_instances()[0].id
     assert data.values(prop.id, [first]) == {first: 1.5}
@@ -59,7 +59,7 @@ def test_instance_mode_and_no_file_mode(data):
     insts = data.get_instances()
     data.set_values(p_id.id, {insts[0].id: 'hello'})
     assert data.values(p_id.id) == {insts[0].id: 'hello'}
-    # file-mode properties no longer exist (layout 3, D7)
+    # the API's old file mode holds no data
     with pytest.raises(ValueError):
         data.add_property('fname', 'text', 'file')
     assert data.get_file_values() == []
@@ -100,7 +100,7 @@ def test_delete_property_cascades(data):
     data.commit(DataCommit(properties=[Property(id=prop.id, operation=OP_DELETE)]))
     assert data.property(prop.id) is None
     assert data.get_sha1_values(property_id=prop.id) == []
-    assert data.get_sha1_values(property_id=prop.id, state=-1) == []   # no tombstones served
+    assert data.get_sha1_values(property_id=prop.id, state=-1) == []   # no deleted rows served
 
 
 def test_system_properties_rejected(data):

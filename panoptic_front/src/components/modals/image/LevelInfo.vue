@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// Image modal panel of a file or subimage row (opti/sql-changes.md §7 step 4).
+// Image modal panel of a file or subimage row.
 // File: its paths and the instances using it. Subimage: the crop over its parent file, and a
 // link to open that file.
 import { computed, ref, watch } from 'vue'

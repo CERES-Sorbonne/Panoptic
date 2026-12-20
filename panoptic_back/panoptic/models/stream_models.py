@@ -95,7 +95,7 @@ class FileDelta(msgspec.Struct, omit_defaults=True):
     the storage file (`files.id`, one per hash), not a path.
 
     `ids` .. `paths` are the files created or changed since (whole rows, all their paths);
-    `empty_files` the files purged, `empty_paths` the paths deleted. `values` are the file
+    `empty_files` the contents deleted, `empty_paths` the paths deleted. `values` are the file
     values set since, keyed by file id (values as JSON strings, as /instances/column);
     `empty_values` the scalar cells cleared: `[{property_id, file_id}]`.
     """
@@ -123,11 +123,11 @@ class StreamResult(msgspec.Struct, omit_defaults=True):
     instance_values: Optional[list[InstanceValuesColumn]] = None
     image_values: Optional[list[ImageValuesColumn]] = None
     file_values: Optional[list[FileValuesColumn]] = None
-    # file level (opti/sql-changes.md §6 step 2): columns keyed by storage file id
+    # file level: columns keyed by storage file id
     # (`GET /files/column`), and the file part of `GET /delta?files=true`
     file_columns: Optional[list[InstanceValuesColumn]] = None
     file_delta: Optional[FileDelta] = None
-    # `GET /delta?levels=…` (opti/sql-changes.md §7 step 2): level -> its delta
+    # `GET /delta?levels=…`: level -> its delta
     # (file_reads.level_delta), omitted without the parameter
     level_deltas: Optional[dict] = None
     tag_counts: Optional[list[TagCount]] = None

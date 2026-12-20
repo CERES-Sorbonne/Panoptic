@@ -4,7 +4,7 @@ layout 3 writer, `db/layout3`).
 * :class:`MediaWriter` — vectors, vector types and maps in media.db.
 * :func:`allocate_ids` — the project.db id registry, for vector type and map ids (offline use;
   connected plugins call the ``ids.allocate`` RPC). data.db ids (properties, tags, groups) are
-  reserved in data.db (01 §7 rule 4, D14).
+  reserved in data.db (layout §7 rule 4).
 * :func:`assign_placeholder_ids` — negative placeholders of a DataCommit to reserved ids.
 """
 from __future__ import annotations

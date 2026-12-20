@@ -1,0 +1,2 @@
+{"measure": "B2 2000 one-cell commits + changes_since", "n": 1000000, "tag": "prof", "seconds": 0.776133}
+{"measure": "B2 changes_since over a 100k-cell clear", "n": 1000000, "tag": "prof", "seconds": 0.033598}

@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Art space — grid</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #0b0b0e; color: #ddd;
+    font: 12px/1.4 system-ui, sans-serif; }
+  #view { position: fixed; inset: 0; overflow: hidden; }
+  .cell { position: absolute; }
+  .cell img { width: 100%; height: 100%; object-fit: contain; display: block; }
+  .cell { background: #16161a; }
+  .cell.cover img { object-fit: cover; }
+  .cell.center { outline: 3px solid #fff; outline-offset: 1px; box-shadow: 0 0 0 5px rgba(0,0,0,.6), 0 0 24px 6px rgba(255,255,255,.35); z-index: 1; }
+  #panel { position: fixed; top: 0; right: 0; bottom: 0; width: 290px; overflow-y: auto; z-index: 5;
+    background: rgba(18, 18, 22, 0.94); border-left: 1px solid #2a2a30; padding: 10px 12px 40px;
+    box-sizing: border-box; transition: transform .2s; }
+  #panel.hidden { transform: translateX(100%); }
+  #panel h3 { margin: 14px 0 6px; font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: #8a8a96; }
+  .row { display: grid; grid-template-columns: 110px 1fr 46px; gap: 6px; align-items: center; margin: 3px 0; }
+  .row label { color: #bbb; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .row input[type=range] { width: 100%; }
+  .row select { grid-column: 2 / 4; background: #222; color: #ddd; border: 1px solid #333; }
+  .row input[type=color] { grid-column: 2 / 4; width: 100%; height: 20px; border: 0; background: none; }
+  .num { font-family: "JetBrains Mono", ui-monospace, monospace; color: #9ad; text-align: right; }
+  button { background: #2a2a32; color: #ddd; border: 1px solid #3a3a44; padding: 4px 10px; margin: 8px 6px 0 0; cursor: pointer; }
+  #hud { position: fixed; left: 14px; bottom: 10px; z-index: 4; pointer-events: none; text-shadow: 0 1px 3px #000, 0 0 8px #000; }
+  #hud .name { font-size: 15px; color: #fff; }
+  #hud .style { color: #aaa; }
+  #hud .pos { font-family: "JetBrains Mono", ui-monospace, monospace; color: #9ad; }
+  #nav { position: fixed; left: 12px; top: 30px; z-index: 4; display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+  #minimap { cursor: crosshair; background: rgba(11,11,14,.85); border-radius: 4px; padding: 4px; }
+  #cube { background: rgba(11,11,14,.85); border-radius: 4px; padding: 4px; pointer-events: none; }
+  #legend { background: rgba(11,11,14,.85); border-radius: 4px; padding: 5px 8px; pointer-events: none; font-size: 11px; line-height: 1.5; }
+  #legend:empty { display: none; }
+  #legend i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
+  #legend .num { margin-left: 6px; color: #7a8aa8; }
+  #help { position: fixed; left: 14px; top: 8px; z-index: 4; color: #999; pointer-events: none; text-shadow: 0 1px 3px #000; }
+</style>
+</head>
+<body>
+<div id="view"></div>
+<div id="help">Z Q S D: move one cell · ↑ ↓: deeper / back · Space: switch rings / plane · R: reset · Tab: menu</div>
+<div id="nav"><canvas id="minimap"></canvas><canvas id="cube"></canvas><div id="legend"></div></div>
+<div id="hud"><div class="name"></div><div class="style"></div><div class="pos"></div></div>
+<div id="panel"></div>
+<script type="module" src="./plane.js"></script>
+</body>
+</html>

@@ -25,7 +25,7 @@ export interface ScoreInterval {
 
 // 'cluster' is the legacy name of the 'group' view, kept so views persisted before the
 // rename still resolve. Nothing creates it anymore.
-export type ViewType = 'tree' | 'grid' | 'graph' | 'map' | 'reco' | 'group' | 'cluster'
+export type ViewType = 'tree' | 'grid' | 'graph' | 'map' | 'reco' | 'group' | 'cluster' | 'dendro'
 
 /**
  * Per-view display state (Pillar F). A tab holds a fixed pair of views and a list of
@@ -43,6 +43,9 @@ export interface ViewState {
     // Optional so tabs persisted before the graph view had options still load (the view
     // fills it in on first render). Do not make it required without a TAB_MODEL_VERSION bump.
     graphOptions?: GraphOptions
+    // Optional so tabs persisted before the cluster map view still load (the view fills it
+    // in on first render). Do not make it required without a TAB_MODEL_VERSION bump.
+    dendroOptions?: DendroOptions
     showProperties: boolean
     // Tree view: group headers stick to the top while their group is scrolled through.
     // Optional (undefined = on) so tabs persisted before the option still load.
@@ -143,6 +146,18 @@ export interface ClusterOptions {
     selectedGroupId: number | null
     // How each group card shows its images (single or mosaic). Missing = single.
     viewMode?: CardView
+}
+
+// Per-view options for the cluster map (dendro) view. Cell size is the view's imageSize.
+export interface DendroOptions {
+    vectorTypeId: number | null     // null = the first vector type
+    fill: 'screen' | 'groups'       // groups per map: as many as fit the screen, or `groups`
+    groups: number                  // 4..600
+    split: 'largest' | 'spread'     // which group is split first
+    gap: number                     // 0..30 px between cells
+    cover: boolean
+    showCount: boolean
+    minimap: number                 // 0..400 px, 0 = hidden
 }
 
 // Per-view options for the graph view: how the grouped counts are drawn.

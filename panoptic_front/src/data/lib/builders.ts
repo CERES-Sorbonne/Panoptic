@@ -1,5 +1,5 @@
 import { DEFAULT_GRID_DENSITY } from "@/mixins/mapview/GridLayout";
-import { ClusterOptions, GraphOptions, MapOptions, PropertyGroupOrder, PropertyOption, PropertyType, RecoOptions } from "@/data/models";
+import { ClusterOptions, DendroOptions, GraphOptions, MapOptions, PropertyGroupOrder, PropertyOption, PropertyType, RecoOptions } from "@/data/models";
 
 export function createMapOptions(): MapOptions {
     return {
@@ -22,6 +22,19 @@ export function createRecoOptions(): RecoOptions {
 export function createClusterOptions(): ClusterOptions {
     return {
         selectedGroupId: null
+    }
+}
+
+export function createDendroOptions(): DendroOptions {
+    return {
+        vectorTypeId: null,
+        fill: 'screen',
+        groups: 80,
+        split: 'largest',
+        gap: 8,
+        cover: true,
+        showCount: true,
+        minimap: 180
     }
 }
 

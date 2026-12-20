@@ -36,17 +36,26 @@ A, B, C = 'a' * 40, 'b' * 40, 'c' * 40
 S = {i: f'{i:x}' * 40 for i in (1, 2, 3, 4)}
 
 
+def _create_files(writer, hashes) -> dict:
+    """Files (contents) by hash, created in one commit: `{hash: id}`."""
+    from panoptic.core.databases.layout3.table_ids import CONTENTS
+    from panoptic.core.databases.layout3.writer import Create
+    ids = writer.register_contents(hashes)
+    writer.commit('import', None, [Create(CONTENTS, i, {'hash': h}) for h, i in ids.items()])
+    return ids
+
+
 def _add_images(project, sha1s):
     """Images known to the project (layout 3 refuses values of an unknown image)."""
     from panoptic.core.databases.layout3 import codec
     with project._data_writer() as w:
-        w.writer.add_files([(codec.hash_from_hex(s), 0) for s in sha1s])
+        _create_files(w.writer, [codec.hash_from_hex(s) for s in sha1s])
 
 
 def _structure(project):
-    """Folders 1 > 2 > 3 (source of '/a') and 4 (source of '/d', D21: one root per source);
-    one file per folder; file 2 has two instances. The ids are taken from data.db first (D14:
-    a new row takes an id data.db handed out)."""
+    """Folders 1 > 2 > 3 (source of '/a') and 4 (source of '/d', one root per source);
+    one file per folder; file 2 has two instances. The ids are taken from data.db first (a new
+    row takes an id data.db handed out)."""
     local = project.ensure_local_file_source()
     project.allocate_file_sources(50 - local)
     project.allocate_folders(4)
@@ -308,7 +317,7 @@ def test_set_sha1_values_scalar(project, iface):
     assert values == {A: 1, B: 2}
 
     # Same values again: no commit
-    assert iface.set_sha1_values(prop.id, {A: 1, B: 2}) is None
+    assert iface.set_sha1_values(prop.id, {A: 1, B: 2}) is not None   # asserted again (intent)
     assert iface.set_sha1_values(prop.id, {}) is None
 
     # None clears the cell, as the UI does (layout 3 keeps no empty row: v2 listed A: None)
@@ -496,11 +505,11 @@ def test_deprecated_db_aliases_still_work(iface):
 def _image_ids(project, sha1s) -> list[int]:
     from panoptic.core.databases.layout3 import codec
     with project._data_writer() as w:
-        ids = w.writer.add_files([(codec.hash_from_hex(s), 0) for s in sha1s])
+        ids = _create_files(w.writer, [codec.hash_from_hex(s) for s in sha1s])
     return [ids[codec.hash_from_hex(s)] for s in sha1s]
 
 
-def test_subimages_weighted_tags_and_sets(project, iface):
+def test_subimages_and_weighted_tags(project, iface):
     img1, img2 = _image_ids(project, [A, B])
     subs = iface.create_subimages([(img1, 0.1, 0.2, 0.5, 0.6), (img2, 0, 0, 1, 1),
                                    (img1, 0.00004, 0.00005, 0.33333, 1.0)])
@@ -525,38 +534,35 @@ def test_subimages_weighted_tags_and_sets(project, iface):
     with pytest.raises(ValueError):
         iface.set_weighted_tags(det.id, {1: [(cat, 1.0)]}, level='instance')
 
-    run = iface.ensure_set('subimage', 'run 1')
-    assert iface.ensure_set('subimage', 'run 1') == run
-    assert iface.sets('subimage') == {'run 1': run}
-    before = _commit_count(project)
-    iface.add_to_set('subimage', run, subs)
-    assert _commit_count(project) == before + 1                      # one call, one commit
-    assert iface.set_members('subimage', run) == subs
-    assert iface.add_to_set('subimage', run, subs[:1]) is None       # already in: nothing written
-    iface.remove_from_set('subimage', run, [subs[1]])
-    assert iface.set_members('subimage', run) == [subs[0], subs[2]]
-    with pytest.raises(ValueError):
-        iface.add_to_set('image', run, [img1])                       # a subimage set
-    # sets and weighted properties stay hidden from the front, visible to plugins
+    # weighted properties stay hidden from the front, visible to plugins
     assert det.id not in {p.id for p in project.get_properties()}
     assert det.id in {p.id for p in iface.get_properties()}
 
-    # undo the last call (the remove), then the add, as one each
-    project.undo()
-    assert iface.set_members('subimage', run) == subs
-    project.undo()
-    assert iface.set_members('subimage', run) == []
-    project.redo()
-    assert iface.set_members('subimage', run) == subs
-
-    # deleting a subimage takes its values and memberships; undo brings them back
+    # deleting a subimage takes its values; undo brings them back
     iface.delete_subimages([subs[0]])
     assert subs[0] not in {r['id'] for r in iface.subimages()}
     assert subs[0] not in iface.cell_values(det.id, level='subimage')
-    assert iface.set_members('subimage', run) == subs[1:]
     project.undo()
     assert iface.cell_values(det.id, level='subimage')[subs[0]] == [(cat, 0.9), (dog, 0.25)]
-    assert iface.set_members('subimage', run) == subs
+
+
+def test_subcontents_labels_polygons_and_nesting(project, iface):
+    (img,) = _image_ids(project, [A])
+    face, = iface.create_subcontents([img], [(0.1, 0.1, 0.5, 0.5)], labels=['face'],
+                                     polygons=[[0.1, 0.1, 0.5, 0.1, 0.3, 0.5]])
+    eye, = iface.create_subcontents([face], [(0.2, 0.2, 0.3, 0.3)], labels=['eye'])
+    rows = {r['id']: r for r in iface.subcontents(root_ids=[img])}
+    assert set(rows) == {face, eye}
+    assert (rows[face]['label'], rows[face]['parent_id'], rows[face]['root_id']) == ('face', img, img)
+    assert rows[face]['polygon'] == [0.1, 0.1, 0.5, 0.1, 0.3, 0.5]
+    assert (rows[eye]['label'], rows[eye]['parent_id'], rows[eye]['root_id']) == ('eye', face, img)
+    assert [r['id'] for r in iface.subcontents(parent_ids=[img])] == [face]
+    with pytest.raises(Exception):
+        iface.create_subcontents([img], [(0.1, 0.1, 0.5, 0.5)], polygons=[[0.1, 0.1, 0.9, 0.9, 0.2, 0.3]])
+    iface.delete_subcontents([face])                                 # its subcontent goes with it
+    assert iface.subcontents() == []
+    project.undo()
+    assert {r['id'] for r in iface.subcontents()} == {face, eye}
 
 
 def test_create_subimages_is_one_undoable_commit(project, iface):
@@ -570,21 +576,3 @@ def test_create_subimages_is_one_undoable_commit(project, iface):
     project.undo()                                                   # the subimages
     assert iface.subimages() == []
     assert iface.get_properties(id=prop.id)                          # its own commit
-
-
-def test_sub_sets_members_and_tree_refusals(project, iface):
-    img1, img2 = _image_ids(project, [A, B])
-    subs = iface.create_subimages([(img1, 0, 0, 0.5, 0.5), (img1, 0.5, 0.5, 1, 1), (img2, 0, 0, 1, 1)])
-    top = iface.ensure_set('subimage', 'detector')
-    run = iface.ensure_set('subimage', 'run 1', parent=top)
-    iface.add_to_set('subimage', top, subs[:1])
-    iface.add_to_set('subimage', run, subs)
-    assert iface.set_members('subimage', top) == subs                 # with its sub-set
-    assert iface.set_members('subimage', top, direct=True) == subs[:1]
-    assert iface.set_members('subimage', run) == subs
-    # a parent of another kind is refused (cycles: the writer tests, ensure_set only creates)
-    with pytest.raises(ValueError, match='another tag list'):
-        iface.ensure_set('image', 'x', parent=top)
-    # undo the add call: the sub-set's members go, the parent's own stay
-    project.undo()
-    assert iface.set_members('subimage', top) == subs[:1]

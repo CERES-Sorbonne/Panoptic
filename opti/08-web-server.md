@@ -29,19 +29,19 @@ Request / response calls. Today's routes, grouped, with what changes:
 |---|---|---|
 | install | `/projects`, `/create_project`, `/import_project`, `/delete_project`, `/update_project`, `/load`, `/close`, `/users`, `/connect_user`, `/user_data`, `/plugins`, `/plugin/update`, `/version`, `/packages` | kept |
 | filesystem | `/filesystem/ls`, `/filesystem/info`, `/filesystem/count` | kept (the folder picker) |
-| schema | `/property`, `/tags`, `/tags/counts`, `/folders`, `/folders/counts`, `/file_sources`, `/allocate/tags`, `/allocate/property_groups` | kept. Allocation reserves ids in `sqlite_sequence` (note 01 §3) |
+| schema | `/property`, `/tags`, `/tags/counts`, `/folders`, `/folders/counts`, `/file_sources`, `/allocate/tags`, `/allocate/property_groups` | kept. Allocation reserves ids in `sqlite_sequence` (datadb layout §3) |
 | full data | `/db_state`, `/db_state_slim`, `/db_state_stream`, `/init_state`, `/instances`, `/instances/base`, `/instances/column/{prop}`, `/delta` | **dropped**: the front no longer holds columns. It reads the schema and asks for slices (note 07) |
 | writes | `/commit/upsert`, `/commit/delete`, `/instances/values`, `/tags/merge` | kept. A write replies with its sequence, and the front awaits the data event at that sequence (§4) for its optimistic overlay |
 | history | `/undo`, `/redo`, `/history`, `/commits`, `/set_commit_active`, `/compact` | kept |
-| sources | `/folders` (import), `/reimport_folder`, `/file_source/resync`, `/folder`, `/file_source` (delete), `/import/iiif` | rescans and their report (note 04 §5) |
-| imports | `/import/upload`, `/import/parse`, `/import/confirm`, `/import/tags`, `/export` | kept; an import is a commit keyed by instance key (note 03 §4) |
-| images | `/image/{small,medium,large,by_size,raw}/{sha1}` | `/image/{type}/{image_id}` from `media.db`; `/image/raw/file/{file_id}` and `/image/raw/{image_id}` (any present file) from disk. A failed raw read starts the check of note 04 §3.4 |
+| sources | `/folders` (import), `/reimport_folder`, `/file_source/resync`, `/folder`, `/file_source` (delete), `/import/iiif` | rescans and their report (datadb/README.md) |
+| imports | `/import/upload`, `/import/parse`, `/import/confirm`, `/import/tags`, `/export` | kept; an import is a commit keyed by instance key (datadb/README.md) |
+| images | `/image/{small,medium,large,by_size,raw}/{sha1}` | `/image/{type}/{image_id}` from `media.db`; `/image/raw/file/{file_id}` and `/image/raw/{image_id}` (any present file) from disk. A failed raw read starts the check of datadb/README.md |
 | media | `/image_types`, `/image_types/generate`, `/image_stats`, `/vector_types`, `/vector_stats`, `/vectors_info`, `/delete_vector_type`, `/default_vectors`, `/list_maps`, `/map/{id}`, `/atlas/{id}`, `/atlas/generate`, `/atlas_sheet/{id}/{n}` | kept, keyed by image id (note 02 §2) |
 | plugins | `/actions`, `/action_execute`, `/plugins_info`, `/plugin/start`, `/plugin/stop`, `/plugin_params` | calls into plugin processes (note 09 §3) |
 | tasks | `/task/stop`, `/task/dismiss`, `/tasks/dismiss_finished` | kept; the task list is the Project's (note 00 §7) |
 | UI state | `/tabs`, `/tabs/{id}`, `/ui_data`, `/ui_data_bulk`, `/settings` | kept, in `project.db` (note 02 §3) |
 
-- **Thumbnails are immutable.** An image id always names the same bytes (note 01 §3), so a
+- **Thumbnails are immutable.** An image id always names the same bytes (datadb layout §3), so a
   thumbnail response carries `Cache-Control: immutable` and the browser cache never needs
   revalidation. A new thumbnail size is a new type id.
 - Every project route names its project, so one connection can have several projects open (one
@@ -77,7 +77,7 @@ server forwards them to every session that has the project open:
 | event | when | payload | the front |
 |---|---|---|---|
 | `data.changed` | a new store version | `{project, sequence, schema: {properties, tags, tag_lists, property_groups, folders, file_sources}, history}`: the ids of changed schema rows by kind, and whether undo / redo changed | re-reads the changed schema rows; refreshes the history menu. Values reach views through the `result` / `values` / `stale` pushes of note 07 §6, not through this event |
-| `scans.changed` | a scan or failed read wrote observed state | `{project, scan_id}` | refreshes the rescan report (note 04 §5.2) |
+| `scans.changed` | a scan or failed read wrote observed state | `{project, scan_id}` | refreshes the rescan report (datadb/README.md) |
 | `media.changed` | thumbnails, vectors, maps or atlases written | `{project, kind, type_id?}` | refetches what it shows of that kind (today's `atlas` event is one case) |
 | `tasks` | task progress | as today | task panel |
 | `plugins_info` | a plugin started, stopped or changed its functions | `{project}` | refetches `/actions` |

@@ -123,11 +123,12 @@ flowchart TD
 ```
 
 Key points:
-- **sha1 is the content identity.** A `File` (a path) and an `Instance` (a row in a view)
-  both reference a sha1; thumbnails, vectors, and values can be keyed per-instance,
-  per-sha1, or per-file.
-- Structural inserts (`files`, `instances`) **bump the sequence** but are *not* in the
-  revertable commit log — they're hard-deleted, never undone.
+- **A content is a picture, known by its hash** (`sha1` in the API). A `File` (a place on
+  disk) points to one content; an `Instance` holds an ordered list of contents. Values are
+  kept per instance or per content (subcontents included); files take no values. The rules
+  are in `opti/datadb/`.
+- Structural writes (`files`, `folders`, `instances`) are commits like values: undoable, an
+  import is one group of commits, and a delete is a dead row that undo brings back.
 - Progress and completion stream to the UI live over the `tasks` / `atlas` socket events.
 
 ---

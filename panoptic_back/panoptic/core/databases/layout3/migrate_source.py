@@ -1,7 +1,5 @@
-"""Read an older data.db for the migration to layout 3 (layout3_plan.md step 6), with plain SQL.
-
-The v2 data layer that wrote these files is gone (layout3_plan.md step 8); this module reads
-them on its own. The file is opened read-only and never written.
+"""Read an older Panoptic data DB for the migration, with plain SQL. The app has no other
+reader for these formats. The file is opened read-only and never written.
 
 Three source formats give one `Source` model:
 
@@ -30,7 +28,7 @@ from datetime import datetime, timezone
 from itertools import groupby
 from pathlib import Path
 
-from panoptic.core.databases.layout3.schema import LAYOUT_VERSION, PREVIOUS_LAYOUT_VERSION
+from panoptic.core.databases.layout3.schema import LAYOUT_V7, LAYOUT_VERSION, PREVIOUS_LAYOUT_VERSION
 
 V2_OP_CREATE, V2_OP_UPDATE, V2_OP_DELETE = 1, 0, -1
 
@@ -109,12 +107,12 @@ class Source:
     def count_rows(self, table: str) -> int:
         if table not in self.tables:
             return 0
-        return self.conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+        return self.conn.execute(f"SELECT COUNT(*) FROM {table}{_live(self.conn, table)}").fetchone()[0]
 
     def max_id(self, table: str) -> int:
         if table not in self.tables or 'id' not in _columns(self.conn, table):
             return 0
-        return self.conn.execute(f"SELECT COALESCE(MAX(id), 0) FROM {table}").fetchone()[0] or 0
+        return self.conn.execute(f"SELECT COALESCE(MAX(id), 0) FROM {table}  -- any row").fetchone()[0] or 0
 
     def close(self) -> None:
         if self.conn is not None:
@@ -138,8 +136,14 @@ def _columns(conn, table: str) -> list[str]:
     return [r[1] for r in conn.execute(f"PRAGMA table_info({table})")]
 
 
+def _live(conn, table: str) -> str:
+    """' WHERE deleted = 0' for a layout 8 result table (dead rows), '' for a table without
+    the column (v2, layout 7)."""
+    return " WHERE deleted = 0" if 'deleted' in _columns(conn, table) else ""
+
+
 def _dict_rows(conn, table: str) -> list[dict]:
-    cur = conn.execute(f"SELECT * FROM {table}")
+    cur = conn.execute(f"SELECT * FROM {table}{_live(conn, table)}")
     names = [d[0] for d in cur.description]
     return [dict(zip(names, r)) for r in cur]
 
@@ -157,8 +161,8 @@ def detect(path) -> tuple[str, int | None]:
 def _detect(conn) -> tuple[str, int | None]:
     user_version = conn.execute("PRAGMA user_version").fetchone()[0]
     tables = _tables(conn)
-    if user_version in (LAYOUT_VERSION, PREVIOUS_LAYOUT_VERSION):
-        # 5 is the current layout under its old names: `open_data_db` renames it in place
+    if user_version in (LAYOUT_VERSION, LAYOUT_V7, PREVIOUS_LAYOUT_VERSION):
+        # 7 and 5 open as the current layout: `open_data_db` upgrades them in place
         return KIND_LAYOUT3, None
     if user_version == 3:
         return KIND_LAYOUT3_V3, None

@@ -1,4 +1,4 @@
-"""Upgrade of a layout 3 data.db to layout 5 in place (`layout3/upgrade.py`, sql-changes.md step 4).
+"""Upgrade of a layout 3 data.db to layout 5 in place (`layout3/upgrade.py`).
 
 Layout 3 files are made here by `downgrade`: a layout 5 file written through the writer, turned
 back into the layout 3 form (instances with `image_id` / `file_id`, the instance log in that
@@ -18,14 +18,16 @@ from panoptic.core.databases.layout3.migrate_source import KIND_LAYOUT3, KIND_LA
 from panoptic.core.databases.layout3.replay import replay, result_rows
 from panoptic.core.databases.layout3.schema import open_data_db
 from panoptic.core.databases.layout3.table_ids import (
-    INSTANCES, PROPERTIES, SET_SYSTEM_KEYS, TAG_LISTS,
+    INSTANCES, PROPERTIES, TAG_LISTS,
 )
+
+OLD_SET_KEYS = ('instance_sets', 'image_sets')   # set properties of older files
 from panoptic.core.databases.layout3.upgrade import (
     fresh_signature, schema_signature, upgrade_file, upgrade_project,
 )
 from panoptic.core.databases.layout3.writer import Create, Update, Value, Writer
 
-pytestmark = pytest.mark.skip(reason='migration to layout 5 deferred (step 7)')
+pytestmark = pytest.mark.skip(reason='migration to layout 5 deferred')
 
 # layout 3's own DDL for what layout 5 changed (from a real layout 3 file)
 V3_INSTANCES = """CREATE TABLE instances (
@@ -65,8 +67,8 @@ V3_DDL = [
 def downgrade(conn) -> None:
     """Turn a layout 5 file with no subimage and no weight into the layout 3 form."""
     conn.execute("BEGIN IMMEDIATE")
-    sets = conn.execute("SELECT id, tag_list_id FROM properties WHERE system_key IN (?, ?, ?)",
-                        tuple(SET_SYSTEM_KEYS)).fetchall()
+    sets = conn.execute("SELECT id, tag_list_id FROM properties WHERE system_key IN (?, ?)",
+                        OLD_SET_KEYS).fetchall()
     for pid, lid in sets:
         conn.execute("DELETE FROM properties WHERE id = ?", (pid,))
         conn.execute("DELETE FROM tag_lists WHERE id = ?", (lid,))
@@ -105,8 +107,8 @@ def downgrade(conn) -> None:
 
 def snapshot(conn):
     """The log (changes parsed) and the result tables, set properties and their lists left out."""
-    sets = conn.execute("SELECT id, tag_list_id FROM properties WHERE system_key IN (?, ?, ?)",
-                        tuple(SET_SYSTEM_KEYS)).fetchall()
+    sets = conn.execute("SELECT id, tag_list_id FROM properties WHERE system_key IN (?, ?)",
+                        OLD_SET_KEYS).fetchall()
     skip = {(PROPERTIES, p) for p, _ in sets} | {(TAG_LISTS, lst) for _, lst in sets}
     log = sorted((t, k1, k2, k3, c, op, v, json.loads(ch) if ch else None)
                  for t, k1, k2, k3, c, op, v, ch in conn.execute("SELECT * FROM entity_log")
@@ -194,26 +196,6 @@ def test_schema_equals_a_new_file_as_sqlite_master(history, tmp_path):
         fresh.close()
 
 
-def test_set_properties_get_ids_above_every_existing_one(history):
-    path, _before, info = history
-    report = upgrade_file(path)
-    conn = open_data_db(path)
-    try:
-        sets = conn.execute("SELECT id, tag_list_id, system_key, sequence FROM properties "
-                            "WHERE system_key IS NOT NULL ORDER BY id").fetchall()
-        assert {s[2] for s in sets} == set(SET_SYSTEM_KEYS)
-        assert all(pid > info['max_property'] for pid, *_ in sets)   # above the deleted one too
-        assert all(lid > info['max_list'] for _p, lid, *_ in sets)
-        assert len({s[3] for s in sets}) == 1                        # one new sequence
-        assert sets[0][3] == conn.execute("SELECT id FROM sequence").fetchone()[0]
-        logged = conn.execute("SELECT DISTINCT commit_id, op FROM entity_log WHERE table_id = ? "
-                              "AND k1 IN (?, ?, ?)", (PROPERTIES, *[s[0] for s in sets])).fetchall()
-        assert logged == [(0, 1)]
-        assert report.changes['set_properties_created'] == {s[2]: s[0] for s in sets}
-    finally:
-        conn.close()
-
-
 def test_undo_redo_after_the_upgrade(history):
     path, _before, info = history
     upgrade_file(path)
@@ -238,11 +220,9 @@ def test_undo_redo_after_the_upgrade(history):
         assert other() == [(info['file'] + 1,)]
         assert w.undo('u1') and replay(conn) == result_rows(conn)
         assert w.redo('u1') and replay(conn) == result_rows(conn)
-        # new writes on the upgraded file, sets included
-        sets = dict(conn.execute("SELECT system_key, tag_list_id FROM properties WHERE system_key IS NOT NULL"))
+        # new writes on the upgraded file
         c = w.commit('ui', 'u1', [Update(INSTANCES, info['iid'], {'images': [[info['img'], info['file']]]})])
         assert c is not None and hint() == [(info['img'], info['file'])]
-        assert sets.keys() == set(SET_SYSTEM_KEYS)
         assert replay(conn) == result_rows(conn)
     finally:
         conn.close()

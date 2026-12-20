@@ -1,11 +1,11 @@
-"""Reader of data.db layout 5 (module name kept from layout 3): column loads per level, the
-instance → images map, subimages, sets, schema and structure reads, changes since a sequence,
-tombstone cleanup (01 §1 operations 1 and 3, §2, §7 readers).
+"""Reader of data.db: column loads per level, the
+instance → contents map, subcontents, schema and structure reads, changes since a sequence,
+dead-cell erase (layout §1 operations 1 and 3, §2, §7 readers).
 
-Values come out native, as stored (01 §4): numbers as int / float, checkboxes 0 / 1, dates as
+Values come out native, as stored (layout §4): numbers as int / float, checkboxes 0 / 1, dates as
 unix ms, colors and tag ids as int, texts as str. A stored value of the wrong SQLite type (an
-outside writer's) is skipped and counted, never fails a load (note 05 §3.2). The API shapes of
-today's routes (hex sha1, ISO dates, `tag` cells as lists) are the adapter's (`adapter.py`).
+outside writer's) is skipped and counted, never fails a load (note 05 §3.2). The API shapes
+(hex sha1, ISO dates, `tag` cells as lists) are the adapter's (`adapter.py`).
 
 Every method reads through `self.conn`. Called inside `snapshot()`, all reads see the file at
 one sequence; called outside, each statement sees the file as it is when it runs.
@@ -17,15 +17,14 @@ from dataclasses import dataclass, field
 from panoptic.core.databases.layout3 import codec
 from panoptic.core.databases.layout3.schema import read_transaction
 from panoptic.core.databases.layout3.table_ids import (
-    FILE_SOURCES, FILE_TAG_VALUES, FILE_VALUES, INSTANCE_TAG_VALUES, INSTANCE_VALUES,
-    INSTANCES, MODE_LEVELS, PROPERTIES, PROPERTY_GROUPS, SET_SYSTEM_KEYS,
-    SUBIMAGE_TAG_VALUES, SUBIMAGE_VALUES, TABLES, TAG_TABLE_IDS, TAGS, TAG_LISTS, value_table_id,
-    hidden_cells, visible_cells,
+    FILE_SOURCES, CONTENT_TAG_VALUES, CONTENT_VALUES, INSTANCE_TAG_VALUES, INSTANCE_VALUES,
+    INSTANCES, MODE_LEVELS, PROPERTIES, PROPERTY_GROUPS, TABLES, TAG_TABLE_IDS,
+    TAGS, TAG_LISTS, VALUE_TABLE_IDS, canonical_level, hidden_cells, level_filter, value_table_id, visible_cells,
 )
 from panoptic.core.databases.layout3.resolver import TABLE_MODE
 from panoptic.core.databases.layout3.writer import SYSTEM_DTYPES
 
-# SQL condition keeping the stored values of the SQLite type their dtype stores (01 §4).
+# SQL condition keeping the stored values of the SQLite type their dtype stores (layout §4).
 _VALID_SQL = {
     codec.NUMBER: "typeof(value) IN ('integer', 'real')",
     codec.CHECKBOX: "typeof(value) = 'integer' AND value IN (0, 1)",
@@ -35,19 +34,31 @@ _VALID_SQL = {
     **{dtype: "typeof(value) = 'text'" for dtype in codec.TEXT_DTYPES},
 }
 
-# Small tables re-read whole when one of their rows (or tombstones) is newer (readers rule 3).
+# Small tables re-read whole when one of their rows (live or dead) is newer (readers rule 3).
 SCHEMA_TABLES = {PROPERTIES: 'properties', PROPERTY_GROUPS: 'property_groups', TAGS: 'tags',
                  TAG_LISTS: 'tag_lists'}
 
 _PROPERTY_COLUMNS = ('id', 'dtype', 'mode', 'name', 'access', 'tag_list_id', 'system_key',
                      'property_group_id', 'sequence')
-_PATH_COLUMNS = ('id', 'folder_id', 'file_id', 'name', 'size', 'mtime', 'created_at', 'status',
+_FILE_COLUMNS = ('id', 'folder_id', 'content_id', 'name', 'size', 'mtime', 'created_at', 'status',
                  'sequence')
 _INSTANCE_COLUMNS = ('id', 'key', 'sequence')
-_SUBIMAGE_COLUMNS = ('id', 'file_id', 'x0', 'y0', 'x1', 'y1', 'sequence')
+# a subcontent: its `contents` row's id and sequence, its zone, and its root content
+_SUBCONTENT_COLUMNS = ('id', 'parent_id', 'root_id', 'label', 'x0', 'y0', 'x1', 'y1', 'polygon',
+                       'sequence')
+# the alive subcontents with their root: one walk up `content_zones` per subcontent
+_SUBCONTENTS_SQL = (
+    "WITH RECURSIVE up(id, at) AS ("
+    "  SELECT z.content_id, z.parent_id FROM content_zones z JOIN contents c ON c.id = z.content_id AND c.deleted = 0{where}"
+    "  UNION ALL SELECT up.id, z.parent_id FROM up JOIN content_zones z ON z.content_id = up.at) "
+    "SELECT z.content_id, z.parent_id, "
+    "  (SELECT up.at FROM up WHERE up.id = z.content_id "
+    "   AND up.at NOT IN (SELECT content_id FROM content_zones)), "
+    "  z.label, z.x0, z.y0, z.x1, z.y1, z.polygon, c.sequence "
+    "FROM content_zones z JOIN contents c ON c.id = z.content_id AND c.deleted = 0{where} ORDER BY z.content_id")
 _FOLDER_COLUMNS = ('id', 'source_id', 'parent', 'name', 'status', 'sequence')
-_SOURCE_COLUMNS = ('id', 'dtype', 'name', 'root_url', 'excludes', 'metadata', 'sequence')
-_FILE_COLUMNS = ('id', 'kind', 'hash', 'size', 'sequence')
+_SOURCE_COLUMNS = ('id', 'dtype', 'name', 'root_url', 'metadata', 'sequence')
+_CONTENT_COLUMNS = ('id', 'kind', 'hash', 'size', 'sequence')
 
 # Above this many cells of one property, a delta reads the property's whole range instead of
 # one key lookup per cell.
@@ -60,8 +71,8 @@ class ReaderError(ValueError):
 
 @dataclass
 class Column:
-    """One property's cells at one level. `ids` are instance, image or subimage ids (`level`),
-    ascending.
+    """One property's cells at one level. `ids` are instance or content ids (`level`: root
+    contents, or subcontents), ascending.
 
     `values[i]` is the native value of `ids[i]`: one tag id for `tag`, the list of tag ids of
     the cell for `multi_tags`, the list of `(tag id, weight)` for `weighted_multi_tags`.
@@ -79,17 +90,17 @@ class Column:
 
 @dataclass
 class InstanceFiles:
-    """The instance → images map as a CSR (01 §3 notes, instances): the images of
-    `instance_ids[k]` are `file_ids[offsets[k]:offsets[k + 1]]`, in `position` order, with
-    their file hints in `path_ids`. Instances with an empty list are not in it."""
+    """The instance → contents map as a CSR (layout §3 notes, instances): the contents of
+    `instance_ids[k]` are `content_ids[offsets[k]:offsets[k + 1]]`, in `position` order, with
+    their file hints in `file_ids`. Instances with an empty list are not in it."""
     instance_ids: list = field(default_factory=list)
     offsets: list = field(default_factory=lambda: [0])
+    content_ids: list = field(default_factory=list)
     file_ids: list = field(default_factory=list)
-    path_ids: list = field(default_factory=list)
 
     def lists(self) -> dict[int, list[tuple]]:
-        """instance id → [(file_id, path_id), …] in position order."""
-        o, im, fi = self.offsets, self.file_ids, self.path_ids
+        """instance id → [(content_id, file_id), …] in position order."""
+        o, im, fi = self.offsets, self.content_ids, self.file_ids
         return {iid: list(zip(im[o[k]:o[k + 1]], fi[o[k]:o[k + 1]]))
                 for k, iid in enumerate(self.instance_ids)}
 
@@ -98,22 +109,25 @@ class InstanceFiles:
 class Changes:
     """Everything newer than `since`, read in one snapshot at `sequence` (readers rule 1).
 
-    Apply `tombstones` first, then the rows (readers rule 2): a cell deleted then set again is
-    back in its table, and the set wins.
+    Apply `dead_rows` first, then the rows (readers rule 2). `dead_rows` are the rows
+    (`deleted = 1`) newer than `since`, as `(table_id, k1, k2, k3, sequence)` (`dead_rows`); a
+    row that died and came back in the window shows only as alive.
     """
     since: int
     sequence: int
-    tombstones: list = field(default_factory=list)   # (table_id, k1, k2, k3, sequence), by sequence
-    values: dict = field(default_factory=dict)       # table_id (1, 2, 6) -> [(property_id, row_id, value, sequence)]
-    # table_id (4, 5, 7) -> [(property_id, row_id, tag_id, weight, sequence)]; weight None for multi_tags
+    dead_rows: list = field(default_factory=list)   # (table_id, k1, k2, k3, sequence), by sequence
+    values: dict = field(default_factory=dict)       # table_id (1, 2) -> [(property_id, row_id, value, sequence)]
+    # table_id (4, 5) -> [(property_id, row_id, tag_id, weight, sequence)]; weight None for multi_tags
     tag_rows: dict = field(default_factory=dict)
     # (table_id, property_id, row_id) -> the cell now: tag ids, or (tag id, weight) when weighted
     tag_cells: dict = field(default_factory=dict)
-    images: list = field(default_factory=list)       # rows with sequence > since (dicts)
-    instances: list = field(default_factory=list)    # each with its whole `files` list (rule 3)
+    contents: list = field(default_factory=list)       # rows with sequence > since (dicts)
+    instances: list = field(default_factory=list)    # each with its whole `contents` list (rule 3)
     # instance id -> its list now, re-read whole; None for an instance deleted in the window
     instance_lists: dict = field(default_factory=dict)
-    subimages: list = field(default_factory=list)    # rows with sequence > since; deletes are table 8 tombstones
+    # subcontents whose `contents` row is newer than since (`Reader.subcontents` rows); their
+    # deletes are dead content (14) rows
+    subcontents: list = field(default_factory=list)
     files: list = field(default_factory=list)
     folders: list = field(default_factory=list)
     small: dict = field(default_factory=dict)        # table name -> whole table, only when changed
@@ -157,48 +171,48 @@ class Reader:
             yield seq
 
     def sequence(self) -> int:
-        """The last sequence handed out (01 §7 writers rule 1)."""
+        """The last sequence handed out (layout §7 writers rule 1)."""
         return self.conn.execute("SELECT id FROM sequence").fetchone()[0]
 
     # --- schema --------------------------------------------------------------------------------
 
-    # A reference to a deleted schema row is hidden on read (opti/datadb-deletions.md §4 A): the
+    # A reference to a deleted schema row is hidden on read (layout §3 notes, references): the
     # row keeps it, so an undo of the delete brings the link back, but readers never see a dead
     # id: a property's group reads as None, a tag's dead parents are left out.
 
     def properties(self) -> dict[int, dict]:
-        rows = self.conn.execute(f"SELECT {', '.join(_PROPERTY_COLUMNS)} FROM properties ORDER BY id")
+        rows = self.conn.execute(f"SELECT {', '.join(_PROPERTY_COLUMNS)} FROM properties WHERE deleted = 0 ORDER BY id")
         out = {r['id']: r for r in _dicts(_PROPERTY_COLUMNS, rows)}
-        groups = {r[0] for r in self.conn.execute("SELECT id FROM property_groups")}
+        groups = {r[0] for r in self.conn.execute("SELECT id FROM property_groups WHERE deleted = 0")}
         for r in out.values():
             if r['property_group_id'] not in groups:
                 r['property_group_id'] = None
         return out
 
     def property(self, pid: int) -> dict | None:
-        row = self.conn.execute(f"SELECT {', '.join(_PROPERTY_COLUMNS)} FROM properties WHERE id = ?",
+        row = self.conn.execute(f"SELECT {', '.join(_PROPERTY_COLUMNS)} FROM properties WHERE id = ? AND deleted = 0",
                                 (pid,)).fetchone()
         if row is None:
             return None
         r = dict(zip(_PROPERTY_COLUMNS, row))
         if r['property_group_id'] is not None and self.conn.execute(
-                "SELECT 1 FROM property_groups WHERE id = ?", (r['property_group_id'],)).fetchone() is None:
+                "SELECT 1 FROM property_groups WHERE id = ? AND deleted = 0", (r['property_group_id'],)).fetchone() is None:
             r['property_group_id'] = None
         return r
 
     def property_groups(self) -> dict[int, dict]:
-        rows = self.conn.execute("SELECT id, name, sequence FROM property_groups ORDER BY id")
+        rows = self.conn.execute("SELECT id, name, sequence FROM property_groups WHERE deleted = 0 ORDER BY id")
         return {r['id']: r for r in _dicts(('id', 'name', 'sequence'), rows)}
 
     def tag_lists(self) -> dict[int, dict]:
-        rows = self.conn.execute("SELECT id, name, sequence FROM tag_lists ORDER BY id")
+        rows = self.conn.execute("SELECT id, name, sequence FROM tag_lists WHERE deleted = 0 ORDER BY id")
         return {r['id']: r for r in _dicts(('id', 'name', 'sequence'), rows)}
 
     def tags(self) -> dict[int, dict]:
-        """Tags by id; `parents` decoded from its JSON array (01 §3), dead parents left out."""
+        """Tags by id; `parents` decoded from its JSON array (layout §3), dead parents left out."""
         cols = ('id', 'list_id', 'parents', 'value', 'color', 'sequence')
         out = {}
-        for r in _dicts(cols, self.conn.execute(f"SELECT {', '.join(cols)} FROM tags ORDER BY id")):
+        for r in _dicts(cols, self.conn.execute(f"SELECT {', '.join(cols)} FROM tags WHERE deleted = 0 ORDER BY id")):
             r['parents'] = _json_or_none(r['parents'])
             out[r['id']] = r
         for r in out.values():
@@ -207,8 +221,8 @@ class Reader:
         return out
 
     def tags_of_lists(self, list_ids) -> set[int]:
-        """Every tag ever created in these tag lists, from `entity_log` (01 §3, finding owned
-        rows): a list's tags leave no tombstone of their own when the list dies."""
+        """Every tag ever created in these tag lists, from `entity_log` (layout §3, finding owned
+        rows): the tags of a dead list, alive or not when it died."""
         out = set()
         for list_id in list_ids:
             out.update(r[0] for r in self.conn.execute(
@@ -220,12 +234,12 @@ class Reader:
 
     def load_column(self, pid: int, rows=None, count_skipped: bool = False,
                     level: str | None = None) -> Column:
-        """Every cell of one property at one level: one range read of its table (01 §1
+        """Every cell of one property at one level: one range read of its table (layout §1
         operation 1, note 05 §5.2).
 
-        `level` is the row level: None = the mode's first (instances, or files for a 'file'
-        property); `LEVEL_SUBIMAGE` reads a 'file' property's subimage cells. `rows`
-        restricts the read to these row ids of that level.
+        `level` is the row level: None = the mode's first (instances, or root contents for a
+        'file' property); `LEVEL_SUBCONTENT` reads a 'file' property's cells on subcontents.
+        `rows` restricts the read to these row ids of that level.
         """
         with self.snapshot():
             prop = self.property(pid)
@@ -238,14 +252,19 @@ class Reader:
                 info = TABLES[value_table_id(mode, dtype, level)]
             except ValueError as e:
                 raise ReaderError(f"property {pid}: {e}") from None
+            level = canonical_level(level) if level is not None else MODE_LEVELS[mode][0]
             row_col = info.keys[1]
-            where = "property_id = ?"
+            where = "property_id = ? AND deleted = 0" + level_filter(level, row_col)
             params = [pid]
             if rows is not None:
                 where += f" AND {row_col} IN (SELECT value FROM json_each(?))"
                 params.append(_ids_json(rows))
-            where += visible_cells(info.id, dtype)   # the cells of a dead tag are hidden
-            col = Column(pid, dtype, mode, level=level or MODE_LEVELS[mode][0])
+            # the cells of a dead tag are hidden; no dead tag in the property's list: none to hide
+            if prop.get('tag_list_id') is None or self.conn.execute(
+                    "SELECT EXISTS (SELECT 1 FROM tags INDEXED BY tags_dead "
+                    "WHERE deleted = 1 AND list_id = ?)", (prop['tag_list_id'],)).fetchone()[0]:
+                where += visible_cells(info.id, dtype)
+            col = Column(pid, dtype, mode, level=level)
             if dtype == codec.WEIGHTED_MULTI_TAGS:
                 col.skipped = self._group_weighted_rows(col, self.conn.execute(
                     f"SELECT {row_col}, tag_id, weight FROM {info.table} WHERE {where} "
@@ -307,149 +326,129 @@ class Reader:
 
     def instance_files(self, ids=None) -> InstanceFiles:
         """The instance → images map: one scan of `instance_files` in key order, so each
-        instance's images come in `position` order (01 §3 notes, instances)."""
-        sql = "SELECT instance_id, file_id, path_id FROM instance_files"
+        instance's images come in `position` order (layout §3 notes, instances)."""
+        sql = "SELECT instance_id, content_id, file_id FROM instance_files"
         params = ()
         if ids is not None:
             sql += " WHERE instance_id IN (SELECT value FROM json_each(?))"
             params = (_ids_json(ids),)
         out = InstanceFiles()
         last = None
-        for iid, file_id, path_id in self.conn.execute(sql + " ORDER BY instance_id, position", params):
+        for iid, content_id, file_id in self.conn.execute(sql + " ORDER BY instance_id, position", params):
             if iid != last:
                 if last is not None:
-                    out.offsets.append(len(out.file_ids))
+                    out.offsets.append(len(out.content_ids))
                 out.instance_ids.append(iid)
                 last = iid
+            out.content_ids.append(content_id)
             out.file_ids.append(file_id)
-            out.path_ids.append(path_id)
         if last is not None:
-            out.offsets.append(len(out.file_ids))
+            out.offsets.append(len(out.content_ids))
         return out
 
     def _attach_lists(self, rows: list[dict]) -> list[dict]:
-        """Give each instance row its `files` list, [(file_id, path_id), …] by position."""
+        """Give each instance row its `contents` list, [(content_id, file_id), …] by position."""
         if rows:
             lists = self.instance_files([r['id'] for r in rows]).lists()
             for r in rows:
-                r['files'] = lists.get(r['id'], [])
+                r['contents'] = lists.get(r['id'], [])
         return rows
 
-    # --- subimages -----------------------------------------------------------------------------
+    # --- subcontents ---------------------------------------------------------------------------
 
-    def subimages(self, ids=None, file_ids=None) -> list[dict]:
-        """Subimage rows (id, file_id, x0..y1 in 1/10000, sequence), by id."""
-        where, params = [], []
+    def subcontents(self, ids=None, parent_ids=None, root_ids=None) -> list[dict]:
+        """The alive subcontents (layout §3 notes, subcontents), by id: `id`, `parent_id`, `root_id`
+        (the root content up the chain), `label`, the box `x0..y1` in 1/10000, `polygon` (a list,
+        or None) and the `sequence` of its `contents` row. `root_ids` keeps those of these roots,
+        at any depth."""
+        cond, params = [], []
         if ids is not None:
-            where.append("id IN (SELECT value FROM json_each(?))")
+            cond.append("z.content_id IN (SELECT value FROM json_each(?))")
             params.append(_ids_json(ids))
-        if file_ids is not None:
-            where.append("file_id IN (SELECT value FROM json_each(?))")
-            params.append(_ids_json(file_ids))
-        sql = f"SELECT {', '.join(_SUBIMAGE_COLUMNS)} FROM subimages"
-        if where:
-            sql += " WHERE " + " AND ".join(where)
-        return _dicts(_SUBIMAGE_COLUMNS, self.conn.execute(sql + " ORDER BY id", params))
+        if parent_ids is not None:
+            cond.append("z.parent_id IN (SELECT value FROM json_each(?))")
+            params.append(_ids_json(parent_ids))
+        where = (" WHERE " + " AND ".join(cond)) if cond else ""
+        rows = _dicts(_SUBCONTENT_COLUMNS, self.conn.execute(
+            _SUBCONTENTS_SQL.format(where=where), params * 2))
+        for r in rows:
+            r['polygon'] = _json_or_none(r['polygon'])
+        if root_ids is not None:
+            roots = {int(i) for i in root_ids}
+            rows = [r for r in rows if r['root_id'] in roots]
+        return rows
 
-    def image_subimages(self, file_ids=None) -> dict[int, list[int]]:
-        """image id → its subimage ids, ascending (index `subimages_file`)."""
-        sql, params = "SELECT file_id, id FROM subimages", ()
-        if file_ids is not None:
-            sql += " WHERE file_id IN (SELECT value FROM json_each(?))"
-            params = (_ids_json(file_ids),)
+    def content_subcontents(self, content_ids=None) -> dict[int, list[int]]:
+        """content id → the ids of its alive subcontents (direct children), ascending (index
+        `content_zones_parent`)."""
+        sql = ("SELECT z.parent_id, z.content_id FROM content_zones z JOIN contents c "
+               "ON c.id = z.content_id AND c.deleted = 0")
+        params = ()
+        if content_ids is not None:
+            sql += " WHERE z.parent_id IN (SELECT value FROM json_each(?))"
+            params = (_ids_json(content_ids),)
         out: dict[int, list[int]] = {}
-        for file_id, sid in self.conn.execute(sql + " ORDER BY file_id, id", params):
-            out.setdefault(file_id, []).append(sid)
+        for parent_id, sid in self.conn.execute(sql + " ORDER BY z.parent_id, z.content_id", params):
+            out.setdefault(parent_id, []).append(sid)
         return out
 
-    # --- sets ----------------------------------------------------------------------------------
-
-    def set_properties(self) -> dict[str, dict]:
-        """system_key (`instance_sets`, `file_sets`, `subimage_sets`) → its property row
-        (01 §3 notes, sets). Found by system key, never by id."""
-        keys = list(SET_SYSTEM_KEYS)
-        rows = self.conn.execute(
-            f"SELECT {', '.join(_PROPERTY_COLUMNS)} FROM properties WHERE system_key IN "
-            f"({', '.join('?' * len(keys))})", keys)
-        return {r['system_key']: r for r in _dicts(_PROPERTY_COLUMNS, rows)}
-
-    def set_members(self, system_key: str, set_id: int, direct: bool = False) -> list[int]:
-        """Ids of the entities in set `set_id` (a tag of the kind's set list) and in all its
-        sub-sets, distinct, ascending (01 §3 notes, sets); `direct=True`: its own members only.
-        Each set is one covering range of the `*_tag_values_tag` index."""
-        if system_key not in SET_SYSTEM_KEYS:
-            raise ReaderError(f"{system_key!r} is not a set kind")
-        prop = self.set_properties().get(system_key)
-        if prop is None:
-            raise ReaderError(f"no {system_key} property in this file")
-        info = TABLES[value_table_id(prop['mode'], prop['dtype'], SET_SYSTEM_KEYS[system_key][1])]
-        sets = [set_id] if direct else self.set_descendants(prop['tag_list_id'], set_id)
-        return [r[0] for r in self.conn.execute(
-            f"SELECT DISTINCT {info.keys[1]} FROM {info.table} WHERE property_id = ? AND tag_id IN "
-            f"(SELECT value FROM json_each(?)){visible_cells(info.id, None)} ORDER BY {info.keys[1]}", (prop['id'], _ids_json(sets)))]
-
-    def set_descendants(self, list_id: int, set_id: int) -> list[int]:
-        """`set_id` and every set under it in its list (a tree, one parent at most)."""
-        children: dict[int, list[int]] = {}
-        for tid, parents in self.conn.execute("SELECT id, parents FROM tags WHERE list_id = ?", (list_id,)):
-            for p in _json_or_none(parents) or []:
-                children.setdefault(p, []).append(tid)
-        out, todo = [set_id], [set_id]
-        seen = {set_id}
-        while todo:
-            for c in children.get(todo.pop(), ()):
-                if c not in seen:
-                    seen.add(c)
-                    out.append(c)
-                    todo.append(c)
-        return out
-
-    def file_hashes(self, ids=None) -> dict[int, str]:
-        """Image id → hex sha1 (D9). Hashes of another algorithm are left out."""
+    def content_hashes(self, ids=None) -> dict[int, str]:
+        """Content id → hex sha1. Hashes of another algorithm are left out."""
         if ids is None:
-            rows = self.conn.execute("SELECT id, hash FROM files")
+            rows = self.conn.execute("SELECT id, hash FROM contents WHERE deleted = 0")
         else:
             rows = self.conn.execute(
-                "SELECT id, hash FROM files WHERE id IN (SELECT value FROM json_each(?))",
+                "SELECT id, hash FROM contents WHERE deleted = 0 AND id IN (SELECT value FROM json_each(?))",
                 (_ids_json(ids),))
         out = {}
-        for file_id, blob in rows:
-            if len(blob) == 21 and blob[0] == codec.HASH_SHA1:
-                out[file_id] = blob[1:].hex()
+        for content_id, blob in rows:
+            if blob is not None and len(blob) == 21 and blob[0] == codec.HASH_SHA1:
+                out[content_id] = blob[1:].hex()
         return out
 
-    def file_ids(self, hexes) -> dict[str, int]:
-        """Hex sha1 → image id, for the hashes that have an image row."""
+    def content_ids(self, hexes) -> dict[str, int]:
+        """Hex sha1 → content id, for the hashes that have a content row."""
         hexes = list(dict.fromkeys(hexes))
         out = {}
         for start in range(0, len(hexes), 500):
             chunk = hexes[start:start + 500]
             blobs = [codec.hash_from_hex(h) for h in chunk]
             marks = ', '.join('?' * len(blobs))
-            for blob, file_id in self.conn.execute(
-                    f"SELECT hash, id FROM files WHERE hash IN ({marks})", blobs):
-                out[bytes(blob)[1:].hex()] = file_id
+            for blob, content_id in self.conn.execute(
+                    f"SELECT hash, id FROM contents WHERE deleted = 0 AND hash IN ({marks})", blobs):
+                out[bytes(blob)[1:].hex()] = content_id
+        return out
+
+    def dead_hashes(self, hexes) -> set[str]:
+        """The hex sha1s of `hexes` whose content row is dead (deleted, or its creation undone):
+        only undo or redo brings them back, so a scan leaves them out (layout §3, dead rows)."""
+        hexes = list(dict.fromkeys(hexes))
+        out = set()
+        for start in range(0, len(hexes), 500):
+            blobs = [codec.hash_from_hex(h) for h in hexes[start:start + 500]]
+            marks = ', '.join('?' * len(blobs))
+            out.update(bytes(blob)[1:].hex() for (blob,) in self.conn.execute(
+                f"SELECT hash FROM contents WHERE hash IN ({marks}) AND deleted = 1", blobs))
         return out
 
     # --- structure -----------------------------------------------------------------------------
 
     def file_sources(self) -> dict[int, dict]:
-        """File sources by id; `excludes` and `metadata` decoded from JSON."""
+        """File sources by id; `metadata` decoded from JSON."""
         out = {}
         for r in _dicts(_SOURCE_COLUMNS, self.conn.execute(
-                f"SELECT {', '.join(_SOURCE_COLUMNS)} FROM file_sources ORDER BY id")):
-            r['excludes'] = _json_or_none(r['excludes'])
+                f"SELECT {', '.join(_SOURCE_COLUMNS)} FROM file_sources WHERE deleted = 0 ORDER BY id")):
             r['metadata'] = _json_or_none(r['metadata'])
             out[r['id']] = r
         return out
 
     def folders(self, sources: dict | None = None) -> dict[int, dict]:
         """Folders by id, each with its `path`: the source's `root_url`, then the names down
-        from the root (01 §3, D21). None when its source or a parent is missing."""
+        from the root (layout §3). None when its source or a parent is missing."""
         if sources is None:
             sources = self.file_sources()
         folders = {r['id']: r for r in _dicts(_FOLDER_COLUMNS, self.conn.execute(
-            f"SELECT {', '.join(_FOLDER_COLUMNS)} FROM folders ORDER BY id"))}
+            f"SELECT {', '.join(_FOLDER_COLUMNS)} FROM folders WHERE deleted = 0 ORDER BY id"))}
         for folder_id in folders:
             self._path_of(folder_id, folders, sources)
         return folders
@@ -477,125 +476,119 @@ class Reader:
         return folders[folder_id].get('path') if folder_id in folders else None
 
     def files(self, ids=None, folder_ids=None) -> list[dict]:
-        where, params = [], []
+        where, params = ["deleted = 0"], []
         if ids is not None:
             where.append("id IN (SELECT value FROM json_each(?))")
             params.append(_ids_json(ids))
         if folder_ids is not None:
             where.append("folder_id IN (SELECT value FROM json_each(?))")
             params.append(_ids_json(folder_ids))
-        sql = f"SELECT {', '.join(_PATH_COLUMNS)} FROM file_paths"
-        if where:
-            sql += " WHERE " + " AND ".join(where)
-        return _dicts(_PATH_COLUMNS, self.conn.execute(sql + " ORDER BY id", params))
+        sql = f"SELECT {', '.join(_FILE_COLUMNS)} FROM files WHERE " + " AND ".join(where)
+        return _dicts(_FILE_COLUMNS, self.conn.execute(sql + " ORDER BY id", params))
 
-    def instances(self, ids=None, path_ids=None) -> list[dict]:
-        """Instance rows, each with `files`: [(file_id, path_id), …] in position order."""
-        where, params = [], []
+    def instances(self, ids=None, file_ids=None) -> list[dict]:
+        """Instance rows, each with `contents`: [(content_id, file_id), …] in position order."""
+        where, params = ["deleted = 0"], []
         if ids is not None:
             where.append("id IN (SELECT value FROM json_each(?))")
             params.append(_ids_json(ids))
-        if path_ids is not None:
+        if file_ids is not None:
             # any entry of the list with one of these file hints
             where.append("id IN (SELECT instance_id FROM instance_files "
-                         "WHERE path_id IN (SELECT value FROM json_each(?)))")
-            params.append(_ids_json(path_ids))
-        sql = f"SELECT {', '.join(_INSTANCE_COLUMNS)} FROM instances"
-        if where:
-            sql += " WHERE " + " AND ".join(where)
+                         "WHERE file_id IN (SELECT value FROM json_each(?)))")
+            params.append(_ids_json(file_ids))
+        sql = f"SELECT {', '.join(_INSTANCE_COLUMNS)} FROM instances WHERE " + " AND ".join(where)
         return self._attach_lists(_dicts(_INSTANCE_COLUMNS, self.conn.execute(sql + " ORDER BY id", params)))
 
     # --- changes since a sequence --------------------------------------------------------------
 
     def changes_since(self, since: int) -> Changes:
-        """What changed after `since`, in one snapshot (01 §7 readers rules 1-3).
+        """What changed after `since`, in one snapshot (layout §7 readers rules 1-3).
 
         The cost scales with the number of changes (index ranges on `sequence`), except the
         small tables, re-read whole when they changed.
         """
         with self.snapshot() as seq:
             ch = Changes(since=since, sequence=seq)
-            ch.tombstones = self.conn.execute(
-                "SELECT table_id, k1, k2, k3, sequence FROM tombstones WHERE sequence > ? "
-                "ORDER BY sequence", (since,)).fetchall()
-            # the cells of a dead tag are hidden (01 §3, hidden rows): a `tag` cell holding one
+            ch.dead_rows = dead_rows(self.conn, since)
+            # the cells of a dead tag are hidden (layout §3, hidden rows): a `tag` cell holding one
             # reads as emptied, and the cells of a tag born (created or back) in the window
             # are sent again, as a front drops them when the tag dies
             tag_pids = {r[0] for r in self.conn.execute(
-                "SELECT id FROM properties WHERE dtype = ?", (codec.TAG,))}
-            born_rows = self.conn.execute("SELECT id, list_id FROM tags WHERE born > ?", (since,)).fetchall()
+                "SELECT id FROM properties WHERE dtype = ? AND deleted = 0", (codec.TAG,))}
+            born_rows = self.conn.execute("SELECT id, list_id FROM tags WHERE born > ? AND deleted = 0", (since,)).fetchall()
             born = _ids_json(t for t, _l in born_rows)
             any_born = bool(born_rows)
             # many tags back (a tag list): one primary key range per property of their lists,
             # in key order; a few (new tags): the `tag_id` index
             by_range = len(born_rows) > _BORN_BY_INDEX
             born_lists = _ids_json({l for _t, l in born_rows if l is not None})
-            for table_id in (INSTANCE_VALUES, FILE_VALUES, SUBIMAGE_VALUES):
+            for table_id in (INSTANCE_VALUES, CONTENT_VALUES):
                 info = TABLES[table_id]
                 # a hidden `tag` cell reads as NULL: emptied
                 value = (f"CASE WHEN property_id IN (SELECT value FROM json_each(?)) AND "
                          f"{hidden_cells(table_id, codec.TAG)} THEN NULL ELSE value END")
                 rows = self.conn.execute(
                     f"SELECT property_id, {info.keys[1]}, {value}, sequence FROM {info.table} "
-                    "WHERE sequence > ?", (_ids_json(tag_pids), since)).fetchall()
+                    "WHERE sequence > ? AND deleted = 0", (_ids_json(tag_pids), since)).fetchall()
                 if any_born and tag_pids:
                     rows += self.conn.execute(
                         f"SELECT property_id, {info.keys[1]}, value, sequence FROM {info.table} "
                         "WHERE property_id IN (SELECT value FROM json_each(?)) AND value IN "
-                        "(SELECT value FROM json_each(?)) AND sequence <= ?",
+                        "(SELECT value FROM json_each(?)) AND sequence <= ? AND deleted = 0",
                         (_ids_json(tag_pids), born, since)).fetchall()
                 ch.values[table_id] = rows
-            for table_id in (INSTANCE_TAG_VALUES, FILE_TAG_VALUES, SUBIMAGE_TAG_VALUES):
+            for table_id in (INSTANCE_TAG_VALUES, CONTENT_TAG_VALUES):
                 info = TABLES[table_id]
                 rows = self.conn.execute(
                     f"SELECT property_id, {info.keys[1]}, tag_id, weight, sequence FROM {info.table} "
-                    "WHERE sequence > ?", (since,)).fetchall()
+                    "WHERE sequence > ? AND deleted = 0", (since,)).fetchall()
                 if any_born and by_range:
                     for (pid,) in self.conn.execute(
-                            "SELECT id FROM properties WHERE dtype IN (?, ?) AND mode = ? AND tag_list_id IN "
+                            "SELECT id FROM properties WHERE deleted = 0 AND dtype IN (?, ?) AND mode = ? AND tag_list_id IN "
                             "(SELECT value FROM json_each(?))", (codec.MULTI_TAGS, codec.WEIGHTED_MULTI_TAGS,
                                                                   TABLE_MODE[table_id], born_lists)).fetchall():
                         rows += self.conn.execute(
                             f"SELECT property_id, {info.keys[1]}, tag_id, weight, sequence FROM {info.table} "
                             "WHERE property_id = ? AND +tag_id IN (SELECT value FROM json_each(?)) "
-                            "AND sequence <= ?", (pid, born, since)).fetchall()
+                            "AND sequence <= ? AND deleted = 0", (pid, born, since)).fetchall()
                 elif any_born:
                     rows += self.conn.execute(
                         f"SELECT property_id, {info.keys[1]}, tag_id, weight, sequence FROM {info.table} "
-                        "WHERE tag_id IN (SELECT value FROM json_each(?)) AND sequence <= ?",
+                        "WHERE tag_id IN (SELECT value FROM json_each(?)) AND sequence <= ? AND deleted = 0",
                         (born, since)).fetchall()
                 ch.tag_rows[table_id] = rows
             ch.tag_cells = self._touched_tag_cells(ch)
-            ch.images = _dicts(_FILE_COLUMNS, self.conn.execute(
-                f"SELECT {', '.join(_FILE_COLUMNS)} FROM files WHERE sequence > ?", (since,)))
+            ch.contents = _dicts(_CONTENT_COLUMNS, self.conn.execute(
+                f"SELECT {', '.join(_CONTENT_COLUMNS)} FROM contents WHERE sequence > ? AND deleted = 0", (since,)))
             # readers rule 3: a newer instance row means its whole list is re-read
             ch.instances = self._attach_lists(_dicts(_INSTANCE_COLUMNS, self.conn.execute(
-                f"SELECT {', '.join(_INSTANCE_COLUMNS)} FROM instances WHERE sequence > ?", (since,))))
-            ch.instance_lists = {k1: None for table_id, k1, _k2, _k3, _s in ch.tombstones
+                f"SELECT {', '.join(_INSTANCE_COLUMNS)} FROM instances WHERE sequence > ? AND deleted = 0", (since,))))
+            ch.instance_lists = {k1: None for table_id, k1, _k2, _k3, _s in ch.dead_rows
                                  if table_id == INSTANCES}
-            ch.instance_lists.update({r['id']: r['files'] for r in ch.instances})
-            ch.subimages = _dicts(_SUBIMAGE_COLUMNS, self.conn.execute(
-                f"SELECT {', '.join(_SUBIMAGE_COLUMNS)} FROM subimages WHERE sequence > ?", (since,)))
-            ch.files = _dicts(_PATH_COLUMNS, self.conn.execute(
-                f"SELECT {', '.join(_PATH_COLUMNS)} FROM file_paths WHERE sequence > ?", (since,)))
+            ch.instance_lists.update({r['id']: r['contents'] for r in ch.instances})
+            new = [r['id'] for r in ch.contents if r['hash'] is None]
+            ch.subcontents = self.subcontents(ids=new) if new else []
+            ch.files = _dicts(_FILE_COLUMNS, self.conn.execute(
+                f"SELECT {', '.join(_FILE_COLUMNS)} FROM files WHERE sequence > ? AND deleted = 0", (since,)))
             ch.folders = _dicts(_FOLDER_COLUMNS, self.conn.execute(
-                f"SELECT {', '.join(_FOLDER_COLUMNS)} FROM folders WHERE sequence > ?", (since,)))
-            ch.small = self._small_tables(since, {t[0] for t in ch.tombstones})
+                f"SELECT {', '.join(_FOLDER_COLUMNS)} FROM folders WHERE sequence > ? AND deleted = 0", (since,)))
+            ch.small = self._small_tables(since, {t[0] for t in ch.dead_rows})
             return ch
 
     def _touched_tag_cells(self, ch: Changes) -> dict:
-        """The current content of every tag-row cell with a row or a tombstone in the window:
+        """The current content of every tag-row cell with a live or dead row in the window:
         tag ids, or (tag id, weight) for a `weighted_multi_tags` property (a bad stored weight
         is left out). An emptied cell maps to []."""
         touched: dict[tuple, set] = {}
         for table_id, rows in ch.tag_rows.items():
             for pid, row_id, _tag, _w, _seq in rows:
                 touched.setdefault((table_id, pid), set()).add(row_id)
-        for table_id, k1, k2, _k3, _seq in ch.tombstones:
+        for table_id, k1, k2, _k3, _seq in ch.dead_rows:
             if table_id in TAG_TABLE_IDS:
                 touched.setdefault((table_id, k1), set()).add(k2)
         weighted = {r[0] for r in self.conn.execute(
-            "SELECT id FROM properties WHERE dtype = ?", (codec.WEIGHTED_MULTI_TAGS,))}
+            "SELECT id FROM properties WHERE dtype = ? AND deleted = 0", (codec.WEIGHTED_MULTI_TAGS,))}
         cells = {}
         for (table_id, pid), row_ids in touched.items():
             info = TABLES[table_id]
@@ -604,11 +597,11 @@ class Reader:
                 cells[(table_id, pid, row_id)] = []
             if len(row_ids) > _RANGE_ABOVE:
                 rows = self.conn.execute(
-                    f"SELECT {row_col}, tag_id, weight FROM {info.table} WHERE property_id = ?"
+                    f"SELECT {row_col}, tag_id, weight FROM {info.table} WHERE property_id = ? AND deleted = 0"
                     + visible_cells(table_id, None), (pid,))
             else:
                 rows = self.conn.execute(
-                    f"SELECT {row_col}, tag_id, weight FROM {info.table} WHERE property_id = ? "
+                    f"SELECT {row_col}, tag_id, weight FROM {info.table} WHERE property_id = ? AND deleted = 0 "
                     f"AND {row_col} IN (SELECT value FROM json_each(?))" + visible_cells(table_id, None),
                     (pid, _ids_json(row_ids)))
             is_weighted = pid in weighted
@@ -624,42 +617,78 @@ class Reader:
                     cells[key].append(tag_id)
         return cells
 
-    def _small_tables(self, since: int, tombstoned_tables: set) -> dict:
-        """Readers rule 3: the schema tables and `file_sources`,
-        whole, when one of their rows is newer than `since` (or, for the logged ones, one of
-        their tombstones)."""
+    def _small_tables(self, since: int, deleted_tables: set) -> dict:
+        """Readers rule 3: the schema tables and `file_sources`, whole, when one of their rows,
+        live or dead, is newer than `since` (`deleted_tables`: tables with a dead row in the
+        window, already known)."""
         out = {}
 
-        def changed(table: str, table_id=None) -> bool:
-            if table_id is not None and table_id in tombstoned_tables:
+        def changed(table_id: int) -> bool:
+            if table_id in deleted_tables:
                 return True
-            return self.conn.execute(f"SELECT EXISTS (SELECT 1 FROM {table} WHERE sequence > ?)",
+            return self.conn.execute(f"SELECT EXISTS (SELECT 1 FROM {TABLES[table_id].table} WHERE sequence > ?)  -- any row",
                                      (since,)).fetchone()[0] == 1
 
         readers = {'properties': self.properties, 'property_groups': self.property_groups,
                    'tags': self.tags, 'tag_lists': self.tag_lists}
         for table_id, table in SCHEMA_TABLES.items():
-            if changed(table, table_id):
+            if changed(table_id):
                 out[table] = readers[table]()
-        if changed('file_sources', FILE_SOURCES):
+        if changed(FILE_SOURCES):
             out['file_sources'] = self.file_sources()
         return out
 
 
-def drop_tombstones(conn, below: int | None = None) -> int:
-    """Tombstone cleanup (01 §7 readers rule 4): every tombstone at project open
-    (`below=None`), else those with `sequence < below`. Returns the number deleted.
+def live_count(conn, table: str) -> int:
+    """The live rows of a result table that has a `<table>_dead` index (`contents`, `files`,
+    `instances`, `tags`): all rows minus the dead ones. A bare `COUNT(*)` is SQLite's b-tree
+    count, and dead rows are few, so this stays fast where `WHERE deleted = 0` walks the rows."""
+    return conn.execute(f"SELECT (SELECT COUNT(*) FROM {table}) - "
+                        f"(SELECT COUNT(*) FROM {table} INDEXED BY {table}_dead WHERE deleted = 1)").fetchone()[0]
+
+
+def dead_rows(conn, since: int, upto: int | None = None, table_ids=None) -> list:
+    """The rows that died after `since` (and at or before `upto`), as delete tuples
+    `(table_id, k1, k2, k3, sequence)` sorted by sequence (layout §7 readers rule 2). One query per
+    base table (`table_ids`, default all), on its `*_seq` or `*_dead` index when it has one."""
+    out = []
+    for info in TABLES.values():
+        if table_ids is not None and info.id not in table_ids:
+            continue
+        keys = list(info.keys) + ['0'] * (3 - len(info.keys))
+        # entity tables: `+` keeps SQLite on `*_seq`, a range of recent rows, not on `*_dead`
+        # (every dead row ever: they never leave); cell tables use their partial `*_dead`
+        cells = info.id in TAG_TABLE_IDS or info.id in VALUE_TABLE_IDS
+        sql = (f"SELECT {info.id}, {', '.join(keys)}, sequence FROM {info.table} "
+               f"WHERE sequence > ? AND {'' if cells else '+'}deleted = 1")
+        params = [since]
+        if upto is not None:
+            sql += " AND sequence <= ?"
+            params.append(upto)
+        out += conn.execute(sql, params).fetchall()
+    out.sort(key=lambda t: t[4])
+    return out
+
+
+def erase_dead_cells(conn, below: int | None = None) -> int:
+    """Dead-cell erase (layout §7 readers rule 4): remove the dead value and tag cells for good,
+    all of them at project open (`below=None`), else those with `sequence < below`. Returns the
+    number removed. Dead entity rows are never removed: they keep their ids taken.
 
     Not a data change: no sequence, no commit. One short write transaction.
     """
     if conn.in_transaction:
-        raise RuntimeError("drop_tombstones: a transaction is already open on this connection")
+        raise RuntimeError("erase_dead_cells: a transaction is already open on this connection")
     conn.execute("BEGIN IMMEDIATE")
     try:
-        if below is None:
-            n = conn.execute("DELETE FROM tombstones").rowcount
-        else:
-            n = conn.execute("DELETE FROM tombstones WHERE sequence < ?", (below,)).rowcount
+        n = 0
+        for table_id in (*VALUE_TABLE_IDS, *TAG_TABLE_IDS):
+            base = TABLES[table_id].table
+            if below is None:
+                n += conn.execute(f"DELETE FROM {base} WHERE deleted = 1").rowcount
+            else:
+                n += conn.execute(f"DELETE FROM {base} WHERE deleted = 1 AND sequence < ?",
+                                  (below,)).rowcount
         conn.execute("COMMIT")
         return n
     except BaseException:
@@ -668,18 +697,25 @@ def drop_tombstones(conn, below: int | None = None) -> int:
         raise
 
 
-class TombstoneFloor:
-    """The lowest sequence every front has caught up to, for tombstone cleanup while the
-    backend runs (01 §7 readers rule 4). A front reports each `changes_since` answer it applied
-    with `caught_up`; `drop` deletes the tombstones every known front has seen.
+class DeltaFloor:
+    """The lowest sequence every front has caught up to, for the dead-cell erase while the
+    backend runs (layout §7 readers rule 4). A front reports each `changes_since` answer it applied
+    with `caught_up`; `erase_seen` erases the dead cells every known front has seen.
 
     The policy (which fronts count, when a silent front is forgotten and must reload, how often
-    to drop) is the Project's, step 7. With no front known nothing is dropped: the cleanup at
-    project open (`drop_tombstones(conn)`) handles that case.
+    to erase) is the Project's. With no front known nothing is erased: the erase at
+    project open (`erase_dead_cells(conn)`) handles that case.
     """
 
     def __init__(self):
         self.seen: dict = {}
+        # dead cells at or below this sequence may be gone: a client behind it cannot get
+        # its deletes from `changes_since` and must reload (`stale`)
+        self.horizon = 0
+
+    def stale(self, since: int) -> bool:
+        """`since = 0` is a client with nothing yet: it misses no delete."""
+        return 0 < since < self.horizon
 
     def caught_up(self, client, sequence: int) -> None:
         self.seen[client] = max(self.seen.get(client, 0), sequence)
@@ -690,6 +726,10 @@ class TombstoneFloor:
     def floor(self) -> int | None:
         return min(self.seen.values()) if self.seen else None
 
-    def drop(self, conn) -> int:
+    def erase_seen(self, conn) -> int:
         floor = self.floor()
-        return 0 if floor is None else drop_tombstones(conn, below=floor + 1)
+        if floor is None:
+            return 0
+        n = erase_dead_cells(conn, below=floor + 1)
+        self.horizon = max(self.horizon, floor)
+        return n

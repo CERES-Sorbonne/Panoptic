@@ -1,4 +1,4 @@
-"""Scan bookkeeping in project.db (opti/02-storage.md §3, note 04)."""
+"""Scan bookkeeping in project.db (opti/02-storage.md §3)."""
 import sqlite3
 
 import pytest
@@ -23,7 +23,7 @@ def test_scans_and_pending_changes(db):
     assert [(c['path_id'], c['old_file_id'], c['decision']) for c in changes] == [(10, 7, None), (11, 8, None)]
     db.decide_pending_change(changes[0]['id'], 0)
     assert [c['path_id'] for c in db.get_pending_changes(open_only=True)] == [11]
-    assert db.get_pending_old_file_ids() == {7, 8}   # decided or not
+    assert db.get_pending_old_content_ids() == {7, 8}   # decided or not
     # a rescan rebuilds its scope only
     again = db.start_scan(1, 1)
     db.replace_pending_changes(again, [10], [])

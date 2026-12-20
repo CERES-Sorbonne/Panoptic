@@ -1,5 +1,5 @@
-"""The SDK on data.db layout 3 (layout3_plan.md step 7b): v2 refusal, write units (09 §5.3,
-01 §7 rule 10), ids from data.db (D14), snapshots, the runtime's units through MockBackend,
+"""The SDK on data.db layout 3: v2 refusal, write units (09 §5.3,
+layout §7 rule 10), ids from data.db, snapshots, the runtime's units through MockBackend,
 the vendored core, and cross-implementation checks with the backend."""
 import json
 import sqlite3
@@ -62,14 +62,14 @@ def test_vendored_layout3_matches_the_backend():
 
 
 def test_new_project_is_layout3_with_system_properties(project):
-    assert raw(project, "PRAGMA user_version") == [(6,)]   # layout 6
+    assert raw(project, "PRAGMA user_version") == [(8,)]   # layout 8
     d = ProjectData('MyPlugin', project)
     try:
         keys = {p.system_key for p in d.get_properties() if p.system_key}
         assert {'id', 'sha1', 'width', 'path'} <= keys
         files = d.get_files()
         assert files[0].width == 10 and files[0].format == 'jpeg'
-        assert len(d.get_file_sources()) == 2      # one per root (D21)
+        assert len(d.get_file_sources()) == 2      # one per root
     finally:
         d.close()
 
@@ -91,7 +91,7 @@ def test_unit_is_one_commit_and_answers_from_its_buffer(data, project):
         # nothing is written before the unit ends: no commit, no log
         assert data.property(prop.id) is not None and data.get_properties(id=prop.id) == []
         assert plugin_commits(project) == []
-        assert raw(project, "SELECT COUNT(*) FROM file_values WHERE property_id = ?", (prop.id,)) == [(0,)]
+        assert raw(project, "SELECT COUNT(*) FROM content_values WHERE property_id = ?", (prop.id,)) == [(0,)]
     cid = unit.result_commit.id
     assert plugin_commits(project) == [(cid, 1, 1, 'alice')]
     assert raw(project, "SELECT COUNT(DISTINCT commit_id) FROM entity_log WHERE commit_id = ?", (cid,)) == [(1,)]
@@ -144,7 +144,7 @@ def test_ids_come_from_data_db(data, project):
     assert registry.execute("SELECT value FROM id_registry WHERE key = 'properties'").fetchone() == before
     registry.close()
     seqs = dict(raw(project, "SELECT name, seq FROM sqlite_sequence"))
-    assert seqs['properties'] >= pid and seqs['tags'] >= tid
+    assert seqs['properties'] >= pid and seqs['tags'] >= tid   # base table names (layout 8)
     assert data.values(pid) and new_prop.id == -1    # the caller's commit is not changed
 
 
@@ -254,52 +254,37 @@ def test_backend_project_read_and_written_by_the_sdk(ref_project):
 # ---------------------------------------------------------------------------------------------
 # layout 5 plugin API: subimages, weighted tags, sets (09 §5)
 
-def test_subimages_weighted_tags_and_sets_in_one_unit(data, project):
-    img1, img2 = [r[0] for r in raw(project, "SELECT id FROM files ORDER BY id LIMIT 2")]
+def test_subimages_and_weighted_tags_in_one_unit(data, project):
+    img1, img2 = [r[0] for r in raw(project, "SELECT id FROM contents ORDER BY id LIMIT 2")]
     with data.write_unit(author='bob'):
         det = data.add_property('det', 'weighted_multi_tags', 'sha1')
         cat = data.add_tag(det.id, 'cat').id
         subs = data.create_subimages([(img1, 0.1, 0.2, 0.5, 0.6), (img2, 0, 0, 1, 1)])
         data.set_weighted_tags(det.id, {subs[0]: [(cat, 0.9)], subs[1]: [(cat, 0.4)]}, level='subimage')
-        run = data.ensure_set('subimage', 'run 1')
-        assert data.ensure_set('subimage', 'run 1') == run            # from the unit's buffer
-        data.add_to_set('subimage', run, subs[:1])
-        data.add_to_set('subimage', run, subs[1:])                    # merges with the pending cell
         assert data.subimages() == []                                 # reads show the file
     assert len(plugin_commits(project)) == 1
     rows = data.subimages(image_ids=[img1])
     assert [(r['id'], r['x0'], r['y0'], r['x1'], r['y1']) for r in rows] == [(subs[0], 0.1, 0.2, 0.5, 0.6)]
     assert data.cell_values(det.id, level='subimage') == {subs[0]: [(cat, 0.9)], subs[1]: [(cat, 0.4)]}
-    assert data.sets('subimage') == {'run 1': run}
-    assert data.set_members('subimage', run) == subs
-    # outside a unit each call is its own commit
-    data.remove_from_set('subimage', run, [subs[0]])
-    assert data.set_members('subimage', run) == [subs[1]]
     from panoptic_plugin.db.layout3.writer import Writer
     with data.pool.data_writer() as conn:
-        Writer(conn).undo(None)                                       # the remove
-    assert data.set_members('subimage', run) == subs
-    with data.pool.data_writer() as conn:
         Writer(conn).undo('bob')                                      # the whole unit
-    assert data.subimages() == [] and data.sets('subimage') == {}
+    assert data.subimages() == []
     with pytest.raises(ValueError):
         data.create_subimages([(img1, 0, 0, 1.5, 1)])
 
 
-def test_sub_sets_and_row_edits_in_a_unit(data, project):
-    img1, img2 = [r[0] for r in raw(project, "SELECT id FROM files ORDER BY id LIMIT 2")]
-    with data.write_unit(author='bob'):
-        subs = data.create_subimages([(img1, 0, 0, 0.5, 0.5), (img2, 0, 0, 1, 1)])
-        top = data.ensure_set('subimage', 'top')
-        run = data.ensure_set('subimage', 'run', parent=top)
-        data.add_to_set('subimage', run, subs)
-        data.remove_from_set('subimage', run, subs[1:])     # the later edit of the row wins
-        data.add_to_set('subimage', top, subs[1:])
-    assert data.set_members('subimage', top) == subs
-    assert data.set_members('subimage', top, direct=True) == subs[1:]
-    assert data.set_members('subimage', run) == subs[:1]
-    # outside a unit: one tag row per (row, set), present rows skipped
-    data.add_to_set('subimage', run, subs)
-    assert data.set_members('subimage', run, direct=True) == subs
-    with pytest.raises(ValueError, match='another tag list'):
-        data.ensure_set('image', 'x', parent=top)
+def test_subcontents_labels_polygons_and_nesting(data, project):
+    img1, = [r[0] for r in raw(project, "SELECT id FROM contents ORDER BY id LIMIT 1")]
+    face, = data.create_subcontents([img1], [(0.1, 0.1, 0.5, 0.5)], labels=['face'],
+                                    polygons=[[0.1, 0.1, 0.5, 0.1, 0.3, 0.5]])
+    eye, = data.create_subcontents([face], [(0.2, 0.2, 0.3, 0.3)], labels=['eye'])
+    rows = {r['id']: r for r in data.subcontents(root_ids=[img1])}
+    assert (rows[face]['label'], rows[face]['parent_id'], rows[face]['polygon']) == (
+        'face', img1, [0.1, 0.1, 0.5, 0.1, 0.3, 0.5])
+    assert (rows[eye]['parent_id'], rows[eye]['root_id']) == (face, img1)
+    assert [r['id'] for r in data.subimages(file_ids=[img1])] == [face, eye]
+    with pytest.raises(ValueError):
+        data.create_subcontents([img1], [(0.1, 0.1, 0.5, 0.5)], polygons=[[0.1, 0.1, 0.9, 0.9, 0.2, 0.3]])
+    data.delete_subcontents([face])
+    assert data.subcontents() == []

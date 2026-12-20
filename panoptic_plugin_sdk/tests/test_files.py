@@ -1,4 +1,4 @@
-"""The SDK on files (opti/sql-changes.md §6 step 4): file listing, file values by file id and
+"""The SDK on files: file listing, file values by file id and
 their undo, file ids in the action context, the new-files hook. A scan makes no instance, so
 the project here has files and no instance."""
 import pytest

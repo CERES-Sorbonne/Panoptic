@@ -356,6 +356,11 @@ export async function apiGetVectorTypes() {
     return (res.data as any[]).map(mapVectorType) as VectorType[]
 }
 
+export async function apiGetDendroTree(vectorTypeId: number, sha1s: string[], force = false) {
+    let res = await projectApi.post('/dendro/tree', { vector_type_id: vectorTypeId, sha1s, force }, { responseType: 'arraybuffer' })
+    return res.data as ArrayBuffer
+}
+
 export async function apiGetVectorStats() {
     let res = await projectApi.get('/vector_stats')
     return keysToCamel(res.data) as VectorStats
@@ -588,11 +593,6 @@ export async function apiGetInitState() {
     return keysToCamel(res.data)
 }
 
-export async function apiPostDeleteEmptyClones() {
-    const res = await projectApi.post('/delete_empty_clones')
-    return keysToCamel(res.data)
-}
-
 export async function apiBenchmark() {
     console.log('start bench')
     let old = performance.now()
@@ -611,6 +611,15 @@ export async function apiGenerateAtlas() {
     await projectApi.post('/atlas/generate')
 }
 
+/** `/delta` answers `{reset: true}` when the deletes since `since` are no longer known (the
+ *  backend restarted, or dropped them): only a reload brings the page back in sync. */
+function resetIfStale(data: any) {
+    if (data?.reset) {
+        location.reload()
+        throw new Error('delta: out of sync with the backend, reloading')
+    }
+}
+
 export async function apiGetDelta(
     since: number,
     opts?: { fullPropIds?: number[]; pointPropIds?: number[]; instanceIds?: number[]; files?: boolean; levels?: RowLevel[] }
@@ -622,10 +631,11 @@ export async function apiGetDelta(
     if (opts?.pointPropIds?.length) params.point_prop_ids = opts.pointPropIds.join(',')
     if (opts?.instanceIds?.length)  params.instance_ids   = opts.instanceIds.join(',')
     const res = await projectApi.get('/delta', { params })
+    resetIfStale(res.data)
     return keysToCamel(res.data) as LoadResult & { fileDelta?: FileDelta, levelDeltas?: Partial<Record<RowLevel, LevelDelta>> }
 }
 // ---------------------------------------------------------------------------
-// Files by id (opti/sql-changes.md §6 step 2). Here a file is the storage file (one per
+// Files by id. Here a file is the storage file (one per
 // hash, `files.id`), not a path: the instance routes' `fileId` is a path id. A file property
 // has mode 'sha1'. The file row store (columnStore RowKind 'file') reads them.
 // ---------------------------------------------------------------------------
@@ -716,6 +726,7 @@ export async function apiSetFileValues(values: FileValueWrite[]): Promise<{ ok: 
 /** The delta since a sequence with its file part (`fileDelta`); the other fields as apiGetDelta. */
 export async function apiGetDeltaWithFiles(since: number): Promise<LoadResult & { fileDelta?: FileDelta }> {
     const res = await projectApi.get('/delta', { params: { since: String(since), files: 'true' } })
+    resetIfStale(res.data)
     return keysToCamel(res.data) as LoadResult & { fileDelta?: FileDelta }
 }
 
@@ -731,9 +742,9 @@ export async function apiCreateInstancesFromFiles(fileIds: number[]): Promise<{ 
 }
 
 // ---------------------------------------------------------------------------
-// Rows by level (opti/sql-changes.md §7 step 2): one set of routes for instance, file and
+// Rows by level: one set of routes for instance, file and
 // subimage rows. `parents` is the index to the level above: an instance's cover file (storage
-// file id), a subimage's file; files have none.
+// file id), a subimage's root file (at any nesting depth); files have none.
 // ---------------------------------------------------------------------------
 
 export type RowLevel = 'instance' | 'file' | 'subimage'
@@ -755,8 +766,14 @@ export type RowBaseBatch = {
     /** file only */
     sizes?: number[]
     kinds?: number[]
-    /** subimage only: the rectangle, fractions 0..1 of the EXIF-rotated frame */
+    /** subimage only: the rectangle, fractions 0..1 of the root file's EXIF-rotated frame */
     x0?: number[]; y0?: number[]; x1?: number[]; y1?: number[]
+    /** subimage only: the direct parent content (the file, or another subimage when nested) */
+    parentIds?: number[]
+    /** subimage only: the label given at creation (e.g. 'face'), null when none */
+    labels?: (string | null)[]
+    /** subimage only: the outline as a flat [x, y, …] list in the same fractions, null for the plain box */
+    polygons?: (number[] | null)[]
     /** first line only */
     total?: number
     level?: RowLevel

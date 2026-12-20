@@ -424,11 +424,11 @@ class LegacyMigrationService:
             detection = detect_db(source_db)
             report.set_detection(detection)
             run_pipeline(detection, source_db, run.dest_path, report, home_db=None)
-            # the migrator writes a v2 data.db; the app opens layout 3 only (step 7)
+            # the migrator writes a v2 data.db; the app opens layout 3 only
             from panoptic.core.databases.layout3.migrate import migrate_project, needs_migration
             if needs_migration(run.dest_path):
                 from panoptic.core.project.conversion import assert_migration_available
-                assert_migration_available(run.dest_path)   # step 7: migration deferred
+                assert_migration_available(run.dest_path)
                 l3 = migrate_project(run.dest_path)
                 report.step(LAYOUT3_STEP, f"data.db migrated in {l3.seconds:.1f} s; backup "
                                           f"{os.path.join(run.dest_path, l3.backup)}")

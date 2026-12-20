@@ -6,7 +6,7 @@
 > One answer was later reversed: **item 9, "ignore the undo queue — the UI will hold a local
 > undo queue unknown to the backend"**. Undo/redo is now owned by the backend and is per
 > author, with a `redoable` fence on the redo stack (`DataWriter.undo/redo`, the `/undo`,
-> `/redo` and `/history` routes). See `versioning_multiuser_undo.md`.
+> `/redo` and `/history` routes). See `opti/datadb/layout.md` §7 rule 7.
 >
 > Reviewed 2026-09-21.
 

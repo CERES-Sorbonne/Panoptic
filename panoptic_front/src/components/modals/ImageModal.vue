@@ -54,7 +54,7 @@ type ImageTarget = ImageIterator | { slot: number, rowKind?: RowKind }
 const navigationHistory: ShallowRef<ImageTarget[]> = ref([])
 const iterator: ShallowRef<ImageTarget> = ref(null)
 
-// Level of a target and of the shown row (opti/sql-changes.md §7 step 4): the modal reads that
+// Level of a target and of the shown row: the modal reads that
 // level's rows and entries; the content below is keyed by it, so its components re-read them.
 function kindOf(target: ImageTarget | null | undefined): RowKind {
     if (!target) return 'instance'

@@ -1,0 +1,294 @@
+<!-- Controls for the cluster map view. Sits in one row above the grid; mutates the shared
+     (per-view, persisted) DendroOptions object directly, like ChartToolbar does. -->
+<script setup lang="ts">
+import { computed } from 'vue'
+import { DendroOptions, SelectOption, VectorType } from '@/data/models'
+import wTT from '@/components/tooltips/withToolTip.vue'
+import NumText from '@/components/utils/NumText.vue'
+import SelectDropdown from '@/components/dropdowns/SelectDropdown.vue'
+import Dropdown from '@/components/dropdowns/Dropdown.vue'
+import RangeInput from '@/components/inputs/RangeInput.vue'
+
+const props = defineProps<{
+    options: DendroOptions
+    vectorTypes: VectorType[]
+    total: number
+    /** Images of the collection without a vector of the chosen type. */
+    missing: number
+    selected: number
+    /** A tree is being computed. */
+    busy: boolean
+    /** The current map is flattened into all its images. */
+    flat: boolean
+}>()
+
+const emits = defineEmits<{
+    (e: 'recompute'): void
+    (e: 'clear-selection'): void
+    (e: 'flatten'): void
+    (e: 'top'): void
+}>()
+
+// Same label as VectorTypeDropdown.
+function vectorName(v: VectorType) {
+    return '' + v.id + ' ' + v.source + '.' + Object.keys(v.params).filter(k => v.params[k]).map(k => k + '_' + v.params[k]).join('_')
+}
+
+const vectorOptions = computed<SelectOption[]>(() => props.vectorTypes.map(v => ({ value: v.id, label: vectorName(v) })))
+
+// null means the first vector type.
+const vectorTypeId = computed(() => props.options.vectorTypeId ?? props.vectorTypes[0]?.id ?? null)
+
+function setVectorType(value: string | number) {
+    props.options.vectorTypeId = Number(value)
+}
+
+const fills: { value: DendroOptions['fill']; label: string }[] = [
+    { value: 'screen', label: 'main.dendro.fill_screen' },
+    { value: 'groups', label: 'main.dendro.fill_groups' },
+]
+
+const splits: { value: DendroOptions['split']; label: string }[] = [
+    { value: 'largest', label: 'main.dendro.split_largest' },
+    { value: 'spread', label: 'main.dendro.split_spread' },
+]
+</script>
+
+<template>
+    <div class="dendro-toolbar">
+        <wTT message="main.dendro.vector_type" :click="false">
+            <div class="vector-select">
+                <SelectDropdown :options="vectorOptions" :model-value="vectorTypeId" :size="11"
+                    :placeholder="$t('main.dendro.no_vector_type')" @update:model-value="setVectorType" />
+            </div>
+        </wTT>
+
+        <Dropdown placement="bottom-start">
+            <template #button>
+                <wTT message="main.dendro.settings" :click="false">
+                    <button class="tool-btn"><i class="bi bi-gear"></i></button>
+                </wTT>
+            </template>
+            <template #popup>
+                <div class="settings">
+                    <wTT message="main.dendro.fill_tooltip" :click="false">
+                        <div class="segmented">
+                            <button v-for="f in fills" :key="f.value" class="seg-btn text"
+                                :class="{ active: props.options.fill === f.value }"
+                                @click="props.options.fill = f.value">{{ $t(f.label) }}</button>
+                        </div>
+                    </wTT>
+
+                    <div v-if="props.options.fill === 'groups'" class="row-setting">
+                        <span class="label">{{ $t('main.dendro.groups_per_map') }}</span>
+                        <RangeInput :min="4" :max="600" :step="1" v-model="props.options.groups" />
+                        <span class="num value">{{ props.options.groups }}</span>
+                    </div>
+
+                    <wTT message="main.dendro.split_tooltip" :click="false">
+                        <div class="segmented">
+                            <button v-for="s in splits" :key="s.value" class="seg-btn text"
+                                :class="{ active: props.options.split === s.value }"
+                                @click="props.options.split = s.value">{{ $t(s.label) }}</button>
+                        </div>
+                    </wTT>
+
+                    <label class="row-setting check">
+                        <input type="checkbox" v-model="props.options.cover" />
+                        <span>{{ $t('main.dendro.cover') }}</span>
+                    </label>
+                    <label class="row-setting check">
+                        <input type="checkbox" v-model="props.options.showCount" />
+                        <span>{{ $t('main.dendro.show_count') }}</span>
+                    </label>
+
+                    <div class="row-setting">
+                        <span class="label">{{ $t('main.dendro.gap') }}</span>
+                        <RangeInput :min="0" :max="30" :step="1" v-model="props.options.gap" />
+                        <span class="num value">{{ props.options.gap }}</span>
+                    </div>
+                    <div class="row-setting">
+                        <span class="label">{{ $t('main.dendro.minimap') }}</span>
+                        <RangeInput :min="0" :max="400" :step="10" v-model="props.options.minimap" />
+                        <span class="num value">{{ props.options.minimap }}</span>
+                    </div>
+
+                    <button class="text-btn" :disabled="props.busy" @click="emits('recompute')">
+                        <i class="bi bi-arrow-clockwise"></i> {{ $t('main.dendro.recompute') }}
+                    </button>
+                </div>
+            </template>
+        </Dropdown>
+
+        <wTT message="main.dendro.flatten" :click="false">
+            <button class="tool-btn" :class="{ active: props.flat }" @click="emits('flatten')">
+                <i class="bi bi-grid-3x3"></i>
+            </button>
+        </wTT>
+        <wTT message="main.dendro.top" :click="false">
+            <button class="tool-btn" @click="emits('top')">
+                <i class="bi bi-house"></i>
+            </button>
+        </wTT>
+
+        <i v-if="props.busy" class="bi bi-hourglass-split busy"></i>
+
+        <div class="flex-grow-1"></div>
+
+        <span v-if="props.missing > 0" class="count missing">
+            <i class="bi bi-exclamation-triangle"></i>
+            <NumText keypath="main.dendro.missing" :values="{ count: props.missing.toLocaleString() }" />
+        </span>
+        <span class="count"><NumText keypath="main.dendro.images" :values="{ count: props.total.toLocaleString() }" /></span>
+
+        <wTT v-if="props.selected > 0" message="main.dendro.clear_selection" :click="false">
+            <button class="sel-chip" @click="emits('clear-selection')">
+                <NumText keypath="main.dendro.selected" :values="{ count: props.selected.toLocaleString() }" />
+                <i class="bi bi-x"></i>
+            </button>
+        </wTT>
+    </div>
+</template>
+
+<style scoped>
+.dendro-toolbar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 2px 4px 4px 0;
+    height: 28px;
+}
+
+.vector-select {
+    min-width: 140px;
+    max-width: 260px;
+}
+
+.segmented {
+    display: inline-flex;
+    border: 1px solid var(--border-color);
+    border-radius: 4px;
+    overflow: hidden;
+}
+
+.seg-btn,
+.tool-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 22px;
+    border: none;
+    background: none;
+    color: var(--grey-text);
+    font-size: 12px;
+    line-height: 1;
+    cursor: pointer;
+}
+
+.seg-btn.text {
+    width: auto;
+    padding: 0 8px;
+    font-size: 11px;
+    white-space: nowrap;
+}
+
+.tool-btn {
+    border: 1px solid var(--border-color);
+    border-radius: 4px;
+}
+
+.seg-btn:hover,
+.tool-btn:hover {
+    background: var(--border-alpha-40);
+}
+
+.seg-btn.active,
+.tool-btn.active {
+    background: var(--primary-light);
+    color: var(--primary);
+}
+
+.settings {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 8px;
+    min-width: 240px;
+    font-size: 12px;
+}
+
+.row-setting {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.row-setting .label {
+    flex-shrink: 0;
+    width: 100px;
+}
+
+.row-setting .value {
+    width: 32px;
+    text-align: right;
+}
+
+.row-setting.check {
+    cursor: pointer;
+    margin: 0;
+}
+
+.text-btn {
+    border: 1px solid var(--border-color);
+    border-radius: 4px;
+    background: none;
+    padding: 2px 8px;
+    font-size: 12px;
+    cursor: pointer;
+}
+
+.text-btn:hover {
+    background: var(--border-alpha-40);
+}
+
+.text-btn:disabled {
+    opacity: 0.4;
+    cursor: default;
+}
+
+.busy {
+    font-size: 12px;
+    color: var(--grey-text);
+}
+
+.count {
+    font-size: 11px;
+    color: var(--grey-text);
+}
+
+.missing {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.sel-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 22px;
+    padding: 0 4px 0 8px;
+    border: 1px solid var(--primary);
+    border-radius: 11px;
+    background: var(--primary-light);
+    color: var(--primary);
+    font-size: 11px;
+    cursor: pointer;
+}
+
+.sel-chip:hover {
+    background: var(--primary);
+    color: #fff;
+}
+</style>

@@ -19,7 +19,7 @@ db files directly, through a Python plugin API. Sources: today's plugin interfac
    the change feed. A function that needs one consistent view reads inside one read
    transaction.
 4. **Same rules as the backend.** Writes to `data.db` go through the plugin API, which follows
-   note 01 §7: a call's writes are one commit, written with the backend's own writer
+   datadb layout §7: a call's writes are one commit, written with the backend's own writer
    (rule 10), with reserved `AUTOINCREMENT` ids. A plugin write is undoable like
    a user's.
 
@@ -45,7 +45,7 @@ The backend and the plugin process exchange JSON messages over the process's std
 
 | message | direction | content |
 |---|---|---|
-| `call` | backend → plugin | call id, function, params, and the context: project folder (the paths of its db files), user, row kind and row ids (note 03 §7), group name |
+| `call` | backend → plugin | call id, function, params, and the context: project folder (the paths of its db files), user, row kind and row ids (datadb/README.md), group name |
 | `progress` | plugin → backend | call id, done / total, a message. Shown in the task panel (note 00 §7.3) |
 | `notify` | plugin → backend | call id, a notification (`Notif`) |
 | `cancel` | backend → plugin | call id. The plugin API raises `TaskCancelled` at the next read, write or progress call |
@@ -67,7 +67,7 @@ event happens, as a task:
 | hook | when | context |
 |---|---|---|
 | `on_import` | new images were added (an import or a rescan) | the new image ids |
-| `on_purge` | images were purged (note 04 §6.6) | the purged image and subimage ids, so the plugin cleans its own stores |
+| `on_erase` | contents were erased (datadb/README.md) | the erased content ids (subcontents included), so the plugin cleans its own stores |
 | `on_project_open` | the project opened | none |
 
 ## 5. The plugin API
@@ -79,12 +79,13 @@ that knows the file layout.
 
 - Schema: properties, property groups, tags, tag lists, folders, file sources.
 - Rows: images (id, hash), files (id, image, folder, name, path, status), instances (id, key,
-  image, file), subimages (id, image, coordinates); the rows of the call's context; the
-  image ids behind a set of rows; the members of a set (one indexed range, note 01 §3, sets).
+  image, file), subcontents (id, parent, root, label, box, polygon; datadb layout §3 notes,
+  subcontents); the rows of the call's context; the
+  image ids behind a set of rows; the rows holding a tag (one indexed range, datadb layout §3, members of a tag).
 - Values: one property's values as a dict or numpy arrays keyed by row id, read from one range
-  of its value table (note 01 §3). For an `image` property, the caller names the level: image
-  or subimage cells. `weighted_multi_tags` cells come as lists of (tag id, weight).
-- Media: vectors of a type for a set of images or subimages (numpy, float32), thumbnails, maps.
+  of its value table (datadb layout §3). For a `file` property, the caller may name the level:
+  root contents (`file`) or subcontents (`subcontent`; the HTTP and plugin API also take `subimage`). `weighted_multi_tags` cells come as lists of (tag id, weight).
+- Media: vectors of a type for a set of contents (numpy, float32), thumbnails, maps.
 - Its own `plugin_data` (note 02 §3).
 
 ### 5.2 Writes
@@ -94,20 +95,19 @@ that knows the file layout.
 - `ensure_tags(property, labels)`, `set_values(property, {row id: value})` for an instance or
   image property (a `tag` property takes one tag id per row here), `set_tags(property,
   {row id: [tag ids]})` for `multi_tags`, `set_weighted_tags(property, {row id: [(tag id,
-  weight)]})` for `weighted_multi_tags`. On an `image` property, `level='subimage'` writes
-  subimage cells instead of image cells.
-- Subimages: `create_subimages([(image id, x0, y0, x1, y1)])` returns the new ids, with the
-  coordinates given in 0..1 or in pixels and rounded by the API (note 01 §3, coordinates);
-  `delete_subimages(ids)`. Then values on the returned ids, as above.
-- Sets: `ensure_set(kind, name)` returns the set's id (a tag of the kind's set list),
-  `add_to_set(kind, set id, row ids)`, `remove_from_set(kind, set id, row ids)`. A detector
-  puts the subimages of its run in a set named after the run.
-- Media: `upsert_vectors(type, {image or subimage id: array})`, maps and their points.
+  weight)]})` for `weighted_multi_tags`. A subcontent is a content: its cells are written like
+  a file's, by its id.
+- Subcontents: `create_subcontents(parents, boxes, labels=None, polygons=None)` returns the
+  new content ids; a parent is a root content or another subcontent; boxes and polygons (flat
+  `[x, y, …]`) in 0..1 of the root's frame, rounded by the API (datadb layout §3, coordinates);
+  `delete_subcontents(ids)` takes their own subcontents with them. `create_subimages` /
+  `delete_subimages` / `subimages` stay as wrappers. Then values on the returned ids, as above.
+- Media: `upsert_vectors(type, {content id: array})`, maps and their points.
 - `plugin_data` get / set.
 
 ### 5.3 How writes reach the file
 
-- A call's `data.db` writes are one commit (note 01 §7, rule 10), with
+- A call's `data.db` writes are one commit (datadb layout §7, rule 10), with
   `commits.source = 'plugin:<name>'` and the user of the call as `author`. The API buffers
   the writes and, when the function returns, writes them with `Writer.commit` in one
   transaction, so the result appears all at once and the whole call is undone as one. A user
@@ -115,8 +115,8 @@ that knows the file layout.
 - Within a call, the tables do not show the plugin's own writes. The API answers from its
   buffer: `ensure_property` called twice in one call returns the same reserved id.
 - There is no partial undo: a call is undone and redone as one. Every delete is undoable,
-  but an undo whose result would break the structure (a unique key a later write took, a
-  folder a later scan filled) is refused whole (note 01 §7 rule 7). Keeping that rare is the
+  but an undo or redo that would give a row back a unique key another row now holds is
+  refused whole (datadb layout §7 rule 7). Keeping that rare is the
   plugin author's job: a function writes one coherent result, and unrelated writes go in
   separate calls.
 - Values are type-checked against the property before they are written (note 05 §3.2), so a

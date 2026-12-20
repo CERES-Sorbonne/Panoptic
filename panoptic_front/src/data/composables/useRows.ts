@@ -17,7 +17,7 @@ export function useRowKind(): RowKind {
     return get ? get() : 'instance'
 }
 
-/** The row source (opti/sql-changes.md §7) of the collection this component shows. */
+/** The row source of the collection this component shows. */
 export function useRowSource(): RowSource {
     return rowSource(useRowKind())
 }

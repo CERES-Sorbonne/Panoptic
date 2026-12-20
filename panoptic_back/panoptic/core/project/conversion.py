@@ -16,9 +16,10 @@ Statuses:
 ``outdated`` is no longer returned (the migration runs at open); the constant stays for the
 front's contract.
 
-Step 7 (reserved system ids): the migration is deferred. It would put old property ids on the
-reserved ids 1-1000, so a v2, v1, old or layout 3 data.db is refused (``incompatible``,
-`MIGRATION_DEFERRED`) and `assert_migration_available` stops every caller of the migration.
+Step 7 (reserved system ids): a v2, v1 or old data.db is migrated with its property and tag
+list ids moved off the reserved ids 1-1000 (`migrate_build.user_id`; project.db and plugin
+properties.json follow, `migrate.move_project_ids`). A layout 3 data.db is still refused
+(``incompatible``, `MIGRATION_DEFERRED`): its upgrade does not move ids yet.
 """
 from __future__ import annotations
 
@@ -30,7 +31,7 @@ import msgspec
 
 from panoptic.core.databases.layout3.migrate import DATA_DB, MigrationError, migrate_project
 from panoptic.core.databases.layout3.migrate_source import (
-    KIND_EMPTY, KIND_LAYOUT3, MIGRATABLE, detect,
+    KIND_EMPTY, KIND_LAYOUT3, KIND_LAYOUT3_V3, MIGRATABLE, detect,
 )
 
 logger = logging.getLogger(__name__)
@@ -44,8 +45,11 @@ MIGRATION_DEFERRED = "migration to layout 5 not available yet"
 
 
 def assert_migration_available(folder) -> None:
-    """Refuse to migrate a data.db until the migration handles the reserved ids (step 7)."""
-    raise MigrationError(f"{folder}: this project's data.db is an older layout; {MIGRATION_DEFERRED}")
+    """Refuse a layout 3 data.db: its upgrade does not move ids off the reserved ones yet
+   . A v2, v1 or older file is migrated (its ids are moved, `migrate_build.user_id`)."""
+    data = Path(folder) / DATA_DB
+    if data.is_file() and detect(data)[0] == KIND_LAYOUT3_V3:
+        raise MigrationError(f"{folder}: this project's data.db is layout 3; {MIGRATION_DEFERRED}")
 
 MIGRATED_WHEN_OPENED = "data DB is migrated to the new layout when the project opens"
 
@@ -72,9 +76,11 @@ def check_project(folder: str | Path) -> ProjectCompatibility:
         return ProjectCompatibility(STATUS_INCOMPATIBLE, f"cannot read the project: {exc}")
     if kind in (KIND_LAYOUT3, KIND_EMPTY):
         return ProjectCompatibility(STATUS_OK)
-    if kind in MIGRATABLE:
+    if kind == KIND_LAYOUT3_V3:
         return ProjectCompatibility(STATUS_INCOMPATIBLE,
-                                    f"data DB is an older layout: {MIGRATION_DEFERRED}")
+                                    f"data DB is layout 3: {MIGRATION_DEFERRED}")
+    if kind in MIGRATABLE:
+        return ProjectCompatibility(STATUS_OK, MIGRATED_WHEN_OPENED)
     suffix = f" (version {version})" if version is not None else ""
     return ProjectCompatibility(STATUS_INCOMPATIBLE,
                                 f"data DB layout is not known to this Panoptic{suffix}")

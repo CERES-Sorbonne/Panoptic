@@ -1,5 +1,5 @@
-"""Layout 3 API adapter, read side: today's shapes, the delta rules, commits and history,
-v2 read bugs not copied, file mode refused (layout3_plan.md step 5)."""
+"""API adapter, read side: the API shapes, the delta rules, commits and history, no undone
+value or dead tag served, file mode refused."""
 import json
 import re
 from datetime import datetime
@@ -11,7 +11,7 @@ import pytest
 from layout3_harness import SHA, make_api, set_values
 from panoptic.core.databases.data.models import Sha1Value, UpsertCommit
 from panoptic.core.databases.layout3 import codec
-from panoptic.core.databases.layout3.adapter import FileModeError, commit_timestamp, local_datetime
+from panoptic.core.databases.layout3.adapter import CommitCounts, FileModeError, commit_timestamp, local_datetime
 from panoptic.core.databases.layout3.errors import WriteError
 from panoptic.core.databases.layout3.schema import write_transaction
 
@@ -101,7 +101,7 @@ def test_image_values_reach_every_instance_of_the_image(api):
 
 def test_system_values(api):
     S = api.S
-    api.conn.execute("UPDATE file_paths SET created_at = 1714744807250 WHERE id = 1")
+    api.conn.execute("UPDATE files SET created_at = 1714744807250 WHERE id = 1")
     api.conn.execute("INSERT INTO instances (id, key, sequence) VALUES (9, 'c', 1)")
     api.conn.execute("INSERT INTO instance_files VALUES (9, 0, 2, NULL)")
     api.w.apply_upsert_commit('import', UpsertCommit(sha1_values={S['width']: [
@@ -124,7 +124,7 @@ def test_system_values(api):
 
 
 def test_v2_read_bugs_are_not_copied(api):
-    """/instances/column served undone values and dangling tag ids (inventory §2, end)."""
+    """/instances/column served undone values and dangling tag ids."""
     P = api.P
     set_values(api, iv=[(P['num'], 1, 5)])
     api.w.undo('alice')
@@ -262,7 +262,7 @@ def test_delta_group_delete_and_schema_upserts(api):
 
 def test_a_deleted_group_is_hidden_from_its_properties_and_back_on_undo(api):
     """A reference to a deleted schema row reads as absent; the row keeps it, so the undo of
-    the delete brings the link back, in reads and in the delta (datadb-deletions.md §4 A)."""
+    the delete brings the link back, in reads and in the delta (layout §3 notes, references)."""
     g = api.w.allocate('property_groups', 1)[0]
     api.w.upsert({'property_groups': [{'id': g, 'name': 'G'}],
                   'properties': [{'id': api.P['num'], 'property_group_id': g}]}, author='alice')
@@ -370,6 +370,27 @@ def test_history_counts_and_scopes(api):
     assert entry['id'] not in [e['id'] for e in api.a.history('alice')['undo']]
 
 
+def test_history_counts_are_kept_per_commit_until_cleared(api):
+    P, T = api.P, api.T
+    set_values(api, iv=[(P['num'], 1, 1), (P['tags'], 1, [T['a'], T['b']])])
+    cid = api.a.history('alice')['undo'][-1]['id']
+    counts, loads = CommitCounts(), []
+
+    def load(ids):
+        loads.append(list(ids))
+        return api.a.commit_counts(ids)
+
+    assert api.a.get_commit_stats([cid], counts) == api.a.get_commit_stats([cid])
+    assert counts.get([cid], load) and loads == []          # counted once, then kept
+    api.conn.execute("DELETE FROM entity_log WHERE commit_id = ? AND table_id IN (4, 5)", (cid,))
+    counts.clear()                                           # what an erase or compaction does
+    assert api.a.get_commit_stats([cid], counts)[cid] == {'tags': 0, 'values': 1}
+
+    stale = CommitCounts()                                   # a count read before a clear is not kept
+    stale.get([cid], lambda ids: (stale.clear(), api.a.commit_counts(ids))[1])
+    assert stale.get([cid], load) and loads == [[cid]]
+
+
 # ---------------------------------------------------------------------------------------------
 # images, paths, counts
 
@@ -379,8 +400,8 @@ def test_image_refs_and_local_paths(tmp_path):
         cur.execute("INSERT INTO file_sources (id, dtype, name, root_url, sequence) "
                     "VALUES (2, 'iiif', 'Manifest', 'https://ex.org/m.json', ?)", (seq,))
         cur.execute("INSERT INTO folders (id, source_id, parent, name, status, sequence) VALUES (3, 2, NULL, '', 0, ?)", (seq,))
-        cur.execute("INSERT INTO files (id, kind, hash, size, sequence) VALUES (5, 1, ?, 0, ?)", (codec.hash_from_hex(SHA[4]), seq))
-        cur.execute("INSERT INTO file_paths (id, folder_id, file_id, name, size, mtime, created_at, status, sequence) "
+        cur.execute("INSERT INTO contents (id, kind, hash, size, sequence) VALUES (5, 1, ?, 0, ?)", (codec.hash_from_hex(SHA[4]), seq))
+        cur.execute("INSERT INTO files (id, folder_id, content_id, name, size, mtime, created_at, status, sequence) "
                     "VALUES (5, 3, 5, 'https://ex.org/img/full/max/0/default.jpg', 0, 0, 0, 0, ?)", (seq,))
     assert api.a.resolve_image_ref(SHA[1]) == {'kind': 'local', 'path': '/data/photos/sub/f2.jpg'}
     assert api.a.resolve_image_ref(SHA[4]) == {'kind': 'iiif', 'url': 'https://ex.org/img/full/max/0/default.jpg',

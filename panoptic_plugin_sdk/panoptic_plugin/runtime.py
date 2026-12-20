@@ -352,7 +352,7 @@ class PluginRuntime:
                 result = await fn(ctx, **kwargs)
             else:
                 # a sync action call is one write unit, one commit (09 §5.3); async actions are
-                # not (their writes are one unit per commit(): see layout3_plan.md step 7b)
+                # not (their writes are one unit per commit())
                 result = await self.loop.run_in_executor(
                     self.executor, functools.partial(self._in_unit, ctx.user_id, fn, ctx, **kwargs))
             return result_from_any(result)

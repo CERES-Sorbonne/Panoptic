@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import sqlite3
 import orjson
 from sys import platform
 from typing import Any, Iterable, Optional
@@ -57,7 +58,7 @@ def _dep(project_id: str) -> Project:
 class _write_errors:
     """A refused write becomes an HTTP error the front shows as a notification (its axios
     interceptor): 409 for a conflict (undo / redo whose result would break the structure,
-    01 §3 deletes, references), 400 for any other refused write (rule 9). Nothing was
+    layout §3 deletes, references), 400 for any other refused write (rule 9). Nothing was
     written in either case."""
 
     def __enter__(self):
@@ -70,7 +71,16 @@ class _write_errors:
             raise HTTPException(409, f'Refused: {exc}') from exc
         if issubclass(exc_type, WriteError):
             raise HTTPException(400, f'Refused: {exc}') from exc
+        if issubclass(exc_type, sqlite3.OperationalError) and _is_lock_error(exc):
+            # another write held data.db past busy_timeout: nothing was written, try again
+            raise HTTPException(503, 'The project is busy with another write, try again',
+                                headers={'Retry-After': '2'}) from exc
         return False
+
+
+def _is_lock_error(exc: sqlite3.OperationalError) -> bool:
+    msg = str(exc)
+    return 'database is locked' in msg or 'database is busy' in msg
 
 
 _TRACKING_FIELDS = frozenset({'commit_id', 'operation'})
@@ -317,12 +327,17 @@ def get_delta(
     `levels=instance,file,subimage` adds `level_deltas`: `{level: {<base fields of
     /rows/{level}/base>, removed, values, empty_values}}` (file_reads.level_delta).
 
-    Asking `since=S` tells that the client applied everything up to S: the tombstones it has
-    seen may be dropped (01 §7 readers rule 4, `Project.client_caught_up`).
+    Asking `since=S` tells that the client applied everything up to S: the dead cells it has
+    seen may be erased (layout §7 readers rule 4, `Project.client_caught_up`). When `since` is
+    older than the erased dead cells, the answer is `{"reset": true}`: the client reloads.
     """
     def _parse(s: str | None) -> list[int] | None:
         return [int(x) for x in s.split(',') if x] if s else None
 
+    if project.delta_floor.stale(since):
+        # deletes after `since` may have no dead row left (erased at project open or below
+        # the clients' floor): the client cannot catch up by delta and reloads
+        return _json({'reset': True})
     project.client_caught_up(connection_id, since)
     with project._data_reader() as reader, reader.snapshot():
         result = reader.delta_result(
@@ -407,6 +422,7 @@ def get_tag_counts(property_id: int | None = None, level: str = 'instance',
     from panoptic.core.databases.layout3 import file_reads
     if level == 'instance':
         return project.get_tag_counts(property_id=property_id)
+    level = file_reads.http_level(level)
     if level not in file_reads.LEVELS:
         raise HTTPException(400, f'Unknown level {level!r}')
     with project._data_reader() as reader:
@@ -441,6 +457,7 @@ def get_folder_counts(level: str = 'instance', project: Project = Depends(_dep))
     from panoptic.core.databases.layout3 import file_reads
     if level == 'instance':
         return project.count_instances_per_folder()
+    level = file_reads.http_level(level)
     if level not in file_reads.LEVELS:
         raise HTTPException(400, f'Unknown level {level!r}')
     with project._data_reader() as reader:
@@ -594,9 +611,9 @@ def resync_file_source(req: _IdRequest, project: Project = Depends(_dep)):
 
 @project_router.delete('/folder')
 def delete_folder(folder_id: int, project: Project = Depends(_dep), user_id: str = None):
-    # D23 / D24: the folders, their files, the instances of those files and the images left
-    # unused leave in one undoable commit of the user (media kept until erase_deleted). The
-    # frontend full-reloads: it cannot drop instances from a delta.
+    # the folders, their files and the contents they leave unused leave in one undoable
+    # commit of the user (media kept until erase_deleted); instances stay. The frontend
+    # full-reloads.
     with _write_errors():
         project.delete_folders([folder_id], author=user_id)
     return {'ok': True, 'reload': True}
@@ -604,7 +621,7 @@ def delete_folder(folder_id: int, project: Project = Depends(_dep), user_id: str
 
 @project_router.delete('/file_source')
 def delete_file_source(source_id: int, project: Project = Depends(_dep), user_id: str = None):
-    # one undoable commit, as a folder delete (D23)
+    # one undoable commit, as a folder delete
     with _write_errors():
         project.delete_file_sources([source_id], author=user_id)
     return {'ok': True, 'reload': True}
@@ -682,8 +699,8 @@ def stream_instances_base(project: Project = Depends(_dep)):
 
 
 # ---------------------------------------------------------------------------
-# Files by id (opti/sql-changes.md §6 step 2). Here `file_id` is the storage file (one per
-# hash, `files.id`), not a path as in the instance routes; a file property has API mode 'sha1'.
+# Files by id. Here `file_id` is a content (one per
+# hash, `contents.id`), not a file (path) as in the instance routes; a file property has API mode 'sha1'.
 # ---------------------------------------------------------------------------
 
 @project_router.get('/files/base')
@@ -767,7 +784,7 @@ def write_file_values(req: FileValuesWriteRequest, project: Project = Depends(_d
         if p.mode != 'sha1':
             raise HTTPException(400, f'Property {pid} is not a file property')
     with project._data_reader() as reader:
-        hashes = reader.reader.file_hashes({v.file_id for v in req.values})
+        hashes = reader.reader.content_hashes({v.file_id for v in req.values})
     unknown = sorted({v.file_id for v in req.values} - set(hashes))
     if unknown:
         raise HTTPException(400, f'Unknown files: {unknown[:20]}')
@@ -791,38 +808,39 @@ def create_instances_from_files(req: CreateInstancesRequest, project: Project = 
     """One new instance per file id (in the given order, duplicates once), cover = that file,
     with its first path (present first; none when the file has no path). One undoable commit.
     Returns `{ids}`, the new instance ids in the same order. 400 for an unknown file."""
-    file_ids = list(dict.fromkeys(req.file_ids))
-    if not file_ids:
+    content_ids = list(dict.fromkeys(req.file_ids))
+    if not content_ids:
         return {'ids': []}
     with project._data_reader() as reader:
-        hashes = reader.reader.file_hashes(set(file_ids))
+        hashes = reader.reader.content_hashes(set(content_ids))
         first: dict[int, int] = {}
-        for path_id, fid in reader.conn.execute(
-                "SELECT id, file_id FROM file_paths WHERE file_id IN (SELECT value FROM json_each(?)) "
-                "ORDER BY status, id", (orjson.dumps(file_ids).decode(),)):
-            first.setdefault(fid, path_id)
-    unknown = [f for f in file_ids if f not in hashes]
+        for file_id, cid in reader.conn.execute(
+                "SELECT id, content_id FROM files WHERE deleted = 0 AND content_id IN "
+                "(SELECT value FROM json_each(?)) ORDER BY status, id", (orjson.dumps(content_ids).decode(),)):
+            first.setdefault(cid, file_id)
+    unknown = [f for f in content_ids if f not in hashes]
     if unknown:
         raise HTTPException(400, f'Unknown files: {unknown[:20]}')
-    ids = project.allocate_instances(len(file_ids))
+    ids = project.allocate_instances(len(content_ids))
     if isinstance(ids, int):
         ids = range(ids, ids + 1)
     ids = list(ids)
     commit = UpsertCommit()
-    for iid, fid in zip(ids, file_ids):
-        commit.instances[iid] = Instance(id=iid, file_id=first.get(fid), sha1=hashes[fid])
+    for iid, cid in zip(ids, content_ids):
+        commit.instances[iid] = Instance(id=iid, file_id=first.get(cid), sha1=hashes[cid])
     with _write_errors():
         project.apply_upsert_commit('ui', commit, author=user_id)
     return {'ids': ids}
 
 
 # ---------------------------------------------------------------------------
-# Rows by level (opti/sql-changes.md §7 step 2): one set of routes for instance, file and
+# Rows by level: one set of routes for instance, file and
 # subimage rows. Shapes in layout3/file_reads.py (`rows_base_lines`, `rows_column_lines`).
 # ---------------------------------------------------------------------------
 
 def _level(level: str) -> str:
     from panoptic.core.databases.layout3 import file_reads
+    level = file_reads.http_level(level)
     if level not in file_reads.LEVELS:
         raise HTTPException(404, f'Unknown level {level!r}')
     return level
@@ -1194,7 +1212,7 @@ def delete_commit_route(req: DeleteRequest, project: Project = Depends(_dep), us
     touched.update(v.property_id for v in req.empty_file_values)
     _readonly_guard(project, (i for i in touched if i is not None), existing)
 
-    # One user action, one undoable commit (D23): the instances (with the images left unused)
+    # One user action, one undoable commit: the instances (with the images left unused)
     # and the properties, tags and groups. The frontend full-reloads after an instance delete:
     # it cannot drop instances from a delta.
     commit = DeleteCommit(instances=set(req.empty_instances), properties=set(req.empty_properties),
@@ -1214,8 +1232,9 @@ def _commit_info(c) -> dict:
 @project_router.post('/undo')
 def undo_route(project: Project = Depends(_dep), user_id: str = None):
     """Undo the caller's own most recent still-active commit. Commits authored by other users
-    are never touched: selective undo is per-author (01 §7 rule 6). An undo whose result
-    would break the structure is refused with 409 (ConflictError), nothing written."""
+    are never touched: selective undo is per-author (layout §7 rule 6). A deleted row keeps its
+    unique key while undo can bring it back, so an undo does not break one; a result the
+    writer still refuses answers 409 (ConflictError), nothing written."""
     with _write_errors():
         commit = project.undo(author=user_id)
     if commit is None:
@@ -1228,7 +1247,7 @@ def redo_route(project: Project = Depends(_dep), user_id: str = None):
     """Redo the caller's own oldest undone commit (LIFO against undo). Per-author, as above.
 
     A commit the caller superseded with a later edit is no longer on the redo stack — that
-    branch ended when they edited again (01 §7 rule 6). A conflicting redo is refused with
+    branch ended when they edited again (layout §7 rule 6). A conflicting redo is refused with
     409, as undo."""
     with _write_errors():
         commit = project.redo(author=user_id)
@@ -1297,7 +1316,8 @@ def set_commit_active_route(req: _CommitActiveRequest, project: Project = Depend
 @project_router.post('/compact')
 def compact_route(req: _IdRequest, project: Project = Depends(_dep)):
     """Fold all commits up to and including req.id into the frozen baseline (irreversible)."""
-    project.compact(req.id)
+    with _write_errors():
+        project.compact(req.id)
     return {'ok': True}
 
 
@@ -1411,7 +1431,7 @@ def dismiss_finished_tasks(project: Project = Depends(_dep)):
 
 class ActionContextRequest(BaseModel):
     instance_ids: list[int] | None = None
-    file_ids: list[int] | None = None   # files (`files.id`) selected at the file level
+    file_ids: list[int] | None = None   # contents (`contents.id`, the API's files) selected at the file level
     subimage_ids: list[int] | None = None   # subimages selected at the subimage level
     group_name: str | None = None
     ui_inputs: dict = {}
@@ -1434,8 +1454,8 @@ def _fill_context_files(project: Project, ctx: ActionContext) -> None:
         if not ctx.file_ids and ctx.subimage_ids:
             ctx.file_ids = file_reads.subimage_files(a, ctx.subimage_ids)
         elif not ctx.file_ids:
-            ctx.file_ids = l5.cover_files(a.reader, list(dict.fromkeys(ctx.instance_ids)))
-        hashes = a.reader.file_hashes(ctx.file_ids)
+            ctx.file_ids = l5.cover_contents(a.reader, list(dict.fromkeys(ctx.instance_ids)))
+        hashes = a.reader.content_hashes(ctx.file_ids)
     ctx.sha1s = [hashes[f] for f in ctx.file_ids if f in hashes]
 
 
@@ -1650,6 +1670,19 @@ def get_vector_types(project: Project = Depends(_dep)):
     return _json(project.get_vector_types())
 
 
+class _DendroTreeRequest(BaseModel):
+    vector_type_id: int
+    sha1s: list[str]
+    force: bool = False
+
+
+@project_router.post('/dendro/tree')
+def dendro_tree(req: _DendroTreeRequest, project: Project = Depends(_dep)):
+    from panoptic.core.dendro.cache import tree_response
+    data = tree_response(project, req.vector_type_id, req.sha1s, req.force)
+    return Response(content=data, media_type='application/octet-stream')
+
+
 @project_router.get('/vector_stats')
 def get_vector_stats(project: Project = Depends(_dep)):
     return _json(project.get_vector_stats())
@@ -1824,7 +1857,7 @@ def merge_tags_route(req: _TagMergeRequest, project: Project = Depends(_dep), us
                                   value=sorted(new_tag_set), commit_id=0, operation=OP_UPDATE)
                 )
 
-    # one undo unit: both commits share one group_id (D4-style grouping)
+    # one undo unit: both commits share one group_id
     with _write_errors(), write_group() as group:
         if upsert.tags or upsert.instance_values or upsert.sha1_values:
             project.apply_upsert_commit('ui', upsert, author=user_id, group=group)
@@ -1874,42 +1907,6 @@ def set_default_vectors(req: _IdRequest, project: Project = Depends(_dep)):
     project.set_user_defaults(UserDefaults(user_id='system', key='default_vector_id', data=req.id))
     vector_types = project.get_vector_types()
     return _json({'vector_types': vector_types, 'default_vector_id': req.id})
-
-
-# ---------------------------------------------------------------------------
-# Delete empty instance clones
-# ---------------------------------------------------------------------------
-
-@project_router.post('/delete_empty_clones')  # TODO: needs testing
-def delete_empty_clones_route(project: Project = Depends(_dep)):
-    from collections import defaultdict
-
-    all_instances = project.get_instances()
-
-    # An instance is "empty" if no InstanceValue references it
-    non_empty_ids = {v.instance_id for v in project.get_instance_values()}
-    # Also treat instances whose sha1 has stored values as non-empty
-    sha1s_with_values = {v.sha1 for v in project.get_sha1_values()}
-    non_empty_ids |= {i.id for i in all_instances if i.sha1 and i.sha1 in sha1s_with_values}
-
-    empty_insts = [i for i in all_instances if i.id not in non_empty_ids]
-
-    # Group by sha1 and delete all but the lowest id per group
-    sha1_groups: dict[str, list[int]] = defaultdict(list)
-    for inst in empty_insts:
-        if inst.sha1:
-            sha1_groups[inst.sha1].append(inst.id)
-
-    to_delete: set[int] = set()
-    for ids in sha1_groups.values():
-        if len(ids) > 1:
-            to_delete.update(sorted(ids)[1:])
-
-    if to_delete:
-        with _write_errors():
-            project.delete_instances(list(to_delete))
-
-    return {'deleted': len(to_delete), 'reload': bool(to_delete)}
 
 
 # ---------------------------------------------------------------------------
@@ -1995,7 +1992,7 @@ def export_route(req: _ExportRequest, project: Project = Depends(_dep)):
         copy_images=req.export_images,
         key=req.key,
         level=req.level,
-        file_ids=req.file_ids,
+        content_ids=req.file_ids,
         file_id_column=req.file_id_column,
     )
     # Try to reveal the folder in the file manager (best-effort, non-blocking)

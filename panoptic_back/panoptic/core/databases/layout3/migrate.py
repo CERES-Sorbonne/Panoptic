@@ -1,5 +1,4 @@
-"""Migration of a project's data.db to the current layout, 5 (layout3_plan.md step 6, D12;
-opti/sql-changes.md step 4).
+"""Migration of an older Panoptic project's data DB to the current layout.
 
 Entry points (called by `Project.start`, `conversion.py` and the legacy flow):
 
@@ -15,7 +14,7 @@ checks it, writes the report `data.db.migration-<ts>.json`, then swaps it in wit
 not touched before the swap (only its WAL is folded into it and it leaves WAL mode, which
 does not change its content, so that no stale `-wal` lies next to the new file; this also
 refuses a file another process still has open). project.db and media.db are not
-changed (D3); project.db's id registry is read, read-only, to set `sqlite_sequence` (D14).
+changed; project.db's id registry is read, read-only, to set `sqlite_sequence`.
 
 How older projects reach layout 3, end to end:
 
@@ -56,9 +55,9 @@ DATA_DB = 'data.db'
 _COUNTED_V2 = ('commits', 'entity_log', 'file_sources', 'folders', 'files', 'instances',
                'properties', 'property_groups', 'tags', 'instance_values', 'sha1_values',
                'file_values', 'instance_tag_values', 'sha1_tag_values')
-_COUNTED_L3 = ('commits', 'entity_log', 'file_sources', 'folders', 'file_paths', 'instances', 'files',
+_COUNTED_L3 = ('commits', 'entity_log', 'file_sources', 'folders', 'files', 'instances', 'contents',
                'properties', 'property_groups', 'tags', 'tag_lists', 'instance_values',
-               'file_values', 'instance_tag_values', 'file_tag_values')
+               'content_values', 'instance_tag_values', 'content_tag_values')
 
 
 def needs_migration(folder) -> bool:
@@ -96,8 +95,15 @@ def read_registry(project_db) -> dict:
 
 
 def _counts(conn, tables) -> dict:
-    have = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
-    return {t: conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in tables if t in have}
+    from panoptic.core.databases.layout3.reader import live_count
+    have = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type IN ('table', 'view')")}
+    fast = {r[0][:-5] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'index' AND name LIKE '%\\_dead' ESCAPE '\\'")}
+    def count(t):   # a layout 8 table has dead rows; a v2 one has no `deleted`
+        if t in fast and t in ('contents', 'files', 'instances', 'tags'):
+            return live_count(conn, t)
+        live = " WHERE deleted = 0" if any(r[1] == 'deleted' for r in conn.execute(f"PRAGMA table_info({t})")) else ""
+        return conn.execute(f"SELECT COUNT(*) FROM {t}{live}").fetchone()[0]
+    return {t: count(t) for t in tables if t in have}
 
 
 def _file_size(path: Path) -> int:
@@ -122,7 +128,7 @@ def migrate_file(src, dst, *, project_db=None, stat_files: bool = True,
         report.source_kind, report.source_version = source.kind, source.version
         report.notes.extend(source.notes)
         report.counts_before = _counts(source.conn, _COUNTED_V2)
-        conn = open_data_db(dst, sets=False)   # the builder creates them last
+        conn = open_data_db(dst)   # with its system rows: v2 ids move off the reserved ones
         try:
             builder = Builder(source, conn, report,
                               registry=read_registry(project_db), stat_files=stat_files)
@@ -183,6 +189,95 @@ def _checkpoint_away(path: Path) -> None:
             p.unlink()
 
 
+# Where the project's other files hold property ids (the front's tab state, its saved
+# defaults, a plugin's properties.json): fields holding one id, lists of ids, maps keyed by id.
+_ID_FIELDS = frozenset({'propertyId', 'timePropertyId', 'paintPropertyId'})
+_ID_LISTS = frozenset({'groupBy', 'sortBy'})
+_ID_KEYED = frozenset({'visibleProperties', 'propertyOptions', 'properties'})
+_ID_KEYED_IN = {'options': frozenset({'sortState', 'groupState'})}
+
+
+def move_ids_in_json(value, ids: dict, parent: str | None = None):
+    """`value` (parsed JSON) with every property id it holds replaced by `ids[old]`. An id
+    `ids` does not know is kept."""
+    def one(v):
+        return ids.get(v, v) if isinstance(v, int) and not isinstance(v, bool) else v
+
+    def key(k):
+        return str(ids.get(int(k), int(k))) if isinstance(k, str) and k.isdigit() else k
+
+    if isinstance(value, list):
+        return [move_ids_in_json(v, ids, parent) for v in value]
+    if not isinstance(value, dict):
+        return value
+    out = {}
+    for k, v in value.items():
+        if k in _ID_FIELDS:
+            out[k] = one(v)
+        elif k in _ID_LISTS and isinstance(v, list):
+            out[k] = [one(x) for x in v]
+        elif isinstance(v, dict) and (k in _ID_KEYED or parent in _ID_KEYED_IN.get(k, ())):
+            out[k] = {key(kk): move_ids_in_json(vv, ids, kk) for kk, vv in v.items()}
+        else:
+            out[k] = move_ids_in_json(v, ids, k)
+    return out
+
+
+def move_project_ids(folder: Path, ids: dict, stamp: str) -> list[str]:
+    """Give project.db (tab states, user defaults) and each `plugin_data/*/properties.json`
+    the new property ids of a migrated data.db. Each changed file is first copied to
+    `<name>.backup-<stamp>`. Returns the files changed."""
+    ids = {int(k): v for k, v in ids.items() if int(k) != v}
+    moved = []
+    if not ids:
+        return moved
+    project_db = folder / 'project.db'
+    if project_db.is_file():
+        conn = sqlite3.connect(str(project_db), isolation_level=None, timeout=5)
+        try:
+            tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+            updates = []
+            for table, key_cols, col in (('tab_data', ('id',), 'state'),
+                                         ('user_defaults', ('user_id', 'key'), 'data')):
+                if table not in tables:
+                    continue
+                for row in conn.execute(f"SELECT {', '.join(key_cols)}, {col} FROM {table}"):
+                    *keys, text = row
+                    try:
+                        data = json.loads(text)
+                    except (TypeError, ValueError):
+                        continue
+                    new = move_ids_in_json(data, ids)
+                    if new != data:
+                        where = ' AND '.join(f"{c} = ?" for c in key_cols)
+                        updates.append((f"UPDATE {table} SET {col} = ? WHERE {where}",
+                                        (json.dumps(new, ensure_ascii=False), *keys)))
+            if updates:
+                _backup(project_db, folder / f"project.db.backup-{stamp}")
+                conn.execute("BEGIN IMMEDIATE")
+                for sql, args in updates:
+                    conn.execute(sql, args)
+                conn.execute("COMMIT")
+                moved.append('project.db')
+        finally:
+            conn.close()
+    for path in sorted((folder / 'plugin_data').glob('*/properties.json')):
+        try:
+            data = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict) or not isinstance(data.get('properties'), dict):
+            continue
+        # {"properties": {name: id}, ...}: the plugin adopts these ids once
+        new = {**data, 'properties': {k: ids.get(v, v) if isinstance(v, int) else v
+                                      for k, v in data['properties'].items()}}
+        if new != data:
+            path.with_name(f"properties.json.backup-{stamp}").write_text(path.read_text())
+            path.write_text(json.dumps(new, ensure_ascii=False))
+            moved.append(str(path.relative_to(folder)))
+    return moved
+
+
 def backup_paths(folder: Path) -> tuple[Path, Path]:
     """A free `data.db.backup-<ts>` name in the folder and its report's path."""
     stamp = datetime.now().strftime('%Y%m%d-%H%M%S')
@@ -198,11 +293,46 @@ def write_report(path: Path, report: MigrationReport) -> None:
     path.write_text(json.dumps(report.to_json(), indent=1, ensure_ascii=False, default=str) + '\n')
 
 
+LOCK = f"{DATA_DB}.migration.lock"
+
+
 def migrate_project(folder, *, stat_files: bool = True) -> MigrationReport:
     """Migrate the folder's data.db to layout 3, in place. The caller makes sure the project is
     not loaded. Returns the report (also written next to the backup). Raises `MigrationError`
-    with the old data.db untouched."""
+    with the old data.db untouched, also when another migration of the folder is running (a
+    lock on `data.db.migration.lock`: two at once would each copy the file and delete the
+    other's work)."""
     folder = Path(folder)
+    lock = open(folder / LOCK, 'a+b')
+    try:
+        if not _try_lock(lock):
+            raise MigrationError(f"{folder}: a migration of this project is already running")
+        return _migrate_project(folder, stat_files)
+    finally:
+        lock.close()   # releases the lock; the empty file stays (deleting it could race)
+
+
+def _try_lock(f) -> bool:
+    """An exclusive, non-blocking lock on the open file `f`, held until it is closed (also
+    when the process dies)."""
+    try:
+        import fcntl
+    except ImportError:   # Windows
+        import msvcrt
+        try:
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+            return True
+        except OSError:
+            return False
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except BlockingIOError:
+        return False
+
+
+def _migrate_project(folder: Path, stat_files: bool) -> MigrationReport:
     data = folder / DATA_DB
     if not data.is_file():
         raise MigrationError(f"{folder} has no {DATA_DB}")
@@ -228,9 +358,11 @@ def migrate_project(folder, *, stat_files: bool = True) -> MigrationReport:
                      report=report)
         report.source = str(data)
         report.size_before = _file_size(data)
-        write_report(report_path, report)
         _checkpoint_away(data)
         os.replace(tmp, data)
+        # data.db is the new one: the project's other files follow its property ids
+        report.moved_files = move_project_ids(folder, report.property_ids, backup.name.split('.backup-')[1])
+        write_report(report_path, report)
     except BaseException:
         # the old data.db is untouched: drop what this attempt made
         _remove_db(tmp)

@@ -30,7 +30,7 @@ function makeRowStub(rowKind: 'instance' | 'file' | 'subimage') {
         masks: new Map<string, Set<number>>(),
         ticks: {} as { [ns: string]: number },
         // Instance rows: per slot the file id of the cover file, and the properties read
-        // through it from the file rows (views, opti/sql-changes.md §7).
+        // through it from the file rows (views).
         coverFileIds: new Int32Array(0),
         views: new Set<number>(),
         // Subimage rows: x0, y0, x1, y1 per slot.

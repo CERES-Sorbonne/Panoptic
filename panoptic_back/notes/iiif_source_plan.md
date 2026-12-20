@@ -64,7 +64,7 @@ We mirror this directly as nested Folders, with Files at the Canvas level.
 
 ### Architecture Docs (read these first)
 - `notes/project2_architecture.md` — thread model, connection lifetime, fastapi bridge
-- `notes/file_property_mode.md` — file-level vs sha1-level properties (relevant for IIIF metadata)
+- property mode `file` — values on contents, not on instances (`opti/datadb/README.md`)
 - `notes/routes_reference.md` — all existing REST endpoints
 
 ---
@@ -181,7 +181,7 @@ Hook into `on_instance_import` to extract and store IIIF metadata as file proper
 | `metadata` array | per-key properties | string |
 | `navDate` | `iiif:date` | date |
 
-Store these as `file`-mode properties (see `file_property_mode.md`) so they are per-instance rather than per-sha1 — two IIIF sources could have different metadata for the same image.
+Store these as `file`-mode properties so they are per-instance rather than per-sha1 — two IIIF sources could have different metadata for the same image.
 
 ---
 

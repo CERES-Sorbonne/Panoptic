@@ -108,16 +108,17 @@ def test_routes_scope_all_shows_other_authors(project):
     everyone = _body(get_history(project, user_id='u1', scope='all'))
     assert len(mine['undo']) == 2                     # the property + u1's value
     # Everyone's list adds u2's value and the authorless commits the project writes at
-    # creation (the system properties) and at import (D5), which belong to no user's stack.
+    # creation (the system properties) and at import, which belong to no user's stack.
     assert [(e['source'], e['own']) for e in everyone['undo']] == [
         ('system', False), ('import', False), ('ui', True), ('ui', True), ('ui', False)]
 
 
-def test_routes_repeated_identical_write_adds_no_history(project):
+def test_routes_repeated_identical_write_is_its_own_history_step(project):
     from panoptic.routes.project_routes import get_history
 
     pid = _new_prop(project)
     _set_value(project, 'same', prop=pid)
     before = len(_body(get_history(project, user_id='u1'))['undo'])
     _set_value(project, 'same', prop=pid)
-    assert len(_body(get_history(project, user_id='u1'))['undo']) == before
+    # intent, not diff: the second write asserts the value, so it outlives an undo of the first
+    assert len(_body(get_history(project, user_id='u1'))['undo']) == before + 1

@@ -214,6 +214,7 @@ mini/
 # headless test suite build output
 panoptic_front/test/group/.build/
 panoptic_front/test/map/.build/
+panoptic_front/test/dendro/.build/
 
 # local tool/editor state
 .obsidian/
@@ -222,3 +223,4 @@ panoptic_front/test/map/.build/
 
 # bench payloads (data.db + stream files, rebuilt by bench/collection/load.sh)
 bench/collection/results/load/*/
+bench/collection/results/datadb/*.db

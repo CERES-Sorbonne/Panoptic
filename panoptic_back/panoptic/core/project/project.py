@@ -8,10 +8,10 @@ from pathlib import Path
 from typing import Callable, Iterator, List, Optional, Union
 
 from panoptic.core.databases.layout3 import compaction, migrate, vacuum
-from panoptic.core.databases.layout3.adapter import Adapter
+from panoptic.core.databases.layout3.adapter import Adapter, CommitCounts
 from panoptic.core.databases.layout3.adapter_writes import ApiWriter
 from panoptic.core.databases.layout3.errors import WriteError
-from panoptic.core.databases.layout3.reader import TombstoneFloor, drop_tombstones
+from panoptic.core.databases.layout3.reader import DeltaFloor, erase_dead_cells
 from panoptic.core.databases.layout3.migrate_source import KIND_LAYOUT3_V3
 from panoptic.core.databases.layout3.schema import ensure_system_rows, open_data_db
 from panoptic.core.databases.media.create import datastore_desc
@@ -40,8 +40,8 @@ LEGACY_THUMBNAIL_SIZES = {'small': 128, 'medium': 256, 'large': 1024}
 #: name of the empty local file source a new project starts with (as v2)
 DEFAULT_LOCAL_SOURCE = 'local_filesystem'
 
-#: seconds between two tombstone cleanups below the clients' floor while the backend runs
-TOMBSTONE_DROP_INTERVAL = 60.0
+#: seconds between two dead-cell erases below the clients' floor while the backend runs
+DEAD_CELL_ERASE_INTERVAL = 60.0
 
 
 class Project:
@@ -81,11 +81,12 @@ class Project:
 
         # Set by start() when it migrated / upgraded data.db to layout 5: {'report', 'backup', 'seconds'}
         self.migration: dict | None = None
-        # Tombstone cleanup while the backend runs (01 §7 readers rule 4): the lowest sequence
+        # Dead-cell erase while the backend runs (layout §7 readers rule 4): the lowest sequence
         # every connected client has caught up to
-        self.tombstone_floor = TombstoneFloor()
-        self._tombstones_dropped_at = 0.0
-        self._tombstone_lock = threading.Lock()
+        self.delta_floor = DeltaFloor()
+        self._dead_cells_erased_at = 0.0
+        self._dead_cell_lock = threading.Lock()
+        self._commit_counts = CommitCounts()   # /history; cleared by every compaction and erase
 
     # ------------------------------------------------------------------
     # Lifecycle
@@ -99,7 +100,7 @@ class Project:
         erased = self._open_data_db()
         self._media = MediaDB(str(self.media_db_path), datastore_desc)
         self._media.start()
-        if erased:   # media of images a resumed compaction erased (01 §7 rule 11)
+        if erased:   # media of images a resumed compaction erased (layout §7 rule 11)
             self._media.delete_media_for_sha1s(erased)
         self._ensure_default_image_types()
         self._image_types = self._media.get_image_types()
@@ -118,16 +119,16 @@ class Project:
         """Bring data.db to layout 5 before anything reads it, then the open-time upkeep.
 
         - A layout 3 data.db is upgraded in place (`upgrade.upgrade_project`); a v2, v1 or
-          older data.db is migrated in place (`migrate.migrate_project`, D12): the
+          older data.db is migrated in place (`migrate.migrate_project`): the
           original is kept as `data.db.backup-<ts>`, the report written next to it. A
           `MigrationError` stops the open and leaves the original file untouched.
         - A missing data.db is created as layout 5.
-        - A compaction a crash left half done is finished (01 §7 rule 11), and every tombstone
-          is dropped: no client has caught up to anything yet (01 §7 readers rule 4).
+        - A compaction a crash left half done is finished (layout §7 rule 11), and every dead value
+          or tag cell is erased: no client has caught up to anything yet (layout §7 readers rule 4).
         """
         if migrate.needs_migration(self.folder):
             from panoptic.core.project.conversion import assert_migration_available
-            assert_migration_available(self.folder)   # step 7: migration deferred
+            assert_migration_available(self.folder)
             report = migrate.migrate_project(self.folder)
             report_name = f"{report.backup.replace('.backup-', '.migration-')}.json"
             self.migration = {
@@ -147,10 +148,13 @@ class Project:
             added = ensure_system_rows(conn)   # system rows a newer version defines
             if added:
                 logger.info('added system properties %s to %s', added, self.data_db_path)
-            if compaction.resume(conn, on_purged=erased.extend,
-                                 keep_file_ids=self._pending_old_file_ids()) is not None:
+            if compaction.baseline(conn)[1] is not None:   # left by the old batched compaction
+                compaction.compact(conn, 0, on_erased=erased.extend,
+                                   keep_content_ids=self._pending_old_content_ids())
                 logger.info('finished a pending compaction of %s', self.data_db_path)
-            drop_tombstones(conn)
+            erase_dead_cells(conn)
+            # every dead cell is gone: a client from before this open must reload
+            self.delta_floor.horizon = conn.execute("SELECT id FROM sequence").fetchone()[0]
         finally:
             conn.close()
         return erased
@@ -217,7 +221,7 @@ class Project:
     def _ensure_system_properties(self):
         """Write the empty default local file source of a project that has no source yet, in
         one `system` commit. The system properties themselves are created with the file at
-        their fixed ids (`schema.create_system_rows`, step 7), never by a commit."""
+        their fixed ids (`schema.create_system_rows`), never by a commit."""
         if not self.get_file_sources():
             commit = UpsertCommit()
             commit.file_sources[-1] = FileSource(
@@ -226,7 +230,7 @@ class Project:
 
     def ensure_local_file_source(self) -> int:
         """Id of the project's first local file source, creating the empty default one when
-        there is none. Imports pick their own source per root (D21, `local_source_for`)."""
+        there is none. Imports pick their own source per root (`local_source_for`)."""
         sources = [s for s in self.get_file_sources() if s.dtype == 'local']
         if not sources:
             commit = UpsertCommit()
@@ -238,7 +242,7 @@ class Project:
         return self._local_fs_id
 
     def local_source_for(self, root: str) -> int:
-        """The local file source an import of the folder `root` writes to (D21: one source per
+        """The local file source an import of the folder `root` writes to (one source per
         root). A source whose root is `root` or one of its ancestors is reused (the import adds
         the folders in between); else the empty default source takes this root; else a new
         source is made, with `root` as its root_url."""
@@ -285,23 +289,41 @@ class Project:
     def _project_db(self) -> ProjectDB:
         return ProjectDB(self.project_db_path)
 
-    def _pending_old_file_ids(self) -> set[int]:
+    def _pending_old_content_ids(self) -> set[int]:
         """The old files of the pending changes (project.db), decided or not: compaction keeps them."""
         with self._project_db() as db:
-            return db.get_pending_old_file_ids()
+            return db.get_pending_old_content_ids()
 
     @contextmanager
     def _data_reader(self) -> Iterator[Adapter]:
-        """The read API of data.db (layout 3 adapter, today's shapes) on a fresh connection."""
+        """The read API of data.db (the adapter's API shapes) on a fresh connection."""
         conn = open_data_db(self.data_db_path, create=False)
         try:
             yield Adapter(conn)
         finally:
             conn.close()
 
+    def held_locations(self, folders=(), files=()) -> tuple[set, set]:
+        """The folder keys (`(parent, name)`, `('root', source_id)`) and file keys
+        (`(folder_id, name)`) held by a row, alive or dead, or by a rename undo can revert:
+        a scan skips them (`writer.held_keys`)."""
+        from panoptic.core.databases.layout3.table_ids import FILES, FOLDERS
+        from panoptic.core.databases.layout3.writer import held_keys
+        conn = open_data_db(self.data_db_path, create=False)
+        try:
+            return held_keys(conn, FOLDERS, folders), held_keys(conn, FILES, files)
+        finally:
+            conn.close()
+
+    def dead_contents(self, sha1s) -> set[str]:
+        """The hex sha1s of `sha1s` whose picture is dead in Panoptic (deleted, or its import
+        undone): a scan leaves them out, since only undo or redo brings them back."""
+        with self._data_reader() as r:
+            return r.reader.dead_hashes(sha1s)
+
     @contextmanager
     def _data_writer(self) -> Iterator[ApiWriter]:
-        """The write API of data.db (layout 3 writer behind today's payloads)."""
+        """The write API of data.db (the writer behind the API payloads)."""
         conn = open_data_db(self.data_db_path, create=False)
         try:
             yield ApiWriter(conn)
@@ -335,7 +357,7 @@ class Project:
             self.config = db.config
 
     # ------------------------------------------------------------------
-    # ID allocation. Data ids are reserved in data.db (01 §7 rule 4, D14); maps, vector
+    # ID allocation. Data ids are reserved in data.db (layout §7 rule 4); maps, vector
     # types and image types still come from project.db.
     # ------------------------------------------------------------------
 
@@ -397,7 +419,7 @@ class Project:
 
     def get_commit_stats(self, commit_ids: List[int]) -> dict:
         with self._data_reader() as r:
-            return r.get_commit_stats(commit_ids)
+            return r.get_commit_stats(commit_ids, self._commit_counts)
 
     def get_undo_redo(self, author: str = None,
                       all_authors: bool = False) -> tuple[List[Commit], List[Commit]]:
@@ -441,7 +463,7 @@ class Project:
             return r.get_sha1_values(**filters)
 
     def get_file_values(self, **filters) -> List[FileValue]:
-        """Always empty: file values became instance values (D7)."""
+        """Always empty: file values became instance values."""
         with self._data_reader() as r:
             return r.get_file_values(**filters)
 
@@ -466,25 +488,30 @@ class Project:
             return r.count_instances_per_folder()
 
     # ------------------------------------------------------------------
-    # Writes  (layout 3 writer behind today's payloads)
+    # Writes (the writer behind the API payloads)
     # ------------------------------------------------------------------
 
     def _write(self, fn, group_id: int | None = None, group: WriteGroup | None = None):
         """Run `fn(writer, group_id)`. With no explicit `group_id`, the write joins the unit of
-        `group` or of the thread (`write_group`, D4 / D5): the first commit of the unit heads
+        `group` or of the thread (`write_group`): the first commit of the unit heads
         the group. A unit whose first commit was undone meanwhile starts a new group."""
         group = None if group_id is not None else (group or current_group())
         with self._data_writer() as w:
             if group is None:
                 return fn(w, group_id)
+            # one thread at a time writes a unit's first commit (threads that joined it would
+            # each start a group), and compaction sees it as open before it commits
             try:
-                result = fn(w, group.id)
+                with group.first_write(w.conn):
+                    result = fn(w, group.id)
+                    group.take(_commit_id(result))
             except WriteError as e:
-                if group.id is None or not is_group_error(e):
+                if not is_group_error(e):
                     raise
-                group.id = None
-                result = fn(w, None)
-        group.take(_commit_id(result))
+                group.drop()   # its first commit was undone or compacted: a new group
+                with group.first_write(w.conn):
+                    result = fn(w, group.id)
+                    group.take(_commit_id(result))
         return result
 
     def apply_commit(self, source: str, commit: DataCommit, group_id: int = None,
@@ -492,7 +519,8 @@ class Project:
         """Unified create/update/delete for the logged (revertable) entities.
 
         ``author`` (optional) tags the commit for per-user, non-sequential selective undo.
-        Returns None when the payload changes nothing (no commit is written).
+        Returns None when the payload logs nothing (no commit is written). A write that sets
+        what is already stored still logs it (the writer logs intent, not a diff).
         """
         result = self._write(lambda w, gid: w.apply_commit(source, commit, group_id=gid, author=author),
                              group_id, group)
@@ -503,7 +531,7 @@ class Project:
                             author: str = None, group: WriteGroup | None = None,
                             sizes: dict | None = None) -> Commit | None:
         """An UpsertCommit: its structural rows (sources, folders, files, instances) and the rest
-        in one commit (D5). `sizes`: bytes of each new file, read from disk (D18)."""
+        in one commit. `sizes`: bytes of each new file, read from disk."""
         result = self._write(
             lambda w, gid: w.apply_upsert_commit(source, commit, group_id=gid, author=author,
                                                  sizes=sizes),
@@ -528,8 +556,8 @@ class Project:
 
     def apply_delete_commit(self, source: str, commit: DeleteCommit, group_id: int = None,
                             author: str = None, group: WriteGroup | None = None) -> Commit | None:
-        """Every delete of `commit` in one undoable commit: the structural rows (with their
-        instances and the images left unused, D24) and the schema rows. The media of purged
+        """Every delete of `commit` in one undoable commit: the structural rows (with what
+        follows them, `Writer.remove`) and the schema rows. The media of deleted
         images stays until `erase_deleted`, as for the other structural deletes."""
         result = self._write(
             lambda w, gid: w.apply_delete_commit(source, commit, group_id=gid, author=author),
@@ -538,8 +566,9 @@ class Project:
         return result
 
     # ------------------------------------------------------------------
-    # Structural deletes: each one undoable commit (D23, D24), which also purges the images
-    # left with no file and no instance. Their media stays until `erase_deleted` erases them.
+    # Structural deletes: each one undoable commit, never refused. Contents left with no file
+    # are deleted, they leave every instance list, and an instance left empty is deleted
+    # (`Writer.remove`). Their media stays until `erase_deleted` erases them.
     # ------------------------------------------------------------------
 
     def delete_instances(self, instance_ids: list[int], source: str = 'ui', author: str = None) -> dict:
@@ -549,6 +578,17 @@ class Project:
     def delete_files(self, file_ids: list[int], source: str = 'ui', author: str = None) -> dict:
         return self._structural_delete(
             lambda w, gid: w.delete_files(file_ids, source=source, author=author, group_id=gid))
+
+    def observe(self, files=None, folders=None) -> int | None:
+        """Write observed state (`Writer.observe`): `files` / `folders` map a row id to the
+        fields to set (`status`: 0 present, 1 missing on disk; files also `size`, `mtime`). No
+        commit, nothing to undo; a resync marks what it no longer finds instead of deleting it.
+        Returns the sequence, None when nothing changed."""
+        with self._data_writer() as w:
+            seq = w.writer.observe(files=files, folders=folders)
+        if seq is not None:
+            self._fire_on_commit()
+        return seq
 
     def delete_folders(self, folder_ids: list[int], source: str = 'ui', author: str = None) -> dict:
         return self._structural_delete(
@@ -590,62 +630,88 @@ class Project:
         if self._media:
             self._media.delete_media_for_sha1s(sha1s)
 
+    def _erase_reset(self, seq: int) -> None:
+        """An erase removed or rewrote rows clients see, with no dead row for the delta
+        (`compaction._reset`): every client behind `seq` reloads (`/delta` answers `reset`)."""
+        self.delta_floor.horizon = max(self.delta_floor.horizon, seq)
+
     def compact(self, horizon_commit_id: int) -> int | None:
-        """Fold all commits up to ``horizon_commit_id`` (lowered so no group is split, 01 §7
+        """Fold all commits up to ``horizon_commit_id`` (lowered so no group is split, layout §7
         rule 11) into the baseline. Irreversible: those commits leave the history and can no
         longer be undone. What they deleted is kept, as deleted (`erase_deleted` erases it);
         only the files nothing uses or remembers are erased, with their media. Returns the
         horizon folded, None when there was nothing to fold."""
         with self._data_writer() as w:
-            folded = compaction.compact(w.conn, horizon_commit_id, open_commits=open_group_ids(),
-                                        on_purged=self._erase_media,
-                                        keep_file_ids=self._pending_old_file_ids())
+            folded = compaction.compact(w.conn, horizon_commit_id, open_commits=open_group_ids,
+                                        on_erased=self._erase_media,
+                                        keep_content_ids=self._pending_old_content_ids(),
+                                        on_reset=self._erase_reset)
+        self._commit_counts.clear()   # after the commit: a reader before it is not kept
         self._fire_on_commit()
         return folded
 
     def erase_deleted(self, keys=None) -> int:
-        """Delete permanently what a compaction kept as deleted (all of it, or the markers
-        `keys`), with what it owns and the media of its images. Not undoable; readers see no
-        change. Returns the number of objects erased."""
+        """Delete permanently every object deleted now (all of them, or those of `keys`), with
+        what it owns and the media of its images, whether the delete was compacted or is still
+        undoable. Not undoable. When alive rows go with it (cascade), clients behind it reload
+        (`_erase_reset`). Returns the number of objects erased."""
         with self._data_writer() as w:
-            return compaction.erase_deleted(w.conn, keys, on_purged=self._erase_media)
+            n = compaction.erase_deleted(w.conn, keys, on_erased=self._erase_media,
+                                         on_reset=self._erase_reset)
+        self._commit_counts.clear()
+        if n:
+            self._fire_on_commit()
+        return n
+
+    def erase_commit(self, commit_id: int) -> bool:
+        """Delete permanently one commit (not its group), as if it had never been written. An
+        active one changes what readers see. False for commit 0 or a frozen commit."""
+        with self._data_writer() as w:
+            erased = compaction.erase_commit(w.conn, commit_id, on_erased=self._erase_media,
+                                             on_reset=self._erase_reset)
+        self._commit_counts.clear()
+        if erased:
+            self._fire_on_commit()
+        return erased
 
     def vacuum(self) -> dict:
-        """Remove the hidden rows of dead tags (01 §3, hidden rows) to free disk space. Readers
+        """Remove the hidden rows of dead tags (layout §3, hidden rows) to free disk space. Readers
         see no change and the history keeps every undo: a vacuumed tag that comes back gets its
         rows rebuilt from the log. Compaction runs one too. Returns `{'tags': n, 'rows': n}`."""
         with self._data_writer() as w:
             return vacuum.vacuum(w.conn)
 
     # ------------------------------------------------------------------
-    # Tombstone cleanup while the backend runs (01 §7 readers rule 4)
+    # Dead-cell erase while the backend runs (layout §7 readers rule 4)
     # ------------------------------------------------------------------
 
     def client_caught_up(self, client: str | None, sequence: int) -> None:
         """A client has applied everything up to `sequence` (it asked `/init_state`, or
-        `/delta?since=sequence`). At most every TOMBSTONE_DROP_INTERVAL seconds, the
-        tombstones every known client has seen are dropped."""
-        self.tombstone_floor.caught_up(client or '', sequence)
+        `/delta?since=sequence`). At most every DEAD_CELL_ERASE_INTERVAL seconds, the
+        dead cells every known client has seen are erased."""
+        if self.delta_floor.stale(sequence):
+            return   # it reloads (`/delta` answers `reset`): its old floor holds nothing back
+        self.delta_floor.caught_up(client or '', sequence)
         now = time.monotonic()
-        if now - self._tombstones_dropped_at < TOMBSTONE_DROP_INTERVAL:
+        if now - self._dead_cells_erased_at < DEAD_CELL_ERASE_INTERVAL:
             return
-        with self._tombstone_lock:
-            if now - self._tombstones_dropped_at < TOMBSTONE_DROP_INTERVAL:
+        with self._dead_cell_lock:
+            if now - self._dead_cells_erased_at < DEAD_CELL_ERASE_INTERVAL:
                 return
-            self._tombstones_dropped_at = now
-            self.drop_seen_tombstones()
+            self._dead_cells_erased_at = now
+            self.erase_seen_dead_cells()
 
     def forget_client(self, client: str | None) -> None:
-        """A client left: its floor no longer holds tombstones back."""
-        self.tombstone_floor.forget(client or '')
+        """A client left: its floor no longer holds dead cells back."""
+        self.delta_floor.forget(client or '')
 
-    def drop_seen_tombstones(self) -> int:
-        """Drop the tombstones every known client has caught up to (none with no client)."""
+    def erase_seen_dead_cells(self) -> int:
+        """Erase the dead cells every known client has caught up to (none with no client)."""
         conn = open_data_db(self.data_db_path, create=False)
         try:
-            return self.tombstone_floor.drop(conn)
+            return self.delta_floor.erase_seen(conn)
         except sqlite3.OperationalError:
-            logger.exception('tombstone cleanup failed for %s', self.data_db_path)
+            logger.exception('dead-cell erase failed for %s', self.data_db_path)
             return 0
         finally:
             conn.close()
@@ -771,6 +837,9 @@ class Project:
 
     def get_vectors(self, **filters) -> List[Vector]:
         return self._media.get_vectors(**filters)
+
+    def get_vector_sha1s(self, type_id: int) -> set[str]:
+        return self._media.get_vector_sha1s(type_id)
 
     def upsert_vectors(self, vectors: List[Vector]):
         self._media.upsert_vectors(vectors)
@@ -1008,19 +1077,20 @@ class Project:
     def on_new_files(self, callback: Callable, owner: str | None = None) -> None:
         self._on_new_files_callbacks.append((owner, callback))
 
-    def max_file_id(self) -> int:
-        """The highest file id (0 with no file); see _trigger_new_files."""
+    def max_content_id(self) -> int:
+        """The highest content id (0 with none); see _trigger_new_files."""
         from panoptic.core.databases.layout3 import plugin_api as l5
         with self._data_reader() as r:
-            return l5.max_file_id(r.reader)
+            return l5.max_content_id(r.reader)
 
-    def _trigger_new_files(self, after_file_id: int) -> None:
-        """Tell plugins the ids of the files made after file `after_file_id` (none: no call)."""
+    def _trigger_new_files(self, after_content_id: int) -> None:
+        """Tell plugins the ids of the contents (the plugin API's files) made after `after_content_id`
+        (none: no call)."""
         if not self._on_new_files_callbacks:
             return
         from panoptic.core.databases.layout3 import plugin_api as l5
         with self._data_reader() as r:
-            ids = l5.files_after(r.reader, after_file_id)
+            ids = l5.contents_after(r.reader, after_content_id)
         if not ids:
             return
         for _, cb in list(self._on_new_files_callbacks):
@@ -1061,7 +1131,7 @@ class Project:
 
 
 def _commit_id(result) -> int | None:
-    """The commit a write made: a Commit, or the dict of a D24 delete (`commit_id`)."""
+    """The commit a write made: a Commit, or the dict of a structural delete (`commit_id`)."""
     if result is None:
         return None
     if isinstance(result, dict):

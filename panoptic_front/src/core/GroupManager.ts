@@ -1072,7 +1072,7 @@ export class GroupManager implements ClusterOpsHost, GroupInspector {
                 for (const v of tagIds) {
                     if (!v) continue
                     // An id the property's tag registry does not name is never a group of its
-                    // own: a tag delete tombstones the tag while the session's column still
+                    // own: a tag delete marks the tag deleted while the session's column still
                     // holds the id, and a bucket keyed on it is a group for a tag that no longer
                     // exists — it has no label to draw and sortGroupByProperty threw on it,
                     // passing the raw id to the tag sort parser.

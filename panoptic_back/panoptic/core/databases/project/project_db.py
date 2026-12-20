@@ -179,7 +179,7 @@ class ProjectDB(SQLiteWriter):
     def get_all_user_defaults(self, user_id: str) -> list[UserDefaults]:
         return USER_DEFAULTS_SCHEMA.get(self.conn, user_id=user_id)
 
-    # --- Scans (note 04): one transaction per call ---
+    # --- Scans: one transaction per call ---
 
     def start_scan(self, source_id: int, mode: int, folder_id: int | None = None,
                    started_at: int | None = None) -> int:
@@ -192,9 +192,9 @@ class ProjectDB(SQLiteWriter):
             scans.finish_scan(tx, scan_id, finished_at, new_count, missing_count,
                               changed_count, back_count)
 
-    def replace_pending_changes(self, scan_id: int, scope_path_ids, changes) -> None:
+    def replace_pending_changes(self, scan_id: int, scope_file_ids, changes) -> None:
         with self.transaction() as tx:
-            scans.replace_pending_changes(tx, scan_id, scope_path_ids, changes)
+            scans.replace_pending_changes(tx, scan_id, scope_file_ids, changes)
 
     def decide_pending_change(self, change_id: int, decision: int | None) -> None:
         with self.transaction() as tx:
@@ -214,8 +214,8 @@ class ProjectDB(SQLiteWriter):
     def get_pending_changes(self, open_only: bool = False) -> list[dict]:
         return scans.pending_changes(self.conn, open_only)
 
-    def get_pending_old_file_ids(self) -> set[int]:
-        return scans.pending_old_file_ids(self.conn)
+    def get_pending_old_content_ids(self) -> set[int]:
+        return scans.pending_old_content_ids(self.conn)
 
     def get_path_scans(self) -> dict[int, dict]:
         return scans.path_scans(self.conn)

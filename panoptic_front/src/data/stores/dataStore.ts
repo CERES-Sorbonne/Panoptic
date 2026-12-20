@@ -12,7 +12,7 @@ import { buildPropertyGroupOrder, objValues } from '../lib/builders'
 import {
     apiAddFolder, apiImportIiif, apiAllocatePropertyGroups, apiCommitDelete, apiCommitUpsert, apiDeleteFolder, apiDeleteFileSource,
     apiGetFolders, apiGetFileSources, apiGetFolderCounts, apiGetHistory, apiGetInitState, apiGetTagCounts, apiGetUIData, apiMergeTags,
-    apiPostDeleteEmptyClones, apiReImportFolder, apiResyncFileSource, apiRedo, apiSetUIData,
+    apiReImportFolder, apiResyncFileSource, apiRedo, apiSetUIData,
     apiUndo, apiGetLevelCounts, apiSetRowValues, apiCreateInstancesFromFiles, FileDelta, LevelCounts, LevelDelta, RowLevel, TagCount,
 } from '../api/projectApi'
 import { buildFolderNodes, buildTagTree, wouldCreateTagCycle } from '../lib/tree'
@@ -37,10 +37,10 @@ export const useDataStore = defineStore('dataStore', () => {
 
     const columnStore   = useColumnStore()
     const instanceStore = useInstanceStore()
-    // File rows (opti/sql-changes.md §6 step 5): one row per storage file, apart from instances.
+    // File rows: one row per storage file, apart from instances.
     const fileColumnStore = rowStore('file')
     const fileEntryStore  = entryStore('file')
-    // Subimage rows (opti/sql-changes.md §7 step 3): rectangles of files, made by plugins.
+    // Subimage rows: rectangles of files, made by plugins.
     const subimageColumnStore = rowStore('subimage')
     const subimageEntryStore  = entryStore('subimage')
 
@@ -280,7 +280,7 @@ export const useDataStore = defineStore('dataStore', () => {
         triggerRef(tags)
         triggerRef(propertyGroups)
 
-        // Instance rows read a file property through their cover file (opti/sql-changes.md §7):
+        // Instance rows read a file property through their cover file:
         // a changed file changes the instances it covers.
         if (dirtyFiles.size > 0) for (const id of columnStore.instancesOfFiles(dirtyFiles)) dirtyInstances.add(id)
         if (dirtyInstances.size > 0 || dirtyPropIds.size > 0) {
@@ -332,7 +332,7 @@ export const useDataStore = defineStore('dataStore', () => {
             //
             // But the loaded columns still name the tag, and a value naming a tag that no
             // longer exists is wrong data: the tree keeps a group for it, drawn with a
-            // tombstone label, until something recomputes — and nothing did, because a tag
+            // "deleted" label, until something recomputes — and nothing did, because a tag
             // delta carries no value chunk (the junction rows do not change), so the dirty set
             // came back empty. Scrub the columns and mark those instances, and the collections
             // retire the group on the very next update.
@@ -520,7 +520,7 @@ export const useDataStore = defineStore('dataStore', () => {
     }
 
     // The subimage part of `/delta?levels=subimage`: new rows, changed rectangles, removed rows
-    // and own values (opti/sql-changes.md §7 step 3).
+    // and own values.
     function applySubimageLevelDelta(ld: LevelDelta) {
         const rows = subimageColumnStore
         if (ld.ids?.length) {
@@ -1195,13 +1195,6 @@ export const useDataStore = defineStore('dataStore', () => {
         history.value = res
     }
 
-    async function deleteEmptyClones() {
-        const res = await apiPostDeleteEmptyClones()
-        // Dedup hard-deletes instances (structural) → full reload rather than delta.
-        if (res?.reload) location.reload()
-        else applyCommit(res)
-    }
-
     async function getPropertyOrderFromStorage() {
         return (await apiGetUIData(UIDataKeys.PROPERTY_ORDER)) as PropertyGroupOrder
     }
@@ -1319,7 +1312,7 @@ export const useDataStore = defineStore('dataStore', () => {
         setPropertyValue, setTagPropertyValue, setPropertyValues,
         addTag, addTagParent, deleteTagParent, updateTag, deleteTag, mergeTags,
         addPropertyGroup, updatePropertyGroup, deletePropertyGroup,
-        deleteEmptyClones, undo, redo,
+        undo, redo,
         triggerPropertyTreeChange, computePropertyTree,
         importFolders, importFileSources,
         propertyList, getProperty,

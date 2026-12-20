@@ -1,5 +1,4 @@
-"""data.db layout 5: value, date, hash, weighted tag and coordinate codecs (layout3_plan.md
-step 2, sql-changes.md step 1)."""
+"""data.db codecs: value, date, hash, weighted tag and coordinate codecs."""
 import calendar
 import hashlib
 from fractions import Fraction
@@ -141,7 +140,7 @@ def test_native_types_through_sqlite(tmp_path):
     conn = open_data_db(tmp_path / 'data.db')
     with write_transaction(conn) as (cur, seq):
         for pid, (dtype, value, _) in enumerate(cases, 1):
-            cur.execute("INSERT INTO instance_values VALUES (?, 1, ?, ?)",
+            cur.execute("INSERT INTO instance_values (property_id, instance_id, value, sequence) VALUES (?, 1, ?, ?)",
                         (pid, encode_value(dtype, value), seq))
     rows = conn.execute("SELECT property_id, value, typeof(value) FROM instance_values "
                         "ORDER BY property_id").fetchall()
@@ -223,9 +222,9 @@ def test_hash_codec():
 def test_hash_in_sqlite(tmp_path):
     conn = open_data_db(tmp_path / 'data.db')
     with write_transaction(conn) as (cur, seq):
-        cur.execute("INSERT INTO files (kind, hash, size, sequence) VALUES (1, ?, 0, ?)",
+        cur.execute("INSERT INTO contents (kind, hash, size, sequence) VALUES (1, ?, 0, ?)",
                     (codec.hash_from_hex(SHA1_EMPTY), seq))
-    stored, hexed = conn.execute("SELECT hash, hex(hash) FROM files").fetchone()
+    stored, hexed = conn.execute("SELECT hash, hex(hash) FROM contents").fetchone()
     assert hexed == '01' + SHA1_EMPTY.upper()
     assert codec.hex_from_hash(stored) == SHA1_EMPTY
     conn.close()

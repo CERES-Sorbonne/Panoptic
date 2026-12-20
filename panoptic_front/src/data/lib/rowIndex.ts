@@ -1,5 +1,5 @@
 /**
- * Indexes between two row levels (opti/sql-changes.md §7). Pure functions over typed arrays, so
+ * Indexes between two row levels. Pure functions over typed arrays, so
  * they run headless in the test suite.
  *
  * - The cover index maps each instance slot to the slot of its cover file in the file rows

@@ -1,10 +1,10 @@
 # Copied from panoptic_back/panoptic/core/databases/layout3/codec.py by tools/sync_layout3.py.
 # Do not edit: change the backend module, then run the tool.
-"""Value, hash, weighted tag and coordinate codecs of data.db layout 5 (01 §3 notes, §4, §7 rule 9).
+"""Value, hash, weighted tag and coordinate codecs of data.db (layout §3 notes, §4, §7 rule 9).
 
-API values are what the routes and plugins hand over today (D2): numbers, booleans, ISO date
-strings, strings, tag ids. Stored values are the native SQLite values of 01 §4. `None` is "no
-value" on both sides (D16): a writer turns it into a delete, never into a stored NULL.
+API values are what the routes and plugins hand over: numbers, booleans, ISO date
+strings, strings, tag ids. Stored values are the native SQLite values of layout §4. `None` is "no
+value" on both sides: a writer turns it into a delete, never into a stored NULL.
 
 Writes never coerce: a value of the wrong Python type for its dtype raises `ValueTypeError`
 (`'12'` is not a number, `1` is not a checkbox, `True` is not a number). Reads are lenient:
@@ -27,7 +27,7 @@ IMAGE_LINK = 'image_link'
 TAG = 'tag'
 MULTI_TAGS = 'multi_tags'
 WEIGHTED_MULTI_TAGS = 'weighted_multi_tags'
-# the `what` of a refused coordinate (`ValueTypeError.dtype`): subimage rectangles
+# the `what` of a refused coordinate (`ValueTypeError.dtype`): zones of subcontents
 RECT = 'rect'
 
 TEXT_DTYPES = frozenset({TEXT, URL, PATH, IMAGE_LINK})
@@ -41,7 +41,7 @@ INT64_MAX = (1 << 63) - 1
 
 
 class ValueTypeError(ValueError):
-    """A value refused by 01 §7 rule 9: wrong type or invalid for its property type."""
+    """A value refused by layout §7 rule 9: wrong type or invalid for its property type."""
 
     def __init__(self, dtype: str, value, reason: str):
         self.dtype = dtype
@@ -124,7 +124,7 @@ def decode_value(dtype: str, stored):
 
 
 def encode_tag_id(value, dtype: str = TAG) -> int:
-    """A tag id: an integer ≥ 1 (ids start at 1, 01 §3). Whether the tag is in the property's
+    """A tag id: an integer ≥ 1 (ids start at 1, layout §3). Whether the tag is in the property's
     tag list is the writer's check, against the database."""
     tag_id = _encode_int(dtype, value, "expected a tag id (integer)")
     if tag_id < 1:
@@ -154,7 +154,7 @@ def _encode_int(dtype: str, value, reason: str) -> int:
 
 
 # ---------------------------------------------------------------------------------------------
-# dates (01 §4, D10): unix ms of the wall-clock time read as UTC
+# dates (layout §4): unix ms of the wall-clock time read as UTC
 
 _EPOCH = datetime(1970, 1, 1)
 _MS = timedelta(milliseconds=1)
@@ -165,7 +165,7 @@ _DATE_RE = re.compile(
 
 
 def parse_date(value) -> int:
-    """ISO date string → unix ms (D10).
+    """ISO date string → unix ms.
 
     Accepted: `YYYY-MM-DDTHH:MM:SS.sssZ` (what the front sends), the same without `.sss`, a
     naive date-time (with or without `.sss`, read as UTC) and a bare date (midnight UTC). The
@@ -187,7 +187,7 @@ def parse_date(value) -> int:
 
 
 def format_date(ms: int) -> str | None:
-    """Unix ms → `YYYY-MM-DDTHH:MM:SS.sssZ` (D10). `None` outside years 0001-9999."""
+    """Unix ms → `YYYY-MM-DDTHH:MM:SS.sssZ`. `None` outside years 0001-9999."""
     try:
         moment = _EPOCH + timedelta(milliseconds=ms)
     except OverflowError:
@@ -198,7 +198,7 @@ def format_date(ms: int) -> str | None:
 
 
 # ---------------------------------------------------------------------------------------------
-# image hash (D9): BLOB = algorithm byte + digest; the API keeps hex sha1 strings
+# image hash: BLOB = algorithm byte + digest; the API keeps hex sha1 strings
 
 HASH_SHA1 = 0x01
 _SHA1_HEX_RE = re.compile(r'[0-9a-f]{40}', re.ASCII)
@@ -222,7 +222,7 @@ def hex_from_hash(blob: bytes) -> str:
 
 
 # ---------------------------------------------------------------------------------------------
-# weighted tags (01 §3 notes, weighted tags): a cell is a list of (tag id, weight)
+# weighted tags (layout §3 notes, weighted tags): a cell is a list of (tag id, weight)
 
 def encode_weight(value) -> float:
     """A tag weight: a real number in 0..1, finite, not a bool. Stored as REAL."""
@@ -284,7 +284,7 @@ def decode_weighted_tags(rows) -> list[tuple[int, float]]:
 
 
 # ---------------------------------------------------------------------------------------------
-# coordinates of subimages (01 §3 notes, coordinates)
+# coordinates of zones (`content_zones`, layout §3 notes, coordinates)
 
 COORD_MAX = 10000
 
@@ -323,7 +323,7 @@ def coord_from_pixels(pixels, extent) -> int:
 
 
 def check_rect(x0, y0, x1, y1) -> tuple[int, int, int, int]:
-    """Check stored subimage coordinates: integers in 0..10000, `x0 <= x1` and `y0 <= y1`."""
+    """Check stored zone coordinates: integers in 0..10000, `x0 <= x1` and `y0 <= y1`."""
     coords = (x0, y0, x1, y1)
     for c in coords:
         if isinstance(c, bool) or not isinstance(c, numbers.Integral):
@@ -333,3 +333,23 @@ def check_rect(x0, y0, x1, y1) -> tuple[int, int, int, int]:
     if x0 > x1 or y0 > y1:
         raise ValueTypeError(RECT, coords, "expected x0 <= x1 and y0 <= y1")
     return tuple(int(c) for c in coords)
+
+
+def check_polygon(polygon, rect) -> list[int] | None:
+    """Check a zone's outline (`content_zones.polygon`, as a list): None, or alternating x, y
+    integers in 1/10000 units, at least 3 points, each inside the bounding box `rect`
+    (x0, y0, x1, y1). Returns it as a list of ints."""
+    if polygon is None:
+        return None
+    if not isinstance(polygon, (list, tuple)):
+        raise ValueTypeError(RECT, polygon, "a polygon is a list of x, y coordinates")
+    if len(polygon) < 6 or len(polygon) % 2:
+        raise ValueTypeError(RECT, polygon, "a polygon has at least 3 points, as x, y pairs")
+    x0, y0, x1, y1 = rect
+    for n, c in enumerate(polygon):
+        if isinstance(c, bool) or not isinstance(c, numbers.Integral):
+            raise ValueTypeError(RECT, c, "a coordinate is an integer in 1/10000 of the frame")
+        low, high = (x0, x1) if n % 2 == 0 else (y0, y1)
+        if not low <= c <= high:
+            raise ValueTypeError(RECT, c, "a polygon point is inside the zone's box")
+    return [int(c) for c in polygon]
