@@ -142,7 +142,7 @@ class Project:
             logger.info('data.db of %s %s in %.1f s: backup %s, report %s',
                         self.folder, done, report.seconds, self.migration['backup'],
                         self.migration['report'])
-        conn = open_data_db(self.data_db_path)
+        conn = open_data_db(self.data_db_path, check=True)
         erased: list[str] = []
         try:
             added = ensure_system_rows(conn)   # system rows a newer version defines

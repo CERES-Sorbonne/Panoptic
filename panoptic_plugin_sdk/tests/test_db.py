@@ -42,7 +42,7 @@ def test_add_property_and_values(data):
     prop = data.add_property('score', 'number', 'sha1', readonly=True)
     assert prop.id > 0 and prop.tag_list_id == prop.id and prop.access == 'read'
     res = data.set_values(prop.id, {SHA['a1']: 1.5, SHA['dup']: 3})
-    assert res.commit is not None and res.commit.source == 'MyPlugin'
+    assert res.commit is not None and res.commit.source == 'plugin:MyPlugin'
     vals = data.values(prop.id)
     dups = [i.id for i in data.instances(sha1s=[SHA['dup']])]
     assert vals[dups[0]] == 3 and vals[dups[1]] == 3

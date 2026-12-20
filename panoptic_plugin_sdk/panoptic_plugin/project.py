@@ -499,7 +499,7 @@ class WriteUnit:
                 resolved, _ids = placeholders.resolve(conn, writer.reserve_ids, changes,
                                                       register=writer.register_contents)
                 try:
-                    applied = writer.commit(self.data.plugin_name, self.author, resolved, self.group_id)
+                    applied = writer.commit(f'plugin:{self.data.plugin_name}', self.author, resolved, self.group_id)
                     break
                 except ContentHashTaken:
                     if attempt:

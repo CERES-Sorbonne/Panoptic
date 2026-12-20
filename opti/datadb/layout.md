@@ -337,12 +337,16 @@ CREATE INDEX entity_log_tag    ON entity_log(k3) WHERE k3 > 0;        -- a tag's
 
 CREATE TABLE sequence (id INTEGER NOT NULL) STRICT;   -- one row: the last sequence handed out (§7)
 INSERT INTO sequence (id) VALUES (0);
+CREATE TRIGGER sequence_one_row BEFORE INSERT ON sequence WHEN (SELECT count(*) FROM sequence) > 0
+BEGIN SELECT RAISE(ABORT, 'sequence holds one row'); END;
 
 CREATE TABLE baseline (               -- one row: how far commit 0 reaches (§7 rule 11)
   horizon INTEGER NOT NULL,           -- the last commit folded into commit 0
   pending INTEGER                     -- the horizon of a compaction under way, else NULL
 ) STRICT;
 INSERT INTO baseline (horizon, pending) VALUES (0, NULL);
+CREATE TRIGGER baseline_one_row BEFORE INSERT ON baseline WHEN (SELECT count(*) FROM baseline) > 0
+BEGIN SELECT RAISE(ABORT, 'baseline holds one row'); END;
 
 -- User values on contents (subcontents included) and instances; files take no user values.
 -- Property first in the key: one column = one contiguous range of one B-tree.

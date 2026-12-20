@@ -292,11 +292,11 @@ def test_plugin_action_call_is_one_group(project, tmp_path):
     iface.register_action(label)
     from panoptic.models.action_models import ActionContext
     project.action.call('plugin.label', ActionContext(instance_ids=ids))
-    commits = [c for c in project.get_commits() if c.source == 'plugin']
+    commits = [c for c in project.get_commits() if c.source == 'plugin:plugin']
     assert len(commits) == 2 and len({c.group_id for c in commits}) == 1
     # outside a call, each write is its own group
     iface.set_instance_values(done[0], {ids[0]: 'y'})
-    commits = [c for c in project.get_commits() if c.source == 'plugin']
+    commits = [c for c in project.get_commits() if c.source == 'plugin:plugin']
     assert len({c.group_id for c in commits}) == 2
 
 
@@ -314,7 +314,7 @@ def test_plugin_task_outside_a_call_is_one_group(project, tmp_path):
 
     iface.add_task(Label()).wait()
     iface.add_task(Label()).wait()
-    commits = sorted((c for c in project.get_commits() if c.source == 'plugin'), key=lambda c: c.id)[1:]
+    commits = sorted((c for c in project.get_commits() if c.source == 'plugin:plugin'), key=lambda c: c.id)[1:]
     groups = [c.group_id for c in commits]   # after add_property
     assert len(groups) == 4 and groups[0] == groups[1] != groups[2] == groups[3]
 

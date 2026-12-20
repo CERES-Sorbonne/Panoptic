@@ -36,7 +36,7 @@ def raw(project, sql, params=()):
 
 
 def plugin_commits(project):
-    return raw(project, "SELECT id, active, redoable, author FROM commits WHERE source = 'MyPlugin' ORDER BY id")
+    return raw(project, "SELECT id, active, redoable, author FROM commits WHERE source = 'plugin:MyPlugin' ORDER BY id")
 
 
 # ---------------------------------------------------------------------------------------------
@@ -96,7 +96,7 @@ def test_unit_is_one_commit_and_answers_from_its_buffer(data, project):
     assert plugin_commits(project) == [(cid, 1, 1, 'alice')]
     assert raw(project, "SELECT COUNT(DISTINCT commit_id) FROM entity_log WHERE commit_id = ?", (cid,)) == [(1,)]
     assert data.values(prop.id)[first] == 2 and data.values(tags.id) == {first: [cat.id]}
-    assert unit.result_commit.id == cid and unit.result_commit.source == 'MyPlugin'
+    assert unit.result_commit.id == cid and unit.result_commit.source == 'plugin:MyPlugin'
 
 
 def test_unit_takes_one_sequence(data, project):

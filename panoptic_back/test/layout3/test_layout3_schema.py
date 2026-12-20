@@ -12,7 +12,8 @@ import pytest
 
 from panoptic.core.databases.layout3 import schema, table_ids
 from panoptic.core.databases.layout3.schema import (
-    LayoutVersionError, SQLiteVersionError, open_data_db, read_transaction, write_transaction,
+    DamagedFileError, LayoutVersionError, SQLiteVersionError, open_data_db, read_transaction,
+    write_transaction,
 )
 
 SPEC = Path(__file__).resolve().parents[3] / 'opti' / 'datadb' / 'layout.md'
@@ -317,7 +318,7 @@ def test_system_rows_created_once_by_concurrent_creators_too(tmp_path):
 
 def test_ddl_statements_split():
     stmts = schema.ddl_statements()
-    assert len(stmts) == 57  # 21 tables, 34 indexes, 2 seed inserts
+    assert len(stmts) == 59  # 21 tables, 34 indexes, 2 seed inserts, 2 one-row triggers
     assert sum(s.lstrip("-").find("CREATE TABLE") >= 0 for s in stmts) == 21
     with pytest.raises(ValueError):
         schema.ddl_statements("CREATE TABLE x (a INTEGER")
@@ -782,3 +783,93 @@ def test_to_layout7_round_trip(tmp_path):
     assert result_rows(conn) == before
     assert dict(conn.execute("SELECT name, seq FROM sqlite_sequence")) == counters
     conn.close()
+
+
+# ---------------------------------------------------------------------------------------------
+# one-row tables
+
+@pytest.mark.parametrize('table, row', [('sequence', '(5)'), ('baseline', '(5, NULL)')])
+def test_one_row_tables_refuse_a_second_row(conn, table, row):
+    with pytest.raises(sqlite3.IntegrityError, match='holds one row'):
+        conn.execute(f"INSERT INTO {table} VALUES {row}")
+    assert conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == 1
+
+
+def test_open_adds_the_one_row_triggers_to_a_file_without_them(db_path):
+    c = open_data_db(db_path)
+    c.execute("DROP TRIGGER sequence_one_row")
+    c.execute("DROP TRIGGER baseline_one_row")
+    c.close()
+    c = open_data_db(db_path)
+    names = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type = 'trigger'")}
+    c.close()
+    assert {'sequence_one_row', 'baseline_one_row'} <= names
+
+
+# ---------------------------------------------------------------------------------------------
+# upgrade=False
+
+def test_no_upgrade_open_writes_nothing(db_path):
+    c = open_data_db(db_path)
+    c.execute("DROP TRIGGER sequence_one_row")
+    c.close()
+    c = open_data_db(db_path, create=False, upgrade=False)
+    names = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type = 'trigger'")}
+    c.close()
+    assert 'sequence_one_row' not in names
+
+
+def test_no_upgrade_open_refuses_an_older_layout(db_path):
+    c = open_data_db(db_path)
+    c.execute("PRAGMA user_version = 7")
+    c.close()
+    with pytest.raises(LayoutVersionError):
+        open_data_db(db_path, create=False, upgrade=False)
+    c = sqlite3.connect(db_path)
+    assert c.execute("PRAGMA user_version").fetchone()[0] == 7
+    c.close()
+
+
+def test_no_upgrade_open_does_not_make_the_layout(db_path):
+    with pytest.raises(LayoutVersionError):
+        open_data_db(db_path, upgrade=False)
+
+
+# ---------------------------------------------------------------------------------------------
+# damaged files
+
+def test_open_refuses_a_file_that_lost_a_table(db_path):
+    c = open_data_db(db_path)
+    c.execute("DROP TABLE content_values")
+    c.close()
+    with pytest.raises(DamagedFileError, match='content_values'):
+        open_data_db(db_path)
+    c = sqlite3.connect(db_path)   # nothing made again
+    assert not c.execute("SELECT 1 FROM sqlite_master WHERE name = 'content_values'").fetchall()
+    c.close()
+
+
+def test_open_refuses_a_file_that_lost_an_index(db_path):
+    c = open_data_db(db_path)
+    c.execute("DROP INDEX tags_list")
+    c.close()
+    with pytest.raises(DamagedFileError, match='tags_list'):
+        open_data_db(db_path, readonly=True)
+
+
+def test_check_refuses_a_corrupt_file(db_path):
+    c = open_data_db(db_path)
+    c.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    page = c.execute("PRAGMA page_size").fetchone()[0]
+    root = c.execute("SELECT rootpage FROM sqlite_master WHERE name = 'properties'").fetchone()[0]
+    c.close()
+    with open(db_path, 'r+b') as f:   # an index entry of a b-tree page made nonsense
+        f.seek((root - 1) * page)
+        f.write(b'\x0d\x00\x00\x00\x05\xff\xff\x00' + b'\xee' * 64)
+    open_data_db(db_path).close()    # without check: opens
+    with pytest.raises(DamagedFileError):
+        open_data_db(db_path, check=True)
+
+
+def test_check_passes_a_sound_file(db_path):
+    open_data_db(db_path, check=True).close()

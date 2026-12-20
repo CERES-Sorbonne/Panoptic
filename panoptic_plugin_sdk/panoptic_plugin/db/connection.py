@@ -40,8 +40,8 @@ def connect_data(path: str | Path, readonly: bool, timeout: float = BUSY_TIMEOUT
             if not readonly:
                 raise
             # mode=ro cannot open a WAL file whose -shm is missing (SQLITE_READONLY_CANTINIT):
-            # a normal connection that refuses writes instead
-            conn = open_data_db(path, create=False)
+            # a normal connection that writes nothing at open and refuses writes after
+            conn = open_data_db(path, create=False, upgrade=False)
     except LayoutVersionError as e:
         if e.found == 0 and e.has_tables:
             raise ProjectVersionError(

@@ -13,7 +13,7 @@ from layout3_harness import Db, to_layout7
 from test_layout3_structure import add_sub, import_tree
 from panoptic.core.databases.layout3.replay import replay, result_rows
 from panoptic.core.databases.layout3 import schema
-from panoptic.core.databases.layout3.schema import LayoutVersionError, open_data_db
+from panoptic.core.databases.layout3.schema import DamagedFileError, LayoutVersionError, open_data_db
 from panoptic.core.databases.layout3.schema_v7 import DDL_V7
 from panoptic.core.databases.layout3.table_ids import (
     FILES, CONTENTS, INSTANCES, PROPERTIES, TAGS,
@@ -246,21 +246,14 @@ def test_a_readonly_open_of_a_layout5_file_is_refused(tmp_path):
         open_data_db(tmp_path / 'data.db', create=False, readonly=True)
 
 
-def test_a_layout6_file_gets_the_tables_and_indexes_added_since_at_open(tmp_path):
+def test_a_current_file_without_the_layout6_later_objects_is_refused(tmp_path):
     db = Db(tmp_path / 'data.db')
-    later_tables = ('hidden_links',)   # `_LATER_TABLES` under the current names
     for name in _LATER_INDEXES:
         db.conn.execute(f"DROP INDEX {name}")
-    for name in later_tables:
-        db.conn.execute(f"DROP TABLE {name}")
+    db.conn.execute("DROP TABLE hidden_links")
     db.close()
-    conn = open_data_db(tmp_path / 'data.db', create=False)
-    try:
-        have = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type IN ('table', 'index')")}
-        assert set(_LATER_INDEXES) | set(later_tables) | {'hidden_links_row'} <= have
-        assert schema_signature(conn) == fresh_signature()
-    finally:
-        conn.close()
+    with pytest.raises(DamagedFileError, match='hidden_links'):
+        open_data_db(tmp_path / 'data.db', create=False)
 
 
 @pytest.mark.parametrize('odd_json', [False, True])

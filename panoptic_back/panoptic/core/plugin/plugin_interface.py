@@ -88,6 +88,7 @@ class PluginProjectInterface:
         register_new_files: Callable | None = None,
     ):
         self._name         = plugin_name
+        self._source       = f'plugin:{plugin_name}'   # commits.source of its writes
         self.base_path     = Path(base_path)
         self._data_path    = Path(data_db_path)
         self._media_path   = Path(media_db_path)
@@ -502,15 +503,15 @@ class PluginProjectInterface:
         Returns None when the payload asserts the state the DB already holds: nothing changed,
         so nothing is committed.
         """
-        return self.__write(lambda w, gid: w.apply_commit(self._name, commit, group_id=gid),
+        return self.__write(lambda w, gid: w.apply_commit(self._source, commit, group_id=gid),
                             group_id)
 
     def apply_upsert_commit(self, commit: UpsertCommit, group_id: int = None) -> Commit | None:
-        return self.__write(lambda w, gid: w.apply_upsert_commit(self._name, commit, group_id=gid),
+        return self.__write(lambda w, gid: w.apply_upsert_commit(self._source, commit, group_id=gid),
                             group_id)
 
     def apply_delete_commit(self, commit: DeleteCommit, group_id: int = None) -> Commit | None:
-        return self.__write(lambda w, gid: w.apply_delete_commit(self._name, commit, group_id=gid),
+        return self.__write(lambda w, gid: w.apply_delete_commit(self._source, commit, group_id=gid),
                             group_id)
 
     # ------------------------------------------------------------------
@@ -536,7 +537,7 @@ class PluginProjectInterface:
             changes = build(Reader(w.conn), w.writer)
             if not changes:
                 return None
-            return w._api_commit(w.writer.commit(self._name, None, changes, group_id=gid))
+            return w._api_commit(w.writer.commit(self._source, None, changes, group_id=gid))
         return self.__write(fn, None)
 
     def subcontents(self, parent_ids: Iterable[int] | None = None, ids: Iterable[int] | None = None,

@@ -253,12 +253,16 @@ CREATE INDEX entity_log_tag    ON entity_log(k3) WHERE k3 > 0;        -- a tag's
 
 CREATE TABLE sequence (id INTEGER NOT NULL) STRICT;   -- one row: the last sequence handed out (§7)
 INSERT INTO sequence (id) VALUES (0);
+CREATE TRIGGER sequence_one_row BEFORE INSERT ON sequence WHEN (SELECT count(*) FROM sequence) > 0
+BEGIN SELECT RAISE(ABORT, 'sequence holds one row'); END;
 
 CREATE TABLE baseline (               -- one row: how far commit 0 reaches (§7 rule 11)
   horizon INTEGER NOT NULL,           -- the last commit folded into commit 0
   pending INTEGER                     -- the horizon of a compaction under way, else NULL
 ) STRICT;
 INSERT INTO baseline (horizon, pending) VALUES (0, NULL);
+CREATE TRIGGER baseline_one_row BEFORE INSERT ON baseline WHEN (SELECT count(*) FROM baseline) > 0
+BEGIN SELECT RAISE(ABORT, 'baseline holds one row'); END;
 
 -- User values on contents (subcontents included) and instances; files take no user values.
 -- Property first in the key: one column = one contiguous range of one B-tree.
@@ -440,6 +444,19 @@ class LayoutVersionError(LayoutError):
         super().__init__(f"{self.path} is not a data.db of layout {LAYOUT_VERSION}: {why}")
 
 
+class DamagedFileError(Exception):
+    """data.db fails SQLite's `quick_check`, or lacks a table or index it must have."""
+
+    def __init__(self, path, why: str):
+        self.path, self.why = Path(path), why
+        super().__init__(f"{self.path} is damaged: {why}")
+
+
+# What a layout 8 file made before them may lack; open adds them. Any other missing object
+# means the file is damaged: open refuses it instead of making the object empty.
+ADDED_TO_LAYOUT_8 = frozenset({'sequence_one_row', 'baseline_one_row'})
+
+
 def check_sqlite_version(conn: sqlite3.Connection) -> None:
     """Refuse a SQLite library older than 3.37 (layout §1), from `sqlite_version()`."""
     _check_version_text(conn.execute("SELECT sqlite_version()").fetchone()[0])
@@ -454,8 +471,9 @@ def _version_tuple(text: str) -> tuple[int, ...]:
     return tuple(int(part) for part in text.split('.')[:3])
 
 
-def open_data_db(path, *, create: bool = True, readonly: bool = False,
-                 check_same_thread: bool = False, system_rows: bool = True) -> sqlite3.Connection:
+def open_data_db(path, *, create: bool = True, readonly: bool = False, upgrade: bool = True,
+                 check: bool = False, check_same_thread: bool = False,
+                 system_rows: bool = True) -> sqlite3.Connection:
     """Open data.db as layout `LAYOUT_VERSION`, creating it when it is new.
 
     - `user_version` = `LAYOUT_VERSION`: opened.
@@ -471,6 +489,13 @@ def open_data_db(path, *, create: bool = True, readonly: bool = False,
 
     `create=False` never makes a file: a missing file raises `sqlite3.OperationalError`.
     A read-only connection opens the file with `mode=ro`.
+    `upgrade=False` writes nothing at open, as a read-only connection does (no creation, no
+    upgrade, no added table), on a connection that can still write: for a reader that cannot
+    open the file with `mode=ro`. It refuses any file not at `LAYOUT_VERSION`.
+    `check=True` runs `PRAGMA quick_check` first (a full read of the file: once, when the
+    project opens) and raises `DamagedFileError` when it fails.
+    A file already at layout 8 that lacks a table, index or trigger other than `ADDED_TO_LAYOUT_8` raises
+    `DamagedFileError`: open never makes a lost table again, empty.
     A new file gets the system rows at their fixed ids (`create_system_rows`). `system_rows=False`
     leaves them out: only the deferred v2 migration uses it.
     """
@@ -485,27 +510,38 @@ def open_data_db(path, *, create: bool = True, readonly: bool = False,
         check_sqlite_version(conn)
         for pragma in CONNECTION_PRAGMAS:
             conn.execute(pragma)
+        if check:
+            problems = [r[0] for r in conn.execute("PRAGMA quick_check(5)")]
+            if problems != ['ok']:
+                raise DamagedFileError(path, '; '.join(problems))
         version, has_tables = _layout_state(conn)
-        if version == 0 and not has_tables and create and not readonly:
+        found = version
+        frozen = readonly or not upgrade
+        if version == 0 and not has_tables and create and not frozen:
             _create(conn, system_rows=system_rows)
             version, has_tables = _layout_state(conn)
-        if version == PREVIOUS_LAYOUT_VERSION and not readonly:
+        if version == PREVIOUS_LAYOUT_VERSION and not frozen:
             upgrade_5_to_6(conn)
             version, has_tables = _layout_state(conn)
-        if version == LAYOUT_V6 and not readonly:
+        if version == LAYOUT_V6 and not frozen:
             rename_contents_files(conn)   # first: the steps below use the new names
             add_tag_vacuum(conn)
             add_content_ids(conn)
             upgrade_6_to_7(conn)
             version, has_tables = _layout_state(conn)
-        if version == LAYOUT_V7 and not readonly:
+        if version == LAYOUT_V7 and not frozen:
             add_missing_v7(conn)
             drop_scan_state(conn)
             upgrade_7_to_8(conn)
             version, has_tables = _layout_state(conn)
         if version != LAYOUT_VERSION:
             raise LayoutVersionError(path, version, has_tables)
-        if not readonly:
+        # an upgraded file gets what its upgrade left out from add_missing below
+        lost = [_object_name(st) for st in _missing(conn)] if found == LAYOUT_VERSION else []
+        lost = [name for name in lost if name not in ADDED_TO_LAYOUT_8]
+        if lost:
+            raise DamagedFileError(path, f"missing {', '.join(lost)}")
+        if not frozen:
             add_missing(conn)
             drop_scan_state(conn)
             drop_source_excludes(conn)
@@ -761,18 +797,26 @@ def log_contents(conn: sqlite3.Connection) -> None:
 
 
 def _missing(conn: sqlite3.Connection, script: str = DDL) -> list[str]:
-    """The `CREATE TABLE` and `CREATE INDEX` statements of `script` whose object the file
-    lacks, in DDL order (a table before its indexes)."""
+    """The `CREATE TABLE`, `CREATE INDEX` and `CREATE TRIGGER` statements of `script` whose
+    object the file lacks, in DDL order (a table before its indexes and triggers)."""
     have = {r[0] for r in conn.execute(
-        "SELECT name FROM sqlite_master WHERE type IN ('table', 'index')")}
+        "SELECT name FROM sqlite_master WHERE type IN ('table', 'index', 'trigger')")}
     out = []
     for statement in ddl_statements(script):
         bare = ' '.join(line for line in statement.splitlines() if not line.lstrip().startswith('--'))
         words = bare.split()
-        kind = next((w for w in ('TABLE', 'INDEX') if w in words[:3]), None)
+        kind = next((w for w in ('TABLE', 'INDEX', 'TRIGGER') if w in words[:3]), None)
         if kind is not None and words[words.index(kind) + 1] not in have:
             out.append(statement)
     return out
+
+
+def _object_name(statement: str) -> str:
+    """The name a `CREATE TABLE`, `CREATE INDEX` or `CREATE TRIGGER` statement makes."""
+    bare = ' '.join(line for line in statement.splitlines() if not line.lstrip().startswith('--'))
+    words = bare.split()
+    kind = next(w for w in ('TABLE', 'INDEX', 'TRIGGER') if w in words[:3])
+    return words[words.index(kind) + 1].split('(')[0]
 
 
 def _create_missing(conn: sqlite3.Connection, script: str = DDL, indexes_only: bool = False) -> None:
@@ -794,7 +838,8 @@ def _index_table(statement: str) -> str | None:
 
 def add_missing(conn: sqlite3.Connection, script: str = DDL) -> None:
     """Give a layout 6 file made before them the tables and indexes the DDL added since
-    (`hidden_links`, `commits_undo`, `commits_redo`, `tags_list`), in place; nothing is
+    (`hidden_links`, `commits_undo`, `commits_redo`, `tags_list`, the one-row triggers of
+    `sequence` and `baseline`), in place; nothing is
     written when none is missing."""
     if not _missing(conn, script):
         return
