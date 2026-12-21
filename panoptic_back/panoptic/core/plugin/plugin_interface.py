@@ -654,14 +654,16 @@ class PluginProjectInterface:
             mdb.delete_vector_type(type_id)
 
     def get_vectors(self, type_id: int, sha1s: List[str] = None,
-                    content_ids: List[int] = None) -> List[Vector]:
+                    content_ids: List[int] = None,
+                    progress: Callable[[int, int], None] = None) -> List[Vector]:
+        """`progress(done, total)`, when given, is called while the vectors are read."""
         filters = {'type_id': type_id}
         if sha1s is not None:
             filters['sha1'] = sha1s
         if content_ids is not None:
             filters['content_id'] = list(content_ids)
         with self.__media_db() as mdb:
-            return mdb.get_vectors(**filters)
+            return mdb.get_vectors(progress=progress, **filters)
 
     def upsert_vectors(self, vectors: List[Vector]) -> None:
         """Vectors keyed by content id, sha1 (deprecated), or both. A vector whose sha1 has
@@ -790,6 +792,13 @@ class PluginProjectInterface:
                 return start(*args, **kwargs)
         task.start = start_in_group
         return self._tasks.add_task(task, high_priority=high_priority)
+
+    def run_task(self, task: Task) -> Any:
+        """Run a task now, on the calling thread, and return what its `start()` returns: for
+        long work inside an action, so the user sees its steps and progress and can stop
+        it. It does not wait behind queued tasks. Raises TaskCancelled when stopped."""
+        task.owner = self._name
+        return self._tasks.run_inline(task)
 
     # ------------------------------------------------------------------
     # CPU executor

@@ -129,10 +129,12 @@ PRAGMA user_version = 8;      -- the layout version (§1)
 Set by every connection, the backend's and the plugin API's, since SQLite does not store them:
 
 ```sql
+PRAGMA busy_timeout = 30000;  -- ms, set first; a writer waits for the lock instead of failing
+                              -- (§7 rule 6): an undo of a large import holds it for seconds
 PRAGMA synchronous = NORMAL;
-PRAGMA busy_timeout = 5000;   -- ms; a writer waits for the lock instead of failing (§7 rule 6)
 PRAGMA mmap_size = 1073741824;
 PRAGMA temp_store = MEMORY;
+PRAGMA cache_size = -65536;   -- 64 MiB: large writes re-read evicted index pages
 ```
 
 `foreign_keys` stays off: the schema declares no foreign keys. The `→ table.id` comments name

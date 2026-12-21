@@ -71,6 +71,33 @@ class TaskManager:
         self._emit()
         return task
 
+    def run_inline(self, task: Task):
+        """Run `task` now, on the calling thread, outside the queue: for work a caller waits
+        on (an action that returns a result), which must not wait behind queued tasks. The
+        task shows in the task list and can be stopped like a queued one. Returns what
+        `start()` returns; raises TaskCancelled when the task was stopped."""
+        with self._condition:
+            task.id = self._generate_id(task)
+            task.state.id = task.id
+            task.state.name = task.name
+            task.state.key = task.key
+            task.state.owner = task.owner
+            task.state.vector_type_id = task.vector_type_id
+            task.on_progress(self._on_progress)
+            task.state.running = True
+            task.state.started_at = time.monotonic()
+            task._thread = threading.current_thread()
+            self._tasks[task.id] = task
+        self._emit()
+        try:
+            result = task.start()
+            if task.is_cancelled():
+                raise TaskCancelled()
+            return result
+        finally:
+            self._release(task)
+            self._emit()
+
     def stop_task(self, task_id: str) -> bool:
         """Stop a queued or running task. Returns False if the task is unknown or finished."""
         with self._condition:

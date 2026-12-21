@@ -1010,7 +1010,10 @@
                 "Scanning folder structure": "Scanning folders",
                 "Reconciling removed files": "Checking for deleted files",
                 "Importing files": "Importing files",
-                "Importing values": "Importing values"
+                "Importing values": "Importing values",
+                "Loading vectors": "Loading vectors",
+                "Clustering": "Clustering",
+                "Building groups": "Building groups"
             }
         },
         "property_status": {

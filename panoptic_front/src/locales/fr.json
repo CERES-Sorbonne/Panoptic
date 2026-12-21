@@ -1022,7 +1022,10 @@
                 "Scanning folder structure": "Analyse des dossiers",
                 "Reconciling removed files": "Vérification des fichiers supprimés",
                 "Importing files": "Import des fichiers",
-                "Importing values": "Import des valeurs"
+                "Importing values": "Import des valeurs",
+                "Loading vectors": "Chargement des vecteurs",
+                "Clustering": "Clustering",
+                "Building groups": "Création des groupes"
             }
         },
         "property_status": {

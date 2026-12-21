@@ -1,7 +1,9 @@
 import threading
 import time
 
-from panoptic.core.task.task import Task
+import pytest
+
+from panoptic.core.task.task import Task, TaskCancelled
 from panoptic.core.task.task_manager import TaskManager, PRIORITY_HIGH, PRIORITY_NORMAL
 
 
@@ -151,3 +153,60 @@ def test_stop_cancels_pending_chunks():
     mgr.close()
 
     assert len(ran) < 100
+
+
+# ---------------------------------------------------------------------------
+# run_inline
+# ---------------------------------------------------------------------------
+
+class _InlineTask(Task):
+    def __init__(self, body):
+        super().__init__()
+        self.body = body
+
+    def start(self):
+        return self.body(self)
+
+
+def test_run_inline_returns_result_and_lists_the_task():
+    tm = TaskManager()
+    try:
+        seen = []
+
+        def body(task):
+            task.set_step('Working')
+            seen.append([s for s in tm.get_states() if s.id == task.id][0].running)
+            return 42
+
+        task = _InlineTask(body)
+        assert tm.run_inline(task) == 42
+        assert seen == [True]
+        state = [s for s in tm.get_states() if s.id == task.id][0]
+        assert state.finished and not state.running
+    finally:
+        tm.close()
+
+
+def test_run_inline_does_not_wait_behind_the_queue():
+    tm = TaskManager()
+    gate = threading.Event()
+    try:
+        tm.add_task(_InlineTask(lambda t: gate.wait(5)))
+        time.sleep(0.05)
+        assert tm.run_inline(_InlineTask(lambda t: 'now')) == 'now'
+    finally:
+        gate.set()
+        tm.close()
+
+
+def test_run_inline_stopped_raises_task_cancelled():
+    tm = TaskManager()
+    try:
+        def body(task):
+            tm.stop_task(task.id)
+            return 'partial'
+
+        with pytest.raises(TaskCancelled):
+            tm.run_inline(_InlineTask(body))
+    finally:
+        tm.close()

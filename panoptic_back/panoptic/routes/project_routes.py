@@ -20,7 +20,8 @@ from panoptic.core.databases.data.models import (
 )
 from panoptic.models.models import ProjectSettings
 from panoptic.core.project.project import Project
-from panoptic.models.action_models import ActionContext
+from panoptic.models.action_models import ActionContext, ActionResult
+from panoptic.core.task.task import TaskCancelled
 from panoptic.models.stream_models import (
     FileValuesColumn, FullInstance, ImageValuesColumn, InstanceValuesColumn,
     LoadState, StreamChunk, StreamResult, TagCount,
@@ -1491,7 +1492,11 @@ def execute_action(req: ExecuteActionRequest, project: Project = Depends(_dep)):
     _fill_context_files(project, ctx)
     if req.function not in project.action.actions:
         raise HTTPException(404, f'Action {req.function!r} not found')
-    result = project.action.call(req.function, ctx)
+    try:
+        result = project.action.call(req.function, ctx)
+    except TaskCancelled:
+        # the action ran a task (`run_task`) that the user stopped
+        return ActionResult.info('Stopped', name='Stopped')
     return result  # ActionResult is a dataclass — FastAPI serialises it
 
 

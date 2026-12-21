@@ -130,8 +130,67 @@ class MediaDB(SQLiteWriter):
         count = {r[0]: r[1] for r in rows} if rows else {}
         return {'count': count, 'sha1_count': 0}  # sha1_count overridden by Project
 
-    def get_vectors(self, **filters) -> list[Vector]:
-        return VECTOR_SHEMA.get(self.conn, **filters)
+    def get_vectors(self, progress=None, **filters) -> list[Vector]:
+        """`progress(done, total)`, when given, is called while the vectors are read."""
+        keys = set(filters) - {'type_id'}
+        if 'type_id' in filters and len(keys) <= 1:
+            key = next(iter(keys), None)
+            wanted = filters[key] if key else None
+            if key is None or (key in ('sha1', 'content_id') and isinstance(wanted, (list, tuple, set))):
+                return self._vectors_of_type(filters['type_id'], key, wanted, progress)
+        vectors = VECTOR_SHEMA.get(self.conn, **filters)
+        if progress:
+            progress(len(vectors), len(vectors))
+        return vectors
+
+    # Above this many keys, one scan of the type beats index lookups
+    _SCAN_MIN = 20_000
+    _READ_BATCH = 20_000
+
+    def _vectors_of_type(self, type_id: int, key: str | None, wanted, progress) -> list[Vector]:
+        """The vectors of a type, all (`key` None) or those whose `key` column is in `wanted`.
+        A large list scans the type once; a small one looks each key up. For `sha1` the index
+        is forced: media.db has no ANALYZE stats, and SQLite would pick the primary key and
+        scan the whole type for each chunk of the IN list (1 h for 1.4M vectors)."""
+        decode = VECTOR_SHEMA._decode_row
+        table = VECTOR_SHEMA.table
+        out: list[Vector] = []
+        if key is None or len(wanted) >= self._SCAN_MIN:
+            keep = None if key is None else set(wanted)
+            total = self.conn.execute(f"SELECT COUNT(*) FROM {table} WHERE type_id = ?",
+                                      (type_id,)).fetchone()[0]
+            cur = self.conn.execute(f"SELECT * FROM {table} WHERE type_id = ?", (type_id,))
+            col = None if key is None else [d[0] for d in cur.description].index(key)
+            done = 0
+            while rows := cur.fetchmany(self._READ_BATCH):
+                out.extend(decode(r) for r in rows if keep is None or r[col] in keep)
+                done += len(rows)
+                if progress:
+                    progress(done, total)
+            return out
+        hint = " INDEXED BY idx_vectors_sha1" if key == 'sha1' else ""
+        wanted = list(wanted)
+        for i in range(0, len(wanted), self._READ_BATCH):
+            chunk = wanted[i:i + self._READ_BATCH]
+            rows = self.conn.execute(
+                f"SELECT * FROM {table}{hint} "
+                f"WHERE {key} IN ({','.join('?' * len(chunk))}) AND type_id = ?",
+                (*chunk, type_id)).fetchall()
+            out.extend(decode(r) for r in rows)
+            if progress:
+                progress(min(i + len(chunk), len(wanted)), len(wanted))
+        return out
+        sha1s = list(sha1s)
+        for i in range(0, len(sha1s), self._READ_BATCH):
+            chunk = sha1s[i:i + self._READ_BATCH]
+            rows = self.conn.execute(
+                f"SELECT * FROM {VECTOR_SHEMA.table} INDEXED BY idx_vectors_sha1 "
+                f"WHERE sha1 IN ({','.join('?' * len(chunk))}) AND type_id = ?",
+                (*chunk, type_id)).fetchall()
+            out.extend(decode(r) for r in rows)
+            if progress:
+                progress(min(i + len(chunk), len(sha1s)), len(sha1s))
+        return out
 
     def get_vector_sha1s(self, type_id: int) -> set[str]:
         """sha1s that have a vector of this type, without reading the vectors."""

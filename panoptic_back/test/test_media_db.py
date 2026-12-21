@@ -324,3 +324,30 @@ def test_by_size_keeps_the_thumbnail_when_the_original_cannot_be_shown(tmp_path,
         assert _by_size(project, 'a', 1500).body == LEGACY_IMAGES[3].data
     finally:
         project.close()
+
+
+def test_get_vectors_by_sha1_small_and_large_lists(tmp_path, monkeypatch):
+    """A small sha1 list uses the sha1 index, a large one scans the type once: same rows."""
+    import numpy as np
+    from panoptic.core.databases.media.media_db import MediaDB
+    from panoptic.core.databases.media.models import Vector
+    db = MediaDB(str(tmp_path / 'media.db'), datastore_desc)
+    db.start()
+    vecs = [Vector(type_id=t, content_id=i + 1, sha1=f'{i:040x}', data=np.full(4, i, np.float32))
+            for t in (1, 2) for i in range(50)]
+    db.upsert_vectors(vecs)
+    wanted = [f'{i:040x}' for i in range(0, 50, 3)] + ['nope']
+    small = db.get_vectors(type_id=1, sha1=wanted)
+    monkeypatch.setattr(MediaDB, '_SCAN_MIN', 1)
+    calls = []
+    large = db.get_vectors(type_id=1, sha1=wanted, progress=lambda d, t: calls.append((d, t)))
+    key = lambda v: v.content_id
+    assert [v.content_id for v in sorted(small, key=key)] == [v.content_id for v in sorted(large, key=key)]
+    assert {v.type_id for v in large} == {1} and len(large) == 17
+    assert calls[-1] == (50, 50)
+
+    by_id = db.get_vectors(type_id=1, content_id=[3, 4, 999])
+    monkeypatch.setattr(MediaDB, '_SCAN_MIN', 10_000)
+    assert sorted(v.content_id for v in by_id) == [3, 4]
+    assert sorted(v.content_id for v in db.get_vectors(type_id=1, content_id=[3, 4, 999])) == [3, 4]
+    assert len(db.get_vectors(type_id=2)) == 50
