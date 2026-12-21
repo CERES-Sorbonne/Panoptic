@@ -11,7 +11,9 @@ import {
 export const useMediaStore = defineStore('mediaStore', () => {
 
     const vectorTypes = ref<VectorType[]>([])
-    const vectorStats = ref<VectorStats>({ count: {}, sha1Count: 0 })
+    const vectorStats = ref<VectorStats>({ count: {}, contentCount: 0 })
+    // Whether `vectorStats` was loaded for this project: before that its zeros mean nothing
+    const vectorStatsFetched = ref(false)
     const maps        = shallowRef<MapIndex>({})
     const atlas       = ref<ImageAtlas>()
     // Whether the atlas has been fetched at least once — `atlas` stays undefined both before
@@ -60,7 +62,7 @@ export const useMediaStore = defineStore('mediaStore', () => {
             if (counted !== undefined) count += t.done - counted
             else if (!t.finished) count += t.done
         }
-        return Math.min(count, vectorStats.value.sha1Count)
+        return Math.min(count, vectorStats.value.contentCount)
     }
 
     // Reload the vector counts when a compute task finishes (or is dismissed). Until the
@@ -136,6 +138,7 @@ export const useMediaStore = defineStore('mediaStore', () => {
         }
         statsCountedDone = counted
         vectorStats.value = stats
+        vectorStatsFetched.value = true
     }
 
     async function loadMaps(mapList?: PointMap[]) {
@@ -182,7 +185,8 @@ export const useMediaStore = defineStore('mediaStore', () => {
 
     function clear() {
         vectorTypes.value = []
-        vectorStats.value = { count: {}, sha1Count: 0 }
+        vectorStats.value = { count: {}, contentCount: 0 }
+        vectorStatsFetched.value = false
         statsCountedDone = {}
         maps.value        = {}
         atlas.value       = undefined
@@ -192,7 +196,7 @@ export const useMediaStore = defineStore('mediaStore', () => {
 
     return {
         // State
-        vectorTypes, vectorStats, vectorTasks, maps, atlas, atlasFetched, mapsFetched,
+        vectorTypes, vectorStats, vectorStatsFetched, vectorTasks, maps, atlas, atlasFetched, mapsFetched,
         // Computed
         hasMaps, hasAtlas, atlasTask, atlasTaskPercent, atlasCoverage, atlasRequested,
         // Actions

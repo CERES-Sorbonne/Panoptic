@@ -28,8 +28,9 @@ def test_structural_reads(data):
     a = next(f for f in folders if f.path == '/data/a')
     assert len(data.instances_under_folder(a.id)) == 3
     assert len(data.instances_under_folder(None)) == 5
-    assert data.file_path(SHA['b1']) == '/data/b/b1.jpg'
-    assert data.local_paths()[SHA['a2']] == '/data/a/a2.jpg'
+    ids = data.file_ids_of([SHA['b1'], SHA['a2']])
+    assert data.file_path(ids[SHA['b1']]) == '/data/b/b1.jpg'
+    assert data.local_paths()[ids[SHA['a2']]] == '/data/a/a2.jpg'
 
 
 def test_chunked_filters(data):
@@ -111,26 +112,19 @@ def test_system_properties_rejected(data):
 def test_vectors_vector_types_maps(data):
     vt = data.upsert_vector_type(VectorType(id=-1, source='ignored', params={'model': 'm/x'}))
     assert vt.id > 0 and vt.source == 'MyPlugin' and str(vt) == f'MyPlugin_mx_{vt.id}'
-    vecs = [Vector(type_id=vt.id, sha1=f's{i}', data=np.arange(4, dtype=np.float32) + i, content_id=100_000 + i)
+    vecs = [Vector(type_id=vt.id, content_id=100_000 + i, data=np.arange(4, dtype=np.float32) + i)
             for i in range(2500)]
     data.upsert_vectors(vecs)
-    got = data.get_vectors(vt.id, sha1s=['s3'])
+    got = data.get_vectors(vt.id, content_ids=[100_003])
     assert got[0].data.dtype == np.float32 and list(got[0].data) == [3, 4, 5, 6]
-    assert len(data.vector_sha1s(vt.id)) == 2500
-    assert data.vector_exist(vt.id, 's1') and not data.vector_exist(vt.id, 'nope')
-    data.delete_vectors(vt.id, ['s0', 's1'])
-    assert len(data.vector_sha1s(vt.id)) == 2498
+    assert len(data.vector_content_ids(vt.id)) == 2500
+    assert data.vector_exist(vt.id, 100_001) and not data.vector_exist(vt.id, 7)
+    data.delete_vectors(vt.id, [100_000, 100_001])
+    assert len(data.vector_content_ids(vt.id)) == 2498
     mp = data.upsert_map(Map(id=-1, source='x', name='umap', key='sha1', count=1, data=['s1', 0.5, -1.0]))
     assert data.get_maps(id=mp.id)[0].data == ['s1', 0.5, -1.0]
-    # a vector given by sha1 gets its content id; a sha1 with no content (or not a sha1) is skipped
-    cid = data._adapter().reader.content_ids([SHA['a1']])[SHA['a1']]
-    data.upsert_vectors([Vector(type_id=vt.id, sha1=SHA['a1'], data=np.ones(4, np.float32)),
-                         Vector(type_id=vt.id, sha1='f' * 40, data=np.ones(4, np.float32)),
-                         Vector(type_id=vt.id, sha1='nope', data=np.ones(4, np.float32))])
-    assert [v.content_id for v in data.get_vectors(vt.id, sha1s=[SHA['a1']])] == [cid]
-    assert cid in data.vector_content_ids(vt.id) and len(data.vector_content_ids(vt.id)) == 2499
     # other plugins' vector types are off limits
-    conn = sqlite3.connect(str(data.base_path / 'media.db'))
+    conn = sqlite3.connect(str(data.base_path / 'vectors.db'))
     conn.execute("INSERT INTO vector_types (id, source, params) VALUES (999, 'Other', '{}')")
     conn.commit()
     conn.close()

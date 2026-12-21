@@ -403,13 +403,14 @@ def test_image_refs_and_local_paths(tmp_path):
         cur.execute("INSERT INTO contents (id, kind, hash, size, sequence) VALUES (5, 1, ?, 0, ?)", (codec.hash_from_hex(SHA[4]), seq))
         cur.execute("INSERT INTO files (id, folder_id, content_id, name, size, mtime, created_at, status, sequence) "
                     "VALUES (5, 3, 5, 'https://ex.org/img/full/max/0/default.jpg', 0, 0, 0, 0, ?)", (seq,))
-    assert api.a.resolve_image_ref(SHA[1]) == {'kind': 'local', 'path': '/data/photos/sub/f2.jpg'}
-    assert api.a.resolve_image_ref(SHA[4]) == {'kind': 'iiif', 'url': 'https://ex.org/img/full/max/0/default.jpg',
-                                               'source_id': 2}
-    assert api.a.resolve_image_ref('f' * 40) is None and api.a.resolve_image_ref('nope') is None
-    assert api.a.get_file_path_for_sha1(SHA[4]) is None
-    assert api.a.get_local_paths() == {SHA[0]: '/data/photos/f1.jpg', SHA[1]: '/data/photos/sub/f2.jpg',
-                                       SHA[2]: '/data/photos/f3.jpg', SHA[3]: '/data/photos/sub/f4.jpg'}
+    cid = api.a.reader.content_ids(SHA[:5])
+    assert api.a.resolve_image_ref(cid[SHA[1]]) == {'kind': 'local', 'path': '/data/photos/sub/f2.jpg'}
+    assert api.a.resolve_image_ref(cid[SHA[4]]) == {'kind': 'iiif', 'url': 'https://ex.org/img/full/max/0/default.jpg',
+                                                    'source_id': 2}
+    assert api.a.resolve_image_ref(999) is None
+    assert api.a.get_file_path(cid[SHA[4]]) is None
+    assert api.a.get_local_paths() == {cid[SHA[0]]: '/data/photos/f1.jpg', cid[SHA[1]]: '/data/photos/sub/f2.jpg',
+                                       cid[SHA[2]]: '/data/photos/f3.jpg', cid[SHA[3]]: '/data/photos/sub/f4.jpg'}
     assert [f.name for f in api.a.get_folders() if f.id == 3] == ['Manifest']
     assert api.a.count_image_files() == 5  # file 5 (IIIF) has no instance and still counts
     api.conn.close()

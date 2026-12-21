@@ -37,7 +37,9 @@ class SQLiteWriter:
             check_same_thread=False,
         )
 
-        # 1. Configure Concurrency & Safety
+        # 1. Configure Concurrency & Safety (the page size first: it only applies to a new file)
+        if self.desc.page_size:
+            self.conn.execute(f'PRAGMA page_size={int(self.desc.page_size)};')
         self.conn.execute('PRAGMA journal_mode=WAL;')
         self.conn.execute('PRAGMA synchronous=NORMAL;')
         self.conn.execute('PRAGMA temp_store=MEMORY;')

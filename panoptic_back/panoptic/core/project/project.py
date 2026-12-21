@@ -13,11 +13,13 @@ from panoptic.core.databases.layout3.integrity import check_integrity
 from panoptic.core.databases.layout3.adapter import Adapter, CommitCounts
 from panoptic.core.databases.layout3.adapter_writes import ApiWriter
 from panoptic.core.databases.layout3.errors import WriteError
-from panoptic.core.databases.layout3.reader import DeltaFloor, erase_dead_cells
+from panoptic.core.databases.layout3.reader import DeltaFloor, Reader, erase_dead_cells
 from panoptic.core.databases.layout3.migrate_source import KIND_LAYOUT3_V3
 from panoptic.core.databases.layout3.schema import ensure_system_rows, open_data_db
 from panoptic.core.databases.media.create import datastore_desc
-from panoptic.core.databases.media.media_db import MediaDB, resolve_vector_keys
+from panoptic.core.databases.media.media_db import MediaDB
+from panoptic.core.databases.vectors.create import vectors_desc
+from panoptic.core.databases.vectors.vector_db import VectorDB
 from panoptic.core.databases.media.models import ImageAtlas, ImageType, Image, Map, Vector, VectorType
 from panoptic.core.databases.panoptic.models import PluginKey
 from panoptic.core.databases.project.models import ProjectConfig, TabData, UserDefaults
@@ -53,6 +55,7 @@ class Project:
         self.project_db_path  = self.folder / 'project.db'
         self.data_db_path     = self.folder / 'data.db'
         self.media_db_path    = self.folder / 'media.db'
+        self.vector_db_path   = self.folder / 'vectors.db'
 
         self.config: ProjectConfig = ProjectConfig()
         self.task_manager = TaskManager(on_update=on_update)
@@ -66,8 +69,15 @@ class Project:
         # Persistent media DB — opened once in start(), closed in close()
         # Used for writes; reads use thread-local connections via _media_read_conn()
         self._media: MediaDB | None = None
+        # Persistent vectors.db connection (vector types, vectors, maps, trees)
+        self._vectors: VectorDB | None = None
         # Thread-local lightweight read connections for hot-path image reads
         self._media_read_local = threading.local()
+        # Thread-local data.db connections for the per-request sha1 -> content id lookup
+        # (`content_ids`): opening one costs ~20 ms, the lookup a few microseconds.
+        self._lookup_local = threading.local()
+        self._lookup_conns: list[sqlite3.Connection] = []
+        self._lookup_lock = threading.Lock()
         # In-memory image type cache — loaded on start(), refreshed on every write
         self._image_types: list[ImageType] = []
 
@@ -111,9 +121,12 @@ class Project:
         erased = self._open_data_db(p)
         p.step('media')
         self._media = MediaDB(str(self.media_db_path), datastore_desc)
-        self._media.start()
+        self._media.start()   # moves the vectors of a media.db older than v4 to vectors.db
+        self._vectors = VectorDB(str(self.vector_db_path), vectors_desc)
+        self._vectors.start()
         if erased:   # media of images a resumed compaction erased (layout §7 rule 11)
-            self._media.delete_media_for_sha1s(erased)
+            self._media.delete_media(erased)
+            self._vectors.delete_contents(erased)
         self._ensure_default_image_types()
         self._image_types = self._media.get_image_types()
         p.step('setup')
@@ -168,7 +181,7 @@ class Project:
         self._unclean_close = not (stamp is not None and stamp == self._data_db_stamp())
         self._sound_stamp_path.unlink(missing_ok=True)
         conn = open_data_db(self.data_db_path)
-        erased: list[str] = []
+        erased: list[int] = []
         try:
             progress.step('upkeep')
             added = ensure_system_rows(conn)   # system rows a newer version defines
@@ -309,6 +322,10 @@ class Project:
         if self._media:
             self._media.close()
             self._media = None
+        if self._vectors:
+            self._vectors.close()
+            self._vectors = None
+        self._close_lookup_conns()
         self._write_sound_stamp()
 
     # data.db and its WAL as a clean close left them: lets the next open skip quick_check
@@ -400,6 +417,33 @@ class Project:
             return held_keys(conn, FOLDERS, folders), held_keys(conn, FILES, files)
         finally:
             conn.close()
+
+    def content_ids(self, sha1s) -> dict[str, int]:
+        """Hex sha1 -> id of the alive content holding that hash (identity lookup: media and
+        vectors are keyed by the id). Called for each image request: on a kept connection."""
+        return Reader(self._lookup_conn()).content_ids(sha1s)
+
+    def _lookup_conn(self) -> sqlite3.Connection:
+        """This thread's kept data.db connection, for short reads outside a snapshot (each
+        statement sees the last commit). data.db is only swapped for a new file before the
+        project opens (`migrate`), so a kept connection never reads a stale file."""
+        conn = getattr(self._lookup_local, 'conn', None)
+        if conn is None:
+            conn = open_data_db(self.data_db_path, create=False, upgrade=False)
+            self._lookup_local.conn = conn
+            with self._lookup_lock:
+                self._lookup_conns.append(conn)
+        return conn
+
+    def _close_lookup_conns(self) -> None:
+        with self._lookup_lock:
+            conns, self._lookup_conns = self._lookup_conns, []
+        for conn in conns:
+            try:
+                conn.close()
+            except Exception:
+                pass
+        self._lookup_local = threading.local()
 
     def dead_contents(self, sha1s) -> set[str]:
         """The hex sha1s of `sha1s` whose picture is dead in Panoptic (deleted, or its import
@@ -712,16 +756,18 @@ class Project:
             self._fire_on_commit()
         return commit
 
-    def _erase_media(self, sha1s, progress=None) -> None:
+    def _erase_media(self, content_ids, progress=None) -> None:
         """Drop the media of erased contents, in batches so `progress` gets a fraction."""
         if not self._media:
             return
-        sha1s = list(sha1s)
-        batch = 2000
-        for i in range(0, len(sha1s), batch):
-            self._media.delete_media_for_sha1s(sha1s[i:i + batch])
+        content_ids = list(content_ids)
+        batch = 20_000
+        for i in range(0, len(content_ids), batch):
+            self._media.delete_media(content_ids[i:i + batch])
+            if self._vectors:
+                self._vectors.delete_contents(content_ids[i:i + batch])
             if progress:
-                progress(None, min(1.0, (i + batch) / len(sha1s)))
+                progress(None, min(1.0, (i + batch) / len(content_ids)))
 
     def _erase_reset(self, seq: int) -> None:
         """An erase removed or rewrote rows clients see, with no dead row for the delta
@@ -750,7 +796,7 @@ class Project:
         (`_erase_reset`). `progress` is told each phase. Returns the number of objects erased."""
         on_erased = self._erase_media
         if progress is not None:
-            on_erased = lambda sha1s: self._erase_media(sha1s, progress.sub())
+            on_erased = lambda ids: self._erase_media(ids, progress.sub())
         with self._data_writer() as w:
             n = compaction.erase_deleted(w.conn, keys, on_erased=on_erased,
                                          on_reset=self._erase_reset,
@@ -879,8 +925,8 @@ class Project:
     def get_image_stats(self) -> dict:
         counts = self._media.get_image_stats()
         with self._data_reader() as r:
-            sha1_count = r.count_image_files()
-        return {'counts': counts, 'sha1_count': sha1_count}
+            content_count = r.count_image_files()
+        return {'counts': counts, 'content_count': content_count}
 
     def upsert_image_type(self, image_type: ImageType):
         self._media.upsert_image_type(image_type)
@@ -890,31 +936,31 @@ class Project:
         self._media.delete_image_type(image_type_id)
         self._image_types = self._media.get_image_types()
 
-    def get_file_path_for_sha1(self, sha1: str) -> str | None:
+    def get_file_path(self, content_id: int) -> str | None:
         with self._data_reader() as r:
-            return r.get_file_path_for_sha1(sha1)
+            return r.get_file_path(content_id)
 
     def get_local_paths(self) -> dict:
         with self._data_reader() as r:
             return r.get_local_paths()
 
-    def resolve_image_ref(self, sha1: str) -> dict | None:
-        """Resolve a sha1 to a fetchable image ref ({'kind': 'local'|'iiif', ...})."""
+    def resolve_image_ref(self, content_id: int) -> dict | None:
+        """Resolve a content id to a fetchable image ref ({'kind': 'local'|'iiif', ...})."""
         with self._data_reader() as r:
-            return r.resolve_image_ref(sha1)
+            return r.resolve_image_ref(content_id)
 
     def get_images(self, **filters) -> List[Image]:
         return self._media.get_images(**filters)
 
-    def get_best_image_bytes(self, sha1: str, size: int | None) -> bytes | None:
-        """Return thumbnail bytes for sha1 using cached type selection.
+    def get_best_image_bytes(self, content_id: int, size: int | None) -> bytes | None:
+        """Return thumbnail bytes of a content using cached type selection.
 
         size=None → largest stored type.
         size=N   → smallest type whose max dimension >= N; falls back to largest.
         """
-        return self.get_image_for_size(sha1, size)[0]
+        return self.get_image_for_size(content_id, size)[0]
 
-    def get_image_for_size(self, sha1: str, size: int | None) -> tuple[bytes | None, bool]:
+    def get_image_for_size(self, content_id: int, size: int | None) -> tuple[bytes | None, bool]:
         """Like get_best_image_bytes, plus whether the chosen type is at least `size` big.
 
         False means no stored type reaches `size`, so the largest one was used.
@@ -923,13 +969,17 @@ class Project:
         if type_id is None:
             return None, False
         row = self._media_read_conn().execute(
-            "SELECT data FROM images WHERE type_id=? AND sha1=?", (type_id, sha1)
+            "SELECT data FROM images WHERE type_id=? AND content_id=?", (type_id, content_id)
         ).fetchone()
         return (row[0] if row else None), covers
 
+    # A stored thumbnail at least 1/UPSCALE_OK of the asked size is served (slightly
+    # upscaled) rather than the original: an original is a full file read and decode per cell.
+    UPSCALE_OK = 2
+
     def _pick_image_type(self, size: int | None) -> tuple[int | None, bool]:
-        """(type id, whether it reaches `size`). A type with no width and no height
-        is full size, so it reaches any size."""
+        """(type id, whether it reaches `size`, give or take UPSCALE_OK). A type with no
+        width and no height is full size, so it reaches any size."""
         types = self._image_types
         if not types:
             return None, False
@@ -942,11 +992,12 @@ class Project:
         candidates = [t for t in types if bound(t) >= size]
         if candidates:
             return min(candidates, key=bound).id, True
-        return max(types, key=bound).id, False
+        largest = max(types, key=bound)
+        return largest.id, bound(largest) * self.UPSCALE_OK >= size
 
-    def get_local_original_path(self, sha1: str) -> str | None:
+    def get_local_original_path(self, content_id: int) -> str | None:
         """Path of the original file when it is local, exists and a browser can show it."""
-        ref = self.resolve_image_ref(sha1)
+        ref = self.resolve_image_ref(content_id)
         if not ref or ref['kind'] != 'local':
             return None
         path = Path(ref['path'])
@@ -954,50 +1005,14 @@ class Project:
             return None
         return str(path)
 
-    def get_image_keys(self, sha1s: List[str]) -> set:
-        return self._media.get_image_keys(sha1s)
+    def get_image_keys(self, content_ids: List[int]) -> set:
+        return self._media.get_image_keys(content_ids)
 
     def upsert_images(self, images: List[Image]):
         self._media.upsert_images(images)
 
-    def delete_image(self, type_id: int, sha1: str):
-        self._media.delete_image(type_id, sha1)
-
-    def get_vector_types(self, **filters) -> List[VectorType]:
-        return self._media.get_vector_types(**filters)
-
-    def upsert_vector_type(self, vector_type: VectorType):
-        self._media.upsert_vector_type(vector_type)
-
-    def delete_vector_type(self, vector_type_id: int):
-        self._media.delete_vector_type(vector_type_id)
-        self._trigger_vector_type_delete(vector_type_id)
-
-    def get_vector_stats(self) -> dict:
-        stats = self._media.get_vector_stats()
-        with self._data_reader() as r:
-            stats['sha1_count'] = r.count_image_files()
-        return stats
-
-    def get_vectors(self, **filters) -> List[Vector]:
-        return self._media.get_vectors(**filters)
-
-    def get_vector_sha1s(self, type_id: int) -> set[str]:
-        return self._media.get_vector_sha1s(type_id)
-
-    def get_vector_signature(self, type_id: int):
-        """Changes whenever the vectors of media.db may have changed (`MediaDB.vector_signature`)."""
-        return self._media.vector_signature()
-
-    def get_vector_content_ids(self, type_id: int):
-        """Sorted int64 array of the content ids that have a vector of this type."""
-        return self._media.get_vector_content_ids(type_id)
-
-    def upsert_vectors(self, vectors: List[Vector]):
-        """Vectors keyed by content id, sha1, or both (`resolve_vector_keys`)."""
-        with self._data_reader() as r:
-            vectors = resolve_vector_keys(vectors, r.reader)
-        self._media.upsert_vectors(vectors)
+    def delete_image(self, type_id: int, content_id: int):
+        self._media.delete_image(type_id, content_id)
 
     def get_image_atlases(self, **filters) -> List[ImageAtlas]:
         return self._media.get_image_atlases(**filters)
@@ -1005,14 +1020,61 @@ class Project:
     def upsert_image_atlas(self, atlas: ImageAtlas):
         self._media.upsert_image_atlas(atlas)
 
+    # ------------------------------------------------------------------
+    # Vectors, maps, trees  (the persistent self._vectors connection)
+    # ------------------------------------------------------------------
+
+    def get_vector_types(self, **filters) -> List[VectorType]:
+        return self._vectors.get_vector_types(**filters)
+
+    def upsert_vector_type(self, vector_type: VectorType):
+        self._vectors.upsert_vector_type(vector_type)
+
+    def delete_vector_type(self, vector_type_id: int):
+        self._vectors.delete_vector_type(vector_type_id)
+        self._trigger_vector_type_delete(vector_type_id)
+
+    def get_vector_stats(self) -> dict:
+        stats = self._vectors.get_vector_stats()
+        with self._data_reader() as r:
+            stats['content_count'] = r.count_image_files()
+        return stats
+
+    def get_vectors(self, **filters) -> List[Vector]:
+        return self._vectors.get_vectors(**filters)
+
+    def get_vector_signature(self, type_id: int):
+        """Changes whenever the vectors of vectors.db may have changed (`VectorDB.vector_signature`)."""
+        return self._vectors.vector_signature()
+
+    def get_vector_content_ids(self, type_id: int):
+        """Sorted int64 array of the content ids that have a vector of this type."""
+        return self._vectors.get_vector_content_ids(type_id)
+
+    def get_vector_matrix(self, type_id: int):
+        """`(content ids, float32 matrix)` of every vector of a type (`VectorDB.get_vector_matrix`)."""
+        return self._vectors.get_vector_matrix(type_id)
+
+    def upsert_vectors(self, vectors: List[Vector]):
+        self._vectors.upsert_vectors(vectors)
+
     def get_maps(self, **filters) -> List[Map]:
-        return self._media.get_maps(**filters)
+        return self._vectors.get_maps(**filters)
 
     def upsert_map(self, map_: Map):
-        self._media.upsert_map(map_)
+        self._vectors.upsert_map(map_)
 
     def delete_map(self, map_id: int):
-        self._media.delete_map(map_id)
+        self._vectors.delete_map(map_id)
+
+    def get_tree(self, key: str) -> bytes | None:
+        return self._vectors.get_tree(key)
+
+    def has_tree(self, key: str) -> bool:
+        return self._vectors.has_tree(key)
+
+    def put_tree(self, key: str, vector_type_id: int, data: bytes, keep: int | None = None):
+        self._vectors.put_tree(key, vector_type_id, data, keep)
 
     # ------------------------------------------------------------------
     # UI state  (ProjectDB open/close per call)
@@ -1206,6 +1268,7 @@ class Project:
             base_path=self.folder,
             data_db_path=self.data_db_path,
             media_db_path=self.media_db_path,
+            vector_db_path=self.vector_db_path,
             project_db_path=self.project_db_path,
             task_manager=self.task_manager,
             action_registry=self.action,

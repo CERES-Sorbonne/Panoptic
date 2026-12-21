@@ -28,6 +28,6 @@ __all__ = [
     'Instance', 'Property', 'PropertyGroup', 'Tag', 'Folder', 'File', 'FileSource',
     'Sha1Value', 'InstanceValue', 'FileValue',
     'Commit', 'DataCommit', 'UpsertCommit', 'DeleteCommit',
-    # media.db
+    # media.db, vectors.db
     'Image', 'ImageType', 'Vector', 'VectorType', 'Map',
 ]

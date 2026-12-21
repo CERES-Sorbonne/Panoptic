@@ -180,15 +180,16 @@ class _Schema:
     `show_hidden`, what `front_hidden` names is left out."""
 
     def __init__(self, reader: Reader, show_hidden: bool = True):
+        self._reader = reader
+        self._show_hidden = show_hidden
+        self._tags = None
         self.properties = reader.properties()
         self.groups = reader.property_groups()
-        self.tags = reader.tags()
         self.lists = reader.tag_lists()
         self.hidden_properties, self.hidden_lists = front_hidden(self.properties)
         if not show_hidden:
             self.properties = {pid: p for pid, p in self.properties.items()
                                if pid not in self.hidden_properties}
-            self.tags = {tid: t for tid, t in self.tags.items() if t['list_id'] not in self.hidden_lists}
             self.lists = {lid: x for lid, x in self.lists.items() if lid not in self.hidden_lists}
         # a tag's API list_id is the property owning its list (the lowest id if several)
         self.list_owner = {}
@@ -196,6 +197,17 @@ class _Schema:
             if p['tag_list_id'] is not None:
                 self.list_owner.setdefault(p['tag_list_id'], pid)
         self.system = {p['system_key']: pid for pid, p in self.properties.items() if p['system_key']}
+
+    @property
+    def tags(self) -> dict[int, dict]:
+        """Read on first use: a project can hold many tags, and most commits (a file import)
+        touch none."""
+        if self._tags is None:
+            tags = self._reader.tags()
+            if not self._show_hidden:
+                tags = {tid: t for tid, t in tags.items() if t['list_id'] not in self.hidden_lists}
+            self._tags = tags
+        return self._tags
 
     def dtype(self, pid):
         p = self.properties.get(pid)
@@ -836,17 +848,14 @@ class Adapter:
 
     # --- contents and paths --------------------------------------------------------------------
 
-    def resolve_image_ref(self, sha1: str) -> dict | None:
+    def resolve_image_ref(self, content_id: int) -> dict | None:
         """`{'kind': 'local', 'path'}` or `{'kind': 'iiif', 'url', 'source_id'}` of the first
         file of a content (present files first), None when it has none."""
-        try:
-            blob = codec.hash_from_hex(sha1)
-        except codec.ValueTypeError:
-            return None
         with self.snapshot():
             row = self.conn.execute(
-                "SELECT f.id, f.folder_id, f.name FROM contents i JOIN files f ON f.content_id = i.id "
-                "WHERE i.hash = ? AND i.deleted = 0 AND f.deleted = 0 ORDER BY f.status, f.id LIMIT 1", (blob,)).fetchone()
+                "SELECT f.id, f.folder_id, f.name FROM files f "
+                "WHERE f.content_id = ? AND f.deleted = 0 ORDER BY f.status, f.id LIMIT 1",
+                (content_id,)).fetchone()
             if row is None:
                 return None
             file_id = row[0]
@@ -858,27 +867,25 @@ class Adapter:
             return {'kind': 'iiif', 'url': path, 'source_id': source_id[0] if source_id else None}
         return None if path is None else {'kind': 'local', 'path': path}
 
-    def get_file_path_for_sha1(self, sha1: str) -> str | None:
-        ref = self.resolve_image_ref(sha1)
+    def get_file_path(self, content_id: int) -> str | None:
+        ref = self.resolve_image_ref(content_id)
         return ref['path'] if ref and ref['kind'] == 'local' else None
 
-    def get_local_paths(self) -> dict[str, str]:
-        """`{sha1: local path}` for every content with a local file (first file wins)."""
+    def get_local_paths(self) -> dict[int, str]:
+        """`{content id: local path}` for every content with a local file (first file wins)."""
         with self.snapshot():
             files = self.reader.files()
             sources = self.reader.file_sources()
             folders = self.reader.folders(sources)
-            hashes = self.reader.content_hashes()
         paths = {fid: f['path'] for fid, f in folders.items()}
         dtypes = {fid: (sources.get(f['source_id']) or {}).get('dtype') for fid, f in folders.items()}
         out = {}
         for f in sorted(files, key=lambda f: (f['status'], f['id'])):
             if dtypes.get(f['folder_id']) == 'iiif':
                 continue
-            sha1 = hashes.get(f['content_id'])
             path = self._file_path(f, paths, dtypes)
-            if sha1 is not None and path is not None:
-                out.setdefault(sha1, path)
+            if path is not None:
+                out.setdefault(f['content_id'], path)
         return out
 
     # --- counts --------------------------------------------------------------------------------
@@ -893,12 +900,7 @@ class Adapter:
                 if p['dtype'] not in TAG_DTYPES or (property_id is not None and p['id'] != property_id):
                     continue
                 slot = 0 if p['mode'] == MODE_INSTANCE else 1
-                col = self.reader.load_column(p['id'])
-                per_tag: dict[int, int] = {}
-                for v in col.values:
-                    for t in (v if col.dtype == codec.MULTI_TAGS else (v,)):
-                        per_tag[t] = per_tag.get(t, 0) + 1
-                for t, n in per_tag.items():
+                for t, n in self.reader.tag_counts(p['id']).items():
                     counts.setdefault(t, [0, 0])[slot] += n
         return [{'tag_id': t, 'instance_count': c[0], 'sha1_count': c[1]}
                 for t, c in sorted(counts.items())]
@@ -914,10 +916,13 @@ class Adapter:
     def count_instances_per_folder(self) -> dict[int, int]:
         """`{folder_id: instances under it}`, parents included."""
         with self.snapshot():
+            # an instance has one position 0: count per file first (one scan of the map),
+            # then join the few counted files; the join first read files in folder order (20x)
             direct = dict(self.conn.execute(
-                "SELECT f.folder_id, COUNT(DISTINCT ii.instance_id) FROM instance_files ii "
-                "JOIN files f ON f.id = ii.file_id WHERE ii.position = 0 AND f.deleted = 0 "
-                "GROUP BY f.folder_id").fetchall())
+                "WITH c AS (SELECT file_id, COUNT(*) AS n FROM instance_files "
+                "WHERE position = 0 AND file_id IS NOT NULL GROUP BY file_id) "
+                "SELECT f.folder_id, SUM(c.n) FROM c JOIN files f ON f.id = c.file_id "
+                "WHERE f.deleted = 0 GROUP BY f.folder_id").fetchall())
             parents = dict(self.conn.execute("SELECT id, parent FROM folders WHERE deleted = 0").fetchall())
         totals = dict(direct)
         for folder_id, n in direct.items():
@@ -934,9 +939,10 @@ class Adapter:
     @staticmethod
     def _to_dict(obj) -> dict:
         """An API struct as the routes send it (`_db_to_dict`: no `commit_id`, `operation`)."""
-        import msgspec
-        return {f.name: getattr(obj, f.name) for f in msgspec.structs.fields(obj)
-                if f.name not in ('commit_id', 'operation')}
+        # `__struct_fields__`, not `msgspec.structs.fields`: that one evaluates the class's
+        # annotations on every call (1 s for the 37k tags of a large project)
+        return {name: getattr(obj, name) for name in type(obj).__struct_fields__
+                if name not in ('commit_id', 'operation')}
 
     def init_state(self) -> dict:
         """`GET /init_state`, in one snapshot."""
@@ -1000,9 +1006,13 @@ class Adapter:
                       for gid, g in schema.groups.items() if g['sequence'] > since]
             groups += [PropertyGroup(id=gid, operation=OP_DELETED) for gid in dead[PROPERTY_GROUPS]
                        if gid not in schema.groups]
-            tags_back = {tid for tid, t in schema.tags.items() if t['sequence'] > since}
-            tags = [self.api_tag(t, schema, last_t.get(tid)) for tid, t in schema.tags.items()
-                    if t['sequence'] > since or tags_back.intersection(t['parents'] or ())]
+            # no tag written since `since` (an import): the tag table is not read (`schema.tags`)
+            tags = []
+            if self.reader.conn.execute("SELECT 1 FROM tags WHERE sequence > ? LIMIT 1  -- any row",
+                                        (since,)).fetchone():
+                tags_back = {tid for tid, t in schema.tags.items() if t['sequence'] > since}
+                tags = [self.api_tag(t, schema, last_t.get(tid)) for tid, t in schema.tags.items()
+                        if t['sequence'] > since or tags_back.intersection(t['parents'] or ())]
             dead_tags = list(dead[TAGS])
             dead_lists = [lid for lid in dead[TAG_LISTS] if lid not in schema.lists]
             dead_tags += sorted(self.reader.tags_of_lists(dead_lists) - set(dead_tags))

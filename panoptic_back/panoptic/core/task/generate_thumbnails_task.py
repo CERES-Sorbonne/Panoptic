@@ -1,19 +1,19 @@
 """GenerateThumbnailsTask — backfills missing thumbnails from the original files.
 
 Thumbnails are normally produced once, at import time. A project can still end
-up with sha1s that have no stored blob: a converted legacy project whose old
+up with contents that have no stored blob: a converted legacy project whose old
 format kept thumbnails on disk (or kept none at all), or an image type added
 after the images were imported.
 
 This task closes that gap *without* re-importing: it walks the instances already
-in the DB, resolves each sha1 back to its local file, and renders only the
+in the DB, resolves each content back to its local file, and renders only the
 renditions that are missing, through the same `render` code the importer uses.
-No new instances, no re-hashing, no duplicates. Remote (IIIF) sha1s have no
+No new instances, no re-hashing, no duplicates. Remote (IIIF) contents have no
 local file and are skipped.
 
 Rendering runs in the same kind of process pool the importer uses
 (LocalFileSourceReader), and every path is resolved in one bulk query rather
-than one DB connection per sha1 — otherwise a backfill is an order of magnitude
+than one DB connection per content — otherwise a backfill is an order of magnitude
 slower than the import that produced the same images.
 
 It is queued automatically at project start when the `thumbnails_dirty` project
@@ -74,41 +74,41 @@ class GenerateThumbnailsTask(Task):
             self._clear()
             return
 
-        # one query for every local path, instead of one connection per sha1
+        # one query for every local path, instead of one connection per content
         paths = self._project.get_local_paths()
-        sha1s = list(paths)
-        self.state.total = len(sha1s)
+        content_ids = list(paths)
+        self.state.total = len(content_ids)
         self._notify()
-        if not sha1s:
+        if not content_ids:
             self._clear()
             return
 
         specs = {t.id: (t.id, t.format, t.width, t.height) for t in types}
         generated = 0
         with ProcessPoolExecutor(max_workers=self.max_workers) as pool:
-            for start in range(0, len(sha1s), BATCH_SIZE):
+            for start in range(0, len(content_ids), BATCH_SIZE):
                 if self._cancel_event.is_set():
                     return
-                batch = sha1s[start:start + BATCH_SIZE]
+                batch = content_ids[start:start + BATCH_SIZE]
                 existing = self._project.get_image_keys(batch)
 
                 todo = []
-                for sha1 in batch:
-                    missing = [specs[t.id] for t in types if (t.id, sha1) not in existing]
+                for cid in batch:
+                    missing = [specs[t.id] for t in types if (t.id, cid) not in existing]
                     if missing:
-                        todo.append((sha1, missing))
+                        todo.append((cid, missing))
                     else:
                         self.state.done += 1
 
                 images: list[Image] = []
-                futures = [pool.submit(_render_missing, paths[sha1], missing)
-                           for sha1, missing in todo]
-                for (sha1, _), future in zip(todo, futures):
+                futures = [pool.submit(_render_missing, paths[cid], missing)
+                           for cid, missing in todo]
+                for (cid, _), future in zip(todo, futures):
                     rendered = future.result()
                     if rendered is None:
                         self.state.failed += 1
                     else:
-                        images.extend(Image(type_id=type_id, sha1=sha1, data=data)
+                        images.extend(Image(type_id=type_id, content_id=cid, data=data)
                                       for type_id, data in rendered)
                     self.state.done += 1
 
@@ -117,7 +117,7 @@ class GenerateThumbnailsTask(Task):
                     generated += len(images)
                 self._notify()
 
-        logger.info('Generated %d thumbnail(s) for %d sha1(s)', generated, len(sha1s))
+        logger.info('Generated %d thumbnail(s) for %d content(s)', generated, len(content_ids))
         self._clear()
 
     def _clear(self):

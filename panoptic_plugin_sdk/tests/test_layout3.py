@@ -49,7 +49,7 @@ def test_v2_project_is_refused(tmp_path):
     conn.execute("CREATE TABLE _version (key TEXT PRIMARY KEY NOT NULL, value INTEGER NOT NULL)")
     conn.commit()
     conn.close()
-    for db in ('media', 'project'):
+    for db in ('media', 'vectors', 'project'):
         sqlite3.connect(str(path / f'{db}.db')).close()
     with pytest.raises(ProjectVersionError, match='Open the project in Panoptic first'):
         ProjectData('MyPlugin', path)
@@ -232,7 +232,7 @@ def test_backend_project_read_and_written_by_the_sdk(ref_project):
     d = ProjectData('MyPlugin', ref_project)
     try:
         assert [i.sha1 for i in d.get_instances()] == [x[2] for x in IMAGES]
-        assert d.file_path(SHA['b1']) == '/data/b/b1.jpg'
+        assert d.file_path(d.file_ids_of([SHA['b1']])[SHA['b1']]) == '/data/b/b1.jpg'
         prop = d.add_property('score', 'number', 'sha1')
         d.set_values(prop.id, {SHA['dup']: 4.5})
     finally:

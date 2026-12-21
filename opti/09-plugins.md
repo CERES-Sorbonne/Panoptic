@@ -12,7 +12,7 @@ db files directly, through a Python plugin API. Sources: today's plugin interfac
 1. **Called, not running alongside.** A plugin works when the backend calls one of its
    functions: an action the user starts, a hook (§4), a clustering or a search the engine asks
    for (note 06 §8). Between calls it holds no lock and reads nothing.
-2. **Direct file access.** The plugin API opens `data.db`, `media.db` and `project.db` itself
+2. **Direct file access.** The plugin API opens `data.db`, `media.db`, `vectors.db` and `project.db` itself
    (note 02 §5). No data goes through the backend's HTTP or socket API: a plugin reading 1M
    vectors or writing a 1M-row column pays only SQLite.
 3. **No live updates.** A plugin reads the data as it is when it reads it. It does not follow
@@ -121,7 +121,7 @@ that knows the file layout.
   separate calls.
 - Values are type-checked against the property before they are written (note 05 §3.2), so a
   plugin cannot store a TEXT in a number column.
-- `media.db` and `plugin_data` writes are plain transactions: not undoable, no sequence
+- `media.db`, `vectors.db` and `plugin_data` writes are plain transactions: not undoable, no sequence
   (note 02 §1).
 
 ## 6. Open questions

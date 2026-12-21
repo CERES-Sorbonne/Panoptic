@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import sqlite3
 import orjson
 from sys import platform
@@ -1346,9 +1347,31 @@ def data_action_progress_route(project: Project = Depends(_dep)):
 # Images
 # ---------------------------------------------------------------------------
 
-@project_router.get('/image/by_size/{sha1:path}')
-async def get_image_by_size(sha1: str, size: int | None = None, project: Project = Depends(_dep)):
-    """Serve a stored thumbnail. size=N picks the best fit; omit for the largest available.
+_HEX40 = re.compile(r'[0-9a-f]{40}')
+
+
+def _content_of(project: Project, key: str) -> int:
+    """The content id an image URL names: a content id, or (the frontend still sends them) a
+    hex sha1, resolved by hash. 404 when no alive content matches."""
+    if _HEX40.fullmatch(key):   # first: a sha1 can be all digits
+        cid = project.content_ids([key]).get(key)
+    else:
+        cid = int(key) if key.isdigit() else None
+    if cid is None:
+        raise HTTPException(404, f'Image {key} not found')
+    return cid
+
+
+# Stored thumbnails: the browser may reuse them for an hour without asking again (the front
+# keeps a set of loaded URLs and shows them at once, which assumes they are in its cache).
+# A thumbnail regenerated for the same content shows up after that hour at most.
+THUMB_HEADERS = {'Cache-Control': 'private, max-age=3600'}
+
+
+@project_router.get('/image/by_size/{key:path}')
+async def get_image_by_size(key: str, size: int | None = None, project: Project = Depends(_dep)):
+    """Serve a stored thumbnail of a content (id, or hex sha1). size=N picks the best fit; omit
+    for the largest available.
 
     When no stored thumbnail is N big, the original file is served instead if it is
     local and a browser can show it, so large views are not an upscaled thumbnail.
@@ -1356,40 +1379,46 @@ async def get_image_by_size(sha1: str, size: int | None = None, project: Project
     from starlette.concurrency import run_in_threadpool
 
     # Sync DB reads: off the event loop, so a screenful of thumbnails is served in parallel.
-    data, covers = await run_in_threadpool(project.get_image_for_size, sha1, size)
+    cid = await run_in_threadpool(_content_of, project, key)
+    data, covers = await run_in_threadpool(project.get_image_for_size, cid, size)
     if data and covers:
-        return Response(data, media_type='image/jpeg')
+        return Response(data, media_type='image/jpeg', headers=THUMB_HEADERS)
     if data:
-        path = await run_in_threadpool(project.get_local_original_path, sha1)
+        path = await run_in_threadpool(project.get_local_original_path, cid)
         if path:
             return FileResponse(path)
-        return Response(data, media_type='image/jpeg')
-    return await get_image_raw(sha1, project)
+        return Response(data, media_type='image/jpeg', headers=THUMB_HEADERS)
+    return await _image_raw(cid, project)
 
 
-@project_router.get('/image/small/{sha1:path}')
-def get_image_small(sha1: str, project: Project = Depends(_dep)):
-    data = project.get_best_image_bytes(sha1, 256)
+@project_router.get('/image/small/{key:path}')
+def get_image_small(key: str, project: Project = Depends(_dep)):
+    data = project.get_best_image_bytes(_content_of(project, key), 256)
     if data:
         return Response(data, media_type='image/jpeg')
-    raise HTTPException(404, f'Image {sha1} not found')
+    raise HTTPException(404, f'Image {key} not found')
 
 
-@project_router.get('/image/large/{sha1:path}')
-def get_image_large(sha1: str, project: Project = Depends(_dep)):
-    data = project.get_best_image_bytes(sha1, None)
+@project_router.get('/image/large/{key:path}')
+def get_image_large(key: str, project: Project = Depends(_dep)):
+    data = project.get_best_image_bytes(_content_of(project, key), None)
     if data:
         return Response(data, media_type='image/jpeg')
-    raise HTTPException(404, f'Image {sha1} not found')
+    raise HTTPException(404, f'Image {key} not found')
 
 
-@project_router.get('/image/raw/{sha1:path}')
-async def get_image_raw(sha1: str, project: Project = Depends(_dep)):
+@project_router.get('/image/raw/{key:path}')
+async def get_image_raw(key: str, project: Project = Depends(_dep)):
+    from starlette.concurrency import run_in_threadpool
+    return await _image_raw(await run_in_threadpool(_content_of, project, key), project)
+
+
+async def _image_raw(cid: int, project: Project):
     from pathlib import Path
     from starlette.concurrency import run_in_threadpool
     from starlette.responses import FileResponse as FR
 
-    ref = project.resolve_image_ref(sha1)
+    ref = await run_in_threadpool(project.resolve_image_ref, cid)
     if ref and ref['kind'] == 'local':
         if Path(ref['path']).exists():
             return FR(ref['path'])
@@ -1405,15 +1434,15 @@ async def get_image_raw(sha1: str, project: Project = Depends(_dep)):
             logger.exception('IIIF proxy failed for %s', ref['url'])
 
     # Fall back to the largest cached thumbnail (also covers IIIF when the remote is down).
-    data = project.get_best_image_bytes(sha1, None)
+    data = await run_in_threadpool(project.get_best_image_bytes, cid, None)
     if data:
         return Response(data, media_type='image/jpeg')
-    raise HTTPException(404, f'Image {sha1} not found')
+    raise HTTPException(404, f'Image {cid} not found')
 
 
-@project_router.get('/image/medium/{sha1:path}')
-def get_image_medium(sha1: str, project: Project = Depends(_dep)):
-    return get_image_large(sha1, project)
+@project_router.get('/image/medium/{key:path}')
+def get_image_medium(key: str, project: Project = Depends(_dep)):
+    return get_image_large(key, project)
 
 
 # ---------------------------------------------------------------------------
@@ -1668,8 +1697,16 @@ def get_atlas(atlas_id: int, project: Project = Depends(_dep)):
         'height': a.height,
         'cell_width': a.cell_width,
         'cell_height': a.cell_height,
-        'sha1_mapping': a.sha1_mapping,
+        'mapping': a.mapping,
+        # the map view still finds cells by sha1: the same cells by hash, until it moves to ids
+        'sha1_mapping': _hex_keys(project, a.mapping),
     }), media_type='application/json')
+
+
+def _hex_keys(project: Project, by_content: dict[int, tuple]) -> dict[str, tuple]:
+    with project._data_reader() as r:
+        hexes = r.reader.content_hashes()   # one scan: the atlas covers every content
+    return {hexes[c]: v for c, v in by_content.items() if c in hexes}
 
 
 @project_router.post('/atlas/generate')

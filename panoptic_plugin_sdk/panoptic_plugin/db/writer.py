@@ -1,7 +1,7 @@
 """Direct writers besides data.db (data.db is written by `project.WriteUnit` through the
 layout 3 writer, `db/layout3`).
 
-* :class:`MediaWriter` — vectors, vector types and maps in media.db.
+* :class:`VectorWriter` — vectors, vector types and maps in vectors.db.
 * :func:`allocate_ids` — the project.db id registry, for vector type and map ids (offline use;
   connected plugins call the ``ids.allocate`` RPC). data.db ids (properties, tags, groups) are
   reserved in data.db (layout §7 rule 4).
@@ -96,11 +96,11 @@ def assign_placeholder_ids(commit: m.DataCommit, allocate: Allocator) -> tuple[m
 
 
 # ---------------------------------------------------------------------------
-# MediaWriter
+# VectorWriter
 # ---------------------------------------------------------------------------
 
-class MediaWriter:
-    """Direct writes to media.db (vectors, vector types, maps)."""
+class VectorWriter:
+    """Direct writes to vectors.db (vectors, vector types, maps)."""
 
     # rows per transaction: keep each write lock short so the backend writer is not starved
     VECTOR_BATCH = 2000
@@ -116,13 +116,13 @@ class MediaWriter:
                 for sub in s.chunks(batch, per_stmt):
                     tx.execute(table.upsert_sql(len(sub)), [v for r in sub for v in table.encode(r)])
 
-    def delete_vectors(self, type_id: int, sha1s: list[str] | None = None) -> None:
+    def delete_vectors(self, type_id: int, content_ids: list[int] | None = None) -> None:
         with self._write_tx() as tx:
-            if sha1s is None:
+            if content_ids is None:
                 tx.execute("DELETE FROM vectors WHERE type_id = ?", (type_id,))
             else:
-                for chunk in s.chunks(list(sha1s), s.MAX_VARS - 1):
-                    tx.execute(f"DELETE FROM vectors WHERE type_id = ? AND {s.where_in('sha1', len(chunk))}",
+                for chunk in s.chunks(list(content_ids), s.MAX_VARS - 1):
+                    tx.execute(f"DELETE FROM vectors WHERE type_id = ? AND {s.where_in('content_id', len(chunk))}",
                                [type_id, *chunk])
 
     def upsert_vector_type(self, vt: m.VectorType) -> None:
@@ -132,6 +132,8 @@ class MediaWriter:
     def delete_vector_type(self, type_id: int) -> None:
         with self._write_tx() as tx:
             tx.execute("DELETE FROM vector_types WHERE id = ?", (type_id,))
+            tx.execute("DELETE FROM vectors WHERE type_id = ?", (type_id,))
+            tx.execute("DELETE FROM trees WHERE vector_type_id = ?", (type_id,))
 
     def upsert_map(self, map_: m.Map) -> None:
         with self._write_tx() as tx:

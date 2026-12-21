@@ -846,17 +846,14 @@ class Adapter:
 
     # --- contents and paths --------------------------------------------------------------------
 
-    def resolve_image_ref(self, sha1: str) -> dict | None:
+    def resolve_image_ref(self, content_id: int) -> dict | None:
         """`{'kind': 'local', 'path'}` or `{'kind': 'iiif', 'url', 'source_id'}` of the first
         file of a content (present files first), None when it has none."""
-        try:
-            blob = codec.hash_from_hex(sha1)
-        except codec.ValueTypeError:
-            return None
         with self.snapshot():
             row = self.conn.execute(
-                "SELECT f.id, f.folder_id, f.name FROM contents i JOIN files f ON f.content_id = i.id "
-                "WHERE i.hash = ? AND i.deleted = 0 AND f.deleted = 0 ORDER BY f.status, f.id LIMIT 1", (blob,)).fetchone()
+                "SELECT f.id, f.folder_id, f.name FROM files f "
+                "WHERE f.content_id = ? AND f.deleted = 0 ORDER BY f.status, f.id LIMIT 1",
+                (content_id,)).fetchone()
             if row is None:
                 return None
             file_id = row[0]
@@ -868,27 +865,25 @@ class Adapter:
             return {'kind': 'iiif', 'url': path, 'source_id': source_id[0] if source_id else None}
         return None if path is None else {'kind': 'local', 'path': path}
 
-    def get_file_path_for_sha1(self, sha1: str) -> str | None:
-        ref = self.resolve_image_ref(sha1)
+    def get_file_path(self, content_id: int) -> str | None:
+        ref = self.resolve_image_ref(content_id)
         return ref['path'] if ref and ref['kind'] == 'local' else None
 
-    def get_local_paths(self) -> dict[str, str]:
-        """`{sha1: local path}` for every content with a local file (first file wins)."""
+    def get_local_paths(self) -> dict[int, str]:
+        """`{content id: local path}` for every content with a local file (first file wins)."""
         with self.snapshot():
             files = self.reader.files()
             sources = self.reader.file_sources()
             folders = self.reader.folders(sources)
-            hashes = self.reader.content_hashes()
         paths = {fid: f['path'] for fid, f in folders.items()}
         dtypes = {fid: (sources.get(f['source_id']) or {}).get('dtype') for fid, f in folders.items()}
         out = {}
         for f in sorted(files, key=lambda f: (f['status'], f['id'])):
             if dtypes.get(f['folder_id']) == 'iiif':
                 continue
-            sha1 = hashes.get(f['content_id'])
             path = self._file_path(f, paths, dtypes)
-            if sha1 is not None and path is not None:
-                out.setdefault(sha1, path)
+            if path is not None:
+                out.setdefault(f['content_id'], path)
         return out
 
     # --- counts --------------------------------------------------------------------------------

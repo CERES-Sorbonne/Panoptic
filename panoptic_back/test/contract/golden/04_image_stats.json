@@ -1,7 +1,7 @@
 {
   "body": {
-    "counts": {},
-    "sha1_count": 0
+    "content_count": 0,
+    "counts": {}
   },
   "content_type": "application/json",
   "status": 200

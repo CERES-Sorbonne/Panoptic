@@ -301,7 +301,7 @@ def write_batch(project, results: list[dict], commit_source: str) -> int:
         file_ids = range(file_ids, file_ids + 1)
 
     commit = UpsertCommit()
-    media: list[Image] = []
+    media: list[tuple[str, int, bytes]] = []   # (sha1, type id, data): ids exist after the commit
     sizes: dict[int, int] = {}
 
     for info, fid in zip(results, file_ids):
@@ -318,9 +318,11 @@ def write_batch(project, results: list[dict], commit_source: str) -> int:
             created_at=info.get('created_at'),
         )
         for type_id, data in info.get('images', []):
-            media.append(Image(type_id=type_id, sha1=info['sha1'], data=data))
+            media.append((info['sha1'], type_id, data))
 
     project.apply_upsert_commit(commit_source, commit, sizes=sizes)
     if media:
-        project.upsert_images(media)
+        ids = project.content_ids([sha1 for sha1, _t, _d in media])
+        project.upsert_images([Image(type_id=t, content_id=ids[sha1], data=d)
+                               for sha1, t, d in media if sha1 in ids])
     return skipped

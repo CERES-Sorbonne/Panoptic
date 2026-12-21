@@ -23,7 +23,9 @@ from panoptic.core.databases.layout3.errors import WriteError
 from panoptic.core.databases.layout3.reader import Reader
 from panoptic.core.databases.layout3.schema import open_data_db
 from panoptic.core.databases.media.create import datastore_desc
-from panoptic.core.databases.media.media_db import MediaDB, resolve_vector_keys
+from panoptic.core.databases.media.media_db import MediaDB
+from panoptic.core.databases.vectors.create import vectors_desc
+from panoptic.core.databases.vectors.vector_db import VectorDB
 from panoptic.core.databases.media.models import ImageType, Map, Vector, VectorType
 from panoptic.core.databases.project.models import UserDefaults
 from panoptic.core.databases.project.project_db import ProjectDB
@@ -86,12 +88,14 @@ class PluginProjectInterface:
         on_commit: Callable[[], None] | None = None,
         register_vector_type_delete: Callable | None = None,
         register_new_files: Callable | None = None,
+        vector_db_path: Path | None = None,
     ):
         self._name         = plugin_name
         self._source       = f'plugin:{plugin_name}'   # commits.source of its writes
         self.base_path     = Path(base_path)
         self._data_path    = Path(data_db_path)
         self._media_path   = Path(media_db_path)
+        self._vector_path  = Path(vector_db_path) if vector_db_path else self._media_path.parent / 'vectors.db'
         self._project_path = Path(project_db_path)
         self._tasks        = task_manager
         self._actions      = action_registry
@@ -150,6 +154,9 @@ class PluginProjectInterface:
 
     def __media_db(self) -> MediaDB:
         return MediaDB(str(self._media_path), datastore_desc)
+
+    def __vector_db(self) -> VectorDB:
+        return VectorDB(str(self._vector_path), vectors_desc)
 
     def __project_db(self) -> ProjectDB:
         return ProjectDB(self._project_path)
@@ -224,6 +231,19 @@ class PluginProjectInterface:
             return list(dict.fromkeys(i.sha1 for i in self.instances_of(ctx) if i.sha1))
         hashes = self.file_sha1s()
         return [hashes[f] for f in sorted(hashes)]
+
+    def content_ids_of(self, ctx: ActionContext) -> List[int]:
+        """Unique content ids (`file_ids`) an action was called on, in first-seen order:
+        `ctx.file_ids` when given, else the contents of the selected instances, else every
+        content (not only those with an instance: a scan makes no instance). Media and
+        vectors are keyed by these ids."""
+        if ctx.file_ids:
+            return list(dict.fromkeys(ctx.file_ids))
+        if ctx.instance_ids:
+            sha1s = list(dict.fromkeys(i.sha1 for i in self.instances_of(ctx) if i.sha1))
+            ids = self.file_ids_of(sha1s)
+            return [ids[h] for h in sha1s if h in ids]
+        return sorted(self.file_sha1s())
 
     # Files: the content, one per hash (`files.id`). A scan makes files and no instance, so
     # a compute over the project's images (vectors, clustering, ...) walks files.
@@ -632,11 +652,11 @@ class PluginProjectInterface:
             self._on_commit()
 
     # ------------------------------------------------------------------
-    # Vectors — media.db
+    # Vectors — vectors.db
     # ------------------------------------------------------------------
 
     def get_vector_types(self, source: str = None) -> List[VectorType]:
-        with self.__media_db() as mdb:
+        with self.__vector_db() as mdb:
             return mdb.get_vector_types(source=source) if source else mdb.get_vector_types()
 
     def upsert_vector_type(self, vt: VectorType) -> VectorType:
@@ -645,47 +665,44 @@ class PluginProjectInterface:
             with self.__project_db() as pdb:
                 new_id = pdb.allocate_vector_types(1)
             vt = VectorType(id=new_id, source=vt.source, params=vt.params)
-        with self.__media_db() as mdb:
+        with self.__vector_db() as mdb:
             mdb.upsert_vector_type(vt)
         return vt
 
     def delete_vector_type(self, type_id: int) -> None:
-        with self.__media_db() as mdb:
+        with self.__vector_db() as mdb:
             mdb.delete_vector_type(type_id)
 
-    def get_vectors(self, type_id: int, sha1s: List[str] = None,
-                    content_ids: List[int] = None,
+    def get_vectors(self, type_id: int, content_ids: List[int] = None,
                     progress: Callable[[int, int], None] = None) -> List[Vector]:
-        """`progress(done, total)`, when given, is called while the vectors are read."""
+        """The vectors of a type, all or those of `content_ids`. `progress(done, total)`, when
+        given, is called while the vectors are read."""
         filters = {'type_id': type_id}
-        if sha1s is not None:
-            filters['sha1'] = sha1s
         if content_ids is not None:
             filters['content_id'] = list(content_ids)
-        with self.__media_db() as mdb:
+        with self.__vector_db() as mdb:
             return mdb.get_vectors(progress=progress, **filters)
 
+    def get_vector_matrix(self, type_id: int):
+        """`(content ids int64, float32 matrix)` of every vector of a type, in id order:
+        the fast read for a compute over all vectors."""
+        with self.__vector_db() as mdb:
+            return mdb.get_vector_matrix(type_id)
+
     def upsert_vectors(self, vectors: List[Vector]) -> None:
-        """Vectors keyed by content id, sha1 (deprecated), or both. A vector whose sha1 has
-        no content is skipped."""
-        with self.__data_reader() as r:
-            vectors = resolve_vector_keys(vectors, r.reader)
-        with self.__media_db() as mdb:
+        """Insert or replace vectors, keyed (type_id, content_id)."""
+        with self.__vector_db() as mdb:
             mdb.upsert_vectors(vectors)
 
     def get_vector_content_ids(self, type_id: int) -> set[int]:
         """Content ids that already have a vector of this type."""
-        with self.__media_db() as mdb:
+        with self.__vector_db() as mdb:
             return set(mdb.get_vector_content_ids(type_id).tolist())
 
-    def vector_exist(self, type_id: int, sha1: str) -> bool:
-        with self.__media_db() as mdb:
-            return len(mdb.get_vectors(type_id=type_id, sha1=sha1)) > 0
-
-    def get_vector_sha1s(self, type_id: int) -> set[str]:
-        """sha1s that already have a vector of this type."""
-        with self.__media_db() as mdb:
-            return mdb.get_vector_sha1s(type_id)
+    def vector_exist(self, type_id: int, content_id: int) -> bool:
+        with self.__vector_db() as mdb:
+            return mdb.conn.execute("SELECT 1 FROM vectors WHERE type_id = ? AND content_id = ?",
+                                    (type_id, content_id)).fetchone() is not None
 
     # ------------------------------------------------------------------
     # Stored images — media.db
@@ -710,19 +727,21 @@ class PluginProjectInterface:
                 return min(big_enough, key=side)
         return max(sized, key=side)
 
-    def get_image_bytes(self, type_id: int, sha1s: List[str]) -> dict[str, bytes]:
-        """Stored image bytes of one rendition, {sha1: bytes}. sha1s without one are absent."""
-        if not sha1s:
+    def get_image_bytes(self, type_id: int, content_ids: List[int]) -> dict[int, bytes]:
+        """Stored image bytes of one rendition, {content id: bytes}. Contents without one are
+        absent."""
+        if not content_ids:
             return {}
         with self.__media_db() as mdb:
-            return {img.sha1: img.data for img in mdb.get_images(type_id=type_id, sha1=list(sha1s))}
+            return {img.content_id: img.data
+                    for img in mdb.get_images(type_id=type_id, content_id=list(content_ids))}
 
     # ------------------------------------------------------------------
-    # Maps — media.db
+    # Maps — vectors.db
     # ------------------------------------------------------------------
 
     def get_maps(self, **filters) -> List[Map]:
-        with self.__media_db() as mdb:
+        with self.__vector_db() as mdb:
             return mdb.get_maps(**filters)
 
     def upsert_map(self, map_: Map) -> Map:
@@ -734,12 +753,12 @@ class PluginProjectInterface:
                 id=new_id, source=map_.source, name=map_.name,
                 key=map_.key, count=map_.count, data=map_.data,
             )
-        with self.__media_db() as mdb:
+        with self.__vector_db() as mdb:
             mdb.upsert_map(map_)
         return map_
 
     def delete_map(self, map_id: int) -> None:
-        with self.__media_db() as mdb:
+        with self.__vector_db() as mdb:
             mdb.delete_map(map_id)
 
     # ------------------------------------------------------------------

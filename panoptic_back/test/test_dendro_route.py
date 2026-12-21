@@ -1,5 +1,4 @@
 """POST /projects/{id}/dendro/tree: binary response, disk cache, statuses."""
-import os
 
 import numpy as np
 import pytest
@@ -91,15 +90,23 @@ def test_scipy_missing(client, monkeypatch):
 
 
 def test_prune(client, project):
-    folder = project.folder / 'dendro'
-    for i in range(cache.MAX_FILES):
+    keys = []
+    for i in range(cache.MAX_TREES):
         _post(client, IDS[i:i + 5])
-        f = folder / f'{cache.cache_key(1, sorted(IDS[i:i + 5]))}.npz'
-        os.utime(f, (1000 + i, 1000 + i))
-    oldest = folder / f'{cache.cache_key(1, sorted(IDS[0:5]))}.npz'
-    assert oldest.exists()
+        keys.append(cache.cache_key(1, sorted(IDS[i:i + 5])))
+        project._vectors.conn.execute("UPDATE trees SET created = ? WHERE key = ?", (1000 + i, keys[-1]))
+    assert project.has_tree(keys[0])
     _post(client, IDS[20:25])
-    assert len(list(folder.glob('*.npz'))) == cache.MAX_FILES and not oldest.exists()
+    n = project._vectors.conn.execute("SELECT COUNT(*) FROM trees").fetchone()[0]
+    assert n == cache.MAX_TREES and not project.has_tree(keys[0])
+
+
+def test_trees_dropped_with_vector_type(client, project):
+    _post(client, IDS[:5])
+    key = cache.cache_key(1, sorted(IDS[:5]))
+    assert project.has_tree(key)
+    project.delete_vector_type(1)
+    assert not project.has_tree(key)
 
 
 def _score(client, key, pos, neg=()):
@@ -145,11 +152,10 @@ def test_no_key_without_tree(client):
 def test_old_cache_gets_coords(client, project):
     _post(client, IDS[:10])
     key = cache.cache_key(1, sorted(IDS[:10]))
-    folder = project.folder / 'dendro'
-    tree = cache.load(folder, key)
-    cache.save(folder, key, tree)   # a file written before coords existed
-    assert not cache.has_coords(folder, key)
+    tree = cache.load(project, key)
+    cache.save(project, key, 1, tree)   # a tree stored before coords existed
+    assert not cache.has_coords(project, key)
     _post(client, IDS[:10])
-    assert cache.has_coords(folder, key)
-    t2 = cache.load(folder, key)
+    assert cache.has_coords(project, key)
+    t2 = cache.load(project, key)
     assert all(np.array_equal(getattr(tree, f), getattr(t2, f)) for f in tree._fields[2:])   # tree kept

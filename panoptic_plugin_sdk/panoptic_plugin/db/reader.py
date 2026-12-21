@@ -1,9 +1,9 @@
-"""Read helpers over data.db / media.db / project.db, restricted to what plugins need.
+"""Read helpers over data.db / media.db / vectors.db / project.db, restricted to what plugins need.
 
 data.db (layout 3) is read through the backend's own read adapter (`layout3.adapter.Adapter`,
 copied by tools/sync_layout3.py), which serves the v2 shapes plugins know: hex sha1s, modes
 `id` / `sha1`, a tag's `list_id` = its property, `tag` cells as lists, files with width /
-height / format. media.db and project.db are read with plain SQL.
+height / format. media.db, vectors.db and project.db are read with plain SQL.
 """
 from __future__ import annotations
 
@@ -126,6 +126,9 @@ class ProjectReader:
 
     def _media(self):
         return self._pool.read('media')
+
+    def _vectors(self):
+        return self._pool.read('vectors')
 
     def _project(self):
         return self._pool.read('project')
@@ -345,16 +348,16 @@ class ProjectReader:
     # data.db — files on disk
     # ------------------------------------------------------------------
 
-    def resolve_image_ref(self, sha1: str) -> dict | None:
-        """{'kind': 'local', 'path'} or {'kind': 'iiif', 'url', 'source_id'}."""
-        return self._adapter().resolve_image_ref(sha1)
+    def resolve_image_ref(self, content_id: int) -> dict | None:
+        """{'kind': 'local', 'path'} or {'kind': 'iiif', 'url', 'source_id'} of a content."""
+        return self._adapter().resolve_image_ref(content_id)
 
-    def file_path(self, sha1: str) -> str | None:
-        """Local filesystem path of the first local file with this sha1 (None for IIIF)."""
-        return self._adapter().get_file_path_for_sha1(sha1)
+    def file_path(self, content_id: int) -> str | None:
+        """Local filesystem path of the first local file of a content (None for IIIF)."""
+        return self._adapter().get_file_path(content_id)
 
-    def local_paths(self) -> dict[str, str]:
-        """{sha1: local path} for every sha1 backed by a local file (first file wins)."""
+    def local_paths(self) -> dict[int, str]:
+        """{content id: local path} for every content with a local file (first file wins)."""
         return self._adapter().get_local_paths()
 
     # ------------------------------------------------------------------
@@ -373,52 +376,50 @@ class ProjectReader:
         return sorted((c for c in commits if source is None or c.source == source), key=lambda c: c.id)
 
     # ------------------------------------------------------------------
-    # media.db
+    # vectors.db
     # ------------------------------------------------------------------
 
     def get_vector_types(self, source: str | None = None, **filters) -> list[m.VectorType]:
         if source is not None:
             filters['source'] = source
-        return get_entities(self._media(), s.VECTOR_TYPES, **filters)
+        return get_entities(self._vectors(), s.VECTOR_TYPES, **filters)
 
     def vector_type(self, type_id: int) -> m.VectorType | None:
         rows = self.get_vector_types(id=type_id)
         return rows[0] if rows else None
 
-    def get_vectors(self, type_id: int, sha1s: list[str] | None = None,
-                    content_ids: list[int] | None = None) -> list[m.Vector]:
+    def get_vectors(self, type_id: int, content_ids: list[int] | None = None) -> list[m.Vector]:
         f: dict = {'type_id': type_id}
-        if sha1s is not None:
-            f['sha1'] = list(sha1s)
         if content_ids is not None:
             f['content_id'] = list(content_ids)
-        return get_entities(self._media(), s.VECTORS, **f)
-
-    def vector_sha1s(self, type_id: int) -> set[str]:
-        return {r[0] for r in self._media().execute(
-            "SELECT sha1 FROM vectors WHERE type_id = ? AND sha1 IS NOT NULL", (type_id,)).fetchall()}
+        return get_entities(self._vectors(), s.VECTORS, **f)
 
     def vector_content_ids(self, type_id: int) -> set[int]:
-        return {r[0] for r in self._media().execute(
+        return {r[0] for r in self._vectors().execute(
             "SELECT content_id FROM vectors WHERE type_id = ?", (type_id,)).fetchall()}
 
-    def vector_exist(self, type_id: int, sha1: str) -> bool:
-        return self._media().execute("SELECT 1 FROM vectors WHERE type_id = ? AND sha1 = ? LIMIT 1",
-                                     (type_id, sha1)).fetchone() is not None
+    def vector_exist(self, type_id: int, content_id: int) -> bool:
+        return self._vectors().execute("SELECT 1 FROM vectors WHERE type_id = ? AND content_id = ?",
+                                     (type_id, content_id)).fetchone() is not None
 
     def get_maps(self, **filters) -> list[m.Map]:
-        return get_entities(self._media(), s.MAPS, **filters)
+        return get_entities(self._vectors(), s.MAPS, **filters)
+
+    # ------------------------------------------------------------------
+    # media.db
+    # ------------------------------------------------------------------
 
     def get_image_types(self, **filters) -> list[m.ImageType]:
         return get_entities(self._media(), s.IMAGE_TYPES, **filters)
 
-    def get_images(self, type_id: int, sha1s: list[str]) -> dict[str, bytes]:
-        """{sha1: encoded image bytes} of a stored rendition (thumbnails in media.db)."""
-        rows = select_rows(self._media(), 'images', ['sha1', 'data'], type_id=type_id, sha1=list(sha1s))
+    def get_images(self, type_id: int, content_ids: list[int]) -> dict[int, bytes]:
+        """{content id: encoded image bytes} of a stored rendition (thumbnails in media.db)."""
+        rows = select_rows(self._media(), 'images', ['content_id', 'data'], type_id=type_id,
+                           content_id=list(content_ids))
         return {r[0]: r[1] for r in rows}
 
-    def get_image(self, sha1: str, type_id: int) -> bytes | None:
-        return self.get_images(type_id, [sha1]).get(sha1)
+    def get_image(self, content_id: int, type_id: int) -> bytes | None:
+        return self.get_images(type_id, [content_id]).get(content_id)
 
     # ------------------------------------------------------------------
     # project.db

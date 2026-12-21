@@ -474,7 +474,7 @@ def test_erased_content_gets_a_new_id(db):
     x = db.commit(Content(h, 5)).new_ids[(CONTENTS, h)]
     erased = []
     compaction.compact(db.conn, db.commit_ids()[-1], on_erased=erased.extend)   # erases unused contents
-    assert codec.hex_from_hash(h) in erased
+    assert x in erased
     forgotten(db, 'contents', x)
     y = db.writer.register_contents([h])[h]
     assert y != x

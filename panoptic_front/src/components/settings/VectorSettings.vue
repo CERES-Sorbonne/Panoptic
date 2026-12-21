@@ -1,146 +1,91 @@
 <script setup lang="ts">
-import { useMediaStore } from '@/data/stores/mediaStore';
-import SectionDivider from '../utils/SectionDivider.vue';
-import ActionButton from '../actions/ActionButton.vue';
-import ActionSelect from '../actions/ActionSelect.vue';
-import ActionSelectFlat from '../actions/ActionSelectFlat.vue';
-import { computed, onMounted, ref } from 'vue';
-import { VectorType } from '@/data/models';
-import { useActionStore } from '@/data/stores/actionStore';
-import ComputeVectorButton from './ComputeVectorButton.vue';
+import { onMounted, ref } from 'vue'
+import { useMediaStore } from '@/data/stores/mediaStore'
+import { useActionStore } from '@/data/stores/actionStore'
+import ActionSelectFlat from '../actions/ActionSelectFlat.vue'
+import ComputeVectorButton from './ComputeVectorButton.vue'
+import SettingsSection from './SettingsSection.vue'
+import SettingsButton from './SettingsButton.vue'
+import TypeCard from './TypeCard.vue'
 
 const media = useMediaStore()
 const actions = useActionStore()
 
 const create = ref(false)
-const compute = ref(false)
-async function deleteType(id: number) {
-    await media.deleteVectorType(id)
-}
-
-// Width of each number, in characters: enough for the total, so the counts keep their
-// place while they update.
-const numberWidth = computed(() => String(media.vectorStats.sha1Count).length + 'ch')
-
-// Share of the project's images with a vector of this type
-function coveragePercent(vecType: VectorType) {
-    const total = media.vectorStats.sha1Count
-    return total > 0 ? Math.round(100 * media.vectorCount(vecType.id) / total) : 0
-}
-
-async function computeVectors(vecType: VectorType) {
-    await actions.callComputeVector(vecType)
-}
 
 onMounted(() => media.updateVectorStats())
-
-
 </script>
 
 <template>
-    <div class="main">
-        <SectionDivider>
-            {{$t('modals.settings.registeredVectorTypes')}}
-        </SectionDivider>
-        <table class="mb-3">
-            <thead>
-                <tr>
-                    <th></th>
-                    <th>{{$t('modals.settings.id')}}</th>
-                    <th>{{$t('modals.settings.computed')}}</th>
-                    <th>{{$t('modals.settings.source')}}</th>
-                    <th>{{$t('modals.settings.params')}}</th>
-                </tr>
-            </thead>
-            <tbody>
-                <tr v-for="vecType in media.vectorTypes" :key="vecType.id">
-                    <td><i class="bb bi bi-x" @click="deleteType(vecType.id)" /></td>
-                    <td class="num">{{ vecType.id }}</td>
-                    <td>
-                        <div class="d-flex align-items-center">
-                            <span class="counts num">
-                                <span class="count" :style="{ width: numberWidth }">{{ media.vectorCount(vecType.id) }}</span>
-                                /
-                                <span class="count" :style="{ width: numberWidth }">{{ media.vectorStats.sha1Count }}</span>
-                            </span>
-                            <div class="count-action ms-2">
-                                <div v-if="media.vectorTask(vecType.id)" class="task-track">
-                                    <div class="task-fill" :style="{ width: coveragePercent(vecType) + '%' }" />
-                                </div>
-                                <ComputeVectorButton v-else-if="media.vectorCount(vecType.id) != media.vectorStats.sha1Count" :vector-type="vecType" />
-                            </div>
-                        </div>
-                    </td>
-                    <td>{{ vecType.source }}</td>
-                    <td>
-                        <div class="d-flex">
-                            <div v-for="(value, key) in vecType.params" :key="key" class="me-2">
-                                <span class="text-secondary">{{ key }}</span>: <span class="">{{ value }}</span>
-                            </div>
-                        </div>
-                    </td>
-                </tr>
-            </tbody>
-        </table>
-        <div v-if="!create && actions.hasVectorFunction">
-            <span class="bb" @click="create = true">{{$t('modals.settings.createNewVectorType')}} <i class="bi bi-plus" /></span>
+    <SettingsSection :title="$t('modals.settings.registeredVectorTypes')" :hint="$t('modals.settings.vectorHint')">
+        <template #actions>
+            <SettingsButton v-if="actions.hasVectorFunction" variant="primary" icon="bi-plus-lg" :disabled="create" @click="create = true">
+                {{ $t('modals.settings.createNewVectorType') }}
+            </SettingsButton>
+        </template>
+
+        <div v-if="create" class="create">
+            <h3>{{ $t('modals.settings.createNewVectorType') }}</h3>
+            <ActionSelectFlat action="vector_type" :size="14" @cancel="create = false" @added="media.updateVectorTypes()" />
         </div>
-        <SectionDivider v-if="create"><span style="margin-left: 3px;">{{$t('modals.settings.createNewVectorType')}}</span></SectionDivider>
-        <div v-if="create">
-            <ActionSelectFlat :action="'vector_type'" :size="15" @cancel="create = false"
-                @added="media.updateVectorTypes()" />
-        </div>
-        <!-- <div v-if="!compute">
-            <span class="bb" @click="compute = true">Compute Vectors <i class="bi bi-plus" /></span>
-        </div> -->
-        <!-- <SectionDivider v-if="compute"><span style="margin-left: 3px;">Compute Vectors</span></SectionDivider>
-        <div v-if="compute">
-            <ActionSelectFlat :action="'vector'" :size="15" @cancel="compute = false" />
-        </div> -->
-    </div>
+
+        <TypeCard v-for="vecType in media.vectorTypes" :key="vecType.id" :count="media.vectorCount(vecType.id)"
+            :total="media.vectorStats.contentCount" :loading="!media.vectorStatsFetched" :running="!!media.vectorTask(vecType.id)"
+            :delete-question="$t('modals.settings.deleteVectorType')" :remove="() => media.deleteVectorType(vecType.id)">
+            <template #name>
+                {{ vecType.source }}
+                <span class="id num">#{{ vecType.id }}</span>
+            </template>
+            <template #details>
+                <span v-for="(value, key) in vecType.params" :key="key" class="chip">
+                    <span class="text-secondary">{{ key }}</span>&nbsp;
+                    <span :class="{ num: typeof value === 'number' }">{{ value }}</span>
+                </span>
+            </template>
+            <template #actions="{ missing }">
+                <span v-if="media.vectorTask(vecType.id)" class="computing">
+                    <span class="spinner-border spinner-border-sm" />{{ $t('modals.settings.computing') }}
+                </span>
+                <ComputeVectorButton v-else-if="missing" :vector-type="vecType" />
+            </template>
+        </TypeCard>
+        <div v-if="!media.vectorTypes.length" class="empty">{{ $t('modals.settings.noVectorType') }}</div>
+    </SettingsSection>
 </template>
 
 <style scoped>
-.main {
-    padding: 5px;
+.create {
+    padding: 14px 16px;
+    background: var(--bg-secondary);
+    border: 1px solid var(--island-border);
+    border-radius: var(--island-radius);
 }
 
-.counts {
-    white-space: nowrap;
+h3 {
+    margin: 0;
+    font-size: 14px;
+    font-weight: var(--font-weight-semibold);
 }
 
-.count {
-    display: inline-block;
-    text-align: right;
+.id {
+    font-size: 12px;
+    font-weight: var(--font-weight-normal);
+    color: var(--text-tertiary);
 }
 
-/* Minimum width so the column keeps its size between the button and the bar.
-   It still grows when the translated button label is longer. */
-.count-action {
-    min-width: 80px;
-    display: flex;
+.computing {
+    display: inline-flex;
     align-items: center;
-    white-space: nowrap;
+    gap: 6px;
+    min-height: 28px;
+    font-size: 13px;
+    color: var(--text-secondary);
 }
 
-.task-track {
-    position: relative;
-    width: 80px;
-    height: 5px;
-    background: #e9ecef;
-    border-radius: 3px;
-    overflow: hidden;
-}
-
-.task-fill {
-    height: 100%;
-    background: #4dabf7;
-    transition: width 0.2s linear;
-}
-
-table {
-    border-collapse: separate;
-    border-spacing: 16px 0;
-    /* Horizontal: 16px, Vertical: 0px */
+.empty {
+    padding: 24px;
+    font-size: 13px;
+    text-align: center;
+    color: var(--text-secondary);
 }
 </style>

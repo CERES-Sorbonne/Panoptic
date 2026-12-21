@@ -317,12 +317,15 @@ class EntitySchema(_typing.Generic[T]):
 
         hints    = get_type_hints(struct_cls, include_extras=True)
         bool_idx = []
+        json_decoders = {}   # a typed decoder per JSON column: int dict keys come back as ints
         for i, f in enumerate(msgspec.structs.fields(struct_cls)):
             hint = hints[f.name]
             if get_origin(hint) is _typing.Annotated:
                 hint = get_args(hint)[0]
             if _unwrap_optional(hint) is bool:
                 bool_idx.append(i)
+            if i in json_idx:
+                json_decoders[i] = msgjson.Decoder(hint).decode
 
         def _decode(row: tuple) -> T:
             if not json_idx and not array_idx and not bool_idx:
@@ -332,7 +335,7 @@ class EntitySchema(_typing.Generic[T]):
             for i in json_idx:
                 val = data[i]
                 if val is not None:
-                    data[i] = msgjson.decode(val) if isinstance(val, (str, bytes)) else val
+                    data[i] = json_decoders[i](val) if isinstance(val, (str, bytes)) else val
             for i in array_idx:
                 val = data[i]
                 if val is not None:

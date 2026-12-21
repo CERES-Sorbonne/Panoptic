@@ -2,6 +2,7 @@
 import { ref } from 'vue';
 import { VectorType } from '@/data/models';
 import { useActionStore } from '@/data/stores/actionStore';
+import SettingsButton from './SettingsButton.vue';
 
 const props = defineProps<{
     vectorType: VectorType
@@ -12,16 +13,14 @@ const loading = ref(false)
 
 async function computeVectors() {
     loading.value = true
-    await actions.callComputeVector(props.vectorType)
-    loading.value = false
+    try {
+        await actions.callComputeVector(props.vectorType)
+    } finally {
+        loading.value = false
+    }
 }
 </script>
 
 <template>
-    <span @click="computeVectors" class="bb">
-        <span v-if="loading" class="spinner-border spinner-border-sm" role="status" aria-hidden="true"></span>
-        <i v-else class="bi bi-cpu" /> {{ $t('modals.settings.calc') }}
-    </span>
+    <SettingsButton icon="bi-cpu" :loading="loading" @click="computeVectors">{{ $t('modals.settings.calc') }}</SettingsButton>
 </template>
-
-<style scoped></style>

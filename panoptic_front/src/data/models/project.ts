@@ -101,7 +101,7 @@ export interface ImageType {
 
 export interface ImageStats {
     counts: { [typeId: number]: number }
-    sha1Count: number
+    contentCount: number
 }
 
 export interface UiState {

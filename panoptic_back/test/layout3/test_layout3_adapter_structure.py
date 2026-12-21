@@ -75,7 +75,7 @@ def test_iiif_names_and_unique_sibling_labels(api):
     c, sid, f_root, f_sub, files, insts = v2_import(api, root='https://ex.org/manifest.json', iiif=True)
     assert api.a.get_file_sources(id=sid)[0].root_url == 'https://ex.org/manifest.json'
     assert api.a.get_folders(id=f_root)[0].name == 'manifest'           # the source's name
-    assert api.a.resolve_image_ref(NEW[0]) == {'kind': 'iiif', 'url': 'https://img/0/full.jpg', 'source_id': sid}
+    assert api.a.resolve_image_ref(api.a.reader.content_ids([NEW[0]])[NEW[0]]) == {'kind': 'iiif', 'url': 'https://img/0/full.jpg', 'source_id': sid}
     a, b = api.w.allocate('folders', 2)
     api.w.add_structural(folders=[Folder(id=a, source_id=sid, path='u1', name='x', parent=f_root),
                                   Folder(id=b, source_id=sid, path='u2', name='x', parent=f_root)])
@@ -95,12 +95,13 @@ def test_upsert_commit_with_structure_and_values_is_one_commit(api):
 
 def test_deletes_are_undoable_commits(api):
     _c, sid, f_root, f_sub, files, insts = v2_import(api, author='alice')
+    cid = api.a.reader.content_ids(NEW[:3])
     set_values(api, iv=[(api.P['num'], insts[1], 5)], sv=[(api.P['date'], NEW[1], '2024-01-01T00:00:00.000Z')])
     # delete folder: one undoable commit for its files and folders; the content left with no
     # file goes too, and the instance that showed only it
     got = api.w.delete_folders([f_sub], author='alice')
     # the commit id lets Project put the delete in an import's group
-    assert got == {'deleted_sha1s': [NEW[1]], 'commit_id': got['commit_id']}
+    assert got == {'deleted_content_ids': [cid[NEW[1]]], 'commit_id': got['commit_id']}
     assert api.a.get_commit_by_id(got['commit_id']).author == 'alice'
     assert api.a.get_instances(id=insts[1]) == []
     api.w.undo('alice')
@@ -112,7 +113,7 @@ def test_deletes_are_undoable_commits(api):
     api.w.undo('alice')
     # delete files: the content left with no file goes, and its instance
     got = api.w.delete_files([files[0]], author='alice')
-    assert got == {'deleted_sha1s': [NEW[0]], 'commit_id': got['commit_id']}
+    assert got == {'deleted_content_ids': [cid[NEW[0]]], 'commit_id': got['commit_id']}
     assert api.a.get_instances(id=insts[0]) == []
     api.w.undo('alice')
     # delete instances: /commit/delete answers reload; undone by the author's undo
@@ -122,7 +123,7 @@ def test_deletes_are_undoable_commits(api):
     assert [i.id for i in api.a.get_instances(id=1)] == [1]
     # delete a source: its folders and files, their contents and instances, undoable
     got = api.w.delete_file_sources([sid], author='alice')
-    assert got['deleted_sha1s'] == sorted(NEW[:3])
+    assert got['deleted_content_ids'] == sorted(cid.values())
     assert api.a.get_file_sources(id=sid) == [] and api.a.get_instances(id=insts) == []
     api.w.undo('alice')
     assert [s.id for s in api.a.get_file_sources(id=sid)] == [sid]

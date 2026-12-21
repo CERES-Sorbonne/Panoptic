@@ -112,7 +112,7 @@ const score = computed(() => {
         </div>
 
         <Zoomable v-if="!hideImg && instanceId !== undefined" :image="inst">
-            <div class="img-container" :style="`width: ${w + 2}px; height: ${props.size}px;`"
+            <div class="img-container" :class="{ 'below-header': props.headerProperty }" :style="`width: ${w + 2}px; height: ${props.size}px;`"
                 @click="panoptic.showModal(ModalId.IMAGE, props.image)">
                 <div v-if="score != undefined" class="simi-ratio num">{{ score.toFixed(2) }}</div>
                 <MosaicImage v-if="props.mosaic && props.mosaic !== 'single' && props.image.slots?.length > 1"
@@ -225,7 +225,8 @@ const score = computed(() => {
     flex-direction: column;
     /* No surface of its own: the property rows show the view's background through. */
     background-color: transparent;
-    border-radius: 3px;
+    /* Same radius as the ring: a smaller one lets the image show outside the ring's corners. */
+    border-radius: 4px;
     overflow: hidden;
     /* No margin here: the line comps apply me-2/mb-2, which is the GAP the scroller budgets
        for (treeLines.fillWidths). A margin of our own would be spent twice, overflow the
@@ -272,10 +273,16 @@ const score = computed(() => {
     cursor: pointer;
     background-color: var(--bg-subtle, #f3f4f6);
     overflow: hidden;
-    /* the image is the card's top edge: match the ring's corners (4px minus the 1px ring), or
-       the hover shadow squares off past them */
-    border-top-left-radius: 3px;
-    border-top-right-radius: 3px;
+    /* The image is the card's top edge and spans its full width, under the ring. 1px rounder than
+       the ring (4px), so its corners end beneath the ring and no image pixel shows outside it. */
+    border-top-left-radius: 5px;
+    border-top-right-radius: 5px;
+}
+
+/* Below a pile header the image is not the card's top edge: square corners. */
+.img-container.below-header {
+    border-top-left-radius: 0;
+    border-top-right-radius: 0;
 }
 
 .prop-container {

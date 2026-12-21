@@ -17,7 +17,7 @@ export interface VectorType {
 
 export interface VectorStats {
     count: { [id: number]: number }
-    sha1Count: number
+    contentCount: number
 }
 
 export interface Score {

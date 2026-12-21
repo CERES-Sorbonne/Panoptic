@@ -234,6 +234,47 @@ class Reader:
 
     # --- columns -------------------------------------------------------------------------------
 
+    def _column_scope(self, pid: int, rows=None, level: str | None = None):
+        """What `load_column` reads for one property: (property row, table info, level, row
+        column, WHERE clause, params). Dead tags' cells are filtered out."""
+        prop = self.property(pid)
+        if prop is None:
+            raise ReaderError(f"property {pid} is not alive")
+        dtype, mode = prop['dtype'], prop['mode']
+        if dtype in SYSTEM_DTYPES:
+            raise ReaderError(f"property {pid}: a {dtype} system property has no value table")
+        try:
+            info = TABLES[value_table_id(mode, dtype, level)]
+        except ValueError as e:
+            raise ReaderError(f"property {pid}: {e}") from None
+        level = canonical_level(level) if level is not None else MODE_LEVELS[mode][0]
+        row_col = info.keys[1]
+        where = "property_id = ? AND deleted = 0" + level_filter(level, row_col)
+        params = [pid]
+        if rows is not None:
+            where += f" AND {row_col} IN (SELECT value FROM json_each(?))"
+            params.append(_ids_json(rows))
+        # the cells of a dead tag are hidden; no dead tag in the property's list: none to hide
+        if prop.get('tag_list_id') is None or self.conn.execute(
+                "SELECT EXISTS (SELECT 1 FROM tags INDEXED BY tags_dead "
+                "WHERE deleted = 1 AND list_id = ?)", (prop['tag_list_id'],)).fetchone()[0]:
+            where += visible_cells(info.id, dtype)
+        return prop, info, level, row_col, where, params
+
+    def tag_counts(self, pid: int) -> dict[int, int]:
+        """tag id → cells of a `tag` or `multi_tags` property holding it, as `load_column`
+        would return them, counted in SQL."""
+        with self.snapshot():
+            prop, info, _level, _row_col, where, params = self._column_scope(pid)
+            if prop['dtype'] == codec.MULTI_TAGS:
+                sql = f"SELECT tag_id, count(*) FROM {info.table} WHERE {where} GROUP BY tag_id"
+            elif prop['dtype'] == codec.TAG:
+                sql = (f"SELECT value, count(*) FROM {info.table} WHERE {where} "
+                       f"AND {_VALID_SQL[codec.TAG]} GROUP BY value")
+            else:
+                raise ReaderError(f"property {pid} is not a tag property")
+            return dict(self.conn.execute(sql, params).fetchall())
+
     def load_column(self, pid: int, rows=None, count_skipped: bool = False,
                     level: str | None = None) -> Column:
         """Every cell of one property at one level: one range read of its table (layout §1
@@ -244,28 +285,8 @@ class Reader:
         `rows` restricts the read to these row ids of that level.
         """
         with self.snapshot():
-            prop = self.property(pid)
-            if prop is None:
-                raise ReaderError(f"property {pid} is not alive")
+            prop, info, level, row_col, where, params = self._column_scope(pid, rows, level)
             dtype, mode = prop['dtype'], prop['mode']
-            if dtype in SYSTEM_DTYPES:
-                raise ReaderError(f"property {pid}: a {dtype} system property has no value table")
-            try:
-                info = TABLES[value_table_id(mode, dtype, level)]
-            except ValueError as e:
-                raise ReaderError(f"property {pid}: {e}") from None
-            level = canonical_level(level) if level is not None else MODE_LEVELS[mode][0]
-            row_col = info.keys[1]
-            where = "property_id = ? AND deleted = 0" + level_filter(level, row_col)
-            params = [pid]
-            if rows is not None:
-                where += f" AND {row_col} IN (SELECT value FROM json_each(?))"
-                params.append(_ids_json(rows))
-            # the cells of a dead tag are hidden; no dead tag in the property's list: none to hide
-            if prop.get('tag_list_id') is None or self.conn.execute(
-                    "SELECT EXISTS (SELECT 1 FROM tags INDEXED BY tags_dead "
-                    "WHERE deleted = 1 AND list_id = ?)", (prop['tag_list_id'],)).fetchone()[0]:
-                where += visible_cells(info.id, dtype)
             col = Column(pid, dtype, mode, level=level)
             if dtype == codec.WEIGHTED_MULTI_TAGS:
                 col.skipped = self._group_weighted_rows(col, self.conn.execute(
@@ -348,10 +369,11 @@ class Reader:
             out.offsets.append(len(out.content_ids))
         return out
 
-    def _attach_lists(self, rows: list[dict]) -> list[dict]:
-        """Give each instance row its `contents` list, [(content_id, file_id), …] by position."""
+    def _attach_lists(self, rows: list[dict], every: bool = False) -> list[dict]:
+        """Give each instance row its `contents` list, [(content_id, file_id), …] by position.
+        `every`: the rows are all the alive instances, so the whole map is read unfiltered."""
         if rows:
-            lists = self.instance_files([r['id'] for r in rows]).lists()
+            lists = self.instance_files(None if every else [r['id'] for r in rows]).lists()
             for r in rows:
                 r['contents'] = lists.get(r['id'], [])
         return rows
@@ -500,7 +522,9 @@ class Reader:
                          "WHERE file_id IN (SELECT value FROM json_each(?)))")
             params.append(_ids_json(file_ids))
         sql = f"SELECT {', '.join(_INSTANCE_COLUMNS)} FROM instances WHERE " + " AND ".join(where)
-        return self._attach_lists(_dicts(_INSTANCE_COLUMNS, self.conn.execute(sql + " ORDER BY id", params)))
+        rows = _dicts(_INSTANCE_COLUMNS, self.conn.execute(sql + " ORDER BY id", params))
+        # every instance: one scan of the whole map, no million-id filter
+        return self._attach_lists(rows, every=ids is None and file_ids is None)
 
     # --- changes since a sequence --------------------------------------------------------------
 

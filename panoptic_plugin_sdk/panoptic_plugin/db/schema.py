@@ -135,7 +135,7 @@ def encode_vector(data) -> bytes:
 
 VECTOR_TYPES = Table('vector_types', m.VectorType, ('id', 'source', 'params'), ('id',),
                      json_cols=frozenset({'params'}))
-VECTORS = Table('vectors', m.Vector, ('type_id', 'content_id', 'sha1', 'data'), ('type_id', 'content_id'),
+VECTORS = Table('vectors', m.Vector, ('type_id', 'content_id', 'data'), ('type_id', 'content_id'),
                 array_cols=frozenset({'data'}))
 IMAGE_TYPES = Table('image_types', m.ImageType, ('id', 'name', 'format', 'width', 'height', 'auto_gen'),
                     ('id',), bool_cols=frozenset({'auto_gen'}))

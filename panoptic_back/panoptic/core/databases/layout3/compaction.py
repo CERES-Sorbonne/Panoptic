@@ -99,8 +99,8 @@ _DEAD_DDL = "CREATE TEMP TABLE IF NOT EXISTS compact_dead (id INTEGER PRIMARY KE
 # The keys of entities gone for good: an owner that never existed at H (a fold) or an erased
 # object (`erase_deleted`), and everything they own. Every log row of theirs is erased.
 _GONE_DDL = _KEYS_DDL.replace('compact_keys', 'compact_gone')
-# The hashes of the contents a fold erased (never created at H), for `on_erased` after the commit.
-_MEDIA_DDL = "CREATE TEMP TABLE IF NOT EXISTS compact_media (hash BLOB PRIMARY KEY)"
+# The ids of the contents a fold erased (never created at H), for `on_erased` after the commit.
+_MEDIA_DDL = "CREATE TEMP TABLE IF NOT EXISTS compact_media (id INTEGER PRIMARY KEY)"
 # Set when an erase removes or rewrites a row readers see (an alive holder erased by reference,
 # an unused content, a reference cleared in an alive row): the delta has no dead row for it,
 # so the erase takes a sequence and calls `on_reset(seq)` (clients older than it reload).
@@ -181,7 +181,7 @@ def compact(conn, horizon: int, open_commits=(), batch_size: int = BATCH,
     write transaction: a crash or an error rolls it all back, there is no half-done state.
     Readers keep reading (WAL); writers wait. Returns the horizon folded, or None when there is
     nothing to fold. `open_commits` is a list, or a callable read inside the transaction (a unit
-    that starts writing later commits). `on_erased(sha1s)` gets the hex sha1s of the contents
+    that starts writing later commits). `on_erased(content_ids)` gets the ids of the contents
     erased (folded never-created ones, then `erase_unused_contents`), for their media;
     `keep_content_ids` are contents the app still needs. `on_reset(seq)`: `_reset`.
     `batch_size` only bounds the keys `_fold` reads at once."""
@@ -205,10 +205,10 @@ def compact(conn, horizon: int, open_commits=(), batch_size: int = BATCH,
         _end_window(cur, base, h)
         cur.execute("UPDATE baseline SET horizon = ?, pending = NULL", (h,))
         _reset(cur, on_reset)
-        media = [bytes(r[0]) for r in cur.execute("SELECT hash FROM temp.compact_media")]
+        media = [r[0] for r in cur.execute("SELECT id FROM temp.compact_media ORDER BY id")]
         cur.execute("DELETE FROM temp.compact_media")
     if media and on_erased is not None:
-        on_erased(sorted(codec.hex_from_hash(x) for x in media))
+        on_erased(media)
     erase_unused_contents(conn, on_erased, keep_content_ids, on_reset)
     vacuum(conn)
     return h
@@ -228,8 +228,8 @@ def erase_unused_contents(conn, on_erased=None, keep_content_ids=(), on_reset=No
     """Erase the alive contents nothing uses or remembers (`_erasable_contents`): a content whose
     path changed to another content stays alive with no path, and nothing else would remove
     it. An erase, not a delete: its log rows (all in the baseline) and its
-    row go (the hash is free; the counter never hands the id out again), and `on_erased` then gets their hex
-    sha1s, for the media. `keep_content_ids` are contents the app still needs (the old contents of open
+    row go (the hash is free; the counter never hands the id out again), and `on_erased` then gets their
+    ids, for the media. `keep_content_ids` are contents the app still needs (the old contents of open
     pending changes in project.db): they stay. The rows were alive: `on_reset(seq)` (`_reset`).
     Returns the ids erased."""
     keep = frozenset(keep_content_ids)
@@ -246,7 +246,7 @@ def erase_unused_contents(conn, on_erased=None, keep_content_ids=(), on_reset=No
         cur.executemany(f"DELETE FROM entity_log WHERE table_id = {CONTENTS} AND k1 = ?", ids)
         _reset(cur, on_reset, seq)
     if gone and on_erased is not None:
-        on_erased([codec.hex_from_hash(h) for _i, h in gone])
+        on_erased([i for i, _h in gone])
     return [i for i, _h in gone]
 
 
@@ -739,9 +739,7 @@ def _fold(cur, table_id: int, keys, h: int, active: dict) -> None:
         ids = [k[0] for k in erased]
         if table_id == CONTENTS:   # their media go at the end (`_finish`)
             cur.execute(_MEDIA_DDL)
-            cur.execute("INSERT OR IGNORE INTO temp.compact_media SELECT hash FROM contents "
-                        "WHERE hash IS NOT NULL AND deleted = 1 AND id IN (SELECT value FROM json_each(?))"
-                        "  -- any row", (json.dumps(ids),))
+            cur.executemany("INSERT OR IGNORE INTO temp.compact_media VALUES (?)", [(i,) for i in ids])
         # a holder erased by reference may be alive (an instance left with no content)
         _remove_rows(cur, table_id, ids, dead_only=False)
 
@@ -851,7 +849,7 @@ def erase_deleted(conn, keys=None, on_erased=None, on_reset=None, on_step=None) 
     Everything it owns goes too: their log rows in every commit, and the media of their
     contents. Their rows are removed (`_remove_rows`): their keys are free, the counters never
     hand their ids out again. `keys`: the `(table_id, k1, k2, k3)` of the deleted objects to erase, default all of
-    them. `on_erased(sha1s)` gets the hex sha1s of the contents erased (their rows are gone:
+    them. `on_erased(content_ids)` gets the ids of the contents erased (their rows are gone:
     the same picture named again gets a new id). Returns the number of objects erased.
 
     Not undoable, and no commit. Nothing brings an erased object or a reference to it back:
@@ -876,9 +874,9 @@ def erase_deleted(conn, keys=None, on_erased=None, on_reset=None, on_step=None) 
         if not markers:
             return 0
         step('erase')
-        tags, sha1s, _kept = _erase_objects(cur, markers, dead_only=False)
+        tags, content_ids, _kept = _erase_objects(cur, markers, dead_only=False)
         _reset(cur, on_reset)
-    _after_erase(conn, tags, sha1s, on_erased, step)
+    _after_erase(conn, tags, content_ids, on_erased, step)
     return len(markers)
 
 
@@ -898,11 +896,11 @@ def erase_commit(conn, commit_id: int, on_erased=None, on_reset=None) -> bool:
     try:
         with write_transaction(conn) as (cur, seq):
             cur.execute("DELETE FROM temp.erase_visible")
-            tags, sha1s = _erase_commit(cur, seq, commit_id)
+            tags, content_ids = _erase_commit(cur, seq, commit_id)
             _reset(cur, on_reset, seq)
     except _NotErasable:   # rolled back, sequence included
         return False
-    _after_erase(conn, tags, sha1s, on_erased)
+    _after_erase(conn, tags, content_ids, on_erased)
     return True
 
 
@@ -935,7 +933,7 @@ def _erase_commit(cur, seq, commit_id: int) -> tuple[set, list]:
         "SELECT 1 FROM entity_log WHERE table_id = ? AND k1 = ? AND k2 = ? AND k3 = ? "
         "AND op IN (?, ?) LIMIT 1", (*k, OP_CREATE, OP_DELETE)).fetchone()]
     erased = sorted(set(orphans) | deleted_here)
-    tags, sha1s, kept = _erase_objects(cur, erased) if erased else (set(), [], {})
+    tags, content_ids, kept = _erase_objects(cur, erased) if erased else (set(), [], {})
     for t, ids in kept.items():   # holders whose log lost a reference: resolved again
         resolver.add_keys(t, [(i, 0, 0) for i in ids])
     resolver.run()
@@ -951,7 +949,7 @@ def _erase_commit(cur, seq, commit_id: int) -> tuple[set, list]:
         if cur.execute(f"SELECT 1 FROM {TABLES[k[0]].table} WHERE id = ? AND deleted = 0",
                        (k[1],)).fetchone():
             raise _NotErasable   # it would come back outside undo / redo: rolled back
-    return tags, sha1s
+    return tags, content_ids
 
 
 def _deleted_objects(cur) -> list[tuple]:
@@ -971,7 +969,7 @@ def _erase_objects(cur, objects, dead_only: bool = True) -> tuple[set, list, dic
     (`_add_gone`): every log row of theirs, their rows removed (`_remove_erased`, dead ones only
     when `dead_only`), the `tag` cells holding an erased tag (cleared in the log), and the
     references the survivors' log rows hold (`_strip_references`). Commits left empty go.
-    Returns `(erased tag ids, hex sha1s of the erased contents no row holds, {table_id: ids of
+    Returns `(erased tag ids, ids of the erased contents (subcontents included), {table_id: ids of
     the survivors whose log was rewritten})`."""
     cur.execute("DELETE FROM temp.compact_gone")
     cur.executemany("INSERT OR IGNORE INTO temp.compact_gone VALUES (?, ?, ?, ?)", objects)
@@ -982,10 +980,6 @@ def _erase_objects(cur, objects, dead_only: bool = True) -> tuple[set, list, dic
     tags = _add_gone(cur, owners, into=('compact_gone',))
     erased_files = [r[0] for r in cur.execute(
         f"SELECT k1 FROM temp.compact_gone WHERE table_id = {CONTENTS}")]
-    hashes = [bytes(r[0]) for r in cur.execute(
-        "SELECT hash FROM contents WHERE hash IS NOT NULL AND id IN (SELECT value FROM json_each(?))"
-        "  -- any row",
-        (json.dumps(erased_files),))]
     if tags:   # the `tag` cells holding them: cleared (a baseline row is dropped)
         _fill_dead(cur, tags)
         for pid in _tag_cell_properties(cur):
@@ -1007,10 +1001,7 @@ def _erase_objects(cur, objects, dead_only: bool = True) -> tuple[set, list, dic
         cur.execute(f"DELETE {gone_rows}")
     _drop_empty_commits(cur, commits)
     _remove_erased(cur, dead_only)
-    sha1s = sorted(codec.hex_from_hash(h) for h in set(hashes)   # an older duplicate id may hold it
-                   if not cur.execute("SELECT 1 FROM contents WHERE hash = ? AND deleted = 0",
-                                           (h,)).fetchone())
-    return tags, sha1s, kept
+    return tags, sorted(set(erased_files)), kept
 
 
 # An erase of more owners than this finds their value and tag rows with one pass per table.
@@ -1104,7 +1095,7 @@ def _remove_rows(cur, table_id: int, ids, dead_only: bool = True) -> list[int]:
     return removed
 
 
-def _after_erase(conn, tags, sha1s, on_erased, step=None) -> None:
+def _after_erase(conn, tags, content_ids, on_erased, step=None) -> None:
     """After an erase: the hidden rows of dead tags go (`vacuum`), erased tags leave
     `vacuumed_tags`, and the media of erased contents go."""
     step = step or (lambda key: None)
@@ -1113,9 +1104,9 @@ def _after_erase(conn, tags, sha1s, on_erased, step=None) -> None:
     if tags:   # erased, not vacuumed: nothing to rebuild if the id is used again
         conn.executemany("DELETE FROM vacuumed_tags WHERE tag_id = ?", [(t,) for t in tags])
         conn.commit()
-    if sha1s and on_erased is not None:
+    if content_ids and on_erased is not None:
         step('media')
-        on_erased(sha1s)
+        on_erased(content_ids)
 
 
 # The tables of objects, which a compaction keeps as markers when deleted (`_fold`).

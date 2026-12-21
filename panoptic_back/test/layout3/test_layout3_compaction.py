@@ -197,7 +197,6 @@ def test_a_folded_delete_is_kept_until_erase_deleted_which_reports_its_media(db)
     _c, ids = import_tree(db, n=2, author='u1')
     img = ids['contents'][1]
     hsh = bytes(one(db, "SELECT hash FROM contents WHERE id = ?", img))
-    sha1 = codec.hex_from_hash(hsh)
     # its file and its instance deleted together: the picture is left unused and goes too
     r = db.writer.remove(files=[ids['files'][1]], instances=[ids['instances'][1]], author='u1')
     assert r.contents == [img]
@@ -214,7 +213,7 @@ def test_a_folded_delete_is_kept_until_erase_deleted_which_reports_its_media(db)
     assert db.undo('u1') == []
     assert compaction.erase_deleted(db.conn, on_erased=erased.extend) == 3
     db.check()
-    assert erased == [sha1]
+    assert erased == [img]   # content ids, for the media
     assert one(db, "SELECT count(*) FROM entity_log WHERE table_id = 14 AND k1 = ?", img) == 0
     assert db.conn.execute("SELECT 1 FROM contents WHERE id = ?", (img,)).fetchone() is None   # forgotten
     assert one(db, "SELECT count(*) FROM entity_log WHERE table_id = 10 AND k1 = ?", ids['instances'][1]) == 0
@@ -353,7 +352,7 @@ def test_undoing_an_import_deletes_its_files_and_compaction_erases_them(db):
     erased = []
     compaction.compact(db.conn, db.commit_ids()[-1], on_erased=erased.extend)
     db.check()
-    assert codec.hex_from_hash(hsh) in erased
+    assert set(ids['contents']) <= set(erased)
     assert one(db, "SELECT count(*) FROM entity_log WHERE table_id = 14 AND k1 IN (?, ?, ?)", *ids['contents']) == 0
     assert one(db, "SELECT count(*) FROM entity_log WHERE table_id = 2 AND k2 = ?", kept) == 0
     assert one(db, "SELECT count(*) FROM contents WHERE id IN (?, ?, ?)", *ids['contents']) == 0
@@ -373,7 +372,7 @@ def test_compaction_erases_the_alive_files_nothing_uses_unless_they_hold_values(
     erased = []
     compaction.compact(db.conn, db.commit_ids()[-1], on_erased=erased.extend,
                        keep_content_ids=[got[hs[2]]])
-    assert erased == [codec.hex_from_hash(hs[1])]
+    assert erased == [got[hs[1]]]
     assert sorted(r[0] for r in db.conn.execute("SELECT id FROM contents WHERE deleted = 0 AND id IN (?, ?, ?)",
                                                [got[h] for h in hs])) == sorted([got[hs[0]], got[hs[2]]])
     assert [(t[0], t[1]) for t in db.dead_rows(seq) if t[0] == CONTENTS] == []

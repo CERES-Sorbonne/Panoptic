@@ -1,6 +1,6 @@
 """Testing helpers for plugin authors (and the SDK's own tests).
 
-* :func:`create_project` builds an empty project (data.db layout 3, media.db, project.db) as the
+* :func:`create_project` builds an empty project (data.db layout 3, media.db, vectors.db, project.db) as the
   backend does, :func:`add_images` adds structural rows (source / folder / file / instance) the
   way an import would (one commit).
 * :class:`MockBackend` is a minimal backend side of the plugin protocol: a WebSocket server that
@@ -21,7 +21,7 @@ from typing import Any, Callable
 from . import models as m
 from . import protocol as P
 from .db import schema as s
-from .db.ddl import DB_VERSIONS, DDL, VERSION_TABLE_SQL
+from .db.ddl import DB_VERSIONS, DDL, PAGE_SIZES, VERSION_TABLE_SQL
 from .db.layout3._compat import UpsertCommit
 from .db.layout3.adapter import Adapter
 from .db.layout3.adapter_writes import ApiWriter
@@ -37,7 +37,7 @@ from .rpc import RpcError, RpcPeer
 def create_project(path: str | Path, name: str | None = None) -> Path:
     """Create the three databases of an empty project as the backend does: data.db layout 5
     (the system properties come with the file, at their fixed ids) with the empty default
-    local file source (one ``system`` commit), media.db and project.db with the backend's
+    local file source (one ``system`` commit), media.db, vectors.db and project.db with the backend's
     schema."""
     path = Path(path)
     path.mkdir(parents=True, exist_ok=True)
@@ -48,9 +48,11 @@ def create_project(path: str | Path, name: str | None = None) -> Path:
         ApiWriter(conn).apply_upsert_commit('system', commit)
     finally:
         conn.close()
-    for db in ('media', 'project'):
+    for db in ('media', 'vectors', 'project'):
         conn = sqlite3.connect(str(path / f'{db}.db'), isolation_level=None)
         try:
+            if db in PAGE_SIZES:
+                conn.execute(f'PRAGMA page_size={PAGE_SIZES[db]}')
             conn.execute('PRAGMA journal_mode=WAL')
             conn.executescript(VERSION_TABLE_SQL)
             conn.execute("INSERT OR IGNORE INTO _version (key, value) VALUES ('db_version', ?)", (DB_VERSIONS[db],))

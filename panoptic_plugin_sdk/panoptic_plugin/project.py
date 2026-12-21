@@ -6,7 +6,7 @@
   one commit (``Writer.commit``) when the unit ends, then announced with ``db.changed`` when
   connected. New property, tag and group ids are reserved in data.db when written (layout §7
   rule 4),
-* media.db vectors and maps are written directly, followed by a coalesced ``db.changed``,
+* vectors.db vectors and maps are written directly, followed by a coalesced ``db.changed``,
 * vector types go through ``vector_type.upsert`` (the backend allocates, writes, refreshes UIs),
 * vector type and map ids come from ``ids.allocate`` (project.db).
 
@@ -15,7 +15,6 @@ The SDK writes the commits itself, with the backend's writer (copied in ``db/lay
 from __future__ import annotations
 
 import logging
-import re
 import threading
 import time
 from contextlib import contextmanager
@@ -31,9 +30,8 @@ from .db.layout3.adapter_writes import ApiWriter, _Translation
 from .db.layout3.errors import ContentHashTaken
 from .db.layout3.writer import TagRow, Value, Writer
 from .db.reader import ProjectReader
-from .db.writer import MediaWriter, allocate_ids, assign_placeholder_ids
+from .db.writer import VectorWriter, allocate_ids, assign_placeholder_ids
 
-_SHA1 = re.compile(r'[0-9a-f]{40}')
 
 log = logging.getLogger('panoptic_plugin.project')
 
@@ -50,13 +48,14 @@ class ProjectData(ProjectReader):
         self.pool = ConnectionPool({
             'data': self.base_path / 'data.db',
             'media': self.base_path / 'media.db',
+            'vectors': self.base_path / 'vectors.db',
             'project': self.base_path / 'project.db',
         })
         super().__init__(self.pool)
         self._adapter().get_max_commit_id()   # refuses a data.db that is not layout 3, now
         self._bridge = bridge
         self._units = threading.local()
-        self._media_writer = MediaWriter(lambda: self.pool.write('media'))
+        self._vector_writer = VectorWriter(lambda: self.pool.write('vectors'))
         self._pending_media: dict[str, set] = {}
         self._pending_lock = threading.Lock()
         self._flush_timer: threading.Timer | None = None
@@ -278,42 +277,19 @@ class ProjectData(ProjectReader):
                              unit.pending_properties())))
 
     # ------------------------------------------------------------------
-    # media.db writes
+    # vectors.db writes
     # ------------------------------------------------------------------
 
     def upsert_vectors(self, vectors: list[m.Vector]) -> None:
         """Write vectors directly (INSERT OR REPLACE, short transactions)."""
         if not vectors:
             return
-        vectors = self._resolve_vector_keys(vectors)
-        if not vectors:
-            return
-        self._media_writer.upsert_vectors(vectors)
+        self._vector_writer.upsert_vectors(vectors)
         self._media_changed('vectors', {v.type_id for v in vectors})
 
-    def _resolve_vector_keys(self, vectors: list[m.Vector]) -> list[m.Vector]:
-        """Both keys on every vector: the content id from the sha1, the sha1 from the content
-        id. A vector whose sha1 has no content row is dropped."""
-        reader = self._adapter().reader
-        need_ids = [v.sha1 for v in vectors if v.content_id < 0 and v.sha1 and _SHA1.fullmatch(v.sha1)]
-        need_sha1 = [v.content_id for v in vectors if v.content_id >= 0 and not v.sha1]
-        ids = reader.content_ids(need_ids) if need_ids else {}
-        hexes = reader.content_hashes(need_sha1) if need_sha1 else {}
-        out = []
-        for v in vectors:
-            if v.content_id < 0:
-                cid = ids.get(v.sha1) if v.sha1 else None
-                if cid is None:
-                    continue
-                v = m.Vector(type_id=v.type_id, sha1=v.sha1, data=v.data, content_id=cid)
-            elif not v.sha1 and v.content_id in hexes:
-                v = m.Vector(type_id=v.type_id, sha1=hexes[v.content_id], data=v.data, content_id=v.content_id)
-            out.append(v)
-        return out
-
-    def delete_vectors(self, type_id: int, sha1s: list[str] | None = None) -> None:
+    def delete_vectors(self, type_id: int, content_ids: list[int] | None = None) -> None:
         self._own_vector_type(type_id)
-        self._media_writer.delete_vectors(type_id, sha1s)
+        self._vector_writer.delete_vectors(type_id, content_ids)
         self._media_changed('vectors', {type_id})
 
     def upsert_vector_type(self, vt: m.VectorType) -> m.VectorType:
@@ -326,7 +302,7 @@ class ProjectData(ProjectReader):
             vt = m.VectorType(id=self.allocate_ids('vector_types'), source=vt.source, params=vt.params)
         else:
             self._own_vector_type(vt.id)
-        self._media_writer.upsert_vector_type(vt)
+        self._vector_writer.upsert_vector_type(vt)
         return vt
 
     def delete_vector_type(self, type_id: int) -> None:
@@ -334,7 +310,7 @@ class ProjectData(ProjectReader):
             self._bridge.call('vector_type.delete', {'id': type_id})
             return
         self._own_vector_type(type_id)
-        self._media_writer.delete_vector_type(type_id)
+        self._vector_writer.delete_vector_type(type_id)
 
     def upsert_map(self, map_: m.Map) -> m.Map:
         """Create (``id < 0``) or update one of this plugin's maps. Written directly (map data
@@ -348,7 +324,7 @@ class ProjectData(ProjectReader):
                 raise PermissionError(f"map {map_.id} belongs to {existing[0].source!r}")
             map_ = m.Map(id=map_.id, source=self.plugin_name, name=map_.name, key=map_.key,
                          count=map_.count, data=map_.data)
-        self._media_writer.upsert_map(map_)
+        self._vector_writer.upsert_map(map_)
         self._media_changed('maps', {map_.id}, flush=True)
         return map_
 
@@ -356,7 +332,7 @@ class ProjectData(ProjectReader):
         if self._bridge is not None:
             self._bridge.call('map.delete', {'id': map_id})
             return
-        self._media_writer.delete_map(map_id)
+        self._vector_writer.delete_map(map_id)
 
     def _own_vector_type(self, type_id: int) -> None:
         vt = self.vector_type(type_id)
@@ -387,7 +363,7 @@ class ProjectData(ProjectReader):
             self._last_flush = time.monotonic()
         if not pending or self._bridge is None:
             return
-        params: dict[str, Any] = {'db': 'media', 'tables': sorted(pending)}
+        params: dict[str, Any] = {'db': 'vectors', 'tables': sorted(pending)}
         if 'vectors' in pending:
             params['vector_type_ids'] = sorted(pending['vectors'])
         if 'maps' in pending:

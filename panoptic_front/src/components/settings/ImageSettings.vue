@@ -1,182 +1,238 @@
 <script setup lang="ts">
-import { ref, reactive, onMounted } from 'vue'
-import { ImageType } from '@/data/models'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { ImageStats, ImageType } from '@/data/models'
 import { apiGetImageTypes, apiUpsertImageType, apiDeleteImageType, apiGetImageStats, apiGenerateImages } from '@/data/api/projectApi'
-import SectionDivider from '../utils/SectionDivider.vue'
-import WithToolTip from '@/components/tooltips/withToolTip.vue'
+import { useProjectStore } from '@/data/stores/projectStore'
+import SettingsSection from './SettingsSection.vue'
+import SettingsButton from './SettingsButton.vue'
+import TypeCard from './TypeCard.vue'
 
 const FORMATS = ['jpeg', 'webp', 'png']
+const POLL_MS = 2000
 
-const imageTypes = ref<ImageType[]>([])
-const counts = ref<{ [typeId: number]: number }>({})
-const sha1Count = ref(0)
+const project = useProjectStore()
+
+const imageTypes = ref<ImageType[]>()
+// Loaded apart from the types, which show without waiting for the counts
+const stats = ref<ImageStats>()
 
 const showCreate = ref(false)
-const generating = ref(false)
-const launched = ref<{ [key: string]: boolean }>({})
+const creating = ref(false)
 const newType = reactive({ name: '', format: 'jpeg', size: 256, autoGen: true })
 
-async function load() {
-    const [types, stats] = await Promise.all([apiGetImageTypes(), apiGetImageStats()])
-    imageTypes.value = types
-    counts.value = stats.counts
-    sha1Count.value = stats.sha1Count
+// Generation in progress. The task does not say which types it fills.
+const task = computed(() => project.state?.tasks?.find(t => t.key === 'GenerateThumbnailsTask' && !t.finished) ?? null)
+// The generate request is in flight: the task is not in the list yet
+const requested = ref(false)
+const busy = computed(() => requested.value || task.value !== null)
+
+const someMissing = computed(() => {
+    const s = stats.value
+    return !!s && !!imageTypes.value?.some(t => (s.counts[t.id] ?? 0) < s.contentCount)
+})
+
+async function loadTypes() {
+    imageTypes.value = await apiGetImageTypes()
+}
+
+async function loadStats() {
+    stats.value = await apiGetImageStats()
 }
 
 async function deleteType(id: number) {
     await apiDeleteImageType(id)
-    await load()
+    await loadTypes()
 }
 
 async function toggleAutoGen(type: ImageType) {
     await apiUpsertImageType({ ...type, autoGen: !type.autoGen })
-    await load()
+    await loadTypes()
 }
 
 async function generate(typeId?: number) {
-    if (generating.value) return
-    generating.value = true
-    const key = typeId == undefined ? 'all' : String(typeId)
+    if (busy.value) return
+    requested.value = true
     try {
         await apiGenerateImages(typeId == undefined ? undefined : [typeId])
-        launched.value[key] = true
-        setTimeout(() => delete launched.value[key], 2000)
     } finally {
-        generating.value = false
+        requested.value = false
     }
 }
 
 async function createType() {
-    if (!newType.name.trim()) return
-    await apiUpsertImageType({
-        id: -1,
-        name: newType.name.trim(),
-        format: newType.format,
-        width: newType.size || null,
-        height: newType.size || null,
-        autoGen: newType.autoGen,
-    })
-    Object.assign(newType, { name: '', format: 'jpeg', size: 256, autoGen: true })
-    showCreate.value = false
-    await load()
+    if (!newType.name.trim() || creating.value) return
+    creating.value = true
+    try {
+        await apiUpsertImageType({
+            id: -1,
+            name: newType.name.trim(),
+            format: newType.format,
+            width: newType.size || null,
+            height: newType.size || null,
+            autoGen: newType.autoGen,
+        })
+        await loadTypes()
+        Object.assign(newType, { name: '', format: 'jpeg', size: 256, autoGen: true })
+        showCreate.value = false
+    } finally {
+        creating.value = false
+    }
 }
 
-onMounted(load)
+// Follow the counts while thumbnails are generated, and read them a last time at the end
+let poll: ReturnType<typeof setInterval> | undefined
+watch(() => task.value !== null, (running, wasRunning) => {
+    clearInterval(poll)
+    if (running) poll = setInterval(loadStats, POLL_MS)
+    else if (wasRunning) loadStats()
+}, { immediate: true })
+
+onMounted(() => {
+    loadTypes()
+    loadStats()
+})
+onUnmounted(() => clearInterval(poll))
 </script>
 
 <template>
-    <div class="main">
-        <SectionDivider>{{ $t('modals.settings.thumbnailStorage') }}</SectionDivider>
-        <table>
-            <thead>
-                <tr>
-                    <th></th>
-                    <th>Name</th>
-                    <th>Format</th>
-                    <th>Size</th>
-                    <th><WithToolTip message="Generate on import">Auto</WithToolTip></th>
-                    <th>Stored</th>
-                </tr>
-            </thead>
-            <tbody>
-                <tr v-for="type in imageTypes" :key="type.id">
-                    <td>
-                        <i class="bb bi bi-x" @click="deleteType(type.id)" />
-                        <i v-if="launched[type.id]" class="bi bi-check text-success ms-1" />
-                        <i v-else class="bb bi bi-arrow-clockwise ms-1" @click="generate(type.id)" />
-                    </td>
-                    <td>{{ type.name }}</td>
-                    <td>{{ type.format }}</td>
-                    <td><span class="num">{{ type.width ?? '∞' }}</span> px</td>
-                    <td>
-                        <input type="checkbox" :checked="type.autoGen" @change="toggleAutoGen(type)" />
-                    </td>
-                    <td>
-                        <span v-if="counts[type.id] != undefined" class="num">{{ counts[type.id] }} / {{ sha1Count }}</span>
-                        <span v-else class="num">0 / {{ sha1Count }}</span>
-                    </td>
-                </tr>
-            </tbody>
-        </table>
+    <SettingsSection :title="$t('modals.settings.thumbnailStorage')" :hint="$t('modals.settings.thumbnailHint')">
+        <template #actions>
+            <SettingsButton icon="bi-arrow-clockwise" :loading="busy" :disabled="!someMissing" @click="generate()">
+                {{ $t(busy ? 'modals.settings.generating' : 'modals.settings.generateImages') }}
+            </SettingsButton>
+            <SettingsButton variant="primary" icon="bi-plus-lg" :disabled="showCreate" @click="showCreate = true">
+                {{ $t('modals.settings.createNewImageType') }}
+            </SettingsButton>
+        </template>
 
-        <div class="mb-2">
-            <span class="bb" :class="{ disabled: generating }" @click="generate()">
-                {{ $t('modals.settings.generateImages') }}
-                <i :class="launched['all'] ? 'bi bi-check text-success' : 'bi bi-arrow-clockwise'" />
-            </span>
-        </div>
-
-        <div v-if="!showCreate">
-            <span class="bb" @click="showCreate = true">{{ $t('modals.settings.createNewImageType') }} <i class="bi bi-plus" /></span>
-        </div>
-
-        <SectionDivider v-if="showCreate">
-            <span style="margin-left: 3px;">{{ $t('modals.settings.createNewImageType') }}</span>
-        </SectionDivider>
-        <div v-if="showCreate" style="font-size: 15px;">
-            <table>
-                <tbody>
-                    <tr>
-                        <td>{{ $t('modals.settings.name') }}</td>
-                        <td><input type="text" v-model="newType.name" @keydown.enter="createType" @keydown.escape="showCreate = false" /></td>
-                    </tr>
-                    <tr>
-                        <td>{{ $t('modals.settings.format') }}</td>
-                        <td>
-                            <select v-model="newType.format">
-                                <option v-for="f in FORMATS" :key="f" :value="f">{{ f }}</option>
-                            </select>
-                        </td>
-                    </tr>
-                    <tr>
-                        <td>{{ $t('modals.settings.maxSize') }}</td>
-                        <td><input type="number" step="1" v-model.number="newType.size" min="1" /></td>
-                    </tr>
-                    <tr>
-                        <td>{{ $t('modals.settings.autoOnImport') }}</td>
-                        <td><input type="checkbox" v-model="newType.autoGen" /></td>
-                    </tr>
-                </tbody>
-            </table>
-            <div class="ms-3 mt-3">
-                <SectionDivider>
-                    <span class="bbb me-2" @click="showCreate = false">{{ $t('modals.settings.cancel') }}</span>
-                    <span class="bbb" @click="createType">{{ $t('modals.settings.create') }}</span>
-                </SectionDivider>
+        <form v-if="showCreate" class="create" @submit.prevent="createType" @keydown.esc.stop="showCreate = false">
+            <h3>{{ $t('modals.settings.createNewImageType') }}</h3>
+            <div class="fields">
+                <label class="field">
+                    <span>{{ $t('modals.settings.name') }}</span>
+                    <input v-model="newType.name" type="text" autofocus />
+                </label>
+                <label class="field">
+                    <span>{{ $t('modals.settings.format') }}</span>
+                    <select v-model="newType.format">
+                        <option v-for="f in FORMATS" :key="f" :value="f">{{ f }}</option>
+                    </select>
+                </label>
+                <label class="field">
+                    <span>{{ $t('modals.settings.maxSize') }} (px)</span>
+                    <input v-model.number="newType.size" type="number" step="1" min="1" />
+                </label>
             </div>
-        </div>
-    </div>
+            <label class="form-check form-switch auto">
+                <input v-model="newType.autoGen" class="form-check-input" type="checkbox" role="switch" />
+                <span>{{ $t('modals.settings.autoOnImport') }}</span>
+            </label>
+            <div class="buttons">
+                <SettingsButton @click="showCreate = false">{{ $t('modals.settings.cancel') }}</SettingsButton>
+                <SettingsButton variant="primary" :loading="creating" :disabled="!newType.name.trim()" @click="createType">
+                    {{ $t('modals.settings.create') }}
+                </SettingsButton>
+            </div>
+        </form>
+
+        <TypeCard v-for="type in imageTypes" :key="type.id" :count="stats?.counts[type.id] ?? 0" :total="stats?.contentCount ?? 0"
+            :loading="!stats" :running="busy" :delete-question="$t('modals.settings.deleteImageType')" :remove="() => deleteType(type.id)">
+            <template #name>{{ type.name }}</template>
+            <template #details>
+                <span class="chip">{{ type.format }}</span>
+                <span v-if="type.width" class="chip"><span class="num">{{ type.width }}</span> px</span>
+                <span v-else class="chip">{{ $t('modals.settings.originalSize') }}</span>
+            </template>
+            <template #actions="{ missing }">
+                <label class="form-check form-switch auto">
+                    <input class="form-check-input" type="checkbox" role="switch" :checked="type.autoGen" @change="toggleAutoGen(type)" />
+                    <span>{{ $t('modals.settings.autoOnImport') }}</span>
+                </label>
+                <SettingsButton v-if="missing" icon="bi-arrow-clockwise" :disabled="busy" @click="generate(type.id)">
+                    {{ $t('modals.settings.generate') }}
+                </SettingsButton>
+            </template>
+        </TypeCard>
+        <div v-if="imageTypes?.length === 0" class="empty">{{ $t('modals.settings.noImageType') }}</div>
+    </SettingsSection>
 </template>
 
 <style scoped>
-.main {
-    padding: 5px;
+.create {
+    padding: 14px 16px;
+    background: var(--bg-secondary);
+    border: 1px solid var(--island-border);
+    border-radius: var(--island-radius);
 }
 
-table {
-    border-collapse: separate;
-    border-spacing: 16px 0;
-    margin-bottom: 8px;
-}
-
-input[type="text"],
-input[type="number"] {
+h3 {
+    margin: 0 0 10px;
     font-size: 14px;
-    line-height: 12px;
-    padding: 2px 4px;
-    border: 1px solid var(--border-color);
-    border-radius: 3px;
+    font-weight: var(--font-weight-semibold);
 }
 
-.disabled {
-    opacity: 0.5;
-    pointer-events: none;
+.fields {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
 }
 
-select {
-    font-size: 14px;
-    padding: 2px 4px;
-    border: 1px solid var(--border-color);
-    border-radius: 3px;
+.field {
+    display: flex;
+    flex: 1 1 140px;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 12px;
+    color: var(--text-secondary);
+}
+
+.field input,
+.field select {
+    width: 100%;
+    height: 30px;
+    padding: 2px 8px;
+    font-size: 13px;
+    color: var(--text-color);
+    background: var(--island-surface);
+    border: 1px solid var(--island-border);
+    border-radius: 6px;
+}
+
+.field input:focus,
+.field select:focus {
+    border-color: var(--focus-ring);
+    outline: none;
+}
+
+.create .auto {
+    margin-top: 12px;
+}
+
+.auto {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 28px;
+    margin: 0;
+    font-size: 13px;
+    cursor: pointer;
+}
+
+.auto .form-check-input {
+    margin-top: 0;
+    cursor: pointer;
+}
+
+.buttons {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+}
+
+.empty {
+    padding: 24px;
+    font-size: 13px;
+    text-align: center;
+    color: var(--text-secondary);
 }
 </style>

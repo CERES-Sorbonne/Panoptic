@@ -54,7 +54,7 @@ files, deleting a folder its subfolders and files; deleting instances deletes th
 delete is never refused. A content left with no file is deleted; a deleted content leaves every
 instance list, and an instance left empty is deleted; a deleted instance never touches its
 contents. All of it is one commit, so one undo brings everything back. Each returns
-`{'deleted_sha1s', 'commit_id'}`: the hex sha1s of the contents deleted, and the commit. Their media stays until `erase_deleted` erases the delete.
+`{'deleted_content_ids', 'commit_id'}`: the ids of the contents deleted, and the commit. Their media stays until `erase_deleted` erases the delete.
 
 Refused, before anything is written: file values of the API's old file mode
 (`FileModeError`), values of the computed system properties, values sent in the wrong mode,
@@ -714,15 +714,10 @@ class ApiWriter:
         return self._commit(t, source, author, group_id)
 
     def _removed(self, result) -> dict:
-        """The delete answer from a `RemoveResult`: the sha1s of the contents deleted, read from
-        their dead `contents` rows, and the commit id."""
-        sha1s = []
-        if result.commit is not None and result.contents:
-            sha1s = sorted(codec.hex_from_hash(bytes(h)) for (h,) in self.writer.conn.execute(
-                "SELECT hash FROM contents WHERE hash IS NOT NULL "
-                "AND id IN (SELECT value FROM json_each(?))  -- any row",
-                (json.dumps(result.contents),)))
-        return {'deleted_sha1s': sha1s,
+        """The delete answer from a `RemoveResult`: the ids of the contents deleted, and the
+        commit id."""
+        ids = sorted(result.contents) if result.commit is not None and result.contents else []
+        return {'deleted_content_ids': ids,
                 'commit_id': result.commit.id if result.commit is not None else None}
 
     def delete_instances(self, instance_ids, source: str = 'ui', author: str = None,
