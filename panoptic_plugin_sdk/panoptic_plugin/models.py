@@ -345,9 +345,12 @@ class VectorType:
 
 @dataclass
 class Vector:
+    """A vector of one content, keyed by content id. Give the content id, the sha1 (older
+    plugins; resolved to the content id on write), or both. `sha1` is None for a subcontent."""
     type_id: int
-    sha1: str
+    sha1: str | None
     data: Any   # numpy float32 array when numpy is installed, else array('f')
+    content_id: int = -1
 
 
 @dataclass

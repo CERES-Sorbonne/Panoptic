@@ -164,8 +164,20 @@ export const useMediaStore = defineStore('mediaStore', () => {
     }
 
     async function init() {
-        const [vecTypes] = await Promise.all([apiGetVectorTypes(), loadAtlas()])
-        importVectorTypes(vecTypes)
+        importVectorTypes(await apiGetVectorTypes())
+        // The atlas after the image rows, not with the open: on a large project its sha1 map
+        // (one entry per image) takes the server's time the folders, properties and rows need.
+        // Only the map view reads it, and it waits for `atlasFetched`.
+        const rows = useColumnStore()
+        const load = () => { loadAtlas().catch(e => console.warn('[mediaStore] atlas load failed', e)) }
+        if (rows.isReady) load()
+        else {
+            const stop = watch(() => rows.isReady, ready => {
+                if (!ready) return
+                stop()
+                load()
+            })
+        }
     }
 
     function clear() {

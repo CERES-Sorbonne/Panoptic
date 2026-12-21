@@ -16,7 +16,6 @@ import {
     apiGetUsers,
     apiGetVersion,
     apiImportProject,
-    apiLoadProject,
     apiUpdatePlugin,
     apiGetPackagesInfo,
     apiUpdateProject,
@@ -32,6 +31,7 @@ import { ConnectionState, LegacyMigrationRun, LegacyScan, ModalId, Notif, NotifT
 import { i18n } from "@/locales/i18n"
 import { useModalStore } from "./modalStore"
 import { useSocketStore } from "./socketStore"
+import { useProjectLoadStore } from "./projectLoadStore"
 
 
 const LAST_USER_KEY = 'panoptic_last_user_id'
@@ -199,14 +199,27 @@ export const usePanopticStore = defineStore('panopticStore', () => {
 
     function updateConnectionState(state: ConnectionState | undefined) {
         console.log('[panopticStore] updateConnectionState called with:', state)
+        const projectLoad = useProjectLoadStore()
+        const projectId = state?.connectedProject ?? state?.loadingProject
+        if (state && !projectId && projectLoad.active && projectLoad.awaitingServer) {
+            // sent before the backend got our load request: keep the loading screen
+            connectionState.value = { ...state, loadingProject: projectLoad.projectId }
+            return
+        }
         connectionState.value = state
         if (state) fetchVersion()
         const pendingReconnect = !hasAttemptedUserReconnect.value && !!localStorage.getItem(LAST_USER_KEY)
-        if (state?.connectedProject) {
-            console.log('[panopticStore] Project loaded, routing to /view')
+        if (projectId) {
+            projectLoad.serverAcknowledged(projectId)
+            // opened by the backend on its own (last project of the user): show its loading too
+            if (!state.connectedProject && projectLoad.projectId !== projectId) {
+                projectLoad.begin(projectId, projects.value.find(p => String(p.id) === projectId)?.name)
+            }
             router.push('/view')
+        } else if (state && projectLoad.error) {
+            // the open failed: the loading screen shows why until the user goes back
         } else if (state && !pendingReconnect) {
-            console.log('[panopticStore] No project, routing to /')
+            projectLoad.reset()
             router.push('/')
         }
     }
@@ -215,15 +228,26 @@ export const usePanopticStore = defineStore('panopticStore', () => {
     // Project management
     // ---------------------------------------------------------------
 
-    async function loadProject(projectId: string | number) {
+    // Switches to the project view at once; the backend's steps fill its loading screen
+    function loadProject(projectId: string | number) {
+        const id = String(projectId)
         project.clear()
-        await apiLoadProject(projectId)
+        useProjectLoadStore().begin(id, projects.value.find(p => String(p.id) === id)?.name, true)
+        router.push('/view')
+        useSocketStore().emit('load_project', { id })
     }
 
-    async function closeProject(projectId: string | number) {
+    // Back to the home page at once (also from the loading screen); the backend closes the
+    // project in the background and the home page shows its progress
+    function closeProject(projectId: string | number) {
         notifs.value = []
         project.clear()
-        await apiCloseProject(projectId)
+        useProjectLoadStore().reset()
+        if (connectionState.value) {
+            connectionState.value = { ...connectionState.value, connectedProject: undefined, loadingProject: undefined }
+        }
+        router.push('/')
+        apiCloseProject(projectId).catch(() => { /* the api interceptor already notified */ })
     }
 
     async function deleteProject(projectId: string | number) {

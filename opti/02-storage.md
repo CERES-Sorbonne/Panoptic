@@ -226,7 +226,45 @@ Today's `legacy_migrations` table (0.x projects) is left out: migration is out o
 - Thumbnails in `media.db` or as files: a 1M-image project holds GBs of small blobs. SQLite
   serves them fast, but a backup copies one huge file. Files would make it a folder of 1M
   entries.
-- Vector storage for 10M images: one `vectors` table, or one table per vector type so a type
-  is dropped in one step?
+- Bulk vector reads are bound by disk locality. Import writes thumbnails and vectors together,
+  so vector pages are spread through the whole file. Measured on telegram (`media.db` 102 GB,
+  1.44M × 512 float32 = 3 GB of vectors):
+
+  | Read of all vectors of one type | Cold | Warm |
+  |---|---|---|
+  | `IN (...)` batches of 50k, one decoded row object each | ~75 s | ~14 s |
+  | One `SELECT image_id, data WHERE type_id=?` + one join + `frombuffer` | 34 s | 10.7 s |
+
+  Possible fix: one contiguous matrix per vector type next to `media.db`, read with mmap.
+  The matrix is `vectors_<type>.f32` (row-major float32) plus a sorted id array (key → row).
+  Expected cost is about 3 s cold (sequential SSD read) and under 1 s warm. A sparse read
+  (2K of 1M) costs no more than SQLite: one page per row at a fixed offset, and a binary
+  search in the mmapped sorted ids (never a full id → row map built per call). Cost: the
+  matrix must be built (one full scan) and kept in sync on vector writes and erases (append
+  on import, rebuild or tombstone on delete). Small reads can keep going to SQLite below a
+  threshold.
+
+  Simpler fix, preferred: a separate `vectors.db` with `page_size=65536` and one table per
+  vector type (`vectors_<type_id>`). Measured on a copy of type 1 (1.44M × 512, written
+  sorted by key):
+
+  | | File | Full read | 2K random |
+  |---|---|---|---|
+  | Separate file, 4 KB pages | 6.0 GB | 2.8 s warm | 28 ms |
+  | Separate file, 64 KB pages | 3.1 GB | 0.9–1.0 s | 13–39 ms |
+
+  The cold read was not truly cold: the page cache could not be purged right after the copy.
+  A truly cold read should cost about one sequential read of 3 GB.
+  - **Page size.** A 512-float row is about 2.1 KB, so a 4 KB page holds one row and half the
+    file is empty. Today's `media.db` has the same waste.
+  - **One table per type.** A rowid table stores rows in insertion order, so types computed
+    at the same time interleave on disk, and reading one type also reads the pages of the
+    others. A table per type keeps each type contiguous whatever the write order, and a
+    type is dropped in one step. `WITHOUT ROWID` with key `(type_id, image_id)` would also
+    group rows by type, but rows must stay under 1/20 of a page (3.2 KB with 64 KB pages).
+    A 1024-float vector is 4 KB and does not fit. `VACUUM` does not help: it rewrites in
+    rowid order.
+  - Small reads stay as cheap as today. A contiguous matrix in mmap (above) is only worth it
+    if 1 s is still too slow.
 - `tabs.state` stays JSON owned by the front. Should the engine's part (collection state) get
   typed columns, so the backend can validate it?

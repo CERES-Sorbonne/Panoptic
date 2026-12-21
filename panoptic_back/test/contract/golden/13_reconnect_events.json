@@ -14,8 +14,21 @@
   [
     "connection_state",
     {
+      "connected_project": null,
+      "connection_id": "<CONNECTION_ID>",
+      "loading_project": "<PROJECT_ID>",
+      "user": {
+        "id": "default",
+        "name": "default"
+      }
+    }
+  ],
+  [
+    "connection_state",
+    {
       "connected_project": "<PROJECT_ID>",
       "connection_id": "<CONNECTION_ID>",
+      "loading_project": null,
       "user": {
         "id": "default",
         "name": "default"

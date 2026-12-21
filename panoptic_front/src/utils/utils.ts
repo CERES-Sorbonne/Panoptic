@@ -184,7 +184,7 @@ export function keysToCamel(o) {
 // A simple cache outside the main function scope
 const camelCaseCache = {};
 
-function toCamel(s) {
+export function toCamel(s) {
     if (camelCaseCache[s]) {
         return camelCaseCache[s];
     }
@@ -603,4 +603,30 @@ export function getBoundingRect(points: {x: number, y: number}[]) {
         width,
         height
     };
+}
+/** Wraps a refresh so calls never overlap: a call made while one runs (or within `minGapMs`
+ *  after it ended) schedules a single trailing run. Every caller's promise settles when a run
+ *  started after its call has finished. */
+export function coalesced(fn: () => Promise<void>, minGapMs = 0): () => Promise<void> {
+    let running: Promise<void> | null = null
+    let pending: Promise<void> | null = null
+    let lastEnd = 0
+    const run = async () => {
+        const wait = lastEnd + minGapMs - Date.now()
+        if (wait > 0) await sleep(wait)
+        try { await fn() } finally { lastEnd = Date.now() }
+    }
+    return () => {
+        if (pending) return pending
+        if (!running) {
+            running = run().finally(() => { running = null })
+            return running
+        }
+        pending = running.catch(() => {}).then(() => {
+            pending = null
+            running = run().finally(() => { running = null })
+            return running
+        })
+        return pending
+    }
 }

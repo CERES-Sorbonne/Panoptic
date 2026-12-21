@@ -5,27 +5,40 @@ import {
   buildRequest, requestKey, leafSlots, pickedPrefix, pickedCount, slotsOfNodes,
 } from '../../../src/components/dendroview/dendroSelection'
 
-test('buildRequest collapses duplicates and counts null sha1s', () => {
-  const sha = ['b', 'a', null, 'b', undefined, 'c']
-  const r = buildRequest([0, 1, 2, 3, 4, 5], s => sha[s])
-  assert.deepEqual(r.sha1s, ['a', 'b', 'c'])
+test('buildRequest collapses duplicates and counts slots without a content', () => {
+  const cid = [20, 10, -1, 20, 0, 30]
+  const r = buildRequest([0, 1, 2, 3, 4, 5], s => cid[s])
+  assert.deepEqual([...r.ids], [10, 20, 30])
   assert.deepEqual([...r.offsets], [0, 1, 3, 4])
   assert.deepEqual([...r.slots], [1, 0, 3, 5])
-  assert.equal(r.noSha1, 2)
+  assert.equal(r.noContent, 2)
+})
+
+test('buildRequest keeps large content ids and slots exact', () => {
+  const r = buildRequest([5_000_000, 7], s => s === 7 ? 120_000_000 : 99_999_999)
+  assert.deepEqual([...r.ids], [99_999_999, 120_000_000])
+  assert.deepEqual([...r.slots], [5_000_000, 7])
+})
+
+test('buildRequest of nothing', () => {
+  const r = buildRequest([], () => 1)
+  assert.equal(r.ids.length, 0)
+  assert.deepEqual([...r.offsets], [0])
 })
 
 test('requestKey does not depend on order', () => {
-  assert.equal(requestKey(3, ['x', 'y', 'z']), requestKey(3, ['z', 'x', 'y']))
-  assert.notEqual(requestKey(3, ['x', 'y']), requestKey(4, ['x', 'y']))
-  assert.notEqual(requestKey(3, ['x', 'y']), requestKey(3, ['x', 'w']))
-  assert.match(requestKey(3, ['x', 'y']), /^3:2:[0-9a-f]+$/)
+  const k = (vt: number, ids: number[]) => requestKey(vt, Int32Array.from(ids))
+  assert.equal(k(3, [1, 2, 3]), k(3, [3, 1, 2]))
+  assert.notEqual(k(3, [1, 2]), k(4, [1, 2]))
+  assert.notEqual(k(3, [1, 2]), k(3, [1, 4]))
+  assert.match(k(3, [1, 2]), /^3:2:[0-9a-f]+$/)
 })
 
 test('a leaf with two slots counts only when both are selected', () => {
-  // sha1 index k has slots 2k and 2k+1
+  // content index k has slots 2k and 2k+1
   const n = 6, t = synthTree(n)
-  const sha = (s: number) => 's' + Math.floor(s / 2)
-  const r = buildRequest(Array.from({ length: 2 * n }, (_, i) => i), sha)
+  const cid = (s: number) => 1 + Math.floor(s / 2)
+  const r = buildRequest(Array.from({ length: 2 * n }, (_, i) => i), cid)
   const leaf = t.order[0], k = t.leafSrc[leaf]
   assert.deepEqual([...leafSlots(t, r, leaf)], [2 * k, 2 * k + 1])
   const mask = new Uint8Array(2 * n)
@@ -44,7 +57,7 @@ test('a leaf with two slots counts only when both are selected', () => {
 
 test('slotsOfNodes(root) returns every slot', () => {
   const n = 9, t = synthTree(n)
-  const r = buildRequest([5, 1, 9, 3, 7, 0, 2, 4, 6, 8, 10, 11], s => 'h' + (s % n))
+  const r = buildRequest([5, 1, 9, 3, 7, 0, 2, 4, 6, 8, 10, 11], s => 1 + (s % n))
   const all = slotsOfNodes(t, r, [t.root]).sort((a, b) => a - b)
   assert.deepEqual(all, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11])
 })

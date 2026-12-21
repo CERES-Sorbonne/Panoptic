@@ -121,6 +121,8 @@
             "close_view": "Fermer la vue",
             "toggle_properties": "Afficher ou masquer les propriétés",
             "toggle_sticky_groups": "Épingler les en-têtes de groupe en haut pendant le défilement",
+            "image_cover_on": "Images remplissent la case (rognées) — cliquer pour les montrer en entier",
+            "image_cover_off": "Images entières — cliquer pour remplir les cases (rognées)",
             "instance_view_single": "Les instances à plusieurs images montrent seulement la première. Clic : petite mosaïque",
             "instance_view_mosaic": "Les instances à plusieurs images montrent une petite mosaïque. Clic : grande mosaïque",
             "instance_view_mosaic_large": "Les instances à plusieurs images montrent une grande mosaïque. Clic : première image seulement",
@@ -184,8 +186,12 @@
             "split_largest": "Diviser le plus grand",
             "split_spread": "Diviser le plus étalé",
             "split_tooltip": "Comment un groupe est divisé en groupes de sa carte : toujours le plus grand groupe d'abord, ou le groupe le plus étalé d'abord",
-            "cover": "Images de couverture",
+            "cover_on": "Images remplissent la case (rognées) — cliquer pour les montrer en entier",
+            "cover_off": "Images entières — cliquer pour remplir les cases (rognées)",
             "show_count": "Afficher les nombres",
+            "boxes": "Boîtes de clusters",
+            "boxes_tooltip": "Encadre les plus gros clusters de la carte dans des boîtes imbriquées (0 = grille simple). Clic ou molette sur une boîte pour y entrer ; cmd / ctrl pour viser l'image",
+            "box_images": "images",
             "gap": "Écart",
             "concept_a": "Exemples A : les images sélectionnées. Les groupes les plus proches de A passent dans les colonnes de gauche",
             "concept_b": "Exemples B : les images sélectionnées. Les groupes les plus proches de B passent dans les colonnes de droite (A requis)",
@@ -210,12 +216,39 @@
             "hud_level": "Niveau {level}",
             "hud_group": "groupe de {count}",
             "hud_map": "carte de {count} groupes ({cols}×{rows})",
+            "similar": "Images similaires : l'image sélectionnée (ou surlignée) au centre, les plus proches autour · V",
+            "similar_error": "La recherche de similarité a échoué",
+            "hud_similar": "{count} images similaires",
+            "help_similar": "Les images les plus proches de celle du centre, les plus proches au milieu · glisser : déplacer · molette / pincer : zoom · V : similaires à l'image survolée · ↓ / F / Échap : retour à la carte",
+            "similar_count": "Nombre d'images de la carte des similaires, les plus proches d'abord",
             "hud_flat": "les {count} images",
             "hud_cell": "case {x},{y}",
-            "help_mouse": "survol : surligner · clic : sélectionner · glisser : ajouter un rectangle · maj-glisser : retirer un rectangle · molette : entrer dans la sélection (ou le groupe survolé) / ressortir · F : aplatir",
-            "help_keys": "Z Q S D / ← → : déplacer d'une case (le surlignage, quand une carte tient dans l'écran) · ↑ / Entrée : entrer dans le groupe · ↓ / Retour arrière : ressortir · clic : surligner, second clic : y entrer · F : aplatir la carte en toutes ses images · R : haut",
-            "help_flat": "Toutes les images de cette carte · ↓ / Retour arrière / F : retour à la carte",
-            "crumb": "Revenir à ce niveau"
+            "help_mouse": "survol : surligner · clic : sélectionner · glisser : ajouter un rectangle · maj-glisser : retirer un rectangle · molette : entrer dans la sélection (ou le groupe survolé) / ressortir · F : aplatir · V : images similaires",
+            "help_keys": "Z Q S D / ← → : déplacer d'une case (le surlignage, quand une carte tient dans l'écran) · ↑ / Entrée : entrer dans le groupe · ↓ / Retour arrière : ressortir · clic : surligner, second clic : y entrer · F : aplatir la carte en toutes ses images · R : haut · V : images similaires à celle surlignée",
+            "help_flat": "Toutes les images de cette carte · glisser : déplacer · molette / pincer : zoomer · clic : sélectionner · double-clic : entrer dans son groupe · ↓ / F / Échap : retour à la carte",
+            "crumb": "Revenir à ce niveau",
+            "progress": {
+                "cancel": "Annuler",
+                "cancelled": "Regroupement annulé",
+                "retry": "Relancer",
+                "title_cached": "Carte de {count} images en cache",
+                "hit": "trouvé",
+                "miss": "absent",
+                "step": {
+                    "send": "Envoi de la liste",
+                    "vectors": "Images avec vecteur",
+                    "cache": "Cache",
+                    "load": "Chargement des vecteurs",
+                    "pca": "Réduction (PCA)",
+                    "kmeans": "Groupes (k-means)",
+                    "tree": "Construction de l'arbre",
+                    "order": "Ordre et images représentatives",
+                    "coords": "Coordonnées de la carte",
+                    "save": "Écriture du cache",
+                    "receive": "Réception de l'arbre",
+                    "display": "Affichage"
+                }
+            }
         },
         "menu": {
             "image_instance_mode_tooltip": "Sélection mode image ou mode instance",
@@ -324,6 +357,16 @@
             "instances_tooltip": "Nombre d'instances de cette image",
             "collapse": "Réduire"
         },
+        "page": {
+            "images": "{count} image | {count} images",
+            "groups": "{count} groupe | {count} groupes",
+            "prev": "Page précédente (↑, Page préc.)",
+            "next": "Page suivante (↓, Page suiv., Espace)",
+            "prev_group": "Groupe précédent (←)",
+            "next_group": "Groupe suivant (→)",
+            "part": "Ce groupe continue sur plusieurs pages",
+            "empty": "Aucune image à afficher"
+        },
         "graph-view": {
             "chart_line": "Courbes",
             "chart_area": "Aires",
@@ -375,6 +418,80 @@
             "subimage_of": "Sous-image du fichier {id}",
             "file_title": "Fichier {id}",
             "export_subimages_unavailable": "Les sous-images ne peuvent pas encore être exportées."
+        },
+        "loading": {
+            "opening": "Ouverture de",
+            "closing": "Fermeture",
+            "close_failed": "Échec de la fermeture",
+            "server": "Serveur",
+            "interface": "Interface",
+            "waiting_server": "En attente du serveur",
+            "failed": "Le projet n'a pas pu être ouvert",
+            "back": "Retour aux projets",
+            "cancel": "Annuler",
+            "step": {
+                "wait": "Attente de la fermeture du projet",
+                "check": "Vérification du projet",
+                "project_db": "Lecture des réglages du projet",
+                "migrate": "Migration des données vers le nouveau format",
+                "upkeep": "Nettoyage du fichier de données",
+                "media": "Ouverture de la base d'images",
+                "setup": "Préparation du projet",
+                "watchers": "Démarrage des mises à jour en direct",
+                "tasks": "Arrêt des tâches",
+                "plugins": "Arrêt des plugins",
+                "files": "Fermeture des fichiers",
+                "state": "État du projet",
+                "ui_state": "Interface enregistrée",
+                "data": "Dossiers, propriétés et tags",
+                "interface": "Réglages de l'interface",
+                "tabs": "Onglets et vues",
+                "tree": "Arbre des propriétés",
+                "history": "Historique d'annulation",
+                "actions": "Actions des plugins",
+                "vectors": "Types de vecteurs",
+                "wait_open": "Attente de la fin de l'ouverture"
+            },
+            "detail": {
+                "read": "lecture de l'ancien fichier",
+                "backup": "copie de sauvegarde",
+                "verify": "vérification",
+                "replace": "remplacement du fichier",
+                "upgrade": "mise à jour",
+                "build": {
+                    "commits": "commits",
+                    "prepare_schema": "préparation du schéma",
+                    "structure": "dossiers et fichiers",
+                    "decide_text_properties": "propriétés texte",
+                    "write_schema": "écriture du schéma",
+                    "write_values": "écriture des valeurs",
+                    "content_system_values": "valeurs des images",
+                    "flush": "enregistrement",
+                    "write_contents": "images",
+                    "log_contents": "historique des images",
+                    "resolve": "calcul de l'état courant",
+                    "write_observed": "dates des fichiers",
+                    "sequences": "compteurs"
+                }
+            },
+            "rows_title": {
+                "instance": "Chargement des images",
+                "file": "Chargement des fichiers",
+                "subimage": "Chargement des sous-images"
+            },
+            "column_title": "Chargement des valeurs de",
+            "phase": {
+                "waiting": "Lecture de la base…",
+                "waiting_total": "Lecture de la base ({total})…",
+                "receiving": "Reçu {count} / {total}",
+                "building": "Préparation de la vue…",
+                "server_time": "lecture serveur : {time}",
+                "rate": "{rate} / s",
+                "remaining": "encore {time} environ"
+            }
+        },
+        "notif": {
+            "integrity_damaged": "Le fichier de données (data.db) est endommagé : la vérification a trouvé {count} problèmes. Faites une copie du dossier du projet avant de continuer."
         }
     },
     "modals": {
@@ -545,7 +662,50 @@
                 "compact": "Compacter jusqu'ici",
                 "compactConfirm": "Fusionner définitivement tout l'historique jusqu'à ce commit dans une base ? Les commits antérieurs ne pourront plus être annulés.",
                 "confirm": "Confirmer",
-                "cancel": "Annuler"
+                "cancel": "Annuler",
+                "actions": {
+                    "title": "Actions",
+                    "deleteAll": {
+                        "label": "Supprimer toutes les instances",
+                        "info": "Retire toutes les images du projet en un seul commit. Annulable.",
+                        "button": "Tout supprimer",
+                        "confirm": "Supprimer toutes les instances ?",
+                        "done": "{count} instances supprimées en {time}"
+                    },
+                    "eraseDeleted": {
+                        "label": "Effacer les éléments supprimés",
+                        "info": "Efface définitivement tout ce qui a été supprimé (instances, fichiers, tags, propriétés…) et ses miniatures. Non annulable.",
+                        "button": "Effacer",
+                        "confirm": "Effacer définitivement ? Non annulable.",
+                        "done": "{count} éléments effacés en {time}"
+                    },
+                    "vacuum": {
+                        "label": "Libérer l'espace des tags morts",
+                        "info": "Retire les lignes cachées laissées par les tags supprimés. Rien ne change à l'écran et l'annulation reste possible.",
+                        "button": "Libérer",
+                        "confirm": "",
+                        "done": "{count} lignes libérées en {time}"
+                    },
+                    "failed": "Échec :",
+                    "reloading": "Rechargement…",
+                    "step": {
+                        "list": "Lecture des instances",
+                        "delete": "Suppression (un seul commit)",
+                        "find": "Recherche des éléments supprimés",
+                        "erase": "Effacement des lignes et de l'historique",
+                        "vacuum": "Libération des lignes de tags morts",
+                        "media": "Suppression des miniatures et vecteurs",
+                        "integrity": "Vérification de chaque table"
+                    },
+                    "integrity": {
+                        "label": "Vérifier le fichier de données",
+                        "info": "Relit tout data.db et contrôle sa structure (quick_check de SQLite). À lancer en cas de doute, par exemple après avoir débranché le disque. Ne modifie rien.",
+                        "button": "Vérifier",
+                        "confirm": "",
+                        "done": "Fichier sain, vérifié en {time}",
+                        "damaged": "{count} problèmes trouvés ({time}) :"
+                    }
+                }
             },
             "baseSettings": "Paramètres généraux",
             "plugin_running": "Actif",

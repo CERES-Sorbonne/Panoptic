@@ -5,9 +5,44 @@ from panoptic.core.databases.media.create import (
 from panoptic.core.databases.media.models import VectorType, Vector, ImageType, Image, ImageAtlas, Map
 from panoptic.core.databases.sqlite_db import SQLiteWriter
 
+import re
+
+import msgspec.structs
+import numpy as np
+
+_SHA1 = re.compile(r'[0-9a-f]{40}')
+
+
+def resolve_vector_keys(vectors, reader) -> list[Vector]:
+    """`vectors` with both keys: a missing content id comes from the sha1, a missing sha1
+    from the content id (`reader`: a data.db read adapter). Vectors whose sha1 has no content
+    row are dropped."""
+    vectors = list(vectors)
+    need_ids = [v.sha1 for v in vectors if v.content_id < 0 and v.sha1 and _SHA1.fullmatch(v.sha1)]
+    need_sha1 = [v.content_id for v in vectors if v.content_id >= 0 and not v.sha1]
+    ids = reader.content_ids(need_ids) if need_ids else {}
+    hexes = reader.content_hashes(need_sha1) if need_sha1 else {}
+    out = []
+    for v in vectors:
+        if v.content_id < 0:
+            cid = ids.get(v.sha1) if v.sha1 else None
+            if cid is None:
+                continue
+            v = msgspec.structs.replace(v, content_id=cid)
+        elif not v.sha1 and v.content_id in hexes:
+            v = msgspec.structs.replace(v, sha1=hexes[v.content_id])
+        out.append(v)
+    return out
+
 class MediaDB(SQLiteWriter):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        self._own_writes = 0   # vector writes on this connection (`vector_signature`)
+
+    def vector_signature(self) -> tuple[int, int]:
+        """Changes whenever the vectors may have changed: `data_version` moves on commits of
+        other connections (plugins write media.db directly), the counter on this one's."""
+        return self.conn.execute("PRAGMA data_version").fetchone()[0], self._own_writes
 
     # ------------------------------------------------------------------
     # ImageType
@@ -66,6 +101,7 @@ class MediaDB(SQLiteWriter):
         with self.transaction() as tx:
             IMAGE_SHEMA.delete(tx, sha1=list(sha1s))
             VECTOR_SHEMA.delete(tx, sha1=list(sha1s))
+        self._own_writes += 1
 
     # ------------------------------------------------------------------
     # VectorType
@@ -81,6 +117,7 @@ class MediaDB(SQLiteWriter):
     def delete_vector_type(self, vector_type_id: int) -> None:
         with self.transaction() as tx:
             VECTOR_TYPE_SHEMA.delete(tx, id=vector_type_id)
+        self._own_writes += 1
 
     # ------------------------------------------------------------------
     # Vector
@@ -88,7 +125,7 @@ class MediaDB(SQLiteWriter):
 
     def get_vector_stats(self) -> dict:
         rows = self.conn.execute(
-            "SELECT type_id, COUNT(DISTINCT sha1) FROM vectors GROUP BY type_id"
+            "SELECT type_id, COUNT(*) FROM vectors GROUP BY type_id"
         ).fetchall()
         count = {r[0]: r[1] for r in rows} if rows else {}
         return {'count': count, 'sha1_count': 0}  # sha1_count overridden by Project
@@ -99,13 +136,23 @@ class MediaDB(SQLiteWriter):
     def get_vector_sha1s(self, type_id: int) -> set[str]:
         """sha1s that have a vector of this type, without reading the vectors."""
         rows = self.conn.execute(
-            f"SELECT sha1 FROM {VECTOR_SHEMA.table} WHERE type_id = ?", (type_id,)
+            f"SELECT sha1 FROM {VECTOR_SHEMA.table} WHERE type_id = ? AND sha1 IS NOT NULL", (type_id,)
         ).fetchall()
         return {r[0] for r in rows}
 
+    def get_vector_content_ids(self, type_id: int) -> np.ndarray:
+        """Content ids that have a vector of this type, sorted (int64), without reading the
+        vectors."""
+        rows = self.conn.execute(
+            f"SELECT content_id FROM {VECTOR_SHEMA.table} WHERE type_id = ? ORDER BY content_id",
+            (type_id,)).fetchall()
+        return np.fromiter((r[0] for r in rows), np.int64, len(rows))
+
     def upsert_vectors(self, vectors: list[Vector]) -> None:
+        """Vectors with their content id set (`resolve_vector_keys`)."""
         with self.transaction() as tx:
             VECTOR_SHEMA.upsert(tx, vectors)
+        self._own_writes += 1
 
     # ------------------------------------------------------------------
     # ImageAtlas

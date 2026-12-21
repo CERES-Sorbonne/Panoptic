@@ -8,7 +8,7 @@ import { computed, inject } from 'vue'
 import CenteredImage from './CenteredImage.vue'
 import MosaicImage from './MosaicImage.vue'
 import { useRowColumnStore } from '@/data/composables/useRows'
-import { instanceViewKey } from './instanceView'
+import { imageCoverKey, instanceViewKey } from './instanceView'
 
 const props = defineProps<{
     instanceId: number
@@ -25,13 +25,15 @@ const hashes = computed(() => {
     return slot === undefined ? [] : col.imagesOf(slot)
 })
 const mode = computed(() => viewMode())
+const coverMode = inject(imageCoverKey, () => false)
 </script>
 
 <template>
     <div class="instance-image" :style="{ width: props.width + 'px', height: props.height + 'px' }">
         <MosaicImage v-if="mode !== 'single' && hashes.length > 1" :instance-id="props.instanceId" :hashes="hashes"
             :mode="mode" :width="props.width" :height="props.height" :show-hidden="false" />
-        <CenteredImage v-else :instance-id="props.instanceId" :width="props.width" :height="props.height" />
+        <CenteredImage v-else :instance-id="props.instanceId" :width="props.width" :height="props.height"
+            :cover="coverMode()" />
         <div v-if="hashes.length > 1" class="image-count num">{{ hashes.length }}</div>
     </div>
 </template>

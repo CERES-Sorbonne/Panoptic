@@ -35,7 +35,7 @@ import {
     ImageAtlas,
     PluginKey
 } from '../models'
-import { deepCopy, keysToCamel, keysToSnake, sleep } from '@/utils/utils'
+import { deepCopy, keysToCamel, keysToSnake, sleep, toCamel } from '@/utils/utils'
 
 export const projectApi = axios.create({
     baseURL: (import.meta as any).env.VITE_API_ROUTE,
@@ -356,10 +356,34 @@ export async function apiGetVectorTypes() {
     return (res.data as any[]).map(mapVectorType) as VectorType[]
 }
 
-// key: the tree's server cache key, for /dendro/score (null when there is no tree)
-export async function apiGetDendroTree(vectorTypeId: number, sha1s: string[], force = false) {
-    let res = await projectApi.post('/dendro/tree', { vector_type_id: vectorTypeId, sha1s, force }, { responseType: 'arraybuffer' })
+// key: the tree's server cache key, for /dendro/score (null when there is no tree).
+// job: id to poll with apiGetDendroProgress / stop with apiCancelDendro. onUpload / onDownload get
+// a fraction (null when the size is unknown); signal aborts the request.
+export async function apiGetDendroTree(vectorTypeId: number, contentIds: Int32Array, force = false, opts: {
+    job?: string, signal?: AbortSignal,
+    onUpload?: (fraction: number | null) => void, onDownload?: (fraction: number | null) => void,
+} = {}) {
+    // the content ids go as raw int32 (little-endian, as every platform the app runs on)
+    const body = contentIds.buffer.slice(contentIds.byteOffset, contentIds.byteOffset + contentIds.byteLength)
+    let res = await projectApi.post('/dendro/tree', body, {
+        params: { vector_type_id: vectorTypeId, force, ...(opts.job ? { job: opts.job } : {}) },
+        headers: { 'Content-Type': 'application/octet-stream' },
+        responseType: 'arraybuffer',
+        signal: opts.signal,
+        onUploadProgress: e => opts.onUpload?.(e.total ? e.loaded / e.total : null),
+        onDownloadProgress: e => opts.onDownload?.(e.total ? e.loaded / e.total : null),
+    })
     return { data: res.data as ArrayBuffer, key: (res.headers['x-dendro-key'] as string | undefined) ?? null }
+}
+
+/** Steps of a dendro build (same shape as a project open's progress), null when unknown. */
+export async function apiGetDendroProgress(job: string): Promise<any | null> {
+    const res = await projectApi.get('/dendro/progress', { params: { job } })
+    return res.data
+}
+
+export async function apiCancelDendro(job: string) {
+    await projectApi.post('/dendro/cancel', { job })
 }
 
 // Concept score of every image of tree `key`, by order position. pos, neg: [start, end) order runs.
@@ -446,6 +470,19 @@ export async function apiCompact(id: number) {
     return res.data
 }
 
+export type DataActionKind = 'deleteAll' | 'eraseDeleted' | 'vacuum' | 'integrity'
+
+export async function apiDataAction(kind: DataActionKind): Promise<{ count: number, reload: boolean, problems?: string[] }> {
+    const res = await projectApi.post('/data/action', { kind })
+    return res.data
+}
+
+/** Steps of the running (or last) data action, same shape as a project open's progress. */
+export async function apiDataActionProgress(): Promise<any | null> {
+    const res = await projectApi.get('/data/action_progress')
+    return res.data
+}
+
 export async function apiAllocateTags(n: number): Promise<number[]> {
     const res = await projectApi.get('/allocate/tags', { params: { n } })
     return res.data as number[]
@@ -522,34 +559,61 @@ export async function apiSetSettings(settings: ProjectSettings) {
     return keysToCamel(res.data)
 }
 
-async function _streamNdjson<T>(url: string, callback: (data: T) => void | Promise<void>) {
+// Top-level keys only: a row stream's values are flat arrays, and walking them (`keysToCamel`)
+// copies every value of every line.
+function shallowCamel(o: any) {
+    const n: any = {}
+    for (const k in o) n[toCamel(k)] = o[k]
+    return n
+}
+
+// Yields to the page now and then while a stream is parsed, so the progress bar paints. A
+// message, not requestAnimationFrame (one line per frame, and none at all in a hidden tab) nor
+// setTimeout (clamped to 1 s in a hidden tab).
+function yieldToPage(): Promise<void> {
+    return new Promise(r => {
+        const c = new MessageChannel()
+        c.port1.onmessage = () => r()
+        c.port2.postMessage(null)
+    })
+}
+
+async function _streamNdjson<T>(url: string, callback: (data: T) => void | Promise<void>, deep = true) {
     const response = await fetch(url, { method: 'GET' })
     if (!response.ok) throw new Error('Failed to fetch data from the stream')
     const reader = response.body?.getReader()
     if (!reader) throw new Error('No reader available')
 
+    const camel = deep ? keysToCamel : shallowCamel
     const decoder = new TextDecoder()
     let buffer = ''
+    let lastYield = performance.now()
     try {
         while (true) {
             const { done, value } = await reader.read()
             if (done) {
                 if (buffer.trim()) {
-                    try { await callback(keysToCamel(JSON.parse(buffer))) }
+                    try { await callback(camel(JSON.parse(buffer))) }
                     catch (e) { console.error('Failed to parse final chunk:', buffer, e) }
                 }
                 break
             }
-            buffer += decoder.decode(value, { stream: true })
+            const text = decoder.decode(value, { stream: true })
+            // most chunks end mid-line: only split when the chunk holds a line end
+            if (text.indexOf('\n') < 0) { buffer += text; continue }
+            buffer += text
             const lines = buffer.split('\n')
             buffer = lines.pop() || ''
             for (const line of lines) {
                 const trimmed = line.trim()
                 if (!trimmed) continue
-                try { await callback(keysToCamel(JSON.parse(trimmed))) }
+                try { await callback(camel(JSON.parse(trimmed))) }
                 catch (e) { console.error('Failed to parse line:', trimmed, e) }
             }
-            if (lines.length > 0) await new Promise(r => requestAnimationFrame(r))
+            if (performance.now() - lastYield > 50) {
+                await yieldToPage()
+                lastYield = performance.now()
+            }
         }
     } finally {
         reader.releaseLock()
@@ -762,15 +826,15 @@ export type RowBaseBatch = {
     parents?: (number | null)[]
     /** instance: cover hash; file: its hash; subimage: its file's hash */
     hashes: (string | null)[]
-    /** instance: the cover's path id (number | null); file: every path id of the file */
+    /** instance: the cover's path id (number | null); file (`/rows/file/rows` only): every path id of the file */
     pathIds?: (number | null)[] | number[][]
-    /** instance: the cover's full path; file: every full path of the file */
+    /** file (`/rows/file/rows` only): every full path of the file */
     paths?: (string | null)[] | (string | null)[][]
     /** instance only: how many images the instance has */
     fileCounts?: number[]
     /** instance only: the hashes of all its images when it has several (cover first), else null */
     imageHashes?: (string[] | null)[]
-    /** file only */
+    /** file (`/rows/file/rows` only) */
     sizes?: number[]
     kinds?: number[]
     /** subimage only: the rectangle, fractions 0..1 of the root file's EXIF-rotated frame */
@@ -804,12 +868,12 @@ export type LevelDelta = Omit<RowBaseBatch, 'total' | 'level'> & {
 export type RowValueWrite = { propertyId: number, id: number, value: any }
 
 export async function apiStreamRowsBase(level: RowLevel, callback: (batch: RowBaseBatch) => void | Promise<void>) {
-    await _streamNdjson<RowBaseBatch>(_projectUrl(`/rows/${level}/base`), callback)
+    await _streamNdjson<RowBaseBatch>(_projectUrl(`/rows/${level}/base`), callback, false)
 }
 
 /** Values of a property keyed by row id of the level (HTTP 400: no cells at that level). */
 export async function apiStreamRowsColumn(level: RowLevel, propId: number, callback: (batch: RowColumnBatch) => void | Promise<void>) {
-    await _streamNdjson<RowColumnBatch>(_projectUrl(`/rows/${level}/column/${propId}`), callback)
+    await _streamNdjson<RowColumnBatch>(_projectUrl(`/rows/${level}/column/${propId}`), callback, false)
 }
 
 /** One undoable commit; a null value clears the cell, a tag value is a list of tag ids. */

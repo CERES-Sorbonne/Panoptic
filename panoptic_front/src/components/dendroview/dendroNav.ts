@@ -4,7 +4,7 @@
 import { DendroTree, size, rep, start, holds, levelSize, levelRep } from './dendroTree'
 import { Screen, computeScreen } from './dendroScreen'
 import { DendroMap, MapCache, MapOpts, SplitKey, mapGroupAt, cellHolding, mod } from './dendroMap'
-import { FlatPlane, flatOf, flatAt, flatGroup } from './dendroFlat'
+import { FlatPlane, flatOf, flatAt, flatGroup, similarOf } from './dendroFlat'
 
 export type FillMode = 'screen' | 'groups'
 export interface NavPrefs { cellSize: number; gap: number; fill: FillMode; groups: number; split: SplitKey }
@@ -15,7 +15,7 @@ export interface CellView {
   i: number; node: number /* -1 off */; leaf: number /* image shown, -1 */; group: boolean
   center: boolean; size: number; picked: number; edges: string /* flat: ' l r t b' subset */
 }
-export interface HudInfo { level: number; flat: boolean; flatCount: number; groupSize: number | null; groups: number; cols: number; rows: number; x: number; y: number }
+export interface HudInfo { level: number; flat: boolean; flatCount: number; similar: boolean; groupSize: number | null; groups: number; cols: number; rows: number; x: number; y: number }
 export interface CrumbInfo { level: number; leaf: number; size: number; roots: number; here: boolean }
 
 type Saved = { cam: [number, number]; sel: [number, number] }
@@ -129,15 +129,46 @@ export class DendroNav {
     this.lastZoom = 'out'
     return true
   }
+  // show the images most like one (ranked best first, the query first) around the screen centre;
+  // leaving it comes back to where the view was before
+  showSimilar(ranked: number[]): boolean {
+    if (!ranked.length) return false
+    const t = this.tree, prev = this.flat
+    let saved: FlatPlane['saved']
+    if (prev) saved = prev.saved
+    else {
+      const g = this.hiGroup()
+      saved = { cam: [this.cam[0], this.cam[1]], sel: [this.sel[0], this.sel[1]], p: g < 0 ? start(t, this.top()[0]) : t.posOf[rep(t, g)] }
+    }
+    const f = similarOf(t, ranked, this.box.width / this.box.height)
+    f.saved = saved
+    this.flat = f
+    this.setupView()
+    const c = f.at[t.posOf[ranked[0]]]
+    this.cam = [c % f.cols, Math.floor(c / f.cols)]
+    this.sel = [0, 0]
+    this.lastZoom = 'out'
+    return true
+  }
+  // the image under the highlight (the centre image on a flat plane), -1 none
+  hiLeaf(): number {
+    if (this.flat) return flatAt(this.flat, this.cam[0], this.cam[1])
+    const g = this.hiGroup()
+    return g < 0 ? -1 : rep(this.tree, g)
+  }
+  // order position p is inside the current map
+  private inMap(p: number): boolean { return this.top().some(v => holds(this.tree, v, p)) }
+
   // back to the map, the group holding the centre image highlighted; open: go into that group
   leaveFlat(open: boolean): boolean {
     const f = this.flat
     if (!f) return false
-    const s = f.saved!, id = flatAt(f, this.cam[0], this.cam[1]), p = id < 0 ? s.p : this.tree.posOf[id]
+    const s = f.saved!, id = flatAt(f, this.cam[0], this.cam[1])
+    const p = id < 0 || !this.inMap(this.tree.posOf[id]) ? s.p : this.tree.posOf[id]
     this.flat = null
     this.setupView()
     if (p === s.p) { this.cam = s.cam; this.sel = s.sel } else this.openAt(p)
-    if (open && this.deeper(p)) return true
+    if (open && !f.similar && this.deeper(p)) return true
     this.lastZoom = 'in'
     return true
   }
@@ -180,6 +211,20 @@ export class DendroNav {
     this.lastZoom = 'in'
     return true
   }
+  // open node v (a cluster box) as the next map, centred on the highlighted image when v holds it
+  openNode(v: number): boolean {
+    if (this.flat || v < this.tree.n) return false
+    const t = this.tree, g = this.hiGroup()
+    this.saved[this.path.length - 1] = { cam: [this.cam[0], this.cam[1]], sel: [this.sel[0], this.sel[1]] }
+    this.path.push([v])
+    this.selection.clear()
+    this.openAt(g >= 0 && holds(t, v, start(t, g)) ? t.posOf[rep(t, g)] : t.posOf[rep(t, v)])
+    this.lastZoom = 'in'
+    return true
+  }
+  // the roots of the current map
+  roots(): number[] { return this.top() }
+  splitKey(): SplitKey { return this.prefs.split }
   // back to map `level` (0 = top), as it was when we left it
   goTo(level: number): boolean {
     if (level < 0 || level >= this.path.length - 1) return false
@@ -211,7 +256,7 @@ export class DendroNav {
     let p: number
     if (this.flat) {
       const id = flatAt(this.flat, this.cam[0], this.cam[1])
-      p = id < 0 ? this.flat.saved!.p : t.posOf[id]
+      p = id < 0 || !this.inMap(t.posOf[id]) ? this.flat.saved!.p : t.posOf[id]
       this.flat = null
     } else {
       const g = this.hiGroup()
@@ -252,13 +297,13 @@ export class DendroNav {
     if (this.flat) {
       const f = this.flat, gi = flatGroup(f, this.cam[0], this.cam[1])
       return {
-        level, flat: true, flatCount: f.k, groupSize: gi < 0 ? null : size(t, mp.groups[gi]),
+        level, flat: true, flatCount: f.k, similar: !!f.similar, groupSize: gi < 0 || f.similar ? null : size(t, mp.groups[gi]),
         groups: mp.groups.length, cols: f.cols, rows: f.rows, x: this.cam[0], y: this.cam[1],
       }
     }
     const g = this.hiGroup()
     return {
-      level, flat: false, flatCount: 0, groupSize: g < 0 ? null : size(t, g),
+      level, flat: false, flatCount: 0, similar: false, groupSize: g < 0 ? null : size(t, g),
       groups: mp.groups.length, cols: mp.cols, rows: mp.rows,
       x: mod(this.cam[0] + this.sel[0], mp.cols), y: mod(this.cam[1] + this.sel[1], mp.rows),
     }

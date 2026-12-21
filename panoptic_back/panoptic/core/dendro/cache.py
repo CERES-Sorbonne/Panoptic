@@ -21,9 +21,31 @@ KEY_HEADER = 'X-Dendro-Key'
 _coords_mem: dict = {}
 
 
-def cache_key(vector_type_id, sha1s_sorted) -> str:
-    text = f"{ALGO_VERSION}\n{vector_type_id}\n" + "\n".join(sha1s_sorted)
-    return hashlib.sha256(text.encode()).hexdigest()[:32]
+#: vectors read per query while loading (one progress tick each)
+LOAD_BATCH = 50_000
+
+
+def cache_key(vector_type_id, content_ids) -> str:
+    """Key of the tree of `content_ids` (sorted, unique)."""
+    h = hashlib.sha256(f"{ALGO_VERSION}\n{vector_type_id}\n".encode())
+    h.update(np.ascontiguousarray(content_ids, '<i8').tobytes())
+    return h.hexdigest()[:32]
+
+
+# per vector type: (signature, sorted int64 content ids that have a vector)
+_vector_ids_mem: dict[int, tuple] = {}
+
+
+def vector_content_ids(project, vector_type_id) -> np.ndarray:
+    """Sorted content ids with a vector of this type, kept in memory while the vectors table
+    does not change (plugins write it directly, so its count and last rowid are checked)."""
+    sig = project.get_vector_signature(vector_type_id)
+    got = _vector_ids_mem.get(vector_type_id)
+    if got is not None and got[0] == sig:
+        return got[1]
+    ids = project.get_vector_content_ids(vector_type_id)
+    _vector_ids_mem[vector_type_id] = (sig, ids)
+    return ids
 
 
 def load(folder, key) -> Tree | None:
@@ -77,31 +99,54 @@ def save(folder, key, tree, coords=None) -> None:
         old.unlink(missing_ok=True)
 
 
-def tree_response(project, vector_type_id, sha1s, force=False) -> tuple[bytes, str | None]:
-    """The binary response and the tree's cache key (None when there is no tree)."""
+def tree_response(project, vector_type_id, content_ids, force=False, report=None) -> tuple[bytes, str | None]:
+    """The binary response and the tree's cache key (None when there is no tree).
+    `content_ids`: int array, one per requested slot group (duplicates allowed); `leaf_src` of
+    the response indexes it. `report(key, fraction=, detail=)` (dendro.jobs.Job.report) is told
+    each step; it raises to cancel."""
+    report = report or (lambda key=None, fraction=None, detail=None: None)
     if not project.get_vector_types(id=vector_type_id):
         raise HTTPException(404, f'Unknown vector type {vector_type_id}')
-    first = {}
-    for i, s in enumerate(sha1s):
-        first.setdefault(s, i)
-    present = sorted(first.keys() & project.get_vector_sha1s(vector_type_id))
-    n_requested = len(first)
+    report('vectors')
+    requested = np.asarray(content_ids, np.int64)
+    uniq, first = np.unique(requested, return_index=True)   # sorted; first index of each
+    have = vector_content_ids(project, vector_type_id)
+    pos = np.searchsorted(have, uniq)
+    hit = pos < len(have)
+    hit[hit] = have[pos[hit]] == uniq[hit]
+    present = uniq[hit]
+    n_requested = len(uniq)
     n_missing = n_requested - len(present)
-    if not present:
+    if not len(present):
         return encode_response(STATUS_NO_VECTORS, n_requested, n_missing), None
+    report('cache')
     folder = Path(project.folder) / 'dendro'
     key = cache_key(vector_type_id, present)
     tree = None if force else load(folder, key)
     if tree is None or not has_coords(folder, key):   # trees cached before coords get them once
-        by_sha1 = {v.sha1: v.data for v in project.get_vectors(type_id=vector_type_id, sha1=present)}
-        emb = np.stack([np.asarray(by_sha1[s], np.float32) for s in present])
+        report('load', 0.0)
+        emb = None
+        for a in range(0, len(present), LOAD_BATCH):
+            part = present[a:a + LOAD_BATCH].tolist()
+            by_id = {v.content_id: v.data for v in project.get_vectors(type_id=vector_type_id, content_id=part)}
+            rows = np.stack([np.asarray(by_id[c], np.float32) for c in part])
+            if emb is None:
+                emb = np.empty((len(present), rows.shape[1]), np.float32)
+            emb[a:a + len(part)] = rows
+            done = a + len(part)
+            report(fraction=done / len(present), detail=f'{done}/{len(present)}')
         if tree is None:
             try:
-                tree = build_tree(emb)
+                tree = build_tree(emb, report=report)
             except ScipyMissing:
                 return encode_response(STATUS_NO_SCIPY, n_requested, n_missing), None
-        save(folder, key, tree, ordered_coords(emb, tree.order))
-    leaf_src = np.array([first[s] for s in present], np.int32)
+        report('coords')
+        coords = ordered_coords(emb, tree.order)
+        report('save')
+        save(folder, key, tree, coords)
+    else:
+        report(detail='hit')
+    leaf_src = first[hit].astype(np.int32)
     return encode_response(STATUS_OK, n_requested, n_missing, tree, leaf_src), key
 
 

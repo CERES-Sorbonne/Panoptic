@@ -14,7 +14,6 @@
   body.light { --or: #d9570a; --or2: #9a4a10; --gr: #0d8a3a; --rd: #d01a2a; --bg: #ecebe6; --ink: #1d1712;
     --panel: #f7f5f0; --cellbg: #dcd8d0; --on-or: #fff; --shade: rgba(255,255,255,.85); --eva: rgba(255,253,249,.92); }
   body.light .cell.center { box-shadow: 0 0 0 6px rgba(255,255,255,.75), 0 0 28px 6px rgba(217,87,10,.4); }
-  body.light .cell.zonehi .edge { background: rgba(60,55,50,.25); }
   body.light .cell .seen.all { box-shadow: inset 0 0 0 3px #1a8fd0; }
   body.light .cell .seen.done { box-shadow: inset 0 0 0 3px #c99a00, inset 0 0 0 5px #fff, inset 0 0 0 6px #c99a00; }
   body.light .cell .seen.in { box-shadow: inset 0 0 0 1.5px rgba(26,143,208,.8); }
@@ -41,10 +40,8 @@
     background: var(--shade); color: var(--or); border-left: 2px solid var(--or); font: 11px/16px var(--mono); }
   .cell:not(.group) .count, .nocount .cell .count { display: none; }
   .cell .edge { position: absolute; inset: calc(var(--gap, 0px) / -2); pointer-events: none; border: 0 solid rgba(255,122,26,.75); z-index: 2; }
-  /* zones: told apart by the gutter between them; the zone under the pointer gets a lighter
      background, one panel made of the cells' edge spans (behind the cells, reaching into the gaps) */
   .cell .edge { border: 0 !important; }
-  .cell.zonehi .edge { z-index: -1; background: rgba(200,200,205,.45); }
 
   /* bracketed panel */
   .eva { background: var(--eva); border: 1px solid rgba(255,122,26,.55); position: relative; }
@@ -126,6 +123,18 @@
   .cell .seen.all { display: block; box-shadow: inset 0 0 0 3px #7fd4ff; }
   .cell .seen.done { display: block; box-shadow: inset 0 0 0 3px #ffd84a, inset 0 0 0 5px #000, inset 0 0 0 6px #ffd84a; }
   .cell .seen.in { display: block; box-shadow: inset 0 0 0 1.5px rgba(127,212,255,.8); }
+  /* nested tree boxes: one framed box per split, labelled with its image count */
+  #boxes { position: absolute; inset: 0; pointer-events: none; }
+  #boxes .box { position: absolute; box-sizing: border-box; border: 1px solid rgba(255,122,26,.35);
+    background: rgba(255,255,255,.025); }
+  #boxes .box { pointer-events: auto; }
+  #boxes .box.hot { border-color: var(--or); background: rgba(255,122,26,.08); box-shadow: inset 0 0 0 1px var(--or); }
+  #view.boxhot .cell.center { outline: none; box-shadow: none; }
+  #view.boxhot .cell.center::before, #view.boxhot .cell.center::after { display: none; }
+  #boxes .box.hot > span { color: var(--or); }
+  #boxes .box span { position: absolute; left: 5px; top: 1px; font-size: 10px; line-height: 13px; color: var(--or2); white-space: nowrap; }
+  #boxes .box span b { font-weight: 400; color: var(--gr); }
+  body.light #boxes .box { border-color: rgba(0,0,0,.18); background: rgba(0,0,0,.035); }
   #flatc { position: fixed; top: 0; left: var(--sb); cursor: grab; touch-action: none; }
 </style>
 </head>

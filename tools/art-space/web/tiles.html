@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Tile transitions</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #0b0b0e; color: #ddd; font: 13px system-ui, sans-serif; overflow: hidden; }
+  canvas { position: fixed; inset: 0; display: block; }
+  #panel { position: fixed; top: 0; right: 0; bottom: 0; width: 250px; background: #15151bee; border-left: 1px solid #2a2a33;
+           padding: 12px; box-sizing: border-box; overflow-y: auto; }
+  #panel.hidden { display: none; }
+  #panel h3 { margin: 14px 0 6px; font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: #888; }
+  #panel h3:first-child { margin-top: 0; }
+  #fx { display: grid; grid-template-columns: 1fr 1fr; gap: 3px; }
+  #fx button { background: #22222a; color: #ccc; border: 1px solid #2e2e38; border-radius: 4px; padding: 5px 4px; cursor: pointer; font: inherit; text-align: left; }
+  #fx button:hover { background: #2c2c36; }
+  #fx button.on { background: #3b5bdb; border-color: #5c7cfa; color: #fff; }
+  label { display: block; margin: 8px 0 2px; color: #aaa; }
+  label .v { float: right; font-family: 'JetBrains Mono', ui-monospace, monospace; color: #ddd; }
+  input[type=range], select { width: 100%; }
+  .row { display: flex; gap: 6px; align-items: center; margin-top: 8px; }
+  #hud { position: fixed; left: 12px; bottom: 10px; color: #999; font-size: 12px; pointer-events: none; text-shadow: 0 1px 2px #000; }
+  #hud b { color: #fff; }
+  .num { font-family: 'JetBrains Mono', ui-monospace, monospace; }
+  .keys { color: #777; font-size: 11.5px; line-height: 1.6; }
+  kbd { background: #2a2a33; border-radius: 3px; padding: 0 4px; font-family: inherit; color: #ccc; }
+</style>
+</head>
+<body>
+<canvas id="cv"></canvas>
+<div id="panel">
+  <h3>Effect</h3>
+  <div id="fx"></div>
+  <h3>Timing</h3>
+  <label>duration <span class="v" id="durV"></span></label>
+  <input type="range" id="dur" min="200" max="4000" step="50">
+  <label>stagger</label>
+  <select id="stag"></select>
+  <label>stagger spread <span class="v" id="spreadV"></span></label>
+  <input type="range" id="spread" min="0" max="0.9" step="0.05">
+  <div class="row"><input type="checkbox" id="rand"><span>random effect each page</span></div>
+  <h3>Grid</h3>
+  <label>tile size <span class="v" id="sizeV"></span></label>
+  <input type="range" id="size" min="60" max="320" step="4">
+  <label>gap <span class="v" id="gapV"></span></label>
+  <input type="range" id="gap" min="0" max="24" step="1">
+  <h3>Keys</h3>
+  <div class="keys">
+    <kbd>←</kbd> <kbd>→</kbd> previous / next page<br>
+    <kbd>↑</kbd> <kbd>↓</kbd> previous / next effect<br>
+    <kbd>space</kbd> replay last transition<br>
+    <kbd>S</kbd> slow motion (×4)<br>
+    <kbd>R</kbd> random effect toggle<br>
+    <kbd>H</kbd> hide this panel
+  </div>
+</div>
+<div id="hud"></div>
+<script type="module" src="tiles.js"></script>
+</body>
+</html>

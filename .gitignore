@@ -215,6 +215,7 @@ mini/
 panoptic_front/test/group/.build/
 panoptic_front/test/map/.build/
 panoptic_front/test/dendro/.build/
+panoptic_front/test/page/.build/
 
 # local tool/editor state
 .obsidian/

@@ -145,11 +145,61 @@ def test_pick_image_type_without_sizes(project, iface):
 
 
 def test_vector_sha1s(project, iface):
-    project.upsert_vectors([Vector(type_id=1, sha1='a', data=np.zeros(3, dtype=np.float32)),
-                            Vector(type_id=1, sha1='b', data=np.zeros(3, dtype=np.float32)),
-                            Vector(type_id=2, sha1='c', data=np.zeros(3, dtype=np.float32))])
-    assert iface.get_vector_sha1s(1) == {'a', 'b'}
+    _add_images(project, [A, B, C])
+    project.upsert_vectors([Vector(type_id=1, sha1=A, data=np.zeros(3, dtype=np.float32)),
+                            Vector(type_id=1, sha1=B, data=np.zeros(3, dtype=np.float32)),
+                            Vector(type_id=2, sha1=C, data=np.zeros(3, dtype=np.float32))])
+    assert iface.get_vector_sha1s(1) == {A, B}
     assert iface.get_vector_sha1s(3) == set()
+
+
+def test_vectors_keyed_by_content_id(project, iface):
+    """A vector given by sha1 gets its content id, one given by content id its sha1; a sha1
+    with no content (or not a sha1) is skipped."""
+    _add_images(project, [A, B])
+    with project._data_reader() as r:
+        ids = r.reader.content_ids([A, B])
+    iface.upsert_vectors([Vector(type_id=1, sha1=A, data=np.ones(3, dtype=np.float32)),
+                          Vector(type_id=1, content_id=ids[B], data=np.ones(3, dtype=np.float32)),
+                          Vector(type_id=1, sha1=C, data=np.ones(3, dtype=np.float32)),
+                          Vector(type_id=1, sha1='nope', data=np.ones(3, dtype=np.float32))])
+    got = {v.content_id: v.sha1 for v in iface.get_vectors(1)}
+    assert got == {ids[A]: A, ids[B]: B}
+    assert iface.get_vector_content_ids(1) == {ids[A], ids[B]}
+    assert [v.sha1 for v in iface.get_vectors(1, content_ids=[ids[B]])] == [B]
+    assert [v.content_id for v in iface.get_vectors(1, sha1s=[A])] == [ids[A]]
+    assert project.get_vector_content_ids(1).tolist() == sorted(ids.values())
+
+
+def test_media_db_v1_vectors_upgraded(tmp_path):
+    """A media.db of version 1 (vectors keyed by sha1) is upgraded on open: each vector gets
+    the content id of its sha1; a vector of an unknown sha1 is dropped."""
+    import sqlite3
+    p = Project(tmp_path / 'old')
+    p.start()
+    _add_images(p, [A, B])
+    with p._data_reader() as r:
+        ids = r.reader.content_ids([A, B])
+    p.close()
+    conn = sqlite3.connect(tmp_path / 'old' / 'media.db')
+    conn.executescript("""
+        DROP TABLE vectors;
+        CREATE TABLE vectors (type_id INTEGER NOT NULL, sha1 TEXT NOT NULL, data ARRAY NOT NULL,
+                              PRIMARY KEY (type_id, sha1));
+        UPDATE _version SET value = 1 WHERE key = 'db_version';""")
+    blob = np.arange(3, dtype=np.float32).tobytes()
+    conn.executemany("INSERT INTO vectors VALUES (?, ?, ?)", [(1, A, blob), (1, B, blob), (1, C, blob)])
+    conn.commit()
+    conn.close()
+    p = Project(tmp_path / 'old')
+    p.start()
+    try:
+        got = {v.content_id: v.sha1 for v in p.get_vectors(type_id=1)}
+        assert got == {ids[A]: A, ids[B]: B}
+        assert p.get_vectors(type_id=1)[0].data.tolist() == [0, 1, 2]
+        assert p._media._get_db_version() == 2
+    finally:
+        p.close()
 
 
 # ---------------------------------------------------------------------------

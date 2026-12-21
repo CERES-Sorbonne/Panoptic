@@ -53,6 +53,8 @@ export interface ViewState {
     // Instances with several images: drawn as their cover ('single') or a mosaic. Optional
     // (undefined = DEFAULT_INSTANCE_VIEW) so tabs persisted before the option still load.
     instanceView?: CardView
+    // Tree view: images fill their cell (cropped) instead of showing whole. Undefined = off.
+    imageCover?: boolean
     // Which collection (filter/sort/group pipeline) this view renders. Two views
     // may share one collectionId (computed once) or reference different ones.
     collectionId: string
@@ -157,7 +159,9 @@ export interface DendroOptions {
     gap: number                     // 0..30 px between cells
     cover: boolean
     showCount: boolean
+    boxes?: number                  // 0..60 cluster boxes, 0 = plain grid
     minimap: number                 // 0..400 px, 0 = hidden
+    similarCount?: number           // 10..20000 images on the similar map, the query included
 }
 
 // Per-view options for the graph view: how the grouped counts are drawn.

@@ -385,15 +385,22 @@ class ProjectReader:
         rows = self.get_vector_types(id=type_id)
         return rows[0] if rows else None
 
-    def get_vectors(self, type_id: int, sha1s: list[str] | None = None) -> list[m.Vector]:
+    def get_vectors(self, type_id: int, sha1s: list[str] | None = None,
+                    content_ids: list[int] | None = None) -> list[m.Vector]:
         f: dict = {'type_id': type_id}
         if sha1s is not None:
             f['sha1'] = list(sha1s)
+        if content_ids is not None:
+            f['content_id'] = list(content_ids)
         return get_entities(self._media(), s.VECTORS, **f)
 
     def vector_sha1s(self, type_id: int) -> set[str]:
         return {r[0] for r in self._media().execute(
-            "SELECT sha1 FROM vectors WHERE type_id = ?", (type_id,)).fetchall()}
+            "SELECT sha1 FROM vectors WHERE type_id = ? AND sha1 IS NOT NULL", (type_id,)).fetchall()}
+
+    def vector_content_ids(self, type_id: int) -> set[int]:
+        return {r[0] for r in self._media().execute(
+            "SELECT content_id FROM vectors WHERE type_id = ?", (type_id,)).fetchall()}
 
     def vector_exist(self, type_id: int, sha1: str) -> bool:
         return self._media().execute("SELECT 1 FROM vectors WHERE type_id = ? AND sha1 = ? LIMIT 1",

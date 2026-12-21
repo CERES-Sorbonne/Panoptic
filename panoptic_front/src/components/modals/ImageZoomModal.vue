@@ -1,10 +1,13 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue';
+import { computed, onMounted, provide, reactive } from 'vue';
+import { rowKindKey } from '@/data/composables/useRows';
 import CenteredImage from '../images/CenteredImage.vue';
 import { zoomModal } from './zoomModal';
 
 
 const image = computed(() => zoomModal.image)
+// The modal is outside the views: read the image from the rows of the view that opened it.
+provide(rowKindKey, () => zoomModal.kind)
 const rect = reactive({ width: 500, height: 500 })
 
 onMounted(onWindowResize)
@@ -21,7 +24,7 @@ function onWindowResize() {
 <template>
     <div v-if="zoomModal.open" class="p-modal">
         <div class="w-100 h-100" v-if="image" style="padding: 28px;">
-            <CenteredImage :instance-id="image.id" :width="rect.width - 56" :height="rect.height - 56" :border="4" :is-zoom="true" />
+            <CenteredImage :key="zoomModal.kind" :instance-id="image.id" :width="rect.width - 56" :height="rect.height - 56" :border="4" :is-zoom="true" />
         </div>
     </div>
 </template>

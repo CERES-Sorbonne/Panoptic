@@ -250,6 +250,7 @@ CREATE TABLE entity_log (
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX entity_log_commit ON entity_log(commit_id);              -- a commit's rows: undo
 CREATE INDEX entity_log_tag    ON entity_log(k3) WHERE k3 > 0;        -- a tag's rows: tag undelete
+CREATE INDEX entity_log_update ON entity_log(table_id, k1) WHERE op = 2; -- updates: keys a renamed row holds
 
 CREATE TABLE sequence (id INTEGER NOT NULL) STRICT;   -- one row: the last sequence handed out (§7)
 INSERT INTO sequence (id) VALUES (0);
@@ -454,7 +455,7 @@ class DamagedFileError(Exception):
 
 # What a layout 8 file made before them may lack; open adds them. Any other missing object
 # means the file is damaged: open refuses it instead of making the object empty.
-ADDED_TO_LAYOUT_8 = frozenset({'sequence_one_row', 'baseline_one_row'})
+ADDED_TO_LAYOUT_8 = frozenset({'sequence_one_row', 'baseline_one_row', 'entity_log_update'})
 
 
 def check_sqlite_version(conn: sqlite3.Connection) -> None:

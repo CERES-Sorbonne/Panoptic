@@ -68,7 +68,7 @@ _CREATE_TABLE = re.compile(r'CREATE TABLE (\w+)')
 _CREATE_INDEX = re.compile(r'CREATE\s+(?:UNIQUE\s+)?INDEX\s+\w+\s+ON\s+(\w+)')
 
 
-def upgrade_project(folder) -> MigrationReport:
+def upgrade_project(folder, progress=None) -> MigrationReport:
     """Upgrade the folder's layout 3 data.db in place, with a backup and a report. The caller
     makes sure the project is not loaded. Raises `MigrationError` with data.db untouched."""
     folder = Path(folder)
@@ -78,8 +78,10 @@ def upgrade_project(folder) -> MigrationReport:
         raise MigrationError(f"{data} is not a layout {SOURCE_VERSION} data.db ({kind})")
     backup, report_path = backup_paths(folder)
     report = MigrationReport(backup=backup.name)
-    _backup(data, backup)
+    _backup(data, backup, progress)
     try:
+        if progress:
+            progress('upgrade', None)
         upgrade_file(data, report)
     except BaseException:
         # the transaction was rolled back: data.db is as it was

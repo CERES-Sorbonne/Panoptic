@@ -8,13 +8,17 @@ import {
     LegacyMigrationRun,
     LegacyScan,
     PointMap,
+    ProjectProgress,
     ProjectSettings,
     ProjectState,
     TaskState,
 } from '../models'
 import { keysToCamel } from '@/utils/utils'
+import { i18n } from '@/locales/i18n'
+import { Notif } from '@/data/models/notif'
 import { usePanopticStore } from '@/data/stores/panopticStore'
 import { useProjectStore } from './projectStore'
+import { useProjectLoadStore } from './projectLoadStore'
 import { useDataStore } from './dataStore'
 import { useMediaStore } from './mediaStore'
 import { useColumnStore, useFileColumnStore } from './columnStore'
@@ -93,6 +97,10 @@ export const useSocketStore = defineStore('socketStore', () => {
             console.log('[socketStore] Socket disconnected')
         });
 
+        socket.on('project_progress', (data) => {
+            useProjectLoadStore().applyProgress(keysToCamel(data) as ProjectProgress)
+        })
+
         socket.on('update_projects', () => {
             usePanopticStore().fetchProjects()
         })
@@ -144,6 +152,17 @@ export const useSocketStore = defineStore('socketStore', () => {
             useProjectStore().importTasks(payload.tasks ?? [])
         })
 
+        // server notifications; a message that is a key of main.notif is translated
+        socket.on('notifs', (list: Notif[]) => {
+            const { t, te } = i18n.global
+            usePanopticStore().notify(list.map(n => {
+                const key = 'main.notif.' + n.message
+                if (!n.message || !te(key)) return n
+                const problems: string[] = n.data?.problems ?? []
+                return { ...n, message: t(key, { count: problems.length }) + (problems.length ? '\n' + problems.join('\n') : '') }
+            }))
+        })
+
         socket.on('project_settings', (data) => {
             const settings = keysToCamel(data) as ProjectSettings
             useProjectStore().importSettings(settings)
@@ -180,6 +199,12 @@ export const useSocketStore = defineStore('socketStore', () => {
         }
     }
 
+    function emit(event: string, data?: any) {
+        if (socket) {
+            socket.emit(event, data)
+        }
+    }
+
     function on(event: string, callback: (...args: any[]) => void) {
         if (socket) {
             socket.on(event, callback)
@@ -190,5 +215,6 @@ export const useSocketStore = defineStore('socketStore', () => {
         init,
         close,
         on,
+        emit,
     }
 })

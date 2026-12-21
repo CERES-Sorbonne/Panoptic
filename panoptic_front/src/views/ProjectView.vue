@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted } from 'vue'
+import { computed, onMounted, watch } from 'vue'
 import router from '@/router'
 import AppShellLayout from '@/layouts/AppShellLayout.vue'
 import SidebarLayout from '@/layouts/SidebarLayout.vue'
@@ -31,29 +31,34 @@ import FirstModal from '@/components/modals/FirstModal.vue'
 import NotifModal from '@/components/modals/NotifModal.vue'
 import SelectionModal from '@/components/modals/SelectionModal.vue'
 import RenameTagModal from '@/components/modals/RenameTagModal.vue'
+import ProjectLoading from '@/components/loading/ProjectLoading.vue'
+import { useProjectLoadStore } from '@/data/stores/projectLoadStore'
 
 const project = useProjectStore()
 const panoptic = usePanopticStore()
 const uiStore = useUiStore()
 const tabStore = useTabStore()
+const projectLoad = useProjectLoadStore()
+// the work area mounts once the stores are loaded; until then (and on a failed open) the
+// loading screen shows each step
+const ready = computed(() => uiStore.loaded && tabStore.loaded && !projectLoad.error)
 const leftCollapsed = computed(() => !uiStore.panelStates.leftPanelOpen && uiStore.panelStates.activeBottomPanel === null)
 
-onMounted(async () => {
-    console.log('[ProjectView] Mounted, checking if project is loaded')
-    if (!panoptic.isProjectLoaded) {
-        console.log('[ProjectView] Project not loaded, redirecting to home')
+onMounted(() => {
+    if (!panoptic.isProjectLoaded && !projectLoad.active) {
         router.push('/')
-        return
     }
-
-    console.log('[ProjectView] Initializing project store and uiStore')
-    await project.init()
-    console.log('[ProjectView] Stores initialized, uiStore.loaded:', uiStore.loaded)
 })
+
+// the backend opened the project: load the front's stores
+watch(() => panoptic.connectionState?.connectedProject, (id) => {
+    if (id && !project.loaded) project.init()
+}, { immediate: true })
 </script>
 
 <template>
-    <AppShellLayout :gap="6" :activity-width="32" :toolbar-height="32" :status-height="0">
+    <ProjectLoading v-if="!ready" />
+    <AppShellLayout v-else :gap="6" :activity-width="32" :toolbar-height="32" :status-height="0">
         <!-- Top toolbar -->
         <template #toolbar>
             <TopBarPanel />

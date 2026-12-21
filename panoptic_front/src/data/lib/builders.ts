@@ -34,7 +34,9 @@ export function createDendroOptions(): DendroOptions {
         gap: 8,
         cover: true,
         showCount: true,
-        minimap: 180
+        boxes: 0,
+        minimap: 180,
+        similarCount: 200
     }
 }
 

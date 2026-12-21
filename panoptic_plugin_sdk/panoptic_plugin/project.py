@@ -15,6 +15,7 @@ The SDK writes the commits itself, with the backend's writer (copied in ``db/lay
 from __future__ import annotations
 
 import logging
+import re
 import threading
 import time
 from contextlib import contextmanager
@@ -31,6 +32,8 @@ from .db.layout3.errors import ContentHashTaken
 from .db.layout3.writer import TagRow, Value, Writer
 from .db.reader import ProjectReader
 from .db.writer import MediaWriter, allocate_ids, assign_placeholder_ids
+
+_SHA1 = re.compile(r'[0-9a-f]{40}')
 
 log = logging.getLogger('panoptic_plugin.project')
 
@@ -282,8 +285,31 @@ class ProjectData(ProjectReader):
         """Write vectors directly (INSERT OR REPLACE, short transactions)."""
         if not vectors:
             return
+        vectors = self._resolve_vector_keys(vectors)
+        if not vectors:
+            return
         self._media_writer.upsert_vectors(vectors)
         self._media_changed('vectors', {v.type_id for v in vectors})
+
+    def _resolve_vector_keys(self, vectors: list[m.Vector]) -> list[m.Vector]:
+        """Both keys on every vector: the content id from the sha1, the sha1 from the content
+        id. A vector whose sha1 has no content row is dropped."""
+        reader = self._adapter().reader
+        need_ids = [v.sha1 for v in vectors if v.content_id < 0 and v.sha1 and _SHA1.fullmatch(v.sha1)]
+        need_sha1 = [v.content_id for v in vectors if v.content_id >= 0 and not v.sha1]
+        ids = reader.content_ids(need_ids) if need_ids else {}
+        hexes = reader.content_hashes(need_sha1) if need_sha1 else {}
+        out = []
+        for v in vectors:
+            if v.content_id < 0:
+                cid = ids.get(v.sha1) if v.sha1 else None
+                if cid is None:
+                    continue
+                v = m.Vector(type_id=v.type_id, sha1=v.sha1, data=v.data, content_id=cid)
+            elif not v.sha1 and v.content_id in hexes:
+                v = m.Vector(type_id=v.type_id, sha1=hexes[v.content_id], data=v.data, content_id=v.content_id)
+            out.append(v)
+        return out
 
     def delete_vectors(self, type_id: int, sha1s: list[str] | None = None) -> None:
         self._own_vector_type(type_id)

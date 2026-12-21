@@ -198,15 +198,21 @@ def file_values(a: Adapter, content_ids, prop_ids) -> dict:
     return out
 
 
+def _subimage_count(a: Adapter) -> int:
+    """Alive subcontents. Every subcontent has a zone and every zone a `contents` row (the
+    ids-kept invariant), so subcontents = zones - the dead ones, and files (root contents) =
+    the rest."""
+    one = lambda sql: a.conn.execute(sql).fetchone()[0]
+    return one("SELECT COUNT(*) FROM content_zones") - one(
+        "SELECT COUNT(*) FROM contents c INDEXED BY contents_dead CROSS JOIN content_zones z "
+        "ON z.content_id = c.id WHERE c.deleted = 1")
+
+
 def level_counts(a: Adapter) -> dict:
     """`GET /counts`: rows per level, in one snapshot."""
     with a.snapshot():
         one = lambda sql: a.conn.execute(sql).fetchone()[0]
-        # every subcontent has a zone and every zone a `contents` row (the ids-kept invariant),
-        # so subcontents = zones - the dead ones, and files (root contents) = the rest
-        subimages = one("SELECT COUNT(*) FROM content_zones") - one(
-            "SELECT COUNT(*) FROM contents c INDEXED BY contents_dead CROSS JOIN content_zones z "
-            "ON z.content_id = c.id WHERE c.deleted = 1")
+        subimages = _subimage_count(a)
         return {
             'instances': live_count(a.conn, 'instances'),
             'files': live_count(a.conn, 'contents') - subimages,
@@ -290,21 +296,6 @@ class LevelError(ValueError):
     """Unknown level, or a property with no cells at that level."""
 
 
-def _full_paths(a: Adapter, file_ids) -> dict:
-    """path id → full path."""
-    file_ids = [p for p in file_ids if p is not None]
-    if not file_ids:
-        return {}
-    sources = a.reader.file_sources()
-    folders = a.reader.folders(sources)
-    folder_paths = {fid: f['path'] for fid, f in folders.items()}
-    dtypes = {fid: (sources.get(f['source_id']) or {}).get('dtype') for fid, f in folders.items()}
-    wanted = set(file_ids)
-    # a large share of the files: one plain scan beats a filter on a huge id list
-    rows = a.reader.files() if len(wanted) > 10_000 else a.reader.files(ids=sorted(wanted))
-    return {p['id']: Adapter._file_path(p, folder_paths, dtypes) for p in rows if p['id'] in wanted}
-
-
 def _path_maker(a: Adapter):
     """(folder_id, name) → full path, as `Adapter._file_path`, without a dict per file."""
     sources = a.reader.file_sources()
@@ -323,41 +314,65 @@ def _path_maker(a: Adapter):
     return path
 
 
-def _all_instance_rows(a: Adapter) -> dict:
-    """`instance_rows` of every instance: plain scans of instances, instance_files, contents and
-    files, grouped on the fly (no row dicts, no per-instance lists but for multi-image ones)."""
-    conn = a.conn
-    ids = [r[0] for r in conn.execute("SELECT id FROM instances WHERE deleted = 0 ORDER BY id")]
-    alive = set(ids)
-    first: dict[int, tuple] = {}
-    count: dict[int, int] = {}
-    multi: dict[int, list] = {}
+# Every alive instance with its image list in order (cover first), one row per image; an
+# instance without an image has one row of NULLs. The hash is the hex sha1 (NULL: dead content
+# or another algorithm), as `Reader.content_hashes`.
+_INSTANCE_ROWS_SQL = f"""
+SELECT i.id, f.content_id, f.file_id,
+       CASE WHEN length(c.hash) = 21 AND unicode(c.hash) = {codec.HASH_SHA1}
+            THEN lower(hex(substr(c.hash, 2))) END
+FROM instances i
+LEFT JOIN instance_files f ON f.instance_id = i.id
+LEFT JOIN contents c ON c.id = f.content_id AND c.deleted = 0
+WHERE i.deleted = 0
+ORDER BY i.id, f.position"""
+
+# Every root content (a file of the file level), by id, with its hex sha1 as above.
+_FILE_ROWS_SQL = f"""
+SELECT id, CASE WHEN length(hash) = 21 AND unicode(hash) = {codec.HASH_SHA1}
+                THEN lower(hex(substr(hash, 2))) END
+FROM contents WHERE hash IS NOT NULL AND deleted = 0
+ORDER BY id"""
+
+_INSTANCE_ROW_KEYS = ('ids', 'parents', 'hashes', 'path_ids', 'file_counts', 'image_hashes')
+
+
+def _instance_row_batches(a: Adapter, batch_size: int):
+    """`instance_rows` of every instance, `batch_size` instances at a time, read in one ordered
+    pass: the first batch is ready before the rest is read. Call it inside a snapshot."""
+    out = {k: [] for k in _INSTANCE_ROW_KEYS}
+    ids, parents, hashes, path_ids, counts, multi = (out[k] for k in _INSTANCE_ROW_KEYS)
     last = None
-    for iid, content_id, file_id in conn.execute(
-            "SELECT instance_id, content_id, file_id FROM instance_files ORDER BY instance_id, position"):
+    for iid, content_id, file_id, hash_ in a.conn.execute(_INSTANCE_ROWS_SQL):
         if iid == last:
-            count[iid] += 1
-            multi.setdefault(iid, [first[iid][0]]).append(content_id)
-        else:
-            last = iid
-            if iid in alive:
-                first[iid] = (content_id, file_id)
-                count[iid] = 1
+            # another image of the same instance
+            counts[-1] += 1
+            if multi[-1] is None:
+                multi[-1] = [hashes[-1], hash_]
             else:
-                last = None   # a dead instance's list: each of its rows lands here, skipped
-    hashes = a.reader.content_hashes()
-    path = _path_maker(a)
-    paths = {fid: path(folder_id, name) for fid, folder_id, name in conn.execute(
-        "SELECT id, folder_id, name FROM files WHERE deleted = 0")}
-    none = (None, None)
-    firsts = [first.get(i, none) for i in ids]
-    return {'ids': ids,
-            'parents': [f for f, _p in firsts],
-            'hashes': [hashes.get(f) for f, _p in firsts],
-            'path_ids': [p for _f, p in firsts],
-            'paths': [paths.get(p) for _f, p in firsts],
-            'file_counts': [count.get(i, 0) for i in ids],
-            'image_hashes': [[hashes.get(c) for c in multi[i]] if i in multi else None for i in ids]}
+                multi[-1].append(hash_)
+            continue
+        if len(ids) >= batch_size:
+            yield out
+            out = {k: [] for k in _INSTANCE_ROW_KEYS}
+            ids, parents, hashes, path_ids, counts, multi = (out[k] for k in _INSTANCE_ROW_KEYS)
+        last = iid
+        ids.append(iid)
+        parents.append(content_id)
+        hashes.append(hash_)
+        path_ids.append(file_id)
+        counts.append(0 if content_id is None else 1)
+        multi.append(None)
+    if ids:
+        yield out
+
+
+def _all_instance_rows(a: Adapter) -> dict:
+    """`instance_rows` of every instance."""
+    out = {k: [] for k in _INSTANCE_ROW_KEYS}
+    for batch in _instance_row_batches(a, 1 << 30):
+        out = batch
+    return out
 
 
 def instance_rows(a: Adapter, ids=None) -> dict:
@@ -370,12 +385,10 @@ def instance_rows(a: Adapter, ids=None) -> dict:
         wanted = {f for r in rows for f, _p in r['contents'] if f is not None}
         # many contents: read every hash (one scan) rather than filter on a huge id list
         hashes = a.reader.content_hashes(None if len(wanted) > 10_000 else wanted)
-        paths = _full_paths(a, [p for _f, p in firsts])
     return {'ids': [r['id'] for r in rows],
             'parents': [f for f, _p in firsts],
             'hashes': [hashes.get(f) for f, _p in firsts],
             'path_ids': [p for _f, p in firsts],
-            'paths': [paths.get(p) for _f, p in firsts],
             'file_counts': [len(r['contents']) for r in rows],
             # every image of an instance that has several, in order (cover first); null otherwise
             'image_hashes': [[hashes.get(f) for f, _p in r['contents']] if len(r['contents']) > 1 else None
@@ -413,6 +426,35 @@ def rows_base_lines(a: Adapter, level: str, batch_size: int = _STREAM_BATCH):
     """`GET /rows/{level}/base` lines, `total` and `level` on the first; one line with empty
     arrays when the level has no row."""
     level = http_level(level)
+    if level == 'instance':
+        # streamed as it is read: the first line leaves before the last row is read
+        with a.snapshot():
+            n = a.conn.execute("SELECT COUNT(*) FROM instances WHERE deleted = 0").fetchone()[0]
+            first = True
+            for line in _instance_row_batches(a, batch_size):
+                if first:
+                    line['total'] = n
+                    line['level'] = level
+                    first = False
+                yield line
+            if first:
+                yield {**{k: [] for k in _INSTANCE_ROW_KEYS}, 'total': 0, 'level': level}
+        return
+    if level == 'file':
+        # only what the front's row store keeps: ids and hashes (a file's sizes, kinds and
+        # paths come with `/rows/file/rows`, per file); streamed as it is read
+        with a.snapshot():
+            n = live_count(a.conn, 'contents') - _subimage_count(a)
+            line = {'ids': [], 'hashes': [], 'total': n, 'level': level}
+            for cid, hash_ in a.conn.execute(_FILE_ROWS_SQL):
+                line['ids'].append(cid)
+                line['hashes'].append(hash_)
+                if len(line['ids']) >= batch_size:
+                    yield line
+                    line = {'ids': [], 'hashes': []}
+            if line['ids'] or 'total' in line:
+                yield line
+        return
     rows = level_rows(a, level)
     n = len(rows['ids'])
     for start in range(0, max(n, 1), batch_size):

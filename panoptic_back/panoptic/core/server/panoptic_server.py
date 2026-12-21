@@ -5,7 +5,10 @@ Responsibilities:
 - Connection-state tracking: sid → connection_id → project_id
 - DbWatcher lifecycle per loaded project
 - sync→async callback bridge for task updates
-- Broadcasts: update_projects, update_plugins, update_users, connection_state, commits, tasks
+- Broadcasts: update_projects, update_plugins, update_users, connection_state, commits, tasks,
+  project_progress (the steps of a project open or close, sent to every client)
+- Opens and closes of one project run one at a time; clients asking for a project that is
+  already opening wait for that same open
 """
 
 import asyncio
@@ -25,6 +28,7 @@ from panoptic.core.databases.panoptic.models import User
 from panoptic.core.databases.panoptic.panoptic_db import DEFAULT_USER_ID
 from panoptic.models.models import TaskState
 from panoptic.core.panoptic.panoptic import Panoptic
+from panoptic.core.project.load_progress import LoadProgress
 from panoptic.core.watcher.db_watcher import DbWatcher, WATCH_PANOPTIC_DB
 from panoptic.config import get_config
 from panoptic.core.plugin.plugin_watcher import PluginWatcher
@@ -39,6 +43,7 @@ class ConnectionState:
     connection_id: str
     user: User
     connected_project: Optional[str] = None
+    loading_project: Optional[str] = None     # asked for, still opening
     connected_at: Optional[datetime] = None
 
     def __post_init__(self):
@@ -50,6 +55,7 @@ class ConnectionState:
             'connection_id': self.connection_id,
             'user': {'id': self.user.id, 'name': self.user.name},
             'connected_project': self.connected_project,
+            'loading_project': self.loading_project,
         }
 
 
@@ -75,6 +81,12 @@ class PanopticServer:
         # PluginWatcher per loaded project (only active with watch_plugins)
         self._plugin_watchers:      dict[str, PluginWatcher] = {}
         self._plugin_watcher_tasks: dict[str, asyncio.Task]  = {}
+
+        # Opens and closes of one project run one at a time (id → lock); an open in flight is
+        # shared by every connection that asks for that project (id → task, its progress)
+        self._project_locks: dict[str, asyncio.Lock]   = {}
+        self._opening:       dict[str, asyncio.Task]   = {}
+        self._open_progress: dict[str, LoadProgress]   = {}
 
         # Last known project per user (user_id → project_id), in-memory only
         self._user_last_project: dict[str, str | None] = {}
@@ -205,7 +217,8 @@ class PanopticServer:
             state = self._connection_states[connection_id]
             last_project = self._user_last_project.get(state.user.id)
             known_ids = {p.id for p in self._panoptic.db.get_projects()}
-            if last_project and last_project in known_ids and state.connected_project is None:
+            if (last_project and last_project in known_ids and state.connected_project is None
+                    and state.loading_project is None):
                 try:
                     await self._load_project(last_project, connection_id)
                 except Exception:
@@ -259,57 +272,139 @@ class PanopticServer:
     # Project wiring
     # ------------------------------------------------------------------
 
+    def _project_lock(self, id_: str) -> asyncio.Lock:
+        return self._project_locks.setdefault(id_, asyncio.Lock())
+
+    def _project_name(self, id_: str) -> str | None:
+        key = next((k for k in self._panoptic.db.get_projects() if k.id == id_), None)
+        return key.name if key else None
+
+    def _progress_emitter(self):
+        """on_change for a LoadProgress: callable from any thread, keeps the order of snapshots."""
+        loop = self._loop
+
+        def on_change(snapshot: dict) -> None:
+            loop.call_soon_threadsafe(
+                lambda: asyncio.ensure_future(self._sio.emit('project_progress', snapshot)))
+
+        return on_change
+
     async def _load_project(self, id_: str, connection_id: str) -> None:
-        project = await anyio.to_thread.run_sync(
-            lambda: self._panoptic.load_project(id_)
-        )
-
-        # Start DbWatcher if hot-reload is enabled and not already running for this project
-        if WATCH_PANOPTIC_DB and id_ not in self._watchers:
-            self._attach_watcher(id_, project.data_db_path)
-
-        # Start PluginWatcher if hot-reload is enabled
-        if get_config().watch_plugins and id_ not in self._plugin_watchers:
-            self._attach_plugin_watcher(id_, project)
-
-        # Wire task callback if not yet wired
-        if self._panoptic.get_project(id_).task_manager._on_update is None:
-            project.task_manager._on_update = self._make_task_callback(id_)
-
-        # Wire commit callback if not yet wired
-        if project._on_commit is None:
-            project._on_commit = self._make_commit_callback(id_)
-
-        if project._on_plugins_changed is None:
-            project._on_plugins_changed = self._make_plugins_callback(id_)
-
+        """Open project `id_` for the connection. The connection is told at once that it is
+        loading (`connection_state.loading_project`), then follows the open's steps
+        (`project_progress`). Raises when the open fails."""
         state = self._connection_states.get(connection_id)
         if state:
+            state.loading_project = id_
+            await self._emit_connection_state(connection_id)
+
+        task = self._opening.get(id_)
+        if task is None:
+            task = asyncio.ensure_future(self._open_project(id_))
+            self._opening[id_] = task
+        elif id_ in self._open_progress:
+            # joining an open in flight: catch up with its steps
+            sids = self._connection_id_to_sids.get(connection_id) or []
+            if sids:
+                await self._sio.emit('project_progress', self._open_progress[id_].snapshot(), to=sids)
+
+        try:
+            await asyncio.shield(task)
+        except Exception:
+            if state and state.loading_project == id_:
+                state.loading_project = None
+                await self._emit_connection_state(connection_id)
+            raise
+
+        # the connection may have left the loading screen (close_project) meanwhile
+        if state and state.loading_project == id_:
+            state.loading_project = None
             state.connected_project = id_
             self._user_last_project[state.user.id] = id_
-
-        await self._emit_connection_state(connection_id)
+            await self._emit_connection_state(connection_id)
         await self._emit_update_projects()
 
-    async def _close_project(self, id_: str, connection_id: str) -> None:
-        # Only close the watcher when no connection is still on this project
-        remaining = sum(
-            1 for s in self._connection_states.values()
-            if s.connected_project == id_ and s.connection_id != connection_id
-        )
-        if remaining == 0:
-            await self._detach_watcher(id_)
-            await self._detach_plugin_watcher(id_)
-            await anyio.to_thread.run_sync(
-                lambda: self._panoptic.close_project(id_)
-            )
+    async def _open_project(self, id_: str):
+        """The one open in flight for `id_`: after any close of it, with its progress."""
+        progress = LoadProgress(id_, self._project_name(id_), on_change=self._progress_emitter())
+        self._open_progress[id_] = progress
+        progress.plan('check', 'project_db', 'migrate', 'upkeep', 'media', 'setup',
+                      'watchers')
+        try:
+            lock = self._project_lock(id_)
+            if lock.locked():
+                progress.step('wait')
+            async with lock:
+                project = await anyio.to_thread.run_sync(
+                    lambda: self._panoptic.load_project(
+                        id_, progress, prepare=lambda p: self._wire_project(id_, p)))
+                progress.step('watchers')
+                # a project opened outside the server (legacy migration) is wired here
+                self._wire_project(id_, project)
+                if WATCH_PANOPTIC_DB and id_ not in self._watchers:
+                    self._attach_watcher(id_, project.data_db_path)
+                if get_config().watch_plugins and id_ not in self._plugin_watchers:
+                    self._attach_plugin_watcher(id_, project)
+            progress.done()
+            return project
+        except Exception as e:
+            logging.exception(f"opening project {id_!r} failed")
+            progress.fail(str(e) or type(e).__name__)
+            raise
+        finally:
+            self._opening.pop(id_, None)
+            self._open_progress.pop(id_, None)
 
+    def _wire_project(self, id_: str, project) -> None:
+        """Bridge the project's task, commit and plugin events to the clients (once)."""
+        if project.task_manager._on_update is None:
+            project.task_manager._on_update = self._make_task_callback(id_, project)
+        if project._on_commit is None:
+            project._on_commit = self._make_commit_callback(id_, project)
+        if project._on_plugins_changed is None:
+            project._on_plugins_changed = self._make_plugins_callback(id_)
+        if project._on_notifs is None:
+            project._on_notifs = self._make_notifs_callback(id_)
+
+    async def _close_project(self, id_: str, connection_id: str) -> None:
+        """Take the connection off project `id_` at once (also when it is still loading it),
+        then close the project when no other connection uses it, with its progress."""
         state = self._connection_states.get(connection_id)
         if state:
-            state.connected_project = None
+            if state.connected_project == id_:
+                state.connected_project = None
+            if state.loading_project == id_:
+                state.loading_project = None
             self._user_last_project[state.user.id] = None
-
         await self._emit_connection_state(connection_id)
+
+        def in_use(loading_too: bool) -> bool:
+            return any(s.connected_project == id_ or (loading_too and s.loading_project == id_)
+                       for s in self._connection_states.values())
+
+        if in_use(loading_too=True):
+            return
+        progress = LoadProgress(id_, self._project_name(id_), on_change=self._progress_emitter(),
+                                kind='close')
+        progress.plan('watchers', 'tasks', 'plugins', 'files')
+        try:
+            lock = self._project_lock(id_)
+            if lock.locked():   # an open (or another close) of it is running: it ends first
+                progress.step('wait_open')
+            async with lock:
+                # an open that held the lock may have connected someone meanwhile
+                if in_use(loading_too=False):
+                    progress.done()
+                    return
+                progress.step('watchers')
+                await self._detach_watcher(id_)
+                await self._detach_plugin_watcher(id_)
+                await anyio.to_thread.run_sync(
+                    lambda: self._panoptic.close_project(id_, progress))
+            progress.done()
+        except Exception as e:
+            logging.exception(f"closing project {id_!r} failed")
+            progress.fail(str(e) or type(e).__name__)
         await self._emit_update_projects()
 
     # ------------------------------------------------------------------
@@ -394,7 +489,7 @@ class PanopticServer:
     # Task callback bridge  (sync thread → async event loop)
     # ------------------------------------------------------------------
 
-    def _make_task_callback(self, id_: str):
+    def _make_task_callback(self, id_: str, project):
         """Return a sync callable that bridges task updates into the event loop.
 
         Throttled to at most 4 socket emissions per second. A throttled update is sent
@@ -451,9 +546,7 @@ class PanopticServer:
         def flush() -> None:
             """Runs on the event loop at the end of a throttled interval."""
             _flush_scheduled[0] = False
-            project = server._panoptic.get_project(id_)
-            if project is not None:
-                send(project.task_manager.get_states())
+            send(project.task_manager.get_states())
 
         def on_update(states: list[TaskState]) -> None:
             elapsed = _time.monotonic() - _last[0]
@@ -467,6 +560,23 @@ class PanopticServer:
                 loop.call_soon_threadsafe(lambda: loop.call_later(delay, flush))
 
         return on_update
+
+    def _make_notifs_callback(self, id_: str):
+        """Return a sync callable that sends notifications (`Notif` list) to the project's clients."""
+        loop = self._loop
+        sio = self._sio
+
+        def on_notifs(notifs: list) -> None:
+            payload = [{'type': n.type.value, 'name': n.name, 'message': n.message, 'data': n.data}
+                       for n in notifs]
+
+            async def _emit() -> None:
+                sids = self._get_project_sids(id_)
+                if sids:
+                    await sio.emit('notifs', payload, to=sids)
+            loop.call_soon_threadsafe(lambda: asyncio.ensure_future(_emit()))
+
+        return on_notifs
 
     def _make_plugins_callback(self, id_: str):
         """Return a sync callable that tells the project's clients to refetch plugins and actions."""
@@ -482,7 +592,7 @@ class PanopticServer:
 
         return on_plugins_changed
 
-    def _make_commit_callback(self, id_: str):
+    def _make_commit_callback(self, id_: str, project):
         """Return a sync callable that bridges commit events into the event loop.
 
         Reads the current sequence synchronously (one SELECT) in the write thread,
@@ -491,7 +601,6 @@ class PanopticServer:
         loop = self._loop
 
         def on_commit() -> None:
-            project = self._panoptic.get_project(id_)
             sequence = project.get_next_sequence()
             loop.call_soon_threadsafe(
                 lambda seq=sequence: asyncio.ensure_future(

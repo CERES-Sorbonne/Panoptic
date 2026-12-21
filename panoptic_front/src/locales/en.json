@@ -121,6 +121,8 @@
             "close_view": "Close view",
             "toggle_properties": "Show / hide properties",
             "toggle_sticky_groups": "Pin group headers at the top while scrolling",
+            "image_cover_on": "Images fill their cell (cropped) — click to show whole images",
+            "image_cover_off": "Whole images shown — click to fill cells (cropped)",
             "instance_view_single": "Instances with several images show their first image only. Click: small mosaic",
             "instance_view_mosaic": "Instances with several images show a small mosaic. Click: large mosaic",
             "instance_view_mosaic_large": "Instances with several images show a large mosaic. Click: first image only",
@@ -184,8 +186,12 @@
             "split_largest": "Split largest",
             "split_spread": "Split widest",
             "split_tooltip": "How a group is split into the groups of its map: always the largest group first, or the group with the widest spread first",
-            "cover": "Cover images",
+            "cover_on": "Images fill their cell (cropped) — click to show whole images",
+            "cover_off": "Whole images shown — click to fill cells (cropped)",
             "show_count": "Show counts",
+            "boxes": "Cluster boxes",
+            "boxes_tooltip": "Frame the biggest clusters of the map as nested boxes (0 = plain grid). Click or scroll on a box to go into it; hold cmd / ctrl to target the image instead",
+            "box_images": "images",
             "gap": "Gap",
             "concept_a": "Examples A: the selected images. Groups most like A move to the left columns",
             "concept_b": "Examples B: the selected images. Groups most like B move to the right columns (needs A)",
@@ -210,12 +216,39 @@
             "hud_level": "Level {level}",
             "hud_group": "group of {count}",
             "hud_map": "map of {count} groups ({cols}×{rows})",
+            "similar": "Similar images: the selected image (or the highlighted one) in the middle, the most alike around it · V",
+            "similar_error": "The similarity search failed",
+            "hud_similar": "{count} similar images",
+            "help_similar": "The images most like the centre one, closest in the middle · drag: pan · scroll / pinch: zoom · V: similar to the hovered image · ↓ / F / Esc: back to the map",
+            "similar_count": "How many images the similar map shows, the most alike first",
             "hud_flat": "all {count} images",
             "hud_cell": "cell {x},{y}",
-            "help_mouse": "hover: highlight · click: select · drag: add a rectangle · shift-drag: remove a rectangle · scroll: into the selection (or the hovered group) / back out · F: flatten",
-            "help_keys": "Z Q S D / ← →: move one cell (the highlight, when a map is one screen) · ↑ / Enter: into the group · ↓ / Backspace: back out · click: highlight, click again: into it · F: flatten the map into all its images · R: top",
-            "help_flat": "All the images of this map · ↓ / Backspace / F: back to the map",
-            "crumb": "Back to this level"
+            "help_mouse": "hover: highlight · click: select · drag: add a rectangle · shift-drag: remove a rectangle · scroll: into the selection (or the hovered group) / back out · F: flatten · V: similar images",
+            "help_keys": "Z Q S D / ← →: move one cell (the highlight, when a map is one screen) · ↑ / Enter: into the group · ↓ / Backspace: back out · click: highlight, click again: into it · F: flatten the map into all its images · R: top · V: images similar to the highlighted one",
+            "help_flat": "All the images of this map · drag: pan · scroll / pinch: zoom · click: select · double-click: into its group · ↓ / F / Esc: back to the map",
+            "crumb": "Back to this level",
+            "progress": {
+                "cancel": "Cancel",
+                "cancelled": "Clustering cancelled",
+                "retry": "Start again",
+                "title_cached": "Map of {count} images in the cache",
+                "hit": "found",
+                "miss": "not found",
+                "step": {
+                    "send": "Sending the list",
+                    "vectors": "Images with a vector",
+                    "cache": "Cache",
+                    "load": "Loading the vectors",
+                    "pca": "Reducing dimensions (PCA)",
+                    "kmeans": "Groups (k-means)",
+                    "tree": "Building the tree",
+                    "order": "Image order and representatives",
+                    "coords": "Map coordinates",
+                    "save": "Saving to the cache",
+                    "receive": "Receiving the tree",
+                    "display": "Display"
+                }
+            }
         },
         "menu": {
             "image_instance_mode_tooltip": "Select image mode or instance mode",
@@ -319,6 +352,16 @@
             "instances_tooltip": "Number of instances of this image",
             "collapse": "Collapse"
         },
+        "page": {
+            "images": "{count} image | {count} images",
+            "groups": "{count} group | {count} groups",
+            "prev": "Previous page (↑, Page Up)",
+            "next": "Next page (↓, Page Down, Space)",
+            "prev_group": "Previous group (←)",
+            "next_group": "Next group (→)",
+            "part": "This group goes on over several pages",
+            "empty": "No images to show"
+        },
         "graph-view": {
             "chart_line": "Lines",
             "chart_area": "Areas",
@@ -370,6 +413,80 @@
             "subimage_of": "Subimage of file {id}",
             "file_title": "File {id}",
             "export_subimages_unavailable": "Subimages cannot be exported yet."
+        },
+        "loading": {
+            "opening": "Opening",
+            "closing": "Closing",
+            "close_failed": "Closing failed",
+            "server": "Server",
+            "interface": "Interface",
+            "waiting_server": "Waiting for the server",
+            "failed": "The project could not be opened",
+            "back": "Back to projects",
+            "cancel": "Cancel",
+            "step": {
+                "wait": "Waiting for the project to close",
+                "check": "Checking the project",
+                "project_db": "Reading the project settings",
+                "migrate": "Migrating the data to the new format",
+                "upkeep": "Cleaning up the data file",
+                "media": "Opening the images database",
+                "setup": "Preparing the project",
+                "watchers": "Starting live updates",
+                "tasks": "Stopping the tasks",
+                "plugins": "Stopping the plugins",
+                "files": "Closing the files",
+                "state": "Project state",
+                "ui_state": "Saved interface",
+                "data": "Folders, properties and tags",
+                "interface": "Interface settings",
+                "tabs": "Tabs and views",
+                "tree": "Property tree",
+                "history": "Undo history",
+                "actions": "Plugin actions",
+                "vectors": "Vector types",
+                "wait_open": "Waiting for the opening to end"
+            },
+            "detail": {
+                "read": "reading the old file",
+                "backup": "backup copy",
+                "verify": "verifying",
+                "replace": "replacing the file",
+                "upgrade": "upgrading",
+                "build": {
+                    "commits": "commits",
+                    "prepare_schema": "preparing the schema",
+                    "structure": "folders and files",
+                    "decide_text_properties": "text properties",
+                    "write_schema": "writing the schema",
+                    "write_values": "writing the values",
+                    "content_system_values": "image values",
+                    "flush": "saving",
+                    "write_contents": "images",
+                    "log_contents": "image history",
+                    "resolve": "computing the current state",
+                    "write_observed": "file dates",
+                    "sequences": "counters"
+                }
+            },
+            "rows_title": {
+                "instance": "Loading the images",
+                "file": "Loading the files",
+                "subimage": "Loading the subimages"
+            },
+            "column_title": "Loading the values of",
+            "phase": {
+                "waiting": "Reading the database…",
+                "waiting_total": "Reading the database ({total})…",
+                "receiving": "Received {count} / {total}",
+                "building": "Preparing the view…",
+                "server_time": "server read: {time}",
+                "rate": "{rate} / s",
+                "remaining": "about {time} left"
+            }
+        },
+        "notif": {
+            "integrity_damaged": "The data file (data.db) is damaged: {count} problems found by the check. Make a copy of the project folder before going on."
         }
     },
     "modals": {
@@ -540,7 +657,50 @@
                 "compact": "Compact up to here",
                 "compactConfirm": "Permanently merge all history up to this commit into a baseline? Commits before this point can no longer be undone.",
                 "confirm": "Confirm",
-                "cancel": "Cancel"
+                "cancel": "Cancel",
+                "actions": {
+                    "title": "Actions",
+                    "deleteAll": {
+                        "label": "Delete all instances",
+                        "info": "Removes every image from the project in one commit. Can be undone.",
+                        "button": "Delete all",
+                        "confirm": "Delete every instance?",
+                        "done": "{count} instances deleted in {time}"
+                    },
+                    "eraseDeleted": {
+                        "label": "Erase deleted items",
+                        "info": "Permanently removes everything deleted (instances, files, tags, properties…) and its thumbnails. Cannot be undone.",
+                        "button": "Erase",
+                        "confirm": "Erase for good? This cannot be undone.",
+                        "done": "{count} items erased in {time}"
+                    },
+                    "vacuum": {
+                        "label": "Free space of dead tags",
+                        "info": "Removes hidden rows left by deleted tags. Nothing visible changes and undo keeps working.",
+                        "button": "Free space",
+                        "confirm": "",
+                        "done": "{count} rows freed in {time}"
+                    },
+                    "failed": "Failed:",
+                    "reloading": "Reloading…",
+                    "step": {
+                        "list": "Reading the instances",
+                        "delete": "Deleting (one commit)",
+                        "find": "Finding deleted items",
+                        "erase": "Erasing rows and history",
+                        "vacuum": "Freeing dead tag rows",
+                        "media": "Deleting thumbnails and vectors",
+                        "integrity": "Checking every table"
+                    },
+                    "integrity": {
+                        "label": "Check the data file",
+                        "info": "Reads the whole data.db and checks its structure (SQLite quick_check). Run it if you have a doubt, e.g. after unplugging the drive. Changes nothing.",
+                        "button": "Check",
+                        "confirm": "",
+                        "done": "File sound, checked in {time}",
+                        "damaged": "{count} problems found ({time}):"
+                    }
+                }
             },
             "baseSettings": "Base Settings",
             "plugin_running": "Running",

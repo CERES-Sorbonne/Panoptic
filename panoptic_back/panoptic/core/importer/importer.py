@@ -313,7 +313,9 @@ class Importer:
                     prop.error = True
                 col_to_prop[i] = prop
             else:
-                col_to_prop[i] = ImportProp(id=-i, name=name, dtype=dtype, mode='sha1')
+                # New property: an id key CSV holds per-instance values, so default to instance mode
+                mode = 'id' if self.file_key == 'id' else 'sha1'
+                col_to_prop[i] = ImportProp(id=-i, name=name, dtype=dtype, mode=mode)
 
         self.col_to_prop = col_to_prop
         return {

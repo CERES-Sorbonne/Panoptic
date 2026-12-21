@@ -111,10 +111,11 @@ def _file_size(path: Path) -> int:
 
 
 def migrate_file(src, dst, *, project_db=None, stat_files: bool = True,
-                 report: MigrationReport | None = None) -> MigrationReport:
+                 report: MigrationReport | None = None, progress=None) -> MigrationReport:
     """Migrate the data.db `src` (read-only) into the new file `dst` (must not exist), then
     check it. Raises `MigrationError` (or `SourceError`); `dst` is then left as it is, for the
-    caller to remove."""
+    caller to remove. `progress(detail, fraction)` is told each phase."""
+    progress = progress or _no_progress
     src, dst = Path(src), Path(dst)
     if dst.exists():
         raise MigrationError(f"{dst} already exists")
@@ -123,6 +124,7 @@ def migrate_file(src, dst, *, project_db=None, stat_files: bool = True,
     report.source = str(src)
     report.started_at = datetime.now().astimezone().isoformat(timespec='seconds')
     report.size_before = _file_size(src)
+    progress('read', None)
     source = read_source(src)
     try:
         report.source_kind, report.source_version = source.kind, source.version
@@ -131,8 +133,10 @@ def migrate_file(src, dst, *, project_db=None, stat_files: bool = True,
         conn = open_data_db(dst)   # with its system rows: v2 ids move off the reserved ones
         try:
             builder = Builder(source, conn, report,
-                              registry=read_registry(project_db), stat_files=stat_files)
+                              registry=read_registry(project_db), stat_files=stat_files,
+                              progress=progress)
             builder.run()
+            progress('verify', None)
             report.verification['replay'] = check_replay(conn)
             report.verification['state'] = check_state(builder)
             report.counts_after = _counts(conn, _COUNTED_L3)
@@ -154,13 +158,22 @@ def _remove_db(path: Path) -> None:
             p.unlink()
 
 
-def _backup(src: Path, dst: Path) -> None:
-    """A complete, self-contained copy (WAL content included) in rollback-journal mode."""
+def _no_progress(detail=None, fraction=None) -> None:
+    pass
+
+
+def _backup(src: Path, dst: Path, progress=None) -> None:
+    """A complete, self-contained copy (WAL content included) in rollback-journal mode.
+    `progress('backup', fraction)` follows the copy."""
+    progress = progress or _no_progress
+    progress('backup', 0.0)
     s = open_readonly(src)
     try:
         d = sqlite3.connect(str(dst))
         try:
-            s.backup(d)
+            s.backup(d, pages=4096,
+                     progress=lambda _st, remaining, total:
+                         progress('backup', 1 - remaining / total if total else None))
             d.execute("PRAGMA journal_mode = DELETE")
         finally:
             d.close()
@@ -296,18 +309,18 @@ def write_report(path: Path, report: MigrationReport) -> None:
 LOCK = f"{DATA_DB}.migration.lock"
 
 
-def migrate_project(folder, *, stat_files: bool = True) -> MigrationReport:
+def migrate_project(folder, *, stat_files: bool = True, progress=None) -> MigrationReport:
     """Migrate the folder's data.db to layout 3, in place. The caller makes sure the project is
     not loaded. Returns the report (also written next to the backup). Raises `MigrationError`
     with the old data.db untouched, also when another migration of the folder is running (a
     lock on `data.db.migration.lock`: two at once would each copy the file and delete the
-    other's work)."""
+    other's work). `progress(detail, fraction)` is told each phase."""
     folder = Path(folder)
     lock = open(folder / LOCK, 'a+b')
     try:
         if not _try_lock(lock):
             raise MigrationError(f"{folder}: a migration of this project is already running")
-        return _migrate_project(folder, stat_files)
+        return _migrate_project(folder, stat_files, progress or _no_progress)
     finally:
         lock.close()   # releases the lock; the empty file stays (deleting it could race)
 
@@ -332,7 +345,7 @@ def _try_lock(f) -> bool:
         return False
 
 
-def _migrate_project(folder: Path, stat_files: bool) -> MigrationReport:
+def _migrate_project(folder: Path, stat_files: bool, progress) -> MigrationReport:
     data = folder / DATA_DB
     if not data.is_file():
         raise MigrationError(f"{folder} has no {DATA_DB}")
@@ -344,18 +357,19 @@ def _migrate_project(folder: Path, stat_files: bool) -> MigrationReport:
     if kind == KIND_LAYOUT3_V3:
         # a layout 3 file is upgraded in place, in one transaction
         from panoptic.core.databases.layout3.upgrade import upgrade_project
-        return upgrade_project(folder)
+        return upgrade_project(folder, progress=progress)
 
     backup, report_path = backup_paths(folder)
     tmp = folder / f"{DATA_DB}.migrating"
     _remove_db(tmp)
 
     report = MigrationReport(backup=backup.name)
-    _backup(data, backup)
+    _backup(data, backup, progress)
     try:
         # read from the backup: the migrated data is exactly what the backup holds
         migrate_file(backup, tmp, project_db=folder / 'project.db', stat_files=stat_files,
-                     report=report)
+                     report=report, progress=progress)
+        progress('replace', None)
         report.source = str(data)
         report.size_before = _file_size(data)
         _checkpoint_away(data)

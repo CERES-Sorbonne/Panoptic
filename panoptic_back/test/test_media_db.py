@@ -153,7 +153,7 @@ def test_delete_vector_type():
 def test_upsert_and_get_vectors():
     db = _setup()
     arr = np.array([0.1, 0.2, 0.3], dtype=np.float32)
-    db.upsert_vectors([Vector(type_id=1, sha1='sha_vec', data=arr)])
+    db.upsert_vectors([Vector(type_id=1, content_id=5, sha1='sha_vec', data=arr)])
     result = db.get_vectors(sha1='sha_vec')
     assert len(result) == 1
     assert np.allclose(result[0].data, arr)

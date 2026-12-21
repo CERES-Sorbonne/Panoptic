@@ -8,4 +8,8 @@ import type { CardView } from '@/core/group/types'
 
 export const DEFAULT_INSTANCE_VIEW: CardView = 'mosaic'
 
+// Images fill their box (cropped, centred) instead of fitting whole inside it. Provided by a
+// view panel from its ViewState (`imageCover`); default off.
+export const imageCoverKey: InjectionKey<() => boolean> = Symbol('imageCover')
+
 export const instanceViewKey: InjectionKey<() => CardView> = Symbol('instanceView')

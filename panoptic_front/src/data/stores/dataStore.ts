@@ -20,9 +20,11 @@ import { folderPathPrefixes } from '../lib/columns'
 import {
     EventEmitter, deepCopy, getTagChildren, getTagParents,
     hasPropertyChanges, isTag,
+    coalesced,
 } from '@/utils/utils'
 import { useTabStore } from './tabStore'
 import { usePanopticStore } from './panopticStore'
+import { useProjectLoadStore } from './projectLoadStore'
 import { SERVER_PREFIX } from '../api/panopticApi'
 import { emitRowDelta, rowStore, useColumnStore, RowStore } from './columnStore'
 import { entryStore, useInstanceStore } from './instanceStore'
@@ -32,6 +34,9 @@ export interface ChangePayload {
     propIds:     number[]
     instanceIds: number[]
 }
+
+/** least time between two runs of one counts refresh */
+const COUNTS_MIN_GAP_MS = 1500
 
 export const useDataStore = defineStore('dataStore', () => {
 
@@ -191,14 +196,17 @@ export const useDataStore = defineStore('dataStore', () => {
         const sha1Id     = sysKeys['sha1']
         const fileIdId   = sysKeys['file_id']
         if (instanceId !== undefined && sha1Id !== undefined && fileIdId !== undefined) {
+            // the instance rows first: the default view shows them, and the levels streamed
+            // together share the server and the page (3x slower each on 1.5M rows)
+            let instances: Promise<unknown> | undefined
             if (columnStore.systemProps.INSTANCE_ID === null) {
-                columnStore.init(instanceId, sha1Id, fileIdId)
+                instances = columnStore.init(instanceId, sha1Id, fileIdId)
             }
             if (fileColumnStore.systemProps.INSTANCE_ID === null) {
-                fileColumnStore.init(instanceId, sha1Id, fileIdId)
+                fileColumnStore.init(instanceId, sha1Id, fileIdId, instances)
             }
             if (subimageColumnStore.systemProps.INSTANCE_ID === null) {
-                subimageColumnStore.init(instanceId, sha1Id, fileIdId)
+                subimageColumnStore.init(instanceId, sha1Id, fileIdId, instances)
             }
         }
     }
@@ -589,9 +597,11 @@ export const useDataStore = defineStore('dataStore', () => {
         fileEntryStore.importFileRowValues(fd.values, fd.emptyValues)
     }
 
-    async function fetchLevelCounts() {
+    // the counts refreshes are coalesced: an import sends a delta per batch, and each count
+    // scans the whole project (overlapping requests starved the import)
+    const fetchLevelCounts = coalesced(async () => {
         try { levelCounts.value = await apiGetLevelCounts() } catch { /* project closed */ }
-    }
+    }, COUNTS_MIN_GAP_MS)
 
     // Level the folder and tag counts are given for: the level of the active collection
     // (set by FilterPanel). Instance by default.
@@ -622,7 +632,12 @@ export const useDataStore = defineStore('dataStore', () => {
         triggerRef(folders)
     }
 
-    async function fetchTagCounts(propertyId?: number) {
+    const fetchAllTagCounts = coalesced(() => _fetchTagCounts(), COUNTS_MIN_GAP_MS)
+    function fetchTagCounts(propertyId?: number) {
+        return propertyId === undefined ? fetchAllTagCounts() : _fetchTagCounts(propertyId)
+    }
+
+    async function _fetchTagCounts(propertyId?: number) {
         try {
             const level = countsLevel.value
             const counts = await apiGetTagCounts(propertyId, level)
@@ -631,14 +646,14 @@ export const useDataStore = defineStore('dataStore', () => {
         } catch {}
     }
 
-    async function fetchFolderCounts() {
+    const fetchFolderCounts = coalesced(async () => {
         try {
             const level = countsLevel.value
             const counts = await apiGetFolderCounts(level)
             if (level !== countsLevel.value) return
             applyFolderCounts(counts)
         } catch {}
-    }
+    }, COUNTS_MIN_GAP_MS)
 
     // Re-fetch the full folder tree (to surface newly imported folders) and refresh counts.
     // Folders and file sources are structural and not delta-synced, so this is triggered
@@ -661,7 +676,8 @@ export const useDataStore = defineStore('dataStore', () => {
         baseImgUrl.value = `${SERVER_PREFIX}/projects/${projectId}/image/`
         baseUrl.value    = `${SERVER_PREFIX}/projects/${projectId}/`
 
-        const initData = await apiGetInitState()
+        const progress = useProjectLoadStore()
+        const initData = await progress.track('data', () => apiGetInitState())
         if (initData.fileSources?.length) importFileSources(initData.fileSources)
         if (initData.folders?.length)        importFolders(initData.folders)
         if (initData.properties?.length)     importProperties(initData.properties)
@@ -670,19 +686,20 @@ export const useDataStore = defineStore('dataStore', () => {
         lastSequence.value = initData.sequence ?? 0
 
         _initColumnStore()
+        // the row totals: the view's loading overlay shows them before the rows arrive
+        fetchLevelCounts()
 
         const tabStore = useTabStore()
-        await tabStore.init()
+        await progress.track('tabs', () => tabStore.init())
         triggerRefs()
-        await computePropertyTree()
+        await progress.track('tree', () => computePropertyTree())
         isLoaded.value = true
 
-        await getHistory()
+        await progress.track('history', () => getHistory())
 
         // Non-blocking: populate counts after the app is usable
         fetchTagCounts()
         fetchFolderCounts()
-        fetchLevelCounts()
     }
 
     function clear() {

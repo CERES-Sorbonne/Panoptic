@@ -8,6 +8,7 @@
     {
       "connected_project": null,
       "connection_id": "<CONNECTION_ID>",
+      "loading_project": null,
       "user": {
         "id": "<USER:alice>",
         "name": "alice"
@@ -19,6 +20,7 @@
     {
       "connected_project": null,
       "connection_id": "<CONNECTION_ID>",
+      "loading_project": null,
       "user": {
         "id": "default",
         "name": "default"

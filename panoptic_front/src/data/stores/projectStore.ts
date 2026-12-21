@@ -16,6 +16,7 @@ import { useTabStore } from "./tabStore";
 import { useI18n } from 'vue-i18n';
 import { useActionStore } from "./actionStore";
 import { useUiStore } from "./uiStore";
+import { useProjectLoadStore } from "./projectLoadStore";
 
 console.log('[projectStore] Module loaded')
 
@@ -60,27 +61,31 @@ export const useProjectStore = defineStore('projectStore', () => {
             return
         }
         console.log('[projectStore] projectId:', projectId)
-        state.value = await apiGetProjectState()
-        await loadUiState()
-
-        if (localStorage.getItem('tutorialFinished') != 'true') {
-            showTutorial.value = true
-        }
-
-        loaded.value = true
-        const uiStore = useUiStore()
-        console.log('[projectStore] About to init stores including uiStore')
+        // each step shows on the loading screen; a failure is shown there too
+        const progress = useProjectLoadStore()
+        progress.planFront('state', 'ui_state', 'data', 'vectors', 'interface', 'tabs', 'tree', 'history', 'actions')
         try {
+            state.value = await progress.track('state', () => apiGetProjectState())
+            await progress.track('ui_state', () => loadUiState())
+
+            if (localStorage.getItem('tutorialFinished') != 'true') {
+                showTutorial.value = true
+            }
+
+            loaded.value = true
+            const uiStore = useUiStore()
             await Promise.all([
                 dataStore.init(),
-                mediaStore.init(),
-                uiStore.init()
+                progress.track('vectors', () => mediaStore.init()),
+                progress.track('interface', () => uiStore.init()),
             ])
-            console.log('[projectStore] All stores initialized successfully')
-        } catch (e) {
+            await progress.track('actions', () => actionStore.init())
+        } catch (e: any) {
             console.error('[projectStore] Error during store init:', e)
+            progress.fail(e?.response?.data?.message || e?.message || String(e))
+            return
         }
-        await actionStore.init()
+        progress.reset()
 
         // usePanopticStore().showModal(ModalId.TAG, {})
     }

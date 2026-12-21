@@ -334,6 +334,7 @@ CREATE TABLE entity_log (
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX entity_log_commit ON entity_log(commit_id);              -- a commit's rows: undo
 CREATE INDEX entity_log_tag    ON entity_log(k3) WHERE k3 > 0;        -- a tag's rows: tag undelete
+CREATE INDEX entity_log_update ON entity_log(table_id, k1) WHERE op = 2; -- updates: keys a renamed row holds
 
 CREATE TABLE sequence (id INTEGER NOT NULL) STRICT;   -- one row: the last sequence handed out (§7)
 INSERT INTO sequence (id) VALUES (0);
@@ -1013,7 +1014,9 @@ since its sequence.
    it, nothing written). A dead row keeps its key, so the writer keeps a key held while a flip
    could give it back: a rename's old keys stay held while any commit that set them is not
    compacted, active or not, for every author (no per-author freeing: `set_commit_active` can
-   re-enable any commit). Only flips revive dead rows.
+   re-enable any commit). The renamed rows are found through the update rows of the log
+   (partial index `entity_log_update`), so a create pays nothing when nothing was ever
+   renamed. Only flips revive dead rows.
 8. **Deletes are commits** (§3, deletes), including instance, file source and file deletes.
    No writer drops `entity_log` rows or erases data outside compaction (rule 11: history
    only, and never-created entities) and *erase deleted* (the explicit permanent erase), and

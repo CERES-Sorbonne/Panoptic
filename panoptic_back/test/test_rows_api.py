@@ -81,20 +81,29 @@ def _subimages(project, n=2) -> tuple[int, list[int]]:
     return fid, iface.create_subimages([(fid, 0, 0, 0.5, 0.5), (fid, 0.25, 0.5, 1, 1)][:n])
 
 
+def file_reads_rows(project) -> dict:
+    from panoptic.core.databases.layout3 import file_reads
+    with project._data_reader() as reader:
+        return file_reads.file_rows(reader)
+
+
 def test_base_per_level(project, client):
     fid, subs = _subimages(project)
     inst = _base(client, 'instance')
     assert inst['total'] == 10 and inst['level'] == 'instance'
     by_hash = _files(project)
-    for iid, parent, h, path in zip(inst['ids'], inst['parents'], inst['hashes'], inst['paths']):
+    assert 'paths' not in inst                           # the front never reads an instance's path
+    for iid, parent, h in zip(inst['ids'], inst['parents'], inst['hashes']):
         assert by_hash[h] == parent                      # storage file id, not a path id
-        assert path and Path(path).exists()
     old = {line_ids: f for line in _lines(client.get('/projects/p/instances/base'))
            for line_ids, f in zip(line['ids'], line['file_ids'])}
     assert dict(zip(inst['ids'], inst['path_ids'])) == old   # path ids as /instances/base
     files = _base(client, 'file')
     assert files['total'] == 10 and 'parents' not in files
-    assert set(files) >= {'ids', 'hashes', 'sizes', 'kinds', 'path_ids', 'paths'}
+    # the stream holds what the row store keeps; the rest comes per file (`/rows/file/rows`)
+    assert set(files) == {'ids', 'hashes', 'total', 'level'}
+    every = file_reads_rows(project)
+    assert files['ids'] == every['ids'] and files['hashes'] == every['hashes']
     sub = _base(client, 'subimage')
     assert sub['ids'] == subs and sub['parents'] == [fid, fid]
     assert sub['hashes'][0] == dict(zip(files['ids'], files['hashes']))[fid]

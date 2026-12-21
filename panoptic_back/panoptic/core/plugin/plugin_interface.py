@@ -23,7 +23,7 @@ from panoptic.core.databases.layout3.errors import WriteError
 from panoptic.core.databases.layout3.reader import Reader
 from panoptic.core.databases.layout3.schema import open_data_db
 from panoptic.core.databases.media.create import datastore_desc
-from panoptic.core.databases.media.media_db import MediaDB
+from panoptic.core.databases.media.media_db import MediaDB, resolve_vector_keys
 from panoptic.core.databases.media.models import ImageType, Map, Vector, VectorType
 from panoptic.core.databases.project.models import UserDefaults
 from panoptic.core.databases.project.project_db import ProjectDB
@@ -653,16 +653,28 @@ class PluginProjectInterface:
         with self.__media_db() as mdb:
             mdb.delete_vector_type(type_id)
 
-    def get_vectors(self, type_id: int, sha1s: List[str] = None) -> List[Vector]:
+    def get_vectors(self, type_id: int, sha1s: List[str] = None,
+                    content_ids: List[int] = None) -> List[Vector]:
         filters = {'type_id': type_id}
         if sha1s is not None:
             filters['sha1'] = sha1s
+        if content_ids is not None:
+            filters['content_id'] = list(content_ids)
         with self.__media_db() as mdb:
             return mdb.get_vectors(**filters)
 
     def upsert_vectors(self, vectors: List[Vector]) -> None:
+        """Vectors keyed by content id, sha1 (deprecated), or both. A vector whose sha1 has
+        no content is skipped."""
+        with self.__data_reader() as r:
+            vectors = resolve_vector_keys(vectors, r.reader)
         with self.__media_db() as mdb:
             mdb.upsert_vectors(vectors)
+
+    def get_vector_content_ids(self, type_id: int) -> set[int]:
+        """Content ids that already have a vector of this type."""
+        with self.__media_db() as mdb:
+            return set(mdb.get_vector_content_ids(type_id).tolist())
 
     def vector_exist(self, type_id: int, sha1: str) -> bool:
         with self.__media_db() as mdb:

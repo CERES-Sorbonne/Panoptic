@@ -402,6 +402,10 @@ def _add_owned(conn, owners: dict, into) -> set[int]:
     def add_rows_of(dead_ids, table_ids) -> None:
         """The value or tag rows of dead instances or contents (k2), per property."""
         _fill_dead(conn, dead_ids)
+        if len(dead_ids) > SCAN_ROWS_OVER:   # many owners: one pass per table beats a probe per owner
+            for t in table_ids:
+                add("table_id = ? AND k2 IN (SELECT id FROM temp.compact_dead)", (t,))
+            return
         for pid in pids:
             for t in table_ids:
                 add("table_id = ? AND k1 = ? AND k2 IN (SELECT id FROM temp.compact_dead)", (t, pid))
@@ -841,7 +845,7 @@ class _AtH:
         return None if last is None else last['dtype']
 
 
-def erase_deleted(conn, keys=None, on_erased=None, on_reset=None) -> int:
+def erase_deleted(conn, keys=None, on_erased=None, on_reset=None, on_step=None) -> int:
     """Delete permanently every object that is deleted now: its last active create or delete
     row is a delete, in any commit (a baseline marker, or an op 3 of a commit still undoable).
     Everything it owns goes too: their log rows in every commit, and the media of their
@@ -858,19 +862,23 @@ def erase_deleted(conn, keys=None, on_erased=None, on_reset=None) -> int:
     loses the erased contents and file hints, in its row and every log row. Readers see no change,
     but for the alive rows erased by reference (an instance left with no content, an alive file
     of an erased folder) and the references cleared in alive rows: then the erase takes a
-    sequence and calls `on_reset(seq)` (`_reset`: older clients reload)."""
+    sequence and calls `on_reset(seq)` (`_reset`: older clients reload). `on_step(key)` is told
+    each phase as it starts: `find`, `erase`, `vacuum`, then `media` when contents went."""
+    step = on_step or (lambda key: None)
     for ddl in (_DEAD_DDL, _GONE_DDL):
         conn.execute(ddl)
     with _transaction(conn) as cur:
+        step('find')
         markers = _deleted_objects(cur)
         if keys is not None:
             wanted = {tuple(k) for k in keys}
             markers = [m for m in markers if m in wanted]
         if not markers:
             return 0
+        step('erase')
         tags, sha1s, _kept = _erase_objects(cur, markers, dead_only=False)
         _reset(cur, on_reset)
-    _after_erase(conn, tags, sha1s, on_erased)
+    _after_erase(conn, tags, sha1s, on_erased, step)
     return len(markers)
 
 
@@ -966,8 +974,7 @@ def _erase_objects(cur, objects, dead_only: bool = True) -> tuple[set, list, dic
     Returns `(erased tag ids, hex sha1s of the erased contents no row holds, {table_id: ids of
     the survivors whose log was rewritten})`."""
     cur.execute("DELETE FROM temp.compact_gone")
-    for m in objects:
-        cur.execute("INSERT OR IGNORE INTO temp.compact_gone VALUES (?, ?, ?, ?)", m)
+    cur.executemany("INSERT OR IGNORE INTO temp.compact_gone VALUES (?, ?, ?, ?)", objects)
     owners = {}
     for t, *k in objects:
         if t in OWNER_TABLES:
@@ -990,14 +997,57 @@ def _erase_objects(cur, objects, dead_only: bool = True) -> tuple[set, list, dic
     kept = _strip_references(cur)   # after the `tag` cells: it clears `tag_list_id`
     gone_rows = ("FROM entity_log WHERE (table_id, k1, k2, k3) IN "
                  "(SELECT table_id, k1, k2, k3 FROM temp.compact_gone)")
-    commits = {r[0] for r in cur.execute(f"SELECT DISTINCT commit_id {gone_rows}")}
-    cur.execute(f"DELETE {gone_rows}")
+    if _gone_share(cur) > REBUILD_LOG_OVER:
+        # the commits it can empty: those holding log rows now (an empty one stays, as it would)
+        commits = [r[0] for r in cur.execute(
+            "SELECT DISTINCT commit_id FROM entity_log INDEXED BY entity_log_commit")]
+        _rebuild_log_without_gone(cur)
+    else:
+        commits = {r[0] for r in cur.execute(f"SELECT DISTINCT commit_id {gone_rows}")}
+        cur.execute(f"DELETE {gone_rows}")
     _drop_empty_commits(cur, commits)
     _remove_erased(cur, dead_only)
     sha1s = sorted(codec.hex_from_hash(h) for h in set(hashes)   # an older duplicate id may hold it
                    if not cur.execute("SELECT 1 FROM contents WHERE hash = ? AND deleted = 0",
                                            (h,)).fetchone())
     return tags, sha1s, kept
+
+
+# An erase of more owners than this finds their value and tag rows with one pass per table.
+SCAN_ROWS_OVER = 50_000
+# An erase removing more than about this share of `entity_log` copies the survivors into a new table
+# instead of deleting row by row (a large delete reads the whole B-tree in random order).
+REBUILD_LOG_OVER = 0.25
+REBUILD_LOG_MIN_KEYS = 100_000
+
+
+def _gone_share(cur) -> float:
+    """About the share of `entity_log` the erase removes: its keys (`temp.compact_gone`, each one
+    log row at least) over the log's rows."""
+    keys = cur.execute("SELECT COUNT(*) FROM temp.compact_gone").fetchone()[0]
+    if keys < REBUILD_LOG_MIN_KEYS:
+        return 0.0
+    total = cur.execute("SELECT COUNT(*) FROM entity_log INDEXED BY entity_log_commit").fetchone()[0]
+    return keys / total if total else 0.0
+
+
+def _rebuild_log_without_gone(cur) -> None:
+    """Replace `entity_log` with a copy of the rows whose key is not in `temp.compact_gone`, under
+    the same schema and indexes (read from `sqlite_master`), in the open transaction."""
+    table_sql, = cur.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'entity_log'").fetchone()
+    index_sql = [r[0] for r in cur.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'index' AND tbl_name = 'entity_log' "
+        "AND sql IS NOT NULL")]
+    cur.execute("DROP TABLE IF EXISTS entity_log_rebuild")
+    cur.execute(table_sql.replace("entity_log", "entity_log_rebuild", 1))
+    cur.execute("INSERT INTO entity_log_rebuild SELECT * FROM entity_log e WHERE NOT EXISTS "
+                "(SELECT 1 FROM temp.compact_gone g WHERE g.table_id = e.table_id AND g.k1 = e.k1 "
+                "AND g.k2 = e.k2 AND g.k3 = e.k3) ORDER BY table_id, k1, k2, k3, commit_id")
+    cur.execute("DROP TABLE entity_log")
+    cur.execute("ALTER TABLE entity_log_rebuild RENAME TO entity_log")
+    for sql in index_sql:
+        cur.execute(sql)
 
 
 def _remove_erased(cur, dead_only: bool = True) -> None:
@@ -1054,14 +1104,17 @@ def _remove_rows(cur, table_id: int, ids, dead_only: bool = True) -> list[int]:
     return removed
 
 
-def _after_erase(conn, tags, sha1s, on_erased) -> None:
+def _after_erase(conn, tags, sha1s, on_erased, step=None) -> None:
     """After an erase: the hidden rows of dead tags go (`vacuum`), erased tags leave
     `vacuumed_tags`, and the media of erased contents go."""
+    step = step or (lambda key: None)
+    step('vacuum')
     vacuum(conn)
     if tags:   # erased, not vacuumed: nothing to rebuild if the id is used again
         conn.executemany("DELETE FROM vacuumed_tags WHERE tag_id = ?", [(t,) for t in tags])
         conn.commit()
     if sha1s and on_erased is not None:
+        step('media')
         on_erased(sha1s)
 
 

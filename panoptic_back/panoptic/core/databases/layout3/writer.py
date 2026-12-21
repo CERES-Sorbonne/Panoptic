@@ -684,17 +684,21 @@ def _held_keys(cur, table_id: int, keys) -> dict[int, set[tuple]]:
     name = fields[-1]   # `key` or `name`: the column a lookup can match first
     names = json.dumps(sorted({k[-1] for k in keys if k[0] != 'root'} |
                               ({''} if any(k[0] == 'root' for k in keys) else set())))
+    # `holders` reads the partial index `entity_log_update` (op 2 written as a literal: SQLite
+    # uses a partial index only when the query states its condition). CROSS JOIN keeps those
+    # few rows as the outer loop: otherwise SQLite may scan every log row of the table.
     touched = ' OR '.join(f"json_type(l.changes, '$.{f}') IS NOT NULL" for f in fields)
     rows = cur.execute(f"""
         WITH holders(id) AS (
-          SELECT DISTINCT l.k1 FROM commits c JOIN entity_log l ON l.commit_id = c.id
-          WHERE c.id > 0 AND c.undoable = 1 AND l.table_id = ? AND l.op = ? AND ({touched})),
+          SELECT DISTINCT l.k1 FROM entity_log l
+          JOIN commits c ON c.id = l.commit_id
+          WHERE c.id > 0 AND c.undoable = 1 AND l.table_id = ? AND l.op = 2 AND ({touched})),
         named(id) AS (
-          SELECT DISTINCT h.id FROM holders h JOIN entity_log m ON m.table_id = ? AND m.k1 = h.id
+          SELECT DISTINCT h.id FROM holders h CROSS JOIN entity_log m ON m.table_id = ? AND m.k1 = h.id
           WHERE json_extract(m.changes, '$.{name}') IN (SELECT value FROM json_each(?)))
-        SELECT l.k1, l.op, l.changes FROM named n JOIN entity_log l ON l.table_id = ? AND l.k1 = n.id
+        SELECT l.k1, l.op, l.changes FROM named n CROSS JOIN entity_log l ON l.table_id = ? AND l.k1 = n.id
         WHERE l.changes IS NOT NULL""",
-        (table_id, OP_UPDATE, table_id, names, table_id)).fetchall()
+        (table_id, table_id, names, table_id)).fetchall()
     seen: dict[int, dict[str, set]] = {}
     for row_id, op, changes in rows:
         row = seen.setdefault(row_id, {f: set() for f in (*fields, 'source_id')})

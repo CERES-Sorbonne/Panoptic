@@ -168,6 +168,32 @@ export interface ConnectionState {
     connectionId: string
     user: UserState
     connectedProject?: string
+    // asked for, still opening on the backend
+    loadingProject?: string
+}
+
+export type ProgressStepStatus = 'pending' | 'running' | 'done' | 'skipped' | 'failed'
+
+// One step of a project open or close (backend), or of the front's own loading
+export interface ProgressStep {
+    key: string
+    status: ProgressStepStatus
+    // translatable detail key (main.loading.detail.*) or plain text
+    detail?: string | null
+    fraction?: number | null
+    // duration once finished; time spent so far while running
+    ms?: number | null
+}
+
+// Pushed by the socket (project_progress) while a project opens or closes
+export interface ProjectProgress {
+    projectId: string
+    name?: string | null
+    kind: 'open' | 'close'
+    status: 'running' | 'done' | 'failed'
+    error?: string | null
+    ms: number
+    steps: ProgressStep[]
 }
 
 export interface ProjectState {

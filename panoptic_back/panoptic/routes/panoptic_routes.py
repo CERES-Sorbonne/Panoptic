@@ -96,7 +96,8 @@ async def connect_user_route(req: UserConnectRequest, request: Request):
         state.user = user
     last_project = server._user_last_project.get(user.id)
     known_ids = {p.id for p in get_panoptic().db.get_projects()}
-    if last_project and last_project in known_ids and (state is None or state.connected_project != last_project):
+    if last_project and last_project in known_ids and (
+            state is None or last_project not in (state.connected_project, state.loading_project)):
         await server._load_project(last_project, connection_id)
     else:
         await server._emit_connection_state(connection_id)

@@ -3,6 +3,8 @@ import { keyState } from '@/data/composables/keyState';
 import { effectScope, onMounted, onUnmounted, ref, watch } from 'vue';
 import { newZoomOwner, zoomModal } from './modals/zoomModal';
 import { Instance } from '@/data/models';
+import { RowKind } from '@/data/stores/columnStore';
+import { useRowKind } from '@/data/composables/useRows';
 
 // Module scope, shared by every Zoomable. A scroller mounts one per card, and each used to watch
 // Ctrl and the mouse position itself: every mousemove then ran one callback per card on screen,
@@ -13,6 +15,7 @@ interface ZoomTarget {
     id: number
     elem: () => HTMLElement | null
     image: () => Instance
+    kind: RowKind
 }
 
 const targets = new Map<number, ZoomTarget>()
@@ -53,7 +56,7 @@ function onPointerOrCtrl() {
     // cursor position has the last word.
     for (const target of hovered) {
         if (isMouseInside(target)) {
-            zoomModal.show(target.image(), target.id)
+            zoomModal.show(target.image(), target.id, target.kind)
             return
         }
     }
@@ -89,6 +92,7 @@ const target: ZoomTarget = {
     id: newZoomOwner(),
     elem: () => elem.value,
     image: () => props.image,
+    kind: useRowKind(),
 }
 
 onMounted(() => register(target))
@@ -96,7 +100,7 @@ onUnmounted(() => unregister(target))
 
 // A recycled scroller line can hand this component another image while it owns the modal.
 watch(() => props.image, (image) => {
-    if (zoomModal.open && zoomModal.owner === target.id) zoomModal.show(image, target.id)
+    if (zoomModal.open && zoomModal.owner === target.id) zoomModal.show(image, target.id, target.kind)
 })
 </script>
 

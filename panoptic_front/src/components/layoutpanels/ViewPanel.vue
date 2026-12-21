@@ -15,10 +15,11 @@ import MapView from '@/components/mapview/MapView.vue'
 import RecommendView from '@/components/layoutpanels/RecommendView.vue'
 import GroupView from '@/components/layoutpanels/GroupView.vue'
 import wTT from '@/components/tooltips/withToolTip.vue'
+import ViewLoadingOverlay from '@/components/loading/ViewLoadingOverlay.vue'
 import { useCurrentTab } from '@/data/composables/useCurrentTab'
 import { rowKindKey } from '@/data/composables/useRows'
 import { rowSource } from '@/data/stores/columnStore'
-import { DEFAULT_INSTANCE_VIEW, instanceViewKey } from '@/components/images/instanceView'
+import { DEFAULT_INSTANCE_VIEW, imageCoverKey, instanceViewKey } from '@/components/images/instanceView'
 import { VIEW_MODES } from '@/components/scrollers/types'
 
 const props = defineProps<{
@@ -49,12 +50,20 @@ const isGroupView = computed(() => view.value?.type == 'group' || view.value?.ty
 // How this pane draws an instance with several images (cells read it through instanceViewKey).
 const instanceView = computed(() => view.value?.instanceView ?? DEFAULT_INSTANCE_VIEW)
 provide(instanceViewKey, () => instanceView.value)
+// Tree view only: images fill their cell (cropped).
+const imageCover = computed(() => view.value?.type == 'tree' && (view.value?.imageCover ?? false))
+provide(imageCoverKey, () => imageCover.value)
 const instanceViewIcon = computed(() => VIEW_MODES.find(m => m.mode === instanceView.value)?.icon ?? 'bi-square')
 
 function cycleInstanceView() {
     if (!view.value) return
     const i = VIEW_MODES.findIndex(m => m.mode === instanceView.value)
     view.value.instanceView = VIEW_MODES[(i + 1) % VIEW_MODES.length].mode
+}
+
+function toggleImageCover() {
+    if (!view.value) return
+    view.value.imageCover = !(view.value.imageCover ?? false)
 }
 
 function toggleStickyGroups() {
@@ -147,6 +156,13 @@ onUnmounted(() => {
                     </button>
                 </wTT>
 
+                <!-- Tree view: images fill their cell (cropped) or show whole -->
+                <wTT v-if="view.type == 'tree'" :message="imageCover ? 'main.nav.image_cover_on' : 'main.nav.image_cover_off'" pos="bottom">
+                    <button class="tab-tool" @click="toggleImageCover">
+                        <i class="bi" :class="imageCover ? 'bi-arrows-fullscreen' : 'bi-fullscreen-exit'"></i>
+                    </button>
+                </wTT>
+
                 <!-- Tree view: sticky group headers on / off -->
                 <wTT v-if="view.type == 'tree'" :message="'main.nav.toggle_sticky_groups'" pos="bottom">
                     <button class="tab-tool" @click="toggleStickyGroups">
@@ -171,6 +187,7 @@ onUnmounted(() => {
         </template>
 
         <div ref="containerRef" class="view-container">
+            <ViewLoadingOverlay :row-kind="rowKind" />
             <div v-if="tab && view && collection && view.type == 'tree' && dimensions.width > 0"
                 style="padding-left: 0.45rem">
                 <TreeScroller :key="rowKind" input-key="view-panel-tree" :manager="collection" :image-size="view.imageSize"
@@ -191,7 +208,8 @@ onUnmounted(() => {
                 <GraphView :key="rowKind" :collection="collection" :height="dimensions.height - 15" :view="view" />
             </div>
             <DendroView v-if="tab && view && collection && view.type == 'dendro' && dimensions.width > 0" :key="rowKind"
-                :collection="collection" :view="view" :width="dimensions.width" :height="dimensions.height - 15" />
+                :collection="collection" :view="view" :width="dimensions.width" :height="dimensions.height - 15"
+                :properties="view.showProperties ? visibleProperties : []" />
             <div v-if="instanceOnlyView" class="p-3 text-secondary">{{ $t('main.rows.level_view_unavailable') }}</div>
             <div v-if="mapParentNotice" class="map-level-notice text-secondary">{{ $t('main.rows.map_parent_file') }}</div>
             <MapView v-if="tab && view && collection && view.type == 'map' && !instanceOnlyView" :key="rowKind" :collection="collection"

@@ -70,7 +70,11 @@ function createRowStore(rowKind: RowKind) {
     // a view, not a copy, so one write to a file shows on all its instances. The cover
     // file is the parent index (`parents`, storage file ids); a row whose parent is not known
     // yet (an instance added by the old delta before its level delta) falls back to its hash.
-    const isView = (propId: number) => readsThroughCover(rowKind, _propModes[propId])
+    // The three system columns are never views: every level has its own (on instance rows
+    // `sha1s` is the cover's hash), filled with the base rows. Read through the cover, an
+    // instance's sha1 was null until the file rows were in, and an entry built then kept it.
+    const isView = (propId: number) => propId !== _instanceIdPropId && propId !== _sha1PropId
+        && propId !== _fileIdPropId && readsThroughCover(rowKind, _propModes[propId])
     let cover = new Int32Array(0)
     let coverRows = -1, coverFiles = -1
     function coverIndex(): Int32Array {
@@ -96,8 +100,12 @@ function createRowStore(rowKind: RowKind) {
 
     const fullColumnStatus = reactive<Record<number, 'empty' | 'loading' | 'loaded'>>({})
     const _fullColumnPromise: Record<number, Promise<void>> = {}
-    const columnProgress = reactive<Record<number, { counter: number; max: number }>>({})
-    const baseProgress = reactive<{ loading: boolean; counter: number; max: number }>({ loading: false, counter: 0, max: 0 })
+    // A load's phase: `waiting` for the server (it reads every row before the first line),
+    // `receiving` the lines, `building` the arrays after the last one. Times are performance.now().
+    type LoadPhase = 'waiting' | 'receiving' | 'building'
+    const columnProgress = reactive<Record<number, { counter: number; max: number; phase?: LoadPhase; startedAt?: number; receivedAt?: number }>>({})
+    const baseProgress = reactive<{ loading: boolean; counter: number; max: number; phase: LoadPhase; startedAt: number; receivedAt: number }>(
+        { loading: false, counter: 0, max: 0, phase: 'waiting', startedAt: 0, receivedAt: 0 })
 
     const tagInverted: Record<number, Int32Array> = markRaw({})
     const _tagInvertedPromise: Record<number, Promise<void>> = {}
@@ -123,7 +131,81 @@ function createRowStore(rowKind: RowKind) {
         get FILE_ID() { return _fileIdPropId }
     }
 
-    async function init(instanceIdPropId: number, sha1PropId: number, fileIdPropId: number) {
+    // Append the rows of the base stream (`init`): every slot array grown once.
+    function appendBaseRows(batches: { ids: number[], sha1s: (string | null)[], fileIds: (number | null)[],
+                                       parents: (number | null)[] | null, crops: any, fileCounts: number[] | null,
+                                       imageHashes: (string[] | null)[] | null }[]) {
+        let added = 0
+        for (const b of batches) added += b.ids.length
+        const oldSize = slotCount
+        const newSize = oldSize + added
+        if (added === 0) return
+
+        const newDeletedMask = new Uint8Array(newSize)
+        newDeletedMask.set(deletedMask)
+        deletedMask = newDeletedMask
+
+        for (const [ns, mask] of selectionMasks) {
+            const grown = new Uint8Array(newSize)
+            grown.set(mask)
+            selectionMasks.set(ns, grown)
+        }
+
+        const newInstanceIds = new Int32Array(newSize)
+        newInstanceIds.set(instanceIds)
+        instanceIds = newInstanceIds
+
+        const newFileIds = new Int32Array(newSize)
+        newFileIds.set(fileIds)
+        fileIds = newFileIds
+
+        const newParents = new Int32Array(newSize).fill(-1)
+        newParents.set(parents)
+        parents = newParents
+
+        const newCounts = new Int32Array(newSize)
+        newCounts.set(fileCounts)
+        fileCounts = newCounts
+
+        if (rowKind === 'subimage') {
+            const grown = new Float32Array(newSize * 4)
+            grown.set(crops)
+            crops = grown
+        }
+
+        const newSha1s: (string | null)[] = new Array(newSize).fill(null)
+        for (let i = 0; i < oldSize; i++) newSha1s[i] = sha1s[i]
+        sha1s = newSha1s
+
+        for (const propId of Object.keys(columnData).map(Number)) {
+            columnData[propId] = growColumn(columnData[propId], oldSize, newSize)
+            const newFetched = new Uint8Array(newSize)
+            newFetched.set(columnFetched[propId])
+            columnFetched[propId] = newFetched
+        }
+
+        let s = oldSize
+        for (const batch of batches) {
+            for (let i = 0; i < batch.ids.length; i++, s++) {
+                slotMap.set(batch.ids[i], s)
+                instanceIds[s] = batch.ids[i]
+                sha1s[s] = batch.sha1s[i]
+                fileIds[s] = batch.fileIds[i] ?? 0
+                parents[s] = batch.parents?.[i] ?? -1
+                fileCounts[s] = batch.fileCounts?.[i] ?? 0
+                const hashes = batch.imageHashes?.[i]
+                if (hashes && hashes.length > 1) imageHashes.set(s, hashes)
+                if (batch.crops) writeCrop(s, batch.crops, i)
+            }
+        }
+        slotCount = newSize
+        sha1Head = null
+        fileChains = null
+        parentChains = null
+    }
+
+    async function init(instanceIdPropId: number, sha1PropId: number, fileIdPropId: number,
+                        after?: Promise<unknown>) {
         _instanceIdPropId = instanceIdPropId
         _sha1PropId = sha1PropId
         _fileIdPropId = fileIdPropId
@@ -138,6 +220,9 @@ function createRowStore(rowKind: RowKind) {
         baseProgress.loading = true
         baseProgress.counter = 0
         baseProgress.max = 0
+        baseProgress.phase = 'waiting'
+        baseProgress.startedAt = performance.now()
+        baseProgress.receivedAt = 0
 
         // instance rows keep the cover's path id in `fileIds` (paths, folders, the old delta's
         // file values) and its storage file id in `parents`; file rows hold their own id;
@@ -153,73 +238,26 @@ function createRowStore(rowKind: RowKind) {
             imageHashes: rowKind === 'instance' ? (b.imageHashes ?? null) : null,
             total: b.total,
         })
+        // `after`: another level's rows first (the levels would share the server and the page)
+        if (after) await after.catch(() => {})
+        baseProgress.startedAt = performance.now()
+        // the lines are kept as they come and copied into the slot arrays once at the end:
+        // growing every array at each line copied the rows already there each time
+        const batches: ReturnType<typeof toBatch>[] = []
         await apiStreamRowsBase(rowKind, (raw) => {
             const batch = toBatch(raw)
+            if (baseProgress.phase === 'waiting') {
+                baseProgress.phase = 'receiving'
+                baseProgress.receivedAt = performance.now()
+            }
             if (batch.total !== undefined) baseProgress.max = batch.total
             baseProgress.counter += batch.ids.length
-            const oldSize = slotCount
-            const newSize = oldSize + batch.ids.length
-
-            const newDeletedMask = new Uint8Array(newSize)
-            newDeletedMask.set(deletedMask)
-            deletedMask = newDeletedMask
-
-            for (const [ns, mask] of selectionMasks) {
-                const grown = new Uint8Array(newSize)
-                grown.set(mask)
-                selectionMasks.set(ns, grown)
-            }
-
-            const newInstanceIds = new Int32Array(newSize)
-            newInstanceIds.set(instanceIds)
-            instanceIds = newInstanceIds
-
-            const newFileIds = new Int32Array(newSize)
-            newFileIds.set(fileIds)
-            fileIds = newFileIds
-
-            const newParents = new Int32Array(newSize).fill(-1)
-            newParents.set(parents)
-            parents = newParents
-
-            const newCounts = new Int32Array(newSize)
-            newCounts.set(fileCounts)
-            fileCounts = newCounts
-
-            if (batch.crops) {
-                const grown = new Float32Array(newSize * 4)
-                grown.set(crops)
-                crops = grown
-            }
-
-            const newSha1s: (string | null)[] = new Array(newSize).fill(null)
-            for (let i = 0; i < oldSize; i++) newSha1s[i] = sha1s[i]
-            sha1s = newSha1s
-
-            for (const propId of Object.keys(columnData).map(Number)) {
-                columnData[propId] = growColumn(columnData[propId], oldSize, newSize)
-                const newFetched = new Uint8Array(newSize)
-                newFetched.set(columnFetched[propId])
-                columnFetched[propId] = newFetched
-            }
-
-            for (let i = 0; i < batch.ids.length; i++) {
-                const s = oldSize + i
-                slotMap.set(batch.ids[i], s)
-                instanceIds[s] = batch.ids[i]
-                sha1s[s] = batch.sha1s[i]
-                fileIds[s] = batch.fileIds[i] ?? 0
-                parents[s] = batch.parents?.[i] ?? -1
-                fileCounts[s] = batch.fileCounts?.[i] ?? 0
-                const hashes = batch.imageHashes?.[i]
-                if (hashes && hashes.length > 1) imageHashes.set(s, hashes)
-                if (batch.crops) writeCrop(s, batch.crops, i)
-            }
-            slotCount = newSize
-            sha1Head = null
-            fileChains = null
-            parentChains = null
+            batches.push(batch)
         })
+        baseProgress.phase = 'building'
+        await nextTick()
+        await new Promise(r => setTimeout(r, 0))   // paint "preparing" before the copy
+        appendBaseRows(batches)
 
         fullColumnStatus[instanceIdPropId] = 'loaded'
         fullColumnStatus[sha1PropId] = 'loaded'
@@ -557,7 +595,7 @@ function createRowStore(rowKind: RowKind) {
         }
 
         fullColumnStatus[propId] = 'loading'
-        columnProgress[propId] = { counter: 0, max: 0 }
+        columnProgress[propId] = { counter: 0, max: 0, phase: 'waiting', startedAt: performance.now() }
         
         _fullColumnPromise[propId] = (async () => {
             try {
@@ -608,7 +646,12 @@ function createRowStore(rowKind: RowKind) {
         const parseValue = (v: any) => typeof v === 'string' ? JSON.parse(v) : v
         let counter = 0
         await apiStreamRowsColumn(rowKind, propId, (chunk) => {
-            if (chunk.total !== undefined) columnProgress[propId].max = chunk.total
+            const progress = columnProgress[propId]
+            if (progress.phase === 'waiting') {
+                progress.phase = 'receiving'
+                progress.receivedAt = performance.now()
+            }
+            if (chunk.total !== undefined) progress.max = chunk.total
             const ids = chunk.ids || []
             counter += ids.length
             columnProgress[propId].counter = counter
@@ -617,6 +660,7 @@ function createRowStore(rowKind: RowKind) {
                 if (slot !== undefined) writeSlot(propId, slot, parseValue(chunk.values[i]))
             }
         })
+        columnProgress[propId].phase = 'building'
         const col = columnData[propId]
         if (col?.kind === 'tag') col.csr = buildCSR(col.sparse, slotCount)
     }

@@ -50,6 +50,7 @@ INDEXES = {  # name: (table, columns, unique, partial)
     'folders_seq': ('folders', ['sequence'], False, False),
     'entity_log_commit': ('entity_log', ['commit_id'], False, False),
     'entity_log_tag': ('entity_log', ['k3'], False, True),
+    'entity_log_update': ('entity_log', ['table_id', 'k1'], False, True),
     'commits_undo': ('commits', ['author', 'id'], False, True),
     'commits_redo': ('commits', ['author', 'id'], False, True),
     'content_values_seq': ('content_values', ['sequence'], False, True),
@@ -318,7 +319,7 @@ def test_system_rows_created_once_by_concurrent_creators_too(tmp_path):
 
 def test_ddl_statements_split():
     stmts = schema.ddl_statements()
-    assert len(stmts) == 59  # 21 tables, 34 indexes, 2 seed inserts, 2 one-row triggers
+    assert len(stmts) == 60  # 21 tables, 35 indexes, 2 seed inserts, 2 one-row triggers
     assert sum(s.lstrip("-").find("CREATE TABLE") >= 0 for s in stmts) == 21
     with pytest.raises(ValueError):
         schema.ddl_statements("CREATE TABLE x (a INTEGER")

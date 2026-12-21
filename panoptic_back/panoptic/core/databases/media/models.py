@@ -3,7 +3,7 @@ from typing import Any, Annotated, Optional
 import msgspec
 import numpy
 
-from panoptic.core.databases.entity_schema import PrimaryKey
+from panoptic.core.databases.entity_schema import Index, PrimaryKey
 
 
 class VectorType(msgspec.Struct, array_like=True):
@@ -18,9 +18,13 @@ class VectorType(msgspec.Struct, array_like=True):
     def __hash__(self):
         return hash(str(self))
 
-class Vector(msgspec.Struct, array_like=True):
+class Vector(msgspec.Struct, array_like=True, kw_only=True):
+    """A vector of one content. Keyed by content id; `sha1` is kept for plugins that still
+    address contents by hash (None for a subcontent). Writers fill whichever one is missing
+    (`Project.upsert_vectors`): give at least one."""
     type_id: Annotated[int, PrimaryKey]
-    sha1: Annotated[str, PrimaryKey]
+    content_id: Annotated[int, PrimaryKey] = -1
+    sha1: Annotated[Optional[str], Index] = None
     data: numpy.ndarray
 
 class ImageType(msgspec.Struct, array_like=True):

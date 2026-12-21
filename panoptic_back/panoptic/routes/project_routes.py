@@ -5,10 +5,10 @@ import logging
 import sqlite3
 import orjson
 from sys import platform
-from typing import Any, Iterable, Optional
+from typing import Any, Iterable, Literal, Optional
 
 import msgspec
-from fastapi import APIRouter, Depends, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Body, Depends, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, ValidationError
 from starlette.requests import Request
@@ -1321,6 +1321,26 @@ def compact_route(req: _IdRequest, project: Project = Depends(_dep)):
     return {'ok': True}
 
 
+class _DataActionRequest(BaseModel):
+    kind: Literal['deleteAll', 'eraseDeleted', 'vacuum', 'integrity']
+
+
+@project_router.post('/data/action')
+def data_action_route(req: _DataActionRequest, project: Project = Depends(_dep), user_id: str = None):
+    """Run one Settings › Data action to its end; `/data/action_progress` shows its steps
+    meanwhile. deleteAll is one undoable commit; eraseDeleted is not undoable."""
+    if project.data_action is not None and project.data_action.status == 'running':
+        raise HTTPException(409, 'a data action is already running')
+    with _write_errors():
+        return project.run_data_action(req.kind, author=user_id)
+
+
+@project_router.get('/data/action_progress')
+def data_action_progress_route(project: Project = Depends(_dep)):
+    """Steps of the running (or last) data action, null when none ran."""
+    return project.data_action.snapshot() if project.data_action else None
+
+
 # ---------------------------------------------------------------------------
 # Images
 # ---------------------------------------------------------------------------
@@ -1670,18 +1690,49 @@ def get_vector_types(project: Project = Depends(_dep)):
     return _json(project.get_vector_types())
 
 
-class _DendroTreeRequest(BaseModel):
-    vector_type_id: int
-    sha1s: list[str]
-    force: bool = False
-
-
 @project_router.post('/dendro/tree')
-def dendro_tree(req: _DendroTreeRequest, project: Project = Depends(_dep)):
+def dendro_tree(vector_type_id: int, force: bool = False, job: str | None = None,
+                body: bytes = Body(b'', media_type='application/octet-stream'),
+                project: Project = Depends(_dep)):
+    """Build (or read from the cache) the tree of the content ids in the body (int32
+    little-endian, one per slot group). Its steps are polled with `/dendro/progress?job=`
+    (`job`: the client's id); `/dendro/cancel` stops it (answered 409)."""
+    import numpy as np
+    from panoptic.core.dendro import jobs
     from panoptic.core.dendro.cache import KEY_HEADER, tree_response
-    data, key = tree_response(project, req.vector_type_id, req.sha1s, req.force)
+    if len(body) % 4:
+        raise HTTPException(400, 'Body must be int32 content ids')
+    content_ids = np.frombuffer(body, '<i4')
+    job = jobs.start(job)
+    try:
+        data, key = tree_response(project, vector_type_id, content_ids, force, report=job.report)
+    except jobs.Cancelled:
+        jobs.end(job, 'cancelled')
+        raise HTTPException(409, 'cancelled')
+    except Exception as e:
+        jobs.end(job, str(e))
+        raise
+    jobs.end(job)
     headers = {KEY_HEADER: key} if key else None
     return Response(content=data, media_type='application/octet-stream', headers=headers)
+
+
+@project_router.get('/dendro/progress')
+def dendro_progress(job: str):
+    """Steps of the dendro build `job`, null when unknown (not started yet, or long ended)."""
+    from panoptic.core.dendro import jobs
+    return jobs.snapshot(job)
+
+
+class _DendroCancelRequest(BaseModel):
+    job: str
+
+
+@project_router.post('/dendro/cancel')
+def dendro_cancel(req: _DendroCancelRequest):
+    """Ask the build `job` to stop at its next batch or iteration."""
+    from panoptic.core.dendro import jobs
+    return {'ok': jobs.cancel(req.job)}
 
 
 class _DendroScoreRequest(BaseModel):

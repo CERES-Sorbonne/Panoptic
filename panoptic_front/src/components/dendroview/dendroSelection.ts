@@ -3,39 +3,50 @@
 import { DendroTree, size, start } from './dendroTree'
 
 export interface DendroRequest {
-  sha1s: string[]       // unique, sorted
-  offsets: Int32Array   // sha1s.length + 1; slots of sha1s[k] are slots[offsets[k] .. offsets[k+1]]
+  ids: Int32Array       // content ids, unique, sorted
+  offsets: Int32Array   // ids.length + 1; slots of ids[k] are slots[offsets[k] .. offsets[k+1]]
   slots: Int32Array
-  noSha1: number        // slots without a sha1
+  noContent: number     // slots without a content id
 }
 
-// Groups the collection slots by sha1.
-export function buildRequest(rootSlots: ArrayLike<number>, sha1Of: (slot: number) => string | null | undefined): DendroRequest {
-  const bySha1 = new Map<string, number[]>()
-  let noSha1 = 0
+// slots < 2^26 and content ids < 2^27 pack into one exact float64 sort key
+const SLOT_BITS = 67108864
+
+// Groups the collection slots by content id (`contentOf`: <= 0 when the slot has none).
+export function buildRequest(rootSlots: ArrayLike<number>, contentOf: (slot: number) => number): DendroRequest {
+  const keys = new Float64Array(rootSlots.length)
+  let n = 0
   for (let i = 0; i < rootSlots.length; i++) {
-    const slot = rootSlots[i], s = sha1Of(slot)
-    if (!s) { noSha1++; continue }
-    let list = bySha1.get(s)
-    if (!list) bySha1.set(s, list = [])
-    list.push(slot)
+    const slot = rootSlots[i], c = contentOf(slot)
+    if (c > 0) keys[n++] = c * SLOT_BITS + slot
   }
-  const sha1s = [...bySha1.keys()].sort()
-  const offsets = new Int32Array(sha1s.length + 1)
-  sha1s.forEach((s, k) => { offsets[k + 1] = offsets[k] + bySha1.get(s)!.length })
-  const slots = new Int32Array(offsets[sha1s.length])
-  sha1s.forEach((s, k) => slots.set(bySha1.get(s)!, offsets[k]))
-  return { sha1s, offsets, slots, noSha1 }
+  const sorted = keys.subarray(0, n).sort()
+  const slots = new Int32Array(n)
+  const ids: number[] = [], offs: number[] = [0]
+  let last = -1
+  for (let i = 0; i < n; i++) {
+    const c = Math.floor(sorted[i] / SLOT_BITS)
+    slots[i] = sorted[i] - c * SLOT_BITS
+    if (c !== last) {
+      if (last !== -1) offs.push(i)
+      ids.push(c)
+      last = c
+    }
+  }
+  if (n) offs.push(n)
+  return { ids: Int32Array.from(ids), offsets: Int32Array.from(offs), slots, noContent: rootSlots.length - n }
 }
 
-// Cache key: vector type, count and FNV-1a 32 of the sorted sha1s joined by '\n'.
-export function requestKey(vectorTypeId: number, sha1s: string[]): string {
-  const sorted = [...sha1s].sort()
+// Cache key: vector type, count and FNV-1a 32 of the sorted content ids.
+export function requestKey(vectorTypeId: number, ids: Int32Array): string {
+  const sorted = Int32Array.from(ids).sort()
   let h = 0x811c9dc5
-  const text = sorted.join('\n')
-  for (let i = 0; i < text.length; i++) {
-    h ^= text.charCodeAt(i)
-    h = Math.imul(h, 0x01000193)
+  for (let i = 0; i < sorted.length; i++) {
+    let v = sorted[i]
+    for (let b = 0; b < 4; b++, v >>>= 8) {
+      h ^= v & 0xff
+      h = Math.imul(h, 0x01000193)
+    }
   }
   return `${vectorTypeId}:${sorted.length}:${(h >>> 0).toString(16)}`
 }

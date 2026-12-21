@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Callable, Iterator, List, Optional, Union
 
 from panoptic.core.databases.layout3 import compaction, migrate, vacuum
+from panoptic.core.databases.layout3.integrity import check_integrity
 from panoptic.core.databases.layout3.adapter import Adapter, CommitCounts
 from panoptic.core.databases.layout3.adapter_writes import ApiWriter
 from panoptic.core.databases.layout3.errors import WriteError
@@ -16,7 +17,7 @@ from panoptic.core.databases.layout3.reader import DeltaFloor, erase_dead_cells
 from panoptic.core.databases.layout3.migrate_source import KIND_LAYOUT3_V3
 from panoptic.core.databases.layout3.schema import ensure_system_rows, open_data_db
 from panoptic.core.databases.media.create import datastore_desc
-from panoptic.core.databases.media.media_db import MediaDB
+from panoptic.core.databases.media.media_db import MediaDB, resolve_vector_keys
 from panoptic.core.databases.media.models import ImageAtlas, ImageType, Image, Map, Vector, VectorType
 from panoptic.core.databases.panoptic.models import PluginKey
 from panoptic.core.databases.project.models import ProjectConfig, TabData, UserDefaults
@@ -26,6 +27,7 @@ from panoptic.core.databases.data.models import (
     InstanceTagValue, InstanceValue, Property, Sha1TagValue, Sha1Value, Tag, UpsertCommit,
 )
 from panoptic.core.file_source.processing import BROWSER_IMAGE_EXTENSIONS
+from panoptic.core.project.load_progress import LoadProgress
 from panoptic.core.project.write_group import WriteGroup, current_group, is_group_error, open_group_ids
 from panoptic.core.plugin.action_registry import ActionRegistry
 from panoptic.core.task.task import Task
@@ -77,6 +79,8 @@ class Project:
         self._on_commit: Optional[Callable[[], None]] = None
         # Called after a plugin is stopped, so clients refetch plugins and actions
         self._on_plugins_changed: Optional[Callable[[], None]] = None
+        # notifications for the project's clients (`Notif` list), set by the server
+        self._on_notifs: Optional[Callable[[list], None]] = None
 
         self._local_fs_id: int | None = None
 
@@ -88,35 +92,46 @@ class Project:
         self._dead_cells_erased_at = 0.0
         self._dead_cell_lock = threading.Lock()
         self._commit_counts = CommitCounts()   # /history; cleared by every compaction and erase
+        self.data_action: LoadProgress | None = None   # the last data action (Settings › Data)
 
     # ------------------------------------------------------------------
     # Lifecycle
     # ------------------------------------------------------------------
 
-    def start(self):
+    def start(self, progress: LoadProgress | None = None):
+        """Open the project's files. `progress` is told each step (`LoadProgress` keys:
+        project_db, migrate, upkeep, media, setup)."""
+        p = progress or LoadProgress(str(self.folder))
+        p.plan('project_db', 'migrate', 'upkeep', 'media', 'setup')
+        p.step('project_db')
         self.folder.mkdir(parents=True, exist_ok=True)
         with ProjectDB(self.project_db_path) as db:
             self.config = db.config
             thumbnails_dirty = db.get_flag('thumbnails_dirty')
-        erased = self._open_data_db()
+        erased = self._open_data_db(p)
+        p.step('media')
         self._media = MediaDB(str(self.media_db_path), datastore_desc)
         self._media.start()
         if erased:   # media of images a resumed compaction erased (layout §7 rule 11)
             self._media.delete_media_for_sha1s(erased)
         self._ensure_default_image_types()
         self._image_types = self._media.get_image_types()
+        p.step('setup')
         self._ensure_system_properties()   # with the default local source of a new project
         self.ensure_local_file_source()
         if self._plugin_keys:
             from panoptic.core.plugin.load_plugin_task import LoadPluginTask
             self.task_manager.add_task(LoadPluginTask(self, self._plugin_keys))
+        if getattr(self, '_unclean_close', False):
+            from panoptic.core.task.integrity_check_task import IntegrityCheckTask
+            self.task_manager.add_task(IntegrityCheckTask(self))
         if thumbnails_dirty:
             # e.g. a converted legacy project: backfill the missing renditions
             # from the original files instead of asking for a re-import.
             from panoptic.core.task.generate_thumbnails_task import GenerateThumbnailsTask
             self.task_manager.add_task(GenerateThumbnailsTask(self))
 
-    def _open_data_db(self):
+    def _open_data_db(self, progress: LoadProgress):
         """Bring data.db to layout 5 before anything reads it, then the open-time upkeep.
 
         - A layout 3 data.db is upgraded in place (`upgrade.upgrade_project`); a v2, v1 or
@@ -129,8 +144,9 @@ class Project:
         """
         if migrate.needs_migration(self.folder):
             from panoptic.core.project.conversion import assert_migration_available
+            progress.step('migrate')
             assert_migration_available(self.folder)
-            report = migrate.migrate_project(self.folder)
+            report = migrate.migrate_project(self.folder, progress=progress.sub())
             report_name = f"{report.backup.replace('.backup-', '.migration-')}.json"
             self.migration = {
                 'backup': str(self.folder / report.backup),
@@ -143,14 +159,18 @@ class Project:
             logger.info('data.db of %s %s in %.1f s: backup %s, report %s',
                         self.folder, done, report.seconds, self.migration['backup'],
                         self.migration['report'])
-        # quick_check reads the whole file (minutes on a big project): skip it when the last
-        # session closed cleanly and the files are as it left them. A crash leaves no stamp.
+        else:
+            progress.skip('migrate')
+        # No quick_check here: it reads the whole file (minutes on a big project) and a killed
+        # process cannot damage a WAL file. With no clean-close stamp (crash, kill), the check
+        # runs in the background once the project is open (`IntegrityCheckTask`).
         stamp = self._read_sound_stamp()
-        sound = stamp is not None and stamp == self._data_db_stamp()
+        self._unclean_close = not (stamp is not None and stamp == self._data_db_stamp())
         self._sound_stamp_path.unlink(missing_ok=True)
-        conn = open_data_db(self.data_db_path, check=not sound)
+        conn = open_data_db(self.data_db_path)
         erased: list[str] = []
         try:
+            progress.step('upkeep')
             added = ensure_system_rows(conn)   # system rows a newer version defines
             if added:
                 logger.info('added system properties %s to %s', added, self.data_db_path)
@@ -274,10 +294,18 @@ class Project:
     def local_fs_id(self) -> int:
         return self._local_fs_id
 
-    def close(self):
+    def close(self, progress: LoadProgress | None = None):
+        """Stop the tasks and plugins and close the files. `progress` is told each step
+        (tasks, plugins, files)."""
+        p = progress or LoadProgress(str(self.folder), kind='close')
+        p.plan('tasks', 'plugins', 'files')
+        p.step('tasks')
         self.task_manager.close()
-        for plugin in self.plugins:
+        p.step('plugins')
+        for i, plugin in enumerate(self.plugins):
+            p.update(getattr(plugin, 'name', None), i / len(self.plugins))
             _stop_plugin(plugin)
+        p.step('files')
         if self._media:
             self._media.close()
             self._media = None
@@ -316,6 +344,22 @@ class Project:
             self._sound_stamp_path.write_text(json.dumps(stamp))
         except OSError:
             logger.warning('could not write %s', self._sound_stamp_path)
+
+    def integrity_checked(self, problems: list[str]) -> None:
+        """The result of an integrity check: a damaged file gets no clean-close stamp (checked
+        again at the next open) and the clients are told."""
+        if not problems:
+            logger.info('data.db of %s passed its integrity check', self.folder)
+            return
+        logger.error('data.db of %s is damaged: %s', self.folder, '; '.join(problems))
+        self._data_db_sound = False
+        if self._on_notifs:
+            from panoptic.models.action_models import Notif, NotifType
+            try:
+                self._on_notifs([Notif(NotifType.ERROR, name='data.db',
+                                       message='integrity_damaged', data={'problems': problems})])
+            except Exception:
+                logger.exception('could not send the integrity notification')
 
     def __enter__(self):
         self.start()
@@ -668,9 +712,16 @@ class Project:
             self._fire_on_commit()
         return commit
 
-    def _erase_media(self, sha1s) -> None:
-        if self._media:
-            self._media.delete_media_for_sha1s(sha1s)
+    def _erase_media(self, sha1s, progress=None) -> None:
+        """Drop the media of erased contents, in batches so `progress` gets a fraction."""
+        if not self._media:
+            return
+        sha1s = list(sha1s)
+        batch = 2000
+        for i in range(0, len(sha1s), batch):
+            self._media.delete_media_for_sha1s(sha1s[i:i + batch])
+            if progress:
+                progress(None, min(1.0, (i + batch) / len(sha1s)))
 
     def _erase_reset(self, seq: int) -> None:
         """An erase removed or rewrote rows clients see, with no dead row for the delta
@@ -692,18 +743,69 @@ class Project:
         self._fire_on_commit()
         return folded
 
-    def erase_deleted(self, keys=None) -> int:
+    def erase_deleted(self, keys=None, progress: LoadProgress | None = None) -> int:
         """Delete permanently every object deleted now (all of them, or those of `keys`), with
         what it owns and the media of its images, whether the delete was compacted or is still
         undoable. Not undoable. When alive rows go with it (cascade), clients behind it reload
-        (`_erase_reset`). Returns the number of objects erased."""
+        (`_erase_reset`). `progress` is told each phase. Returns the number of objects erased."""
+        on_erased = self._erase_media
+        if progress is not None:
+            on_erased = lambda sha1s: self._erase_media(sha1s, progress.sub())
         with self._data_writer() as w:
-            n = compaction.erase_deleted(w.conn, keys, on_erased=self._erase_media,
-                                         on_reset=self._erase_reset)
+            n = compaction.erase_deleted(w.conn, keys, on_erased=on_erased,
+                                         on_reset=self._erase_reset,
+                                         on_step=progress.step if progress else None)
         self._commit_counts.clear()
         if n:
             self._fire_on_commit()
         return n
+
+    # ------------------------------------------------------------------
+    # Data actions (Settings › Data): one at a time, their steps read by `/data/action_progress`
+    # ------------------------------------------------------------------
+
+    def run_data_action(self, kind: str, author: str = None) -> dict:
+        """Run the data action `kind` (`deleteAll`, `eraseDeleted`, `vacuum`) and keep its
+        steps in `data_action` for the client to poll. Returns `{'count', 'reload'}`."""
+        if self.data_action is not None and self.data_action.status == 'running':
+            raise RuntimeError('a data action is already running')
+        p = LoadProgress(str(self.folder), kind=kind)
+        self.data_action = p
+        try:
+            if kind == 'deleteAll':
+                p.plan('list', 'delete')
+                p.step('list')
+                ids = [i.id for i in self.get_instances()]
+                p.step('delete', None)
+                if ids:
+                    self.delete_instances(ids, author=author)
+                result = {'count': len(ids), 'reload': bool(ids)}
+            elif kind == 'eraseDeleted':
+                p.plan('find', 'erase', 'vacuum', 'media')
+                n = self.erase_deleted(progress=p)
+                result = {'count': n, 'reload': bool(n)}
+            elif kind == 'integrity':
+                p.plan('integrity')
+                p.step('integrity')
+                conn = open_data_db(self.data_db_path, readonly=True)
+                try:
+                    problems = check_integrity(conn, p.sub())
+                finally:
+                    conn.close()
+                self.integrity_checked(problems)
+                result = {'count': len(problems), 'reload': False, 'problems': problems}
+            elif kind == 'vacuum':
+                p.plan('vacuum')
+                p.step('vacuum')
+                result = {'count': self.vacuum()['rows'], 'reload': False}
+            else:
+                raise ValueError(f'unknown data action {kind}')
+        except Exception as e:
+            p.fail(str(e))
+            raise
+        p.result = result
+        p.done()
+        return result
 
     def erase_commit(self, commit_id: int) -> bool:
         """Delete permanently one commit (not its group), as if it had never been written. An
@@ -883,7 +985,18 @@ class Project:
     def get_vector_sha1s(self, type_id: int) -> set[str]:
         return self._media.get_vector_sha1s(type_id)
 
+    def get_vector_signature(self, type_id: int):
+        """Changes whenever the vectors of media.db may have changed (`MediaDB.vector_signature`)."""
+        return self._media.vector_signature()
+
+    def get_vector_content_ids(self, type_id: int):
+        """Sorted int64 array of the content ids that have a vector of this type."""
+        return self._media.get_vector_content_ids(type_id)
+
     def upsert_vectors(self, vectors: List[Vector]):
+        """Vectors keyed by content id, sha1, or both (`resolve_vector_keys`)."""
+        with self._data_reader() as r:
+            vectors = resolve_vector_keys(vectors, r.reader)
         self._media.upsert_vectors(vectors)
 
     def get_image_atlases(self, **filters) -> List[ImageAtlas]:

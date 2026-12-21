@@ -1,9 +1,10 @@
 import hashlib
+import logging
 import shutil
 import threading
 import uuid
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 from panoptic.core.databases.panoptic.models import PluginKey, ProjectKey, User
 from panoptic.core.databases.panoptic.panoptic_db import PanopticDB
@@ -16,6 +17,7 @@ from panoptic.core.panoptic.legacy_migration import LegacyMigrationService
 from panoptic.core.project.conversion import (
     STATUS_OK, MigrationError, check_project, convert_project,
 )
+from panoptic.core.project.load_progress import LoadProgress
 from panoptic.core.project.project import Project
 
 
@@ -32,6 +34,8 @@ class Panoptic:
         self._sessions:        dict[str, str]       = {}  # token → user_id
         self._lock = threading.Lock()
         self._converting: set[str] = set()  # project ids with a conversion running
+        # one lock per project id: its open, close and conversion never overlap
+        self._project_locks: dict[str, threading.Lock] = {}
 
     # ------------------------------------------------------------------
     # Lifecycle
@@ -117,20 +121,41 @@ class Panoptic:
             id_ = db.config.id
         return self.db.add_project(id_=id_, path=str(p), name=p.name)
 
-    def load_project(self, id_: str) -> Project:
-        """Start a Project instance for the given id and keep it in memory."""
+    def project_lock(self, id_: str) -> threading.Lock:
+        """The lock held while project `id_` opens, closes or converts."""
         with self._lock:
-            if id_ in self._loaded_projects:
-                return self._loaded_projects[id_]
+            return self._project_locks.setdefault(id_, threading.Lock())
 
+    def load_project(self, id_: str, progress: LoadProgress | None = None,
+                     prepare: Callable[[Project], None] | None = None) -> Project:
+        """Start a Project instance for the given id and keep it in memory.
+
+        Two calls for one id never open it twice: the second waits for the first (or for a
+        close or conversion of that project) and returns the same Project. `progress` is told
+        each step; `prepare(project)` runs before the project starts (to wire its callbacks).
+        A failed open closes what it opened."""
+        lock = self.project_lock(id_)
+        if not lock.acquire(blocking=False):
+            if progress:
+                progress.step('wait')
+            lock.acquire()
+        try:
+            with self._lock:
+                if id_ in self._loaded_projects:
+                    return self._loaded_projects[id_]
+            return self._open_project(id_, progress, prepare)
+        finally:
+            lock.release()
+
+    def _open_project(self, id_: str, progress: LoadProgress | None,
+                      prepare: Callable[[Project], None] | None) -> Project:
+        if progress:
+            progress.step('check')
         key = next((k for k in self.db.get_projects() if k.id == id_), None)
         if not key:
             raise ValueError(f"Project {id_!r} is not registered")
 
         # Opening an old-layout data DB would crash or silently drop data on the first edit
-        with self._lock:
-            if id_ in self._converting:
-                raise ValueError(f"Project {key.name!r} is being converted")
         compat = check_project(key.path)
         if compat.status != STATUS_OK:
             raise ValueError(f"Project {key.name!r} cannot be opened ({compat.status}): {compat.reason}")
@@ -148,13 +173,21 @@ class Panoptic:
         project_plugins = [p for p in all_plugins if p.id not in key.excluded_plugins]
         project = Project(Path(key.path), plugin_keys=project_plugins)
         try:
-            project.start()
-        except MigrationError as exc:
-            # the original data.db is untouched (migrate_project's contract)
-            project.close()
-            raise ValueError(f"Project {key.name!r} cannot be opened: its data could not be "
-                             f"migrated to the new layout ({exc}). The project files were "
-                             f"not changed.") from exc
+            if prepare:
+                prepare(project)
+            project.start(progress)
+        except BaseException as exc:
+            # stop the task thread and close whatever start() opened
+            try:
+                project.close()
+            except Exception:
+                logging.exception("closing %s after a failed open", key.path)
+            if isinstance(exc, MigrationError):
+                # the original data.db is untouched (migrate_project's contract)
+                raise ValueError(f"Project {key.name!r} cannot be opened: its data could not "
+                                 f"be migrated to the new layout ({exc}). The project files "
+                                 f"were not changed.") from exc
+            raise
 
         with self._lock:
             self._loaded_projects[id_] = project
@@ -165,26 +198,32 @@ class Panoptic:
         key = next((k for k in self.db.get_projects() if k.id == id_), None)
         if not key:
             raise ValueError(f"Project {id_!r} is not registered")
-        with self._lock:
-            if id_ in self._loaded_projects:
-                raise ValueError(f"Project {key.name!r} is open")
-            if id_ in self._converting:
-                raise ValueError(f"Project {key.name!r} is already being converted")
-            self._converting.add(id_)
+        lock = self.project_lock(id_)
+        if not lock.acquire(blocking=False):
+            raise ValueError(f"Project {key.name!r} is opening, closing or converting")
         try:
-            return convert_project(key.path)
-        except MigrationError as exc:
-            raise ValueError(f"Project {key.name!r} could not be migrated ({exc}). The project "
-                             f"files were not changed.") from exc
-        finally:
             with self._lock:
-                self._converting.discard(id_)
+                if id_ in self._loaded_projects:
+                    raise ValueError(f"Project {key.name!r} is open")
+                self._converting.add(id_)
+            try:
+                return convert_project(key.path)
+            except MigrationError as exc:
+                raise ValueError(f"Project {key.name!r} could not be migrated ({exc}). The "
+                                 f"project files were not changed.") from exc
+            finally:
+                with self._lock:
+                    self._converting.discard(id_)
+        finally:
+            lock.release()
 
-    def close_project(self, id_: str):
-        with self._lock:
-            project = self._loaded_projects.pop(id_, None)
-        if project:
-            project.close()
+    def close_project(self, id_: str, progress: LoadProgress | None = None):
+        """Close project `id_` if it is open; waits for an open or conversion of it to end."""
+        with self.project_lock(id_):
+            with self._lock:
+                project = self._loaded_projects.pop(id_, None)
+            if project:
+                project.close(progress)
 
     def get_project(self, id_: str) -> Optional[Project]:
         with self._lock:

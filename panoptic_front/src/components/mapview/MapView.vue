@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { useRowColumnStore } from '@/data/composables/useRows'
+import { useRowColumnStore, useRowKind } from '@/data/composables/useRows'
 import { rowStore } from '@/data/stores/columnStore'
 import { ref, shallowRef, reactive, onMounted, onUnmounted, watch, computed, toRaw } from 'vue'
 import { Colors, greyColor, ImageAtlas, Instance, MapOptions, PointData, PropertyType } from '@/data/models'
@@ -188,12 +188,13 @@ const hoverImage = computed<Instance | null>(() => lastHoverId.value != null ? (
 // scrollers' images (keyState.ctrl also covers Option on mac). It follows the hovered point
 // and closes on release or once the cursor is off every point.
 const zoomOwner = newZoomOwner()
+const zoomKind = useRowKind()
 // Not with the cell tools, where Ctrl + wheel sizes the cursor.
 watch([() => keyState.ctrl, hoverInstanceId, mouseMode], ([held, id, mode]) => {
     const ours = zoomModal.open && zoomModal.owner === zoomOwner
     if (held && id != null && !isCellTool(mode)) {
         if (!zoomModal.open || (ours && zoomModal.image?.id !== id)) {
-            zoomModal.show({ id } as Instance, zoomOwner)
+            zoomModal.show({ id } as Instance, zoomOwner, zoomKind)
         }
     } else if (ours) {
         zoomModal.hide(zoomOwner)

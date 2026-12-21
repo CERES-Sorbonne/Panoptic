@@ -57,14 +57,17 @@ def _assign(x, c):
     return out
 
 
-def kmeans_labels(x, k, iters=25, sample=100_000, seed=0) -> np.ndarray:
-    """Cluster label of each row: Lloyd k-means fitted on a sample, then applied to all rows."""
+def kmeans_labels(x, k, iters=25, sample=100_000, seed=0, report=None) -> np.ndarray:
+    """Cluster label of each row: Lloyd k-means fitted on a sample, then applied to all rows.
+    `report(fraction=, detail=)` is told each iteration."""
     x = np.asarray(x, np.float32)
     rng = np.random.default_rng(seed)
     fit = x if len(x) <= sample else x[rng.choice(len(x), sample, replace=False)]
     k = min(k, len(fit))
     c = fit[rng.choice(len(fit), k, replace=False)].copy()
-    for _ in range(iters):
+    for it in range(iters):
+        if report:
+            report(fraction=it / iters, detail=f'{it + 1}/{iters}')
         lab = _assign(fit, c)
         srt = np.argsort(lab, kind="stable")
         ls = lab[srt]
@@ -78,8 +81,12 @@ def kmeans_labels(x, k, iters=25, sample=100_000, seed=0) -> np.ndarray:
     return _assign(x, c)
 
 
-def build_tree(emb, seed=0) -> Tree:
-    """Tree over the rows of emb. Raises ScipyMissing when scipy is not installed."""
+def build_tree(emb, seed=0, report=None) -> Tree:
+    """Tree over the rows of emb. Raises ScipyMissing when scipy is not installed.
+    `report(key, fraction=, detail=)` (dendro.jobs.Job.report) is told the steps `pca`,
+    `kmeans` (the first split, the long one), `tree` (images placed) and `order`; it may raise
+    to stop the build."""
+    report = report or (lambda key=None, fraction=None, detail=None: None)
     try:
         from scipy.cluster.hierarchy import linkage
     except ImportError as e:
@@ -88,7 +95,11 @@ def build_tree(emb, seed=0) -> Tree:
     emb = np.asarray(emb, np.float32)
     emb = emb / np.maximum(np.linalg.norm(emb, axis=1, keepdims=True), 1e-12)
     n, d = emb.shape
+    report('pca')
     proj = pca_reduce(emb, 64, seed=seed) if d > 64 else emb
+    report('kmeans')
+    placed = [0]   # images in a finished Ward block
+    first_split = [True]
 
     left, right = [], []   # internal node i has id n + i
 
@@ -106,9 +117,17 @@ def build_tree(emb, seed=0) -> Tree:
         if len(idx) == 1:
             return int(idx[0])
         if len(idx) <= DIRECT:
-            return ward(emb[idx], idx)
+            root = ward(emb[idx], idx)
+            placed[0] += len(idx)
+            report(fraction=placed[0] / n, detail=f'{placed[0]}/{n}')
+            return root
         k = min(1024, max(2, math.ceil(len(idx) / 64)))
-        lab = kmeans_labels(proj[idx], k, seed=seed)
+        if first_split[0]:   # the top split: its iterations are the kmeans step
+            first_split[0] = False
+            lab = kmeans_labels(proj[idx], k, seed=seed, report=report)
+            report('tree', 0.0)
+        else:
+            lab = kmeans_labels(proj[idx], k, seed=seed)
         _, lab = np.unique(lab, return_inverse=True)
         lab = lab.ravel()
         if lab.max() == 0:
@@ -121,7 +140,10 @@ def build_tree(emb, seed=0) -> Tree:
         means = np.stack([emb[p].mean(axis=0) for p in parts])
         return ward(means, roots)
 
+    if n <= DIRECT:
+        report('tree')
     root = build(np.arange(n))
+    report('order')
     m = len(left)
     assert m == n - 1, (m, n)
     left = np.array(left, np.int64); right = np.array(right, np.int64)
@@ -152,7 +174,10 @@ def build_tree(emb, seed=0) -> Tree:
     sums = np.zeros((m, d), np.float32)
     rep = np.zeros(m, np.int64); sse = np.zeros(m, np.float32)
     part = lambda v: emb[v] if v < n else sums[v - n]
-    for i in post:
+    step = max(1, m // 100)
+    for j, i in enumerate(post):
+        if j % step == 0:
+            report(fraction=j / max(1, m))
         s = part(left[i]) + part(right[i])
         sums[i] = s
         a, k = start[i], size[i]

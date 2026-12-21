@@ -24,7 +24,11 @@ TASK_FIELDS = {'id', 'name', 'key', 'total', 'done', 'failed', 'running', 'finis
 TASK_STABLE = ('id', 'name', 'key', 'total', 'done', 'failed', 'running', 'finished', 'cancelled',
                'owner', 'vector_type_id', 'remain')
 #: socket events whose count / payload depends on timing: checked by dedicated asserts only
-NOISY_EVENTS = {'tasks', 'db_update'}
+NOISY_EVENTS = {'tasks', 'db_update', 'project_progress'}
+
+#: the steps of a project open and close, in order (project_progress)
+OPEN_STEPS = ['check', 'project_db', 'migrate', 'upkeep', 'media', 'setup', 'watchers']
+CLOSE_STEPS = ['watchers', 'tasks', 'plugins', 'files']
 
 
 # ---------------------------------------------------------------------------
@@ -82,6 +86,20 @@ def events(c, mark: int, include_noisy: bool = False) -> list:
             continue
         out.append([name, c.norm(payload)])
     return out
+
+
+def assert_progress(c, mark: int, kind: str, keys: list[str]) -> dict:
+    """The project_progress snapshots of one open or close since `mark`: each lists the same
+    steps; the last is done, every step done or skipped."""
+    snaps = [e[2] for e in c.sock.since(mark, 'project_progress') if e[2]['kind'] == kind]
+    assert snaps, f'no {kind} progress'
+    assert all(s['project_id'] == c.api.project_id for s in snaps)
+    assert all(s['status'] == 'running' for s in snaps[:-1])
+    last = snaps[-1]
+    assert last['status'] == 'done' and last['error'] is None
+    assert [st['key'] for st in last['steps']] == keys
+    assert all(st['status'] in ('done', 'skipped') for st in last['steps'])
+    return last
 
 
 def tasks_done(expected_keys: set[str]):
@@ -885,6 +903,7 @@ def test_13_project_lifecycle(ctx):
     c.sock.wait_for('connection_state', lambda s: s['connected_project'] is None, since=m)
     c.sock.quiet()
     c.golden.check('13_close_events', events(c, m))
+    assert_progress(c, m, 'close', CLOSE_STEPS)
     check_error(c, '13_err_closed_project', c.api.pget('/init_state'), 404)
 
     m = c.sock.mark()
@@ -892,6 +911,8 @@ def test_13_project_lifecycle(ctx):
     c.sock.wait_for('connection_state', lambda s: s['connected_project'] == pid, since=m)
     c.sock.quiet()
     c.golden.check('13_load_events', events(c, m))
+    opened = assert_progress(c, m, 'open', OPEN_STEPS)
+    assert {st['key']: st['status'] for st in opened['steps']}['migrate'] == 'skipped'
     check(c, '13_init_state_reloaded', c.api.pget('/init_state'), lambda d: {**d, 'sequence': seq_rel(c, d['sequence'])})
 
     # reconnecting with the same connection_id while the project is open keeps the session

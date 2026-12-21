@@ -114,6 +114,7 @@ class ImportSourceTask(Task):
         self.state.total = len(pending)
         self.set_step('Importing files')
         self.set_workers(reader.max_workers)
+        self.restart_clock()   # the rate and remaining time count the import, not the scan
 
         executor_cls = ProcessPoolExecutor if reader.executor == 'process' else ThreadPoolExecutor
         batch: list[dict] = []

@@ -512,11 +512,11 @@ def test_csv_import_counts_bad_date_cells(project, tmp_path):
     assert len({c.group_id for c in csv_commits}) == 1
 
 
-def test_quick_check_skipped_only_after_a_clean_close(tmp_path, monkeypatch):
-    """A clean close stamps data.db; the next open skips quick_check while the file is as the
-    stamp says. No stamp (a crash) or a changed file: the check runs."""
+def test_integrity_check_queued_only_after_an_unclean_close(tmp_path, monkeypatch):
+    """Open never runs quick_check. A clean close stamps data.db; with no stamp (a crash) or a
+    changed file, the open queues the check as a background task."""
     import panoptic.core.project.project as project_module
-    checks = []
+    checks, queued = [], []
     real_open = project_module.open_data_db
 
     def spy(path, *args, check=False, **kwargs):
@@ -527,14 +527,38 @@ def test_quick_check_skipped_only_after_a_clean_close(tmp_path, monkeypatch):
     def open_close(crash=False):
         checks.clear()
         p = _start(tmp_path / 'proj')
+        queued.append(p._unclean_close)   # start() queues IntegrityCheckTask on it
         if not crash:
             p.close()
-        return True in checks
+        assert True not in checks
+        return queued[-1]
 
     assert open_close() is True                      # new project: never stamped
     assert (tmp_path / 'proj' / 'data.db.sound').exists()
     assert open_close() is False                     # unchanged since the clean close
     assert open_close(crash=True) is False           # opening removes the stamp...
-    assert open_close() is True                      # ...so after a crash the check runs
+    assert open_close() is True                      # ...so after a crash the check is queued
     (tmp_path / 'proj' / 'data.db.sound').write_text('[1, 2, null, null]')   # a file changed since
     assert open_close() is True
+
+
+def test_integrity_check_finds_damage(tmp_path):
+    """check_integrity reports nothing on a sound file and the damage of a broken index."""
+    import sqlite3
+    from panoptic.core.databases.layout3.integrity import check_integrity
+    p = _start(tmp_path / 'proj')
+    p.close()
+    conn = sqlite3.connect(tmp_path / 'proj' / 'data.db')
+    fractions = []
+    assert check_integrity(conn, lambda t, f: fractions.append(f)) == []
+    assert fractions[-1] == 1.0 and fractions == sorted(fractions)
+    rootpage = conn.execute("SELECT rootpage FROM sqlite_schema WHERE type = 'index' "
+                            "AND sql IS NOT NULL LIMIT 1").fetchone()[0]
+    conn.close()
+    path = tmp_path / 'proj' / 'data.db'
+    page = 8192
+    data = bytearray(path.read_bytes())
+    data[(rootpage - 1) * page:(rootpage - 1) * page + 16] = b'\xff' * 16   # garble the index root
+    path.write_bytes(bytes(data))
+    conn = sqlite3.connect(path)
+    assert check_integrity(conn) != []

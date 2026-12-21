@@ -283,8 +283,10 @@ def _edit_cell(csv_path: Path, inst_id: int, column: str, value: str):
 
 def _import_by_id(project: Project, csv_path: Path, **kw):
     project.importer.parse_headers(str(csv_path))
-    mapping = project.importer.verify_mapping(relative=True, ignore_empty=kw.get('ignore_empty', False))
-    job = project.importer._take_import(None, None, kw.get('ignore_empty', False))
+    props = kw.get('properties')
+    mapping = project.importer.verify_mapping(relative=True, ignore_empty=kw.get('ignore_empty', False),
+                                              properties=props)
+    job = project.importer._take_import(None, props, kw.get('ignore_empty', False))
     for _ in job.run():
         pass
     return mapping, job
@@ -374,7 +376,7 @@ def test_id_reimport_is_one_undo(filled):
 def test_id_reimport_creates_instance(project, tmp_path):
     csv_path = tmp_path / 'create.csv'
     csv_path.write_text('id;path;note[text]\n5000;images/7-10/number_7.png;created\n')
-    mapping, _job = _import_by_id(project, csv_path)
+    mapping, _job = _import_by_id(project, csv_path, properties={'2': {'mode': 'sha1'}})
     assert mapping['missing_rows'] == []
     assert mapping['preview']['created'] == 1
     inst = {i.id: i for i in project.get_instances()}
@@ -404,7 +406,7 @@ def test_id_import_repeated_new_id_gives_several_images(project, tmp_path):
                         '9000;images/7-10/number_8.png;b\n'
                         '9001;images/4-6/number_4.png;solo\n'
                         '9000;images/7-10/number_9.png;c\n')
-    mapping, _job = _import_by_id(project, csv_path)
+    mapping, _job = _import_by_id(project, csv_path, properties={'2': {'mode': 'sha1'}})
     assert mapping['missing_rows'] == []
     assert mapping['preview']['created'] == 2
     assert mapping['preview']['attached'] == 2
@@ -515,14 +517,14 @@ def test_id_import_skips_rows_changed_since_the_check(project, tmp_path):
                         f'9400;images/4-6/number_4.png;undone\n'
                         f'9401;images/4-6/number_5.png;new\n')
     project.importer.parse_headers(str(csv_path))
-    mapping = project.importer.verify_mapping(relative=True)
+    mapping = project.importer.verify_mapping(relative=True, properties={'2': {'mode': 'sha1'}})
     assert mapping['missing_rows'] == [] and mapping['preview']['created'] == 2
     # meanwhile: instance `eight` is deleted, and 9400 is created then undone (its id is used)
     project.delete_instances([eight])
     sha1 = next(i.sha1 for i in project.get_instances() if i.id == seven)
     project.apply_upsert_commit('ui', UpsertCommit(instances={9400: Instance(id=9400, file_id=None, sha1=sha1)}))
     project.undo()
-    job = project.importer._take_import(None, None, False)
+    job = project.importer._take_import(None, {'2': {'mode': 'sha1'}}, False)
     for _ in job.run():
         pass
     assert job.skipped == {1: 'deleted', 2: 'deleted'}
@@ -539,9 +541,9 @@ def test_id_reimport_sha1_conflict(project, tmp_path):
     csv_path = tmp_path / 'conflict.csv'
     csv_path.write_text(f'id;path;note[text]\n{seven};;a\n7000;images/7-10/number_7.png;b\n')
     project.importer.parse_headers(str(csv_path))
-    mapping = project.importer.verify_mapping(relative=True)
+    mapping = project.importer.verify_mapping(relative=True, properties={'2': {'mode': 'sha1'}})
     assert mapping['preview']['conflicts'] == [[1, 'note']]
-    project.importer.import_data_and_commit()
+    project.importer.import_data_and_commit(properties={'2': {'mode': 'sha1'}})
     assert _values_by_file(project)['number_7.png'] == {'note': 'a'}
 
     # now the DB holds "a": the row giving "b" is the change
@@ -565,3 +567,12 @@ def test_id_import_ignores_system_columns(filled, tmp_path):
     headers = project.importer.parse_headers(str(csv_path))
     assert headers['errors'] == {} and headers['col_to_property'] == {}
     assert headers['ignored'] == {1: p.name}
+
+
+def test_id_import_new_property_defaults_to_instance_mode(project, tmp_path):
+    """An id key CSV holds per-instance values: a new column defaults to instance mode."""
+    seven = _instance_of(project, 'number_7.png')
+    csv_path = tmp_path / 'inst.csv'
+    csv_path.write_text(f'id;note[text]\n{seven};x\n')
+    confirm = project.importer.parse_headers(str(csv_path))
+    assert confirm['col_to_property']['1']['mode'] == 'id'

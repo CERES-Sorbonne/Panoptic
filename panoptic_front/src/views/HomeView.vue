@@ -18,6 +18,8 @@ import FirstModal from '@/components/modals/FirstModal.vue';
 import NotifModal from '@/components/modals/NotifModal.vue';
 import TauriDbSelector from '@/components/tauri/TauriDbSelector.vue';
 import { isTauri } from '@/data/tauriLauncherStore';
+import { useProjectLoadStore } from '@/data/stores/projectLoadStore';
+import { stepLabel, detailLabel } from '@/components/loading/progressText';
 
 const panoptic = usePanopticStore()
 // shown when the backend cannot be reached; empty means same origin
@@ -116,6 +118,16 @@ const usePlugins = computed(() => {
 
 function isCompatible(project: ProjectRef) {
     return !project.status || project.status == 'ok'
+}
+
+const projectLoad = useProjectLoadStore()
+
+// the step a closing project is at (closes run in the background after leaving a project)
+function closingText(project: ProjectRef): string {
+    const close = projectLoad.closing[project.id]
+    const step = close?.steps.find(s => s.status === 'running')
+    if (!step) return ''
+    return stepLabel(step.key) + (step.detail ? ' · ' + detailLabel(step.detail) : '')
 }
 
 function openProject(project: ProjectRef) {
@@ -221,6 +233,14 @@ watch(() => [panoptic.isConnected, panoptic.projectsLoaded, panoptic.legacyScanL
                         <h5 class="m-0">{{ project.name }}</h5>
                         <div class="m-0 p-0 text-wrap text-break dimmed-2" style="font-size: 13px;">{{
                             correctHyphen(project.path) }}</div>
+                        <div v-if="projectLoad.closing[project.id]?.status === 'running'" class="closing-line">
+                            <span class="spinner-border spinner-border-sm me-1"></span>
+                            {{ $t('main.loading.closing') }}<template v-if="closingText(project)"> · {{ closingText(project) }}</template>
+                        </div>
+                        <div v-else-if="projectLoad.closing[project.id]?.status === 'failed'" class="closing-line text-danger"
+                            @click.stop="projectLoad.dismissClose(String(project.id))">
+                            <i class="bi bi-exclamation-triangle me-1"></i>{{ $t('main.loading.close_failed') }}: {{ projectLoad.closing[project.id].error }}
+                        </div>
                         <template v-if="!isCompatible(project)">
                             <div style="font-size: 12px;">{{ $t('main.home.convert.' + project.status) }}</div>
                             <!-- hauteur fixe: bouton et progression occupent la même place -->
@@ -550,5 +570,15 @@ watch(() => [panoptic.isConnected, panoptic.projectsLoaded, panoptic.legacyScanL
 @keyframes convert-slide {
     from { transform: translateX(-100%); }
     to { transform: translateX(340%); }
+}
+.closing-line {
+    font-size: 12px;
+    color: var(--text-secondary);
+}
+
+.closing-line .spinner-border {
+    width: 10px;
+    height: 10px;
+    border-width: 2px;
 }
 </style>

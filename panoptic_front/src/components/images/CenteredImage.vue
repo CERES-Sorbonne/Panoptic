@@ -85,15 +85,13 @@ watch([sha1, requestSize], ([s, size]) => {
     if (s !== shownSha1) natural.value = null
     if (s === shownSha1) {
         // Same image in a box that changed size. A smaller box keeps what it has; a
-        // bigger one loads the sharper version behind the current image (the hidden
-        // <img>), which stays visible until onLoad swaps it.
+        // bigger one loads the sharper version off-screen; the current image
+        // stays visible until swapWhenDecoded swaps it in.
         if (size <= shownSize) return
         shownSize = size
         if (loadTimer) clearTimeout(loadTimer)
         loadTimer = null
-        const url = buildUrl(s, size)
-        activeUrl.value = url
-        if (loadedUrlCache.has(url)) loadedUrl.value = url
+        swapWhenDecoded(buildUrl(s, size))
         return
     }
     if (loadTimer) clearTimeout(loadTimer)
@@ -157,10 +155,19 @@ function onVisibleLoad(e?: Event) {
     if (img?.naturalWidth && img.naturalHeight) natural.value = { w: img.naturalWidth, h: img.naturalHeight }
 }
 
-function onLoad() {
-    if (!activeUrl.value) return
-    loadedUrl.value = activeUrl.value
-    loadedUrlCache.add(activeUrl.value)
+// Swap the shown image for a sharper one only once it is decoded. Setting the visible <img>'s
+// src to a cached but undecoded file blanks it for a frame (the flash while zooming).
+function swapWhenDecoded(url: string) {
+    activeUrl.value = url
+    const img = new Image()
+    img.src = url
+    const swap = () => {
+        if (activeUrl.value !== url) return
+        loadedUrl.value = url
+        loadedUrlCache.add(url)
+        activeUrl.value = ''
+    }
+    img.decode().then(swap, swap)
 }
 </script>
 
@@ -171,13 +178,11 @@ function onLoad() {
             :style="{ ...cropStyle.box, border: props.border > 0 ? (props.border + 'px solid var(--border-color)') : 'none' }">
             <img v-if="loadedImageUrl" :src="loadedImageUrl" class="crop-img" :style="cropStyle.img"
                 decoding="async" @load="onVisibleLoad">
-            <img v-if="activeUrl" style="opacity: 0; position: absolute; width: 0; height: 0;" :src="activeUrl" @load="onLoad" />
         </div>
         <div v-else class="center-content">
             <img v-if="loadedImageUrl" :src="loadedImageUrl"
                 :style="{ width: imageSize.w + 'px', height: imageSize.h + 'px', border: props.border > 0 ? (props.border + 'px solid var(--border-color)') : 'none', borderRadius: props.border > 0 ? '3px' : '' }"
                 decoding="async" @load="onVisibleLoad">
-            <img v-if="activeUrl" style="opacity: 0; position: absolute; width: 0; height: 0;" :src="activeUrl" @load="onLoad" />
         </div>
     </div>
 </template>

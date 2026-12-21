@@ -307,8 +307,9 @@ class Builder:
     """One migration: `Builder(source, conn, report, ...).run()` writes the whole new file."""
 
     def __init__(self, source: Source, conn, report: MigrationReport, registry: dict | None = None,
-                 stat_files: bool = True):
+                 stat_files: bool = True, progress=None):
         self.src = source
+        self.progress = progress
         self.conn = conn
         self.report = report
         self.registry = registry or {}
@@ -328,6 +329,10 @@ class Builder:
         self.horizon = 0
 
     # --- helpers -------------------------------------------------------------------------------
+
+    def _phase(self, i: int, n: int, name: str) -> None:
+        if self.progress:
+            self.progress(f'build.{name}', i / n)
 
     def enabled(self, commit_id: int) -> bool:
         return commit_id == 0 or self.active.get(commit_id) == 1
@@ -368,18 +373,31 @@ class Builder:
         try:
             with write_transaction(self.conn) as (cur, seq):
                 self.cur, self.seq = cur, seq
+                self._phase(0, 13, 'commits')
                 self._commits()
+                self._phase(1, 13, 'prepare_schema')
                 self._prepare_schema()
+                self._phase(2, 13, 'structure')
                 self._structure()
+                self._phase(3, 13, 'decide_text_properties')
                 self._decide_text_properties()
+                self._phase(4, 13, 'write_schema')
                 self._write_schema()
+                self._phase(5, 13, 'write_values')
                 self._write_values()
+                self._phase(6, 13, 'content_system_values')
                 self._content_system_values()
+                self._phase(7, 13, 'flush')
                 self._flush()
+                self._phase(8, 13, 'write_contents')
                 self._write_contents()
+                self._phase(9, 13, 'log_contents')
                 log_contents(self.cur)   # contents are logged entities: their commit-0 creation, the register
+                self._phase(10, 13, 'resolve')
                 self._resolve()
+                self._phase(11, 13, 'write_observed')
                 self._write_observed()
+                self._phase(12, 13, 'sequences')
                 self._sequences()
             # v2 id -> new id, for the project's other files (migrate.move_project_ids)
             self.report.property_ids = {v2: p.id for v2, p in sorted(self.props.items())}

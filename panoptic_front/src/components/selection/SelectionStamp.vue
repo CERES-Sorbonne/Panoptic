@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { useRowEntryStore } from '@/data/composables/useRows'
+import { useRowEntryStore, useRowKind } from '@/data/composables/useRows'
 import { computed } from 'vue';
 import StampDropdown from '../inputs/StampDropdown.vue';
 import wTT from '../tooltips/withToolTip.vue'
@@ -11,6 +11,7 @@ import WithToolTip from '../tooltips/withToolTip.vue';
 import { useModalStore } from '@/data/stores/modalStore';
 import { ModalId } from '@/data/models';
 const rowEntries = useRowEntryStore()
+const rowKind = useRowKind()
 
 const data = useDataStore()
 const modals = useModalStore()
@@ -35,7 +36,7 @@ function openSelectionTab() {
 }
 
 function openSelectionModal() {
-    modals.openModal(ModalId.SELECTION, { ids: props.selectedImagesIds ?? [] })
+    modals.openModal(ModalId.SELECTION, { ids: props.selectedImagesIds ?? [], rowKind })
 }
 
 </script>

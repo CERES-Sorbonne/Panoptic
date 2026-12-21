@@ -46,7 +46,7 @@ export function mountDendroHarness(el: HTMLElement, n = 3000, options: { prefs?:
     window.addEventListener('resize', () => { state.width = window.innerWidth; state.height = window.innerHeight })
     const app = createApp({
         render: () => h(DendroGrid, {
-            tree, prefs: state.prefs, cover: true, showCount: true, minimap: 180, thumbUrl, selection,
+            tree, prefs: state.prefs, cover: true, showCount: true, minimap: 180, boxes: Number(new URLSearchParams(location.search).get('boxes') ?? 0), thumbUrl, selection,
             selectionVersion: state.selectionVersion, width: state.width, height: state.height, score: state.score,
         }),
     }).use(i18n)

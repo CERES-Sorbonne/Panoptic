@@ -178,15 +178,16 @@ class _Schema:
     `show_hidden`, what `front_hidden` names is left out."""
 
     def __init__(self, reader: Reader, show_hidden: bool = True):
+        self._reader = reader
+        self._show_hidden = show_hidden
+        self._tags = None
         self.properties = reader.properties()
         self.groups = reader.property_groups()
-        self.tags = reader.tags()
         self.lists = reader.tag_lists()
         self.hidden_properties, self.hidden_lists = front_hidden(self.properties)
         if not show_hidden:
             self.properties = {pid: p for pid, p in self.properties.items()
                                if pid not in self.hidden_properties}
-            self.tags = {tid: t for tid, t in self.tags.items() if t['list_id'] not in self.hidden_lists}
             self.lists = {lid: x for lid, x in self.lists.items() if lid not in self.hidden_lists}
         # a tag's API list_id is the property owning its list (the lowest id if several)
         self.list_owner = {}
@@ -194,6 +195,17 @@ class _Schema:
             if p['tag_list_id'] is not None:
                 self.list_owner.setdefault(p['tag_list_id'], pid)
         self.system = {p['system_key']: pid for pid, p in self.properties.items() if p['system_key']}
+
+    @property
+    def tags(self) -> dict[int, dict]:
+        """Read on first use: a project can hold many tags, and most commits (a file import)
+        touch none."""
+        if self._tags is None:
+            tags = self._reader.tags()
+            if not self._show_hidden:
+                tags = {tid: t for tid, t in tags.items() if t['list_id'] not in self.hidden_lists}
+            self._tags = tags
+        return self._tags
 
     def dtype(self, pid):
         p = self.properties.get(pid)
@@ -930,9 +942,10 @@ class Adapter:
     @staticmethod
     def _to_dict(obj) -> dict:
         """An API struct as the routes send it (`_db_to_dict`: no `commit_id`, `operation`)."""
-        import msgspec
-        return {f.name: getattr(obj, f.name) for f in msgspec.structs.fields(obj)
-                if f.name not in ('commit_id', 'operation')}
+        # `__struct_fields__`, not `msgspec.structs.fields`: that one evaluates the class's
+        # annotations on every call (1 s for the 37k tags of a large project)
+        return {name: getattr(obj, name) for name in type(obj).__struct_fields__
+                if name not in ('commit_id', 'operation')}
 
     def init_state(self) -> dict:
         """`GET /init_state`, in one snapshot."""
@@ -996,9 +1009,13 @@ class Adapter:
                       for gid, g in schema.groups.items() if g['sequence'] > since]
             groups += [PropertyGroup(id=gid, operation=OP_DELETED) for gid in dead[PROPERTY_GROUPS]
                        if gid not in schema.groups]
-            tags_back = {tid for tid, t in schema.tags.items() if t['sequence'] > since}
-            tags = [self.api_tag(t, schema, last_t.get(tid)) for tid, t in schema.tags.items()
-                    if t['sequence'] > since or tags_back.intersection(t['parents'] or ())]
+            # no tag written since `since` (an import): the tag table is not read (`schema.tags`)
+            tags = []
+            if self.reader.conn.execute("SELECT 1 FROM tags WHERE sequence > ? LIMIT 1  -- any row",
+                                        (since,)).fetchone():
+                tags_back = {tid for tid, t in schema.tags.items() if t['sequence'] > since}
+                tags = [self.api_tag(t, schema, last_t.get(tid)) for tid, t in schema.tags.items()
+                        if t['sequence'] > since or tags_back.intersection(t['parents'] or ())]
             dead_tags = list(dead[TAGS])
             dead_lists = [lid for lid in dead[TAG_LISTS] if lid not in schema.lists]
             dead_tags += sorted(self.reader.tags_of_lists(dead_lists) - set(dead_tags))

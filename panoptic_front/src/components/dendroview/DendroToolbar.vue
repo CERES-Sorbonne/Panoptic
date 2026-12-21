@@ -8,6 +8,7 @@ import NumText from '@/components/utils/NumText.vue'
 import SelectDropdown from '@/components/dropdowns/SelectDropdown.vue'
 import Dropdown from '@/components/dropdowns/Dropdown.vue'
 import RangeInput from '@/components/inputs/RangeInput.vue'
+import { SIMILAR_COUNT } from './dendroFlat'
 
 const props = defineProps<{
     options: DendroOptions
@@ -25,6 +26,9 @@ const props = defineProps<{
     /** Examples B waiting for examples A. */
     pendingB: number
     conceptError: boolean
+    /** A similarity plugin function is there. */
+    canSimilar?: boolean
+    similarError?: boolean
 }>()
 
 const emits = defineEmits<{
@@ -32,6 +36,7 @@ const emits = defineEmits<{
     (e: 'clear-selection'): void
     (e: 'flatten'): void
     (e: 'top'): void
+    (e: 'similar'): void
     (e: 'concept', side: 'pos' | 'neg'): void
     (e: 'clear-concept'): void
     (e: 'grow'): void
@@ -105,14 +110,17 @@ const splits: { value: DendroOptions['split']; label: string }[] = [
                     </wTT>
 
                     <label class="row-setting check">
-                        <input type="checkbox" v-model="props.options.cover" />
-                        <span>{{ $t('main.dendro.cover') }}</span>
-                    </label>
-                    <label class="row-setting check">
                         <input type="checkbox" v-model="props.options.showCount" />
                         <span>{{ $t('main.dendro.show_count') }}</span>
                     </label>
 
+                    <wTT message="main.dendro.boxes_tooltip" :click="false">
+                        <div class="row-setting">
+                            <span class="label">{{ $t('main.dendro.boxes') }}</span>
+                            <RangeInput :min="0" :max="60" :step="1" :model-value="props.options.boxes ?? 0" @update:model-value="v => props.options.boxes = v" />
+                            <span class="num value">{{ props.options.boxes ?? 0 }}</span>
+                        </div>
+                    </wTT>
                     <div class="row-setting">
                         <span class="label">{{ $t('main.dendro.gap') }}</span>
                         <RangeInput :min="0" :max="30" :step="1" v-model="props.options.gap" />
@@ -131,10 +139,27 @@ const splits: { value: DendroOptions['split']; label: string }[] = [
             </template>
         </Dropdown>
 
+        <wTT :message="props.options.cover ? 'main.dendro.cover_on' : 'main.dendro.cover_off'" :click="false">
+            <button class="tool-btn" :class="{ active: props.options.cover }" @click="props.options.cover = !props.options.cover">
+                <i class="bi" :class="props.options.cover ? 'bi-arrows-fullscreen' : 'bi-fullscreen-exit'"></i>
+            </button>
+        </wTT>
         <wTT message="main.dendro.flatten" :click="false">
             <button class="tool-btn" :class="{ active: props.flat }" @click="emits('flatten')">
                 <i class="bi bi-grid-3x3"></i>
             </button>
+        </wTT>
+        <wTT v-if="props.canSimilar" :message="props.similarError ? 'main.dendro.similar_error' : 'main.dendro.similar'" :click="false">
+            <button class="tool-btn" :class="{ 'text-danger': props.similarError }" @click="emits('similar')">
+                <i class="bi bi-bullseye"></i>
+            </button>
+        </wTT>
+        <wTT v-if="props.canSimilar" message="main.dendro.similar_count" :click="false">
+            <div class="similar-count">
+                <RangeInput :min="10" :max="20000" :step="10" :model-value="props.options.similarCount ?? SIMILAR_COUNT"
+                    @update:model-value="v => props.options.similarCount = v" />
+                <span class="num">{{ props.options.similarCount ?? SIMILAR_COUNT }}</span>
+            </div>
         </wTT>
         <wTT message="main.dendro.top" :click="false">
             <button class="tool-btn" @click="emits('top')">
@@ -364,4 +389,6 @@ const splits: { value: DendroOptions['split']; label: string }[] = [
     background: var(--primary);
     color: #fff;
 }
+.similar-count { display: flex; align-items: center; gap: 4px; width: 130px; font-size: 11px; }
+.similar-count .num { min-width: 30px; }
 </style>

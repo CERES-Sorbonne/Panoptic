@@ -9,6 +9,7 @@ import { usePanopticStore } from '@/data/stores/panopticStore'
 import Zoomable from '@/components/Zoomable.vue'
 import MosaicImage from '@/components/images/MosaicImage.vue'
 import InstanceImage from '@/components/images/InstanceImage.vue'
+import { imageCoverKey } from '@/components/images/instanceView'
 import type { GroupViewMode } from '@/components/scrollers/types'
 import TreePropertyInput from './TreePropertyInput.vue'
 import TreeCellView from './TreeCellView.vue'
@@ -45,6 +46,8 @@ const emits = defineEmits(['resize', 'update:selected'])
 
 // Cell width: the scroller-provided width when set, otherwise a square `size` cell.
 const w = computed(() => props.width ?? props.size)
+// Cover mode: the image fills the whole container (w + 2, the ring's columns included).
+const coverMode = inject(imageCoverKey, () => false)
 
 // ── RESOLVE INSTANCE ID FROM SLOT ───────────────────────────────────────────
 const instanceId = computed(() => store.instanceIds()[props.image.slot])
@@ -113,9 +116,9 @@ const score = computed(() => {
                 @click="panoptic.showModal(ModalId.IMAGE, props.image)">
                 <div v-if="score != undefined" class="simi-ratio num">{{ score.toFixed(2) }}</div>
                 <MosaicImage v-if="props.mosaic && props.mosaic !== 'single' && props.image.slots?.length > 1"
-                    :slots="props.image.slots" :mode="props.mosaic" :width="w" :height="props.size"
+                    :slots="props.image.slots" :mode="props.mosaic" :width="coverMode() ? w + 2 : w" :height="props.size"
                     style="position: absolute; top: 0" />
-                <InstanceImage v-else :instance-id="instanceId" :width="w" :height="props.size"
+                <InstanceImage v-else :instance-id="instanceId" :width="coverMode() ? w + 2 : w" :height="props.size"
                     style="position: absolute; top: 0" />
 
                 <!-- overlay follows the container instead of being sized in px, so it can

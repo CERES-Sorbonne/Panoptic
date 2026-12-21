@@ -7,7 +7,7 @@ checks it against the reference. Plugins never create or migrate tables in a rea
 """
 
 # db name -> schema version stored in the `_version` table (key "db_version")
-DB_VERSIONS = {'media': 1, 'project': 1}
+DB_VERSIONS = {'media': 2, 'project': 1}
 
 VERSION_TABLE_SQL = (
     "CREATE TABLE IF NOT EXISTS _version (key TEXT PRIMARY KEY NOT NULL, value INTEGER NOT NULL);"
@@ -16,7 +16,7 @@ VERSION_TABLE_SQL = (
 DDL: dict[str, dict[str, str]] = {
     'media': {
         'vector_types': 'CREATE TABLE IF NOT EXISTS vector_types (\n    id INTEGER PRIMARY KEY NOT NULL,\n    source TEXT NOT NULL,\n    params JSON NOT NULL\n);\n',
-        'vectors': 'CREATE TABLE IF NOT EXISTS vectors (\n    type_id INTEGER NOT NULL,\n    sha1 TEXT NOT NULL,\n    data ARRAY NOT NULL,\n    PRIMARY KEY (type_id, sha1)\n);\n',
+        'vectors': 'CREATE TABLE IF NOT EXISTS vectors (\n    type_id INTEGER NOT NULL,\n    content_id INTEGER NOT NULL,\n    sha1 TEXT,\n    data ARRAY NOT NULL,\n    PRIMARY KEY (type_id, content_id)\n);\nCREATE INDEX IF NOT EXISTS idx_vectors_sha1 ON vectors (sha1);',
         'image_types': 'CREATE TABLE IF NOT EXISTS image_types (\n    id INTEGER PRIMARY KEY NOT NULL,\n    name TEXT NOT NULL,\n    format TEXT NOT NULL,\n    width INTEGER,\n    height INTEGER,\n    auto_gen INTEGER NOT NULL\n);\n',
         'images': 'CREATE TABLE IF NOT EXISTS images (\n    type_id INTEGER NOT NULL,\n    sha1 TEXT NOT NULL,\n    data BLOB NOT NULL,\n    PRIMARY KEY (type_id, sha1)\n);\n',
         'image_atlas': 'CREATE TABLE IF NOT EXISTS image_atlas (\n    id INTEGER PRIMARY KEY NOT NULL,\n    atlas_nb INTEGER NOT NULL,\n    width INTEGER NOT NULL,\n    height INTEGER NOT NULL,\n    cell_width INTEGER NOT NULL,\n    cell_height INTEGER NOT NULL,\n    sha1_mapping JSON NOT NULL\n);\n',
