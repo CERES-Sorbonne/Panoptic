@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import zipfile
+from collections import deque
 from importlib import metadata, util
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -29,6 +30,7 @@ GIT_ARCHIVES = {
     'gitlab.com': '/-/archive/HEAD/archive.zip',
     'bitbucket.org': '/get/HEAD.zip',
 }
+ERROR_LINES = 15        # lines of the installer's output given with an error
 DOWNLOAD_TIMEOUT = 30   # seconds without an answer or a new byte
 
 
@@ -78,8 +80,11 @@ class PluginInstaller:
         name = match.group()
         min_version = PIP_MIN_VERSIONS.get(name)
         requirement = f'{name}>={min_version}' if min_version and source == name else source
-        subprocess.check_call(self._pip_upgrade_cmd(name, requirement))
-        dist = metadata.distribution(name)
+        self._install(self._pip_upgrade_cmd(name, requirement), source)
+        try:
+            dist = metadata.distribution(name)
+        except metadata.PackageNotFoundError as e:
+            raise ValueError(f"{source!r} does not install a package named {name!r}") from e
         return str(Path(str(dist.locate_file(''))) / name)
 
     def install_from_git(self, url: str, name: str = None) -> str:
@@ -184,7 +189,21 @@ class PluginInstaller:
     def _install_requirements(self, plugin_dir: Path) -> None:
         req = plugin_dir / 'requirements.txt'
         if req.exists():
-            subprocess.check_call(self._pip_install_cmd() + ['-r', str(req)])
+            self._install(self._pip_install_cmd() + ['-r', str(req)], f'{plugin_dir.name}/requirements.txt')
+
+    @staticmethod
+    def _install(cmd: list[str], what: str) -> None:
+        """Run an install command, its output shown as it comes. Raises ValueError with the last
+        lines of the output when it fails."""
+        last: deque[str] = deque(maxlen=ERROR_LINES)
+        with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                              encoding='utf-8', errors='replace') as process:
+            for line in process.stdout:
+                sys.stderr.write(line)
+                if line.strip():
+                    last.append(line.rstrip())
+        if process.returncode:
+            raise ValueError(f"Could not install {what}:\n" + '\n'.join(last))
 
     @classmethod
     def _pip_upgrade_cmd(cls, name: str, requirement: str) -> list[str]:
@@ -206,7 +225,12 @@ class PluginInstaller:
 
     @staticmethod
     def _refuse_cuda_torch_replacement(cmd: list[str]) -> None:
-        report = json.loads(subprocess.check_output(cmd + ['--dry-run', '--quiet', '--report', '-']))
+        try:
+            report = json.loads(subprocess.run(cmd + ['--dry-run', '--quiet', '--report', '-'],
+                                               check=True, capture_output=True).stdout)
+        except subprocess.CalledProcessError as e:
+            raise ValueError(f"Could not install {cmd[-1]}:\n"
+                             f"{e.stderr.decode(errors='replace').strip()[-2000:]}") from e
         names = {item['metadata']['name'].lower() for item in report.get('install', [])}
         if names & {'torch', 'torchvision'}:
             raise CudaTorchUpgradeError(torch_version())
@@ -228,7 +252,7 @@ class PluginInstaller:
         uv = cls._find_uv()
         if uv:
             return [uv, 'pip', 'install', '--python', sys.executable]
-        raise RuntimeError(f"Neither pip nor uv is available to install packages into {sys.executable}")
+        raise ValueError(f"Neither pip nor uv is available to install packages into {sys.executable}")
 
     @staticmethod
     def _zip_url(git_url: str) -> str:

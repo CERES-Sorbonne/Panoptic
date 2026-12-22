@@ -252,10 +252,12 @@ class Panoptic:
     def delete_project(self, id_: str, delete_files: bool = False):
         """Unregister a project. `delete_files` also deletes what Panoptic wrote in its folder;
         other files stay, and the folder with them (see `delete_project_files`)."""
-        self.close_project(id_)
         key = next((k for k in self.db.get_projects() if k.id == id_), None)
+        if not key:
+            raise ValueError(f"Project {id_!r} is not registered")
+        self.close_project(id_)
         self.db.delete_project(id_)
-        if delete_files and key:
+        if delete_files:
             delete_project_files(key.path)
 
     def update_project(self, id_: str, name: str = None, excluded_plugins: list[str] = None) -> ProjectKey:

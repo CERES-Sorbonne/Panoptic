@@ -164,6 +164,13 @@ class Project:
                 done = compaction.compact(conn, 0, keep_content_ids=self.erasure.pending_old_content_ids())
                 erased = done.content_ids if done else ()
                 logger.info('finished a pending compaction of %s', self.data_db_path)
+            with self._project_db() as db:
+                if not db.get_flag('tag_cells_checked'):
+                    lost = compaction.clear_lost_tag_cells(conn)
+                    if lost:
+                        logger.warning('cleared %d values naming an erased tag in %s', lost,
+                                       self.data_db_path)
+                    db.set_flag('tag_cells_checked', True)
             erase_dead_cells(conn)   # stores the horizon: a client from before this open reloads
         finally:
             conn.close()

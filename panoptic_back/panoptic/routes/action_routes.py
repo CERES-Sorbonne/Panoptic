@@ -22,10 +22,10 @@ from starlette.responses import Response
 
 from panoptic.core.actions.action_job import ActionJob
 from panoptic.core.actions.job import job_view
-from panoptic.core.actions.panel import ActionBusy
-from panoptic.core.actions.results import ActionError
 from panoptic.core.project.project import Project
 from panoptic.core.task.task import Task
+from panoptic.routes.deps import Int
+from panoptic.routes.errors import refusals
 from panoptic.routes.project_routes import ActionContextRequest, _dep, action_context, client_left
 
 action_router = APIRouter(prefix='/projects/{project_id}')
@@ -56,7 +56,7 @@ class StartJobRequest(BaseModel):
     action: str
     context: ActionContextRequest = ActionContextRequest()
     origin: Any = None      # given back with the job: where the client puts the result
-    wait_ms: int = 0        # wait this long for the result, to get it in the same answer
+    wait_ms: Int = 0        # wait this long for the result, to get it in the same answer
 
 
 @action_router.post('/jobs')
@@ -68,13 +68,9 @@ def start_job(req: StartJobRequest, request: Request, project: Project = Depends
     action = project.actions.actions.get(req.action)
     if action is None or not getattr(action, 'public', True):
         raise HTTPException(404, f'Action {req.action!r} not found')
-    try:
+    with refusals():
         job = project.actions.start(req.action, action_context(project, req.context),
                                     user_id=user_id, origin=req.origin)
-    except ActionBusy as e:
-        raise HTTPException(409, str(e)) from e
-    except ActionError as e:   # refused before there was a job
-        raise HTTPException(400, str(e)) from e
     done = job.wait(max(0, min(req.wait_ms, MAX_WAIT)) / 1000)
     if not done or client_left(request):
         # followed through the list from now on

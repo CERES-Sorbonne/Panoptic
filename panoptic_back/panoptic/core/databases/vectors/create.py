@@ -30,6 +30,12 @@ INSERT INTO changes SELECT 0 WHERE NOT EXISTS (SELECT 1 FROM changes);
 """
 BUMP_CHANGES_SQL = "UPDATE changes SET count = count + 1"
 
+# Before vectors of a type are written (type, type, JSON list of content ids): its trees go when
+# one of these contents already has a vector. The plugin SDK runs the same statement.
+DROP_STALE_TREES_SQL = (
+    "DELETE FROM trees WHERE vector_type_id = ? AND EXISTS (SELECT 1 FROM vectors "
+    "WHERE type_id = ? AND content_id IN (SELECT value FROM json_each(?)))")
+
 vectors_desc = DbDescription(
     version=1,
     tables={**{s.table: s.create_table_sql() for s in ALL_SCHEMAS},

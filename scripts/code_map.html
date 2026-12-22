@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Panoptic code map</title>
+<meta name="claude:search" content="An interactive map of the Panoptic code: every SQLite database with its tables, columns and links, and every class grouped by module and area. Pan, zoom, search, and select a table or class to see its fields, methods and connections. Black and white with mint highlights. Also: entity relationship diagram, schema viewer, class diagram, code graph.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;600&family=Space+Grotesk:wght@700&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0c0d0c);--ink:light-dark(#101211,#eef2ef);--soft:light-dark(#5b615e,#a0a8a3);
+--line:light-dark(#cfd4d1,#363b38);--area:light-dark(#f1f3f1,#151716);--card:light-dark(#fff,#1d201e);--head:light-dark(#101211,#eef2ef);--headink:light-dark(#fff,#0c0d0c);
+--mint:light-dark(#a5efc2,#1f6b45);--edge:light-dark(#8b938f,#6d7671);--hot:light-dark(#067a45,#74e8a8)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Inter,system-ui,sans-serif;display:grid;grid-template-rows:auto minmax(0,1fr);overflow:hidden}
+header{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;padding:10px 16px;border-bottom:2px solid var(--ink)}
+h1{font:700 24px/1.05 "Space Grotesk",Inter,sans-serif;margin:0}
+button,input{font:500 15px Inter,system-ui,sans-serif;color:inherit;background:var(--bg);border:1px solid var(--ink);border-radius:6px;min-height:44px;padding:0 14px}
+button{cursor:pointer}button:hover{background:var(--area)}
+:focus-visible{outline:3px solid var(--hot);outline-offset:1px}
+[aria-pressed=true],[aria-pressed=true]:hover{background:var(--mint)}
+.tabs{display:flex}.tabs button:first-child{border-radius:6px 0 0 6px}.tabs button:last-child{border-radius:0 6px 6px 0;margin-left:-1px}
+.find{position:relative;flex:1 1 220px;max-width:420px}
+#q{width:100%;font-size:16px}
+#hits{position:absolute;z-index:5;top:48px;left:0;right:0;background:var(--card);border:1px solid var(--ink);border-radius:6px;max-height:50vh;overflow:auto}
+#hits:empty{display:none}
+#hits button,.links button{display:block;width:100%;text-align:left;border:0;border-radius:0;background:none;padding:6px 12px;overflow-wrap:anywhere}
+#hits button:hover,#hits button:focus,.links button:hover{background:var(--mint)}
+#hits small,.links small{color:var(--soft);font-size:13px;display:block}
+main{display:grid;grid-template-columns:minmax(0,1fr) 370px;min-height:0}
+#stage{position:relative;overflow:hidden;min-height:0;touch-action:none;cursor:grab}
+#stage.drag{cursor:grabbing}
+svg{width:100%;height:100%;display:block;user-select:none;-webkit-user-select:none}
+.mono,svg .r,svg .h{font-family:"JetBrains Mono",ui-monospace,monospace}
+svg text{fill:var(--ink)}
+.area{fill:var(--area)}.card{fill:var(--card);stroke:var(--line)}.dbh{fill:var(--head)}svg .dbt{fill:var(--headink);font:700 28px "Space Grotesk",Inter,sans-serif}
+svg .big{font-family:"Space Grotesk",Inter,sans-serif;font-weight:700}
+svg .h{font-size:12.5px;font-weight:600}svg .mod{font:500 12px Inter,sans-serif;fill:var(--soft)}svg .r{font-size:12px}svg .t{fill:var(--soft);font-size:11px;font-family:"JetBrains Mono",monospace}
+.hit{fill:transparent;cursor:pointer}.hit:hover{fill:var(--mint);opacity:.5}
+.near{fill:var(--mint);opacity:.55}.sel{fill:var(--mint);stroke:var(--hot);stroke-width:2.5}
+path{fill:none;stroke:var(--edge);stroke-width:1.2;vector-effect:non-scaling-stroke}
+path.x{stroke-dasharray:6 5}
+#edges.faint path{opacity:.2}#edges.off path{opacity:.05}
+#hot path{stroke:var(--hot);stroke-width:2.4}
+#hot path.in{stroke-dasharray:7 4}
+.dim .cardg:not(.on){opacity:.3}
+.zoom{position:absolute;right:12px;top:12px;display:flex;gap:6px}.zoom button{padding:0;width:44px;font-size:20px}.zoom #fit{width:auto;padding:0 12px;font-size:15px}
+.jump{position:absolute;left:12px;bottom:12px;right:12px;display:flex;gap:6px;overflow-x:auto}.jump button{flex:none;font-size:14px}
+aside{border-left:2px solid var(--ink);overflow:auto;padding:16px}
+aside h2{font:700 24px/1.1 "Space Grotesk",Inter,sans-serif;margin:0 0 4px;overflow-wrap:anywhere}
+aside h3{font:600 15px Inter,sans-serif;margin:20px 0 4px;border-top:1px solid var(--line);padding-top:12px}
+aside p{margin:8px 0;font-size:15px}aside ul{list-style:none;margin:0;padding:0}
+aside li{font-size:13px;padding:3px 0;overflow-wrap:anywhere}
+aside li i,.soft{color:var(--soft);font-style:normal;font-size:13px}
+.links button{padding:6px 8px;margin-inline:-8px;width:calc(100% + 16px);font-size:13px;border-radius:4px;min-height:40px}
+.path{font-size:13px;overflow-wrap:anywhere}
+.close{float:right;margin:0 0 8px 8px}
+@media(max-width:860px){main{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr) auto}aside{border-left:0;border-top:2px solid var(--ink);max-height:42vh}aside.idle{display:none}h1{font-size:20px}}
+</style></head><body>
+<header><h1>Panoptic code map</h1>
+<div class="tabs"><button id="t-databases" aria-pressed="true">Databases</button><button id="t-classes" aria-pressed="false">Classes</button></div>
+<div class="find"><input id="q" type="search" placeholder="Find a table, column, class or method" aria-label="Find a table, column, class or method" autocomplete="off"><div id="hits"></div></div>
+</header>
+<main><div id="stage"><svg id="svg" aria-label="Graph of the Panoptic databases and classes"><g id="view"></g></svg>
+<div class="zoom"><button id="in" aria-label="Zoom in">+</button><button id="out" aria-label="Zoom out">−</button><button id="fit">Fit</button></div>
+<div class="jump" id="jump"></div></div>
+<aside id="side" class="idle" aria-live="polite"></aside></main>
+<script>
+{
+const D=/*DATA*/null;
+const $=i=>document.getElementById(i),esc=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const svg=$('svg'),view=$('view'),side=$('side'),stage=$('stage');
+const tables=new Map(),classes=new Map(D.classes.map(c=>[c.id,c]));
+D.dbs.forEach(d=>d.tables.forEach(t=>{t.db=d;tables.set(t.id,t)}));
+
+// ---- links of every node: {to, kind, out}
+const links=new Map(),add=(a,b,kind,out)=>{if(!links.has(a))links.set(a,[]);links.get(a).push({to:b,kind,out})};
+const both=(a,b,k)=>{add(a,b,k,true);if(a!==b)add(b,a,k,false)};
+D.refs.forEach(([a,c,b])=>both(a,b,'ref:'+c));
+D.edges.forEach(([a,b,k])=>both(a,b,k));
+D.uses.forEach(([a,b,k])=>both(a,b,k));
+
+// ---- layouts: each gives boxes (id -> {x,y,w,h}), the markup under and over the edges, and the areas
+const cut=(s,n)=>s.length>n?s.slice(0,n-1)+'…':s;
+const TW=262,RH=19;
+const PLAN={'data.db':[['file_sources','folders','files'],['contents','content_zones','instance_files','instances'],
+ ['content_values','instance_values','content_tag_values','instance_tag_values'],['properties','property_groups','tag_lists','tags'],
+ ['commits','entity_log','sequence','baseline','erasure','hidden_links','vacuumed_tags']],
+ 'media.db':[['images','image_types'],['image_atlas','image_counts']],'vectors.db':[['vectors','vector_types'],['maps','trees','vector_counts','changes']],
+ 'project.db':[['scans','pending_changes'],['path_scans','folder_scans','tab_data'],['user_defaults','project_config','project_flags']],
+ 'panoptic.db':[['users','user_data','projects'],['plugins','legacy_migrations','panoptic_config']]};
+function dbLayout(){
+ const box=new Map(),areas=[],cols=new Map();let under='',over='',y0=0,rowX=0,low=0;
+ // the first file, the last one on its right, the others in a row below
+ [D.dbs[0],D.dbs[D.dbs.length-1],...D.dbs.slice(1,-1)].forEach((d,i)=>{
+  if(i===2){y0=low+80;rowX=0}
+  const plan=PLAN[d.n]||[[]],placed=new Set(plan.flat()),gap=i?46:92;
+  const sets=plan.map(c=>c.map(n=>d.tables.find(t=>t.n===n)).filter(Boolean));
+  sets[sets.length-1].push(...d.tables.filter(t=>!placed.has(t.n)));
+  const x0=rowX,w=24*2+sets.length*TW+(sets.length-1)*gap;let maxY=0;
+  sets.forEach((set,c)=>{let y=y0+84;set.forEach(t=>{
+   const x=x0+24+c*(TW+gap),h=30+t.cols.length*RH+6;box.set(t.id,{x,y,w:TW,h});
+   over+=`<g class="cardg" data-id="${esc(t.id)}"><rect class="card" x="${x}" y="${y}" width="${TW}" height="${h}" rx="4"/><text class="h" x="${x+10}" y="${y+20}">${esc(t.n)}</text><path d="M${x} ${y+29}h${TW}"/>`+
+    t.cols.map((k,j)=>{cols.set(t.id+'.'+k.n,y+30+RH*j+RH/2);return `<text class="r" x="${x+10}" y="${y+44+RH*j}"${k.pk?' font-weight="600"':''}>${esc(k.n)}</text><text class="t" text-anchor="end" x="${x+TW-10}" y="${y+44+RH*j}">${esc(k.t.toLowerCase())}</text>`}).join('')+
+    `<rect class="hit" data-go="${esc(t.id)}" x="${x}" y="${y}" width="${TW}" height="${h}" rx="4"/></g>`;
+   y+=h+26});maxY=Math.max(maxY,y)});
+  const h=maxY-y0;
+  under+=`<rect class="area" x="${x0}" y="${y0}" width="${w}" height="${h}" rx="6"/><rect class="dbh" x="${x0}" y="${y0}" width="${w}" height="50" rx="6"/><text class="dbt" x="${x0+22}" y="${y0+35}">${esc(d.n)}</text><text class="mod" style="fill:var(--headink)" text-anchor="end" x="${x0+w-20}" y="${y0+31}">${d.tables.length} tables, version ${d.v}</text>`;
+  areas.push({n:d.n,x:x0,y:y0,w,h});
+  low=Math.max(low,maxY);rowX+=w+60;
+ });
+ const paths=D.refs.map(([a,c,b])=>({a,b,ya:cols.get(a+'.'+c),yb:box.get(b).y+15,cls:a.split('/')[0]!==b.split('/')[0]?'x':''}));
+ return {box,areas,under,over,paths};
+}
+function classLayout(){
+ const box=new Map(),areas=[];let under='',over='';const W=250,R=20,cur=[{x:0,h:0},{x:0,h:0}];
+ const groups=D.areas.map(([n,row],i)=>{const m=new Map();
+  D.classes.filter(c=>c.a===i).forEach(c=>{if(!m.has(c.m))m.set(c.m,[]);m.get(c.m).push(c)});
+  return {n,row,mods:[...m].map(([k,v])=>({n:k,items:v}))}});
+ groups.push({n:'Database files',row:0,db:true,mods:D.dbs.map(d=>({n:d.n,items:d.tables}))});
+ const put=(g,H,x0,y0)=>{let x=x0+20,y=y0+84,maxY=y;
+  g.mods.forEach(m=>{const h=30+m.items.length*R+6;
+   if(y>y0+84&&y+h>y0+H){x+=W+22;y=y0+84}
+   const short=g.db?m.n:m.n.replace(/^panoptic\.(core\.)?/,'').replace(/^panoptic_datadb\./,'').replace(/^panoptic_plugin\./,'').replace(/^databases\./,'');
+   over+=`<g class="cardg"><rect class="card" x="${x}" y="${y}" width="${W}" height="${h}" rx="4"/>`+(g.db?`<rect class="dbh" x="${x}" y="${y}" width="${W}" height="27" rx="4"/>`:'')+
+    `<text class="${g.db?'h':'mod'}"${g.db?' style="fill:var(--headink)"':''} x="${x+10}" y="${y+19}">${esc(short.length>36?'…'+short.slice(-35):short)}</text>`+
+    m.items.map((c,j)=>{const yy=y+29+j*R;box.set(c.id,{x,y:yy,w:W,h:R});
+     return `<text class="r" x="${x+10}" y="${yy+14}"${c.methods&&c.methods.length>4?' font-weight="600"':''}>${esc(cut(c.n,31))}</text><rect class="hit" data-go="${esc(c.id)}" x="${x+2}" y="${yy}" width="${W-4}" height="${R}" rx="3"><title>${esc(c.n)}</title></rect>`}).join('')+'</g>';
+   y+=h+14;maxY=Math.max(maxY,y)});
+  return {w:x+W+20-x0,h:maxY+8-y0}};
+ let y0=0;
+ [0,1].forEach(row=>{let x=0,H=row?800:1180,tall=0;
+  groups.filter(g=>g.row===row).forEach(g=>{const s=put(g,H,x,y0);areas.push({n:g.n,x,y:y0,w:s.w,h:s.h});x+=s.w+64;tall=Math.max(tall,s.h)});
+  areas.filter(a=>a.y===y0).forEach(a=>{a.h=tall;under+=`<rect class="area" x="${a.x}" y="${a.y}" width="${a.w}" height="${tall}" rx="6"/><text class="big" data-w="${a.w-40}" x="${a.x+20}" y="${a.y+54}">${esc(a.n)}</text>`});
+  y0+=tall+70});
+ const mid=i=>{const b=box.get(i);return b.y+b.h/2};
+ const paths=[...D.edges,...D.uses].map(([a,b])=>({a,b,ya:mid(a),yb:mid(b),cls:''}));
+ return {box,areas,under,over,paths};
+}
+function curve(p,box){const A=box.get(p.a),B=box.get(p.b);let x1,x2,s1,s2;
+ if(Math.abs(A.x-B.x)<40){x1=A.x;x2=B.x;s1=s2=-1}
+ else if(A.x<B.x){x1=A.x+A.w;x2=B.x;s1=1;s2=-1}else{x1=A.x;x2=B.x+B.w;s1=-1;s2=1}
+ const k=s1===s2?34:Math.min(160,Math.max(30,Math.abs(x2-x1)*.45));
+ return `M${x1} ${p.ya}C${x1+s1*k} ${p.ya} ${x2+s2*k} ${p.yb} ${x2} ${p.yb}`}
+
+// ---- drawing and camera
+const L={databases:dbLayout(),classes:classLayout()};
+const cam={};let tab='databases',sel=null;
+const size=()=>stage.getBoundingClientRect();
+function apply(){const c=cam[tab];view.setAttribute('transform',`translate(${c.x} ${c.y}) scale(${c.k})`);
+ view.querySelectorAll('.big').forEach(t=>t.setAttribute('font-size',Math.max(17,Math.min(44,15/c.k,t.dataset.w/(t.textContent.length*.56)))))}
+function show(r,max=1.4){const s=size(),pad=22,k=Math.min(max,(s.width-pad*2)/r.w,(s.height-pad*2-104)/r.h);
+ cam[tab]={k,x:(s.width-r.w*k)/2-r.x*k,y:(54+(s.height-104-r.h*k)/2)-r.y*k};apply()}
+const whole=()=>{const a=L[tab].areas,x=Math.min(...a.map(r=>r.x)),y=Math.min(...a.map(r=>r.y));
+ return{x,y,w:Math.max(...a.map(r=>r.x+r.w))-x,h:Math.max(...a.map(r=>r.y+r.h))-y}};
+function draw(){const l=L[tab];
+ view.innerHTML=l.under+`<g id="edges" class="${tab==='classes'?'faint':''}">${l.paths.map(p=>`<path class="${p.cls}" d="${curve(p,l.box)}"/>`).join('')}</g><g id="cards">${l.over}</g><g id="hot"></g>`;
+ ['databases','classes'].forEach(t=>$('t-'+t).setAttribute('aria-pressed',t===tab));
+ $('jump').innerHTML=l.areas.map((a,i)=>`<button data-area="${i}">${esc(a.n)}</button>`).join('');
+ if(!cam[tab]){if(tab==='databases'&&size().width<700)show(l.areas[0]);else show(whole())}
+ apply();mark()}
+function mark(){const l=L[tab],hot=$('hot');view.classList.remove('dim');view.querySelectorAll('.on').forEach(e=>e.classList.remove('on'));hot.innerHTML='';
+ $('edges').classList.remove('off');if(!sel||!l.box.has(sel))return;
+ const near=new Set((links.get(sel)||[]).map(x=>x.to).filter(i=>l.box.has(i)));
+ const r=(i,c)=>{const b=l.box.get(i);return `<rect class="${c}" pointer-events="none" x="${b.x+1}" y="${b.y}" width="${b.w-2}" height="${b.h}" rx="4"/>`};
+ hot.innerHTML=l.paths.filter(p=>p.a===sel||p.b===sel).map(p=>`<path pointer-events="none" class="${p.a===sel?'':'in'}" d="${curve(p,l.box)}"/>`).join('');
+ // highlights go under the text, inside each card
+ [sel,...near].forEach(i=>{const h=[...view.querySelectorAll('.hit')].find(e=>e.dataset.go===i),g=h.parentNode;g.classList.add('on');
+  g.querySelector('.card').insertAdjacentHTML('afterend',r(i,(i===sel?'sel':'near')+' mk'))});
+ view.classList.add('dim');$('edges').classList.add('off')}
+function clearMarks(){view.querySelectorAll('.mk').forEach(e=>e.remove())}
+
+// ---- side panel
+const NAMES={extends:['Extends','Extended by'],creates:['Creates','Created by'],uses:['Refers to','Referred to by'],
+ row:['Row class of','Row class'],writes:['Writes','Written by'],reads:['Reads','Read by'],names:['Uses by table id','Used by table id in']};
+function linkList(id){const out={};(links.get(id)||[]).forEach(l=>{const ref=l.kind.startsWith('ref:');
+  const t=ref?(l.out?'Points to':'Pointed to by'):NAMES[l.kind][l.out?0:1];(out[t]=out[t]||[]).push([l.to,ref?l.kind.slice(4):''])});
+ return Object.entries(out).map(([t,v])=>`<h3>${t} (${v.length})</h3><div class="links">${v.map(([i,c])=>{const n=tables.get(i)||classes.get(i);
+  return `<button class="mono" data-go="${esc(i)}">${esc(n.n)}<small>${esc(n.db?n.db.n+(c?', by '+c:''):n.m)}</small></button>`}).join('')}</div>`).join('')}
+function panel(){const t=tables.get(sel),c=classes.get(sel);side.classList.toggle('idle',!sel);
+ if(t)side.innerHTML=`<button class="close" data-close>Close</button><h2>${esc(t.n)}</h2><div class="soft">Table of ${esc(t.db.n)}</div><p class="path mono">${esc(t.db.src)}</p>${linkList(sel)}<h3>Columns (${t.cols.length})</h3><ul>${t.cols.map(k=>`<li><span class="mono"><b>${esc(k.n)}</b> ${esc(k.t.toLowerCase())}</span> <i>${k.pk?'key ':''}${k.null?'nullable ':''}</i>${k.note?`<br><i>${esc(k.note)}</i>`:''}</li>`).join('')}</ul>${t.idx.length?`<h3>Indexes (${t.idx.length})</h3><ul class="mono">${t.idx.map(i=>`<li>${esc(i)}</li>`).join('')}</ul>`:''}${t.trg.length?`<h3>Triggers (${t.trg.length})</h3><ul class="mono">${t.trg.map(i=>`<li>${esc(i)}</li>`).join('')}</ul>`:''}`;
+ else if(c)side.innerHTML=`<button class="close" data-close>Close</button><h2>${esc(c.n)}</h2><div class="soft">${esc(D.areas[c.a][0])}, ${c.e-c.l+1} lines${c.bases.length?', extends '+esc(c.bases.join(', ')):''}</div><p class="path mono">${esc(c.f)}:${c.l}</p>${c.doc?`<p>${esc(c.doc)}</p>`:''}${linkList(sel)}${c.methods.length?`<h3>Methods (${c.methods.length})</h3><ul class="mono">${c.methods.map(m=>`<li><b>${esc(m[0])}</b>(${esc(m[1])}) <i>:${m[2]}</i></li>`).join('')}</ul>`:''}${c.fields.length?`<h3>Fields (${c.fields.length})</h3><ul class="mono">${c.fields.map(m=>`<li><b>${esc(m[0])}</b> <i>${esc(m[1])} :${m[2]}</i></li>`).join('')}</ul>`:''}`;
+ else side.innerHTML=`<h2>${D.dbs.length} databases, ${tables.size} tables, ${classes.size} classes</h2><p>Select a table or a class to see what it holds and what it is connected to.</p>
+ <h3>The databases</h3><ul>${D.dbs.map(d=>`<li><b class="mono">${esc(d.n)}</b><br>${esc(d.about)}.</li>`).join('')}</ul>
+ <h3>Reading the lines</h3><p>Between tables, a line goes from an id column to the table it points to; dashed when that table is in another file. The code keeps these links: SQLite declares no foreign key. Bold columns are the primary key.</p><p>Around a selected node, solid lines go out from it and dashed lines come in.</p><p>In the class map, bold names have more than four methods.</p>
+ <h3>What is covered</h3><p>Backend, data.db engine, plugin SDK and frontend, at commit <span class="mono">${esc(D.commit)}</span> (${esc(D.date)}). Tests, benches, tools and example plugins are left out.</p><p>Links are read from the source text. A call through an untyped attribute, or SQL whose table name is built at run time, may be missing.</p>`;
+ side.scrollTop=0}
+function pick(id,move){clearMarks();sel=id;panel();
+ if(id&&move){const t=L[tab].box.has(id)?tab:tables.has(id)?'databases':'classes';if(t!==tab){tab=t;draw()}
+  const b=L[tab].box.get(id),s=size(),c=cam[tab];c.k=Math.max(c.k,.8);c.x=s.width/2-(b.x+b.w/2)*c.k;c.y=s.height/2-(b.y+Math.min(b.h,300)/2)*c.k;apply()}
+ mark()}
+function go(t){if(t===tab)return;clearMarks();tab=t;draw()}
+
+// ---- search
+const index=[...[...tables.values()].map(t=>({id:t.id,n:t.n,w:'Table of '+t.db.n,sub:t.cols.map(c=>c.n)})),...D.classes.map(c=>({id:c.id,n:c.n,w:c.m,sub:[...c.methods,...c.fields].map(m=>m[0])}))];
+$('q').addEventListener('input',()=>{const q=$('q').value.trim().toLowerCase();if(!q){$('hits').innerHTML='';return}
+ const out=[];index.forEach(i=>{const n=i.n.toLowerCase(),p=n.indexOf(q);if(p>=0)out.push([n===q?0:p?2:1,i,i.w]);else{const s=i.sub.find(x=>x.toLowerCase().includes(q));if(s)out.push([s.toLowerCase()===q?3:4,i,`${s} · ${i.w}`])}});
+ out.sort((a,b)=>a[0]-b[0]||a[1].n.length-b[1].n.length);
+ $('hits').innerHTML=out.slice(0,30).map(([,i,w])=>`<button data-go="${esc(i.id)}"><span class="mono">${esc(i.n)}</span><small>${esc(w)}</small></button>`).join('')||'<p style="margin:10px 12px">Nothing matches.</p>'});
+$('q').addEventListener('keydown',e=>{const f=$('hits').querySelector('button');if(e.key==='Enter'&&f)f.click();if(e.key==='ArrowDown'&&f){e.preventDefault();f.focus()}});
+$('hits').addEventListener('keydown',e=>{const a=document.activeElement,n=e.key==='ArrowDown'?a.nextElementSibling:e.key==='ArrowUp'?a.previousElementSibling||$('q'):null;if(n){e.preventDefault();n.focus()}});
+$('hits').addEventListener('click',e=>{const b=e.target.closest('[data-go]');if(b){$('hits').innerHTML='';$('q').value='';pick(b.dataset.go,true)}});
+document.addEventListener('pointerdown',e=>{if(!e.target.closest('.find'))$('hits').innerHTML=''});
+side.addEventListener('click',e=>{const b=e.target.closest('[data-go]');if(b)pick(b.dataset.go,true);else if(e.target.closest('[data-close]'))pick(null)});
+document.addEventListener('keydown',e=>{if(e.key==='Escape'){$('hits').innerHTML='';pick(null)}});
+
+// ---- pan and zoom
+const zoom=(f,x,y)=>{const c=cam[tab],k=Math.max(.05,Math.min(4,c.k*f)),r=k/c.k;c.x=x-(x-c.x)*r;c.y=y-(y-c.y)*r;c.k=k;apply()};
+const pts=new Map();let moved=0,down=null;
+svg.addEventListener('pointerdown',e=>{pts.set(e.pointerId,[e.clientX,e.clientY]);if(pts.size===1){moved=0;down=e.target}svg.setPointerCapture(e.pointerId);stage.classList.add('drag')});
+svg.addEventListener('pointermove',e=>{const p=pts.get(e.pointerId);if(!p)return;const s=size(),q=[e.clientX,e.clientY];
+ if(pts.size===1){moved+=Math.abs(q[0]-p[0])+Math.abs(q[1]-p[1]);if(moved>4){cam[tab].x+=q[0]-p[0];cam[tab].y+=q[1]-p[1];apply()}}
+ else{moved=99;const o=[...pts].find(([i])=>i!==e.pointerId)[1],d=(a)=>Math.hypot(a[0]-o[0],a[1]-o[1]);zoom(d(q)/Math.max(1,d(p)),(q[0]+o[0])/2-s.left,(q[1]+o[1])/2-s.top)}
+ pts.set(e.pointerId,q)});
+const up=e=>{if(!pts.delete(e.pointerId))return;if(pts.size)return;stage.classList.remove('drag');if(e.type==='pointerup'&&moved<=4)pick(down.dataset&&down.dataset.go||null)};
+svg.addEventListener('pointerup',up);svg.addEventListener('pointercancel',up);
+stage.addEventListener('wheel',e=>{if(e.target.closest('.jump'))return;e.preventDefault();const s=size();zoom(Math.exp(-Math.max(-60,Math.min(60,e.deltaY))*(e.ctrlKey?.012:.004)),e.clientX-s.left,e.clientY-s.top)},{passive:false});
+const mid=f=>{const s=size();zoom(f,s.width/2,s.height/2)};
+$('in').onclick=()=>mid(1.35);$('out').onclick=()=>mid(1/1.35);$('fit').onclick=()=>show(whole());
+$('jump').addEventListener('click',e=>{const b=e.target.closest('button');if(b)show(L[tab].areas[b.dataset.area])});
+$('t-databases').onclick=()=>{location.hash='databases'};$('t-classes').onclick=()=>{location.hash='classes'};
+const route=()=>go(location.hash==='#classes'?'classes':'databases');
+addEventListener('hashchange',route);
+if(location.hash==='#classes')tab='classes';
+panel();draw();
+}
+</script></body></html>

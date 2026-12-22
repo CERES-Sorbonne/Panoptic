@@ -12,7 +12,7 @@ from urllib.parse import urlsplit, urlunsplit
 MASK = '***'
 
 #: the settings an import request can carry (the rest is kept by the source itself)
-_SETTINGS = ('auth', 'headers', 'rate_limit_ms', 'ssl_verify', 'custom_ca_path', 'proxy_url')
+_SETTINGS = ('auth', 'headers', 'auth_hosts', 'rate_limit_ms', 'ssl_verify', 'custom_ca_path', 'proxy_url')
 
 
 @dataclass
@@ -60,6 +60,9 @@ class IIIFSourceConfig:
     """
     auth: IIIFAuth = field(default_factory=IIIFAuth)
     headers: Optional[dict[str, str]] = None
+    #: hosts that get the credentials and headers with the one of the source (and their
+    #: subdomains): the documents of a source may name any host of the web
+    auth_hosts: Optional[list[str]] = None
     rate_limit_ms: int = 500
     ssl_verify: bool = True
     custom_ca_path: Optional[str] = None
@@ -145,6 +148,17 @@ class IIIFSourceConfig:
         headers = self.apply_custom_headers(headers)
         return headers
 
+    def trusts(self, url: str, root: str) -> bool:
+        """Whether a request to `url` carries the credentials and headers of the source of `root`:
+        its host, a subdomain of it, or one of `auth_hosts`. Never in clear for an https source."""
+        to, source = urlsplit(url), urlsplit(root)
+        if source.scheme == 'https' and to.scheme != 'https':
+            return False
+        host = to.hostname or ''
+        own = [source.hostname] if _port(to) == _port(source) else []
+        return any(host == h or host.endswith(f'.{h}')
+                   for h in (n.lower().strip('.') for n in [*own, *(self.auth_hosts or [])] if n) if h)
+
     def update_import_history(
         self,
         status: Literal['success', 'partial', 'failed'],
@@ -172,6 +186,11 @@ def masked_metadata(metadata: Optional[dict]) -> Optional[dict]:
     if out.get('proxy_url'):
         out['proxy_url'] = _without_login(out['proxy_url'])
     return out
+
+
+def _port(parts) -> int | None:
+    """The port of a split URL, None for the default one of its scheme."""
+    return None if parts.port == {'http': 80, 'https': 443}.get(parts.scheme) else parts.port
 
 
 def _without_login(url: str) -> str:

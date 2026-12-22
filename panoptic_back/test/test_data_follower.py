@@ -91,7 +91,7 @@ def test_failing_subscriber_does_not_reach_the_writer(project, events):
     assert len(events) == 1
 
 
-def test_dead_cell_erase_is_a_reset(project, events, tmp_path):
+def test_dead_cell_erase_is_silent(project, events, tmp_path):
     ids = _instances(project, tmp_path)
     pid = _value_prop(project)
     project.apply_commit('ui', DataCommit(instance_values=[
@@ -102,9 +102,9 @@ def test_dead_cell_erase_is_a_reset(project, events, tmp_path):
     project.delta_floor.caught_up('c', seq)
     events.clear()
     assert project.erase_seen_dead_cells() == 1
-    assert len(events) == 1 and events[0].reset
+    assert events == []   # every client has seen the cell go; a late one is told by /delta
     with project._data_reader() as r:
-        assert r.reader.stale(seq - 1)
+        assert r.reader.stale(seq - 1) and not r.reader.stale(seq)
 
 
 def test_erase_of_deleted_rows_is_rewritten(project, events, tmp_path):
@@ -115,11 +115,14 @@ def test_erase_of_deleted_rows_is_rewritten(project, events, tmp_path):
     assert len(events) == 1 and events[0].rewritten
 
 
-def test_visible_erase_is_a_reset(project, events):
+def test_visible_erase_sends_the_clients_to_delta(project, events):
     commit = project.apply_upsert_commit('ui', _prop_commit(project))
+    seq = _sequence(project)
     events.clear()
     assert project.erase_commit(commit.id)   # the property it created is gone for good
-    assert len(events) == 1 and events[0].reset
+    assert len(events) == 1 and events[0].sequence > seq
+    with project._data_reader() as r:
+        assert r.reader.stale(seq)   # /delta answers reset
 
 
 def test_compaction_is_rewritten(project, events, tmp_path):

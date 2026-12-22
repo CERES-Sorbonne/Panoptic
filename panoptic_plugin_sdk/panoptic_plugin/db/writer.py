@@ -9,6 +9,7 @@ data.db writer, `panoptic_datadb.writer`).
 from __future__ import annotations
 
 import copy
+import json
 from typing import Callable
 
 from .. import models as m
@@ -82,6 +83,12 @@ def assign_placeholder_ids(commit: m.DataCommit, allocate: Allocator) -> tuple[m
 # transaction: the backend follows it to see writes of any process.
 BUMP_CHANGES_SQL = "UPDATE changes SET count = count + 1"
 
+# Before vectors of a type are written (type, type, JSON list of content ids): the cached trees
+# of the type go when one of these contents already has a vector.
+DROP_STALE_TREES_SQL = (
+    "DELETE FROM trees WHERE vector_type_id = ? AND EXISTS (SELECT 1 FROM vectors "
+    "WHERE type_id = ? AND content_id IN (SELECT value FROM json_each(?)))")
+
 
 class VectorWriter:
     """Direct writes to vectors.db (vectors, vector types, maps)."""
@@ -96,13 +103,19 @@ class VectorWriter:
         table = s.VECTORS
         per_stmt = max(1, s.MAX_VARS // len(table.row_columns))
         for batch in s.chunks(list(vectors), self.VECTOR_BATCH):
+            ids: dict[int, list[int]] = {}
+            for v in batch:
+                ids.setdefault(int(v.type_id), []).append(int(v.content_id))
             with self._write_tx() as tx:
+                for type_id, content_ids in ids.items():
+                    tx.execute(DROP_STALE_TREES_SQL, (type_id, type_id, json.dumps(content_ids)))
                 for sub in s.chunks(batch, per_stmt):
                     tx.execute(table.upsert_sql(len(sub)), [v for r in sub for v in table.encode(r)])
                 tx.execute(BUMP_CHANGES_SQL)
 
     def delete_vectors(self, type_id: int, content_ids: list[int] | None = None) -> None:
         with self._write_tx() as tx:
+            tx.execute("DELETE FROM trees WHERE vector_type_id = ?", (type_id,))
             if content_ids is None:
                 tx.execute("DELETE FROM vectors WHERE type_id = ?", (type_id,))
             else:

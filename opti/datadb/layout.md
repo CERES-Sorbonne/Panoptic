@@ -791,6 +791,12 @@ the owned cells in the same transaction, with no dead row and no `entity_log` ro
 A reader that sees the owner die drops the owned rows and cells it holds. Ownership is
 transitive: a row owned by an owned row goes too.
 
+A reader that did not look in between sees an owner that died and came back as alive only (§7
+readers rule 2). What it must learn then is which owned cells are now empty, and dead cells say it:
+a cell already dead when its owner dies keeps its dead row, and when an undo or redo brings an
+owner back, each of its cells the log leaves empty gets one. They go with the other dead cells (§7
+readers rule 4).
+
 | owner | owns |
 |---|---|
 | `contents` | its `content_values` and `content_tag_values` rows; its subcontents die with it (each a dead row of its own: §3 notes, subcontents) |
@@ -807,7 +813,7 @@ SQLite has to update the indexes). The resolver keeps hidden rows resolved like 
 (an undo touching one rewrites it), so they are always what the log says.
 
 - **Readers hide them** with one condition, `table_ids.hidden_cells`: a tag row whose
-  `tag_id` is not in `tags`, or a `tag` cell holding an integer ≥ 1 that is not in `tags` (a
+  tag is dead in `tags`, or a `tag` cell holding an integer ≥ 1 that is the id of a dead tag (a
   value that is no tag id at all stays visible, as invalid). Every read of cells uses it:
   column loads, tag members, the delta, plugin reads and the writer's reads of current cells (a
   hidden row is no value: clearing a cell does not log the removal of a dead tag). The
@@ -1166,13 +1172,16 @@ since its sequence.
       `baseline.horizon = H` and `pending = NULL`. The clients get `data.changed` with
       `history` set (note 08 §4).
     - Folding an entity twice changes nothing.
-    - **Erase and delta clients.** An erase removes rows outright: a row that was already dead
-      was reported by its dead row, but one alive at the erase (an instance left with no
-      content, an alive file of an erased folder, a reference cleared in an alive row, an
-      unused content) has no dead row for `changes_since`. Every erase path (fold, *erase
-      deleted*, *erase commit*, the unused sweep) then takes a sequence S in its transaction
-      and sets `erasure.horizon = MAX(horizon, S)` in the same transaction. A client whose
-      last sequence is below the horizon must reload (`Reader.stale`): `/delta?since<S`
+    - **Erase and delta clients.** An erase removes rows outright, so `changes_since` cannot
+      report them. Every erase path (fold, *erase deleted*, *erase commit*, the unused sweep)
+      sets `erasure.horizon = MAX(horizon, S)` in its transaction, where S is:
+      - for a row that was already dead, the sequence of its dead row. A client at S or above has
+        seen the delete; one below it can no longer learn it. The erase takes no sequence;
+      - for a row alive at the erase (an instance left with no content, an alive file of an
+        erased folder, a reference cleared in an alive row, an unused content), a sequence the
+        erase takes.
+
+      A client whose last sequence is below the horizon must reload (`Reader.stale`): `/delta?since<S`
       answers `reset`. The horizon is in the file, so an erase run by any process resets the
       fronts. Erases are rare and explicit, and a reload is cheap enough. A kept dead row would
       hold the keys an erase frees.
@@ -1189,8 +1198,10 @@ since its sequence.
       their log rows in every commit. It is no commit and cannot
       be undone; readers see no change, since the objects were already dead (but for an
       instance left with no content, erased by reference). What refers to them is erased with
-      them or forgets them (§3 notes, dead rows: erase cascades by reference). A `tag` cell that
-      held an erased tag is cleared in every log row holding it. The erased rows are removed
+      them or forgets them (§3 notes, dead rows: erase cascades by reference); a file hidden in an
+      erased folder goes with it, whatever folder its row shows. A `tag` cell that
+      held an erased tag is cleared, in its row and in every log row holding it: the id of a tag
+      with no row would read as a value. The erased rows are removed
       (§3 notes, dead rows: erase forgets): their keys are free, the counters keep their ids
       from being handed out again, and the same picture found later gets a new id.
     - **Erase commit** (`compaction.erase_commit`, `Project.erase_commit`): removes one commit
@@ -1226,6 +1237,7 @@ The backend follows changes with one `DataFollower` per open project. It reads
 `(sequence.id, erasure.horizon, erasure.count)` in one snapshot after every backend write, and
 on a one-second poll for writes from other processes (plugins, tools). It announces a
 sequence only when it is above the last one it announced. A sequence that goes down, or a
-file replaced by another (another inode), is a reset: every client reloads. A horizon above a
-client's sequence resets that client. A count that moved means the history was rewritten.
+file replaced by another (another inode), is a reset: every client reloads. A horizon that moves
+alone is not announced: `/delta` answers `reset` to the clients below it (rule 4), the others have
+nothing to do. A count that moved means the history was rewritten.
 

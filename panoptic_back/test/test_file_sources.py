@@ -15,7 +15,7 @@ from fastapi.testclient import TestClient
 from panoptic.core.actions.job import CANCELLED, DONE, FAILED, job_status
 from panoptic.core.file_source import iiif_reader
 from panoptic.core.file_source.base import ScanError
-from panoptic.core.file_source.iiif_config import IIIFSourceConfig, masked_metadata
+from panoptic.core.file_source.iiif_config import IIIFAuth, IIIFSourceConfig, masked_metadata
 from panoptic.core.file_source.iiif_reader import IIIFFileSourceReader, IIIFHttp
 from panoptic.core.file_source.local_reader import LocalFileSourceReader
 from panoptic.core.project.project import Project
@@ -44,10 +44,10 @@ def client(project):
 
 class Host:
     """A IIIF host: `docs` (path → JSON document), `images` (path → bytes). `fail`: path → HTTP
-    status. `token`: when set, required as a bearer token."""
+    status. `redirect`: path → URL. `token`: when set, required as a bearer token."""
 
     def __init__(self):
-        self.docs, self.images, self.fail = {}, {}, {}
+        self.docs, self.images, self.fail, self.redirect = {}, {}, {}, {}
         self.token = None
         self.seen: list[tuple[str, dict]] = []
         host = self
@@ -66,7 +66,11 @@ class Host:
                     body = host.images[self.path]
                 else:
                     status = 404
+                if self.path in host.redirect:
+                    status = 302
                 self.send_response(status)
+                if self.path in host.redirect:
+                    self.send_header('Location', host.redirect[self.path])
                 self.send_header('Content-Length', str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
@@ -316,6 +320,50 @@ def test_routes_never_give_the_credentials(project, client, host):
     stored = source(project).metadata
     assert stored['auth']['password'] == 's3cret' and stored['headers'] == {'X-Key': 'k3y'}
     assert masked_metadata({'proxy_url': 'http://u:p@proxy:3128/'}) == {'proxy_url': 'http://***@proxy:3128/'}
+
+
+@pytest.mark.parametrize('root, url, extra, trusted', [
+    ('https://a.org/m', 'https://a.org/i.jpg', None, True),
+    ('https://a.org/m', 'https://A.org:443/i.jpg', None, True),
+    ('https://a.org/m', 'https://a.org:8443/i.jpg', None, False),
+    ('https://a.org/m', 'https://images.a.org/i.jpg', None, True),
+    ('https://a.org/m', 'https://nota.org/i.jpg', None, False),
+    ('https://iiif.a.org/m', 'https://a.org/i.jpg', None, False),
+    ('https://iiif.a.org/m', 'https://a.org/i.jpg', ['a.org'], True),
+    ('https://iiif.a.org/m', 'https://images.a.org/i.jpg', ['a.org'], True),
+    ('https://a.org/m', 'http://a.org/i.jpg', ['a.org'], False),         # in clear
+    ('http://a.org/m', 'https://a.org/i.jpg', None, True),
+    ('', 'https://a.org/i.jpg', [''], False),
+])
+def test_iiif_hosts_that_get_the_credentials(root, url, extra, trusted):
+    assert IIIFSourceConfig(auth_hosts=extra).trusts(url, root) is trusted
+
+
+def test_iiif_credentials_stay_on_the_host_of_the_source(host):
+    """Another host named by the manifest, or reached by a redirect, does not get them."""
+    other = Host()
+    try:
+        host.docs['/m'], other.docs['/i'] = {'id': 'm'}, {'id': 'i'}
+        host.redirect['/away'] = f'{other.url}/i'
+        config = fast(auth=IIIFAuth(type='custom', token='s3cret'),
+                      headers={'X-Key': 'k3y', 'User-Agent': 'mine'})
+        http = IIIFHttp(config, f'{host.url}/m')
+        for url in (f'{host.url}/m', f'{other.url}/i', f'{host.url}/away'):
+            http.get(url)
+        http.close()
+        assert all(h['X-API-Key'] == 's3cret' and h['X-Key'] == 'k3y' and h['User-Agent'] == 'mine'
+                   for _path, h in host.seen) and len(host.seen) == 2
+        assert len(other.seen) == 2
+        for _path, h in other.seen:
+            assert not {'x-api-key', 'x-key'} & {k.lower() for k in h}
+            assert h['User-Agent'] == iiif_reader.HTTP_HEADERS['User-Agent']
+        other.fail['/i'] = 403
+        http = IIIFHttp(config, f'{host.url}/m')
+        with pytest.raises(ScanError, match='does not get its credentials'):
+            http.get_json(f'{other.url}/i')
+        http.close()
+    finally:
+        other.stop()
 
 
 def test_iiif_test_route_says_why(client, host):

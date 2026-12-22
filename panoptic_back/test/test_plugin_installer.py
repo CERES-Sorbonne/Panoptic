@@ -46,7 +46,8 @@ def test_non_cuda_torch_keeps_pip(env, torch):
 
 def _pip_would_install(monkeypatch, *names):
     report = {'install': [{'metadata': {'name': n, 'version': '9'}} for n in names]}
-    monkeypatch.setattr(plugin_installer.subprocess, 'check_output', lambda cmd: json.dumps(report))
+    monkeypatch.setattr(plugin_installer.subprocess, 'run',
+                        lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, json.dumps(report), b''))
 
 
 def test_cuda_torch_without_uv_keeps_pip_when_torch_stays(env, monkeypatch):
@@ -112,7 +113,7 @@ def git(tmp_path, monkeypatch):
 
     monkeypatch.setattr(plugin_installer.requests, 'get', get)
     monkeypatch.setattr(PluginInstaller, '_pip_install_cmd', classmethod(lambda cls: ['pip', 'install']))
-    monkeypatch.setattr(plugin_installer.subprocess, 'check_call', lambda cmd: state['pip'].append(cmd))
+    monkeypatch.setattr(PluginInstaller, '_install', staticmethod(lambda cmd, what: state['pip'].append(cmd)))
     state['installer'] = PluginInstaller(tmp_path / 'home' / 'plugins')
     return state
 
@@ -159,11 +160,11 @@ def test_failed_requirements_put_the_old_version_back(git, monkeypatch):
     git['body'] = _zip({'repo-abc/__init__.py': 'v1'})
     git['installer'].install_from_git(URL)
 
-    def fail(cmd):
-        raise subprocess.CalledProcessError(1, cmd)
-    monkeypatch.setattr(plugin_installer.subprocess, 'check_call', fail)
+    def fail(cmd, what):
+        raise ValueError(f'Could not install {what}')
+    monkeypatch.setattr(PluginInstaller, '_install', staticmethod(fail))
     git['body'] = _zip({'repo-def/__init__.py': 'v2', 'repo-def/requirements.txt': 'nope'})
-    with pytest.raises(subprocess.CalledProcessError):
+    with pytest.raises(ValueError, match='repo/requirements.txt'):
         git['installer'].install_from_git(URL)
     assert _files(git['installer'].plugins_dir) == {'repo/__init__.py': 'v1'}
 
@@ -187,3 +188,12 @@ def test_git_archive_cannot_write_outside(git, tmp_path):
         pass
     outside = [p for p in tmp_path.rglob('evil.py') if git['installer'].plugins_dir not in p.parents]
     assert outside == []
+
+
+def test_a_failed_install_gives_the_end_of_its_output(capsys):
+    script = "print('first'); [print('line', i) for i in range(40)]; print('no such package'); raise SystemExit(3)"
+    with pytest.raises(ValueError) as e:
+        PluginInstaller._install([sys.executable, '-c', script], 'panopticml==999')
+    assert 'panopticml==999' in str(e.value) and str(e.value).endswith('no such package')
+    assert 'first' not in str(e.value) and 'first' in capsys.readouterr().err
+    PluginInstaller._install([sys.executable, '-c', 'print(1)'], 'ok')

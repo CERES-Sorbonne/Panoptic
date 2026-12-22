@@ -28,8 +28,9 @@ state (see *What is logged*).
 - `Delete(table_id, id)` deletes a row; every delete is undoable (layout §3 deletes, rule 8): undo
   brings it back with its owned rows. A folder delete deletes its subfolders and their files,
   each logged (layout §3 notes, deletes); a file source delete deletes its folders the same
-  way. `Delete(CONTENTS, id)` deletes a content: op 3, refused while a file or an instance
-  alive after the commit uses it. Its values go with it as owned rows, its subcontents die with it.
+  way. `Delete(CONTENTS, id)` deletes a content: op 3, with its files; it leaves every instance
+  list, and an instance left empty is deleted (`Writer.remove`). A content whose last file is
+  deleted goes the same way. Its values go with it as owned rows, its subcontents die with it.
 - `Value(property_id, row_id, value, level=None)` sets a cell: `row_id` is the instance or
   content id. `level`, when given, checks the row: `LEVEL_FILE` a root content,
   `LEVEL_SUBCONTENT` a subcontent; None takes any row of the mode. `value` is the API value
@@ -228,8 +229,8 @@ class Value:
 
 @dataclass(frozen=True)
 class TagRow:
-    """Add (`add=True`) or remove one tag row of a `multi_tags` cell, decided inside the write
-    transaction: op 1 when absent, op 3 when present, nothing otherwise."""
+    """Add (`add=True`, op 1) or remove (op 3) one tag row of a `multi_tags` cell. Logged whatever
+    the cell holds: the edit survives the undo of an older one."""
     property_id: int
     row_id: int
     tag_id: int

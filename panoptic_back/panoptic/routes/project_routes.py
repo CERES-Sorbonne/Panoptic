@@ -2,11 +2,11 @@
 from __future__ import annotations
 
 import logging
+import os
 from contextlib import contextmanager
-import sqlite3
 import orjson
 from sys import platform
-from typing import Any, Iterable, Literal, Optional
+from typing import Annotated, Any, Iterable, Literal, Optional
 
 import msgspec
 from anyio import from_thread
@@ -14,7 +14,7 @@ from anyio import from_thread
 from panoptic.core.databases.datadb.api import Adapter
 from fastapi import APIRouter, Body, Depends, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, Field, ValidationError
 from starlette.requests import Request
 from starlette.responses import Response, StreamingResponse
 
@@ -24,7 +24,7 @@ from panoptic.core.databases.data.models import (
 )
 from panoptic.models.models import ProjectSettings
 from panoptic.core.project.project import Project
-from panoptic.core.actions.panel import ActionBusy, JobCancelled
+from panoptic.core.actions.panel import JobCancelled
 from panoptic.core.actions.results import ActionError, action_result
 from panoptic.core.importer.importer import CsvImportError
 from panoptic.core.exporter import ExportError
@@ -34,10 +34,10 @@ from panoptic.models.stream_models import (
     LoadState, StreamChunk, StreamResult, TagCount,
 )
 from panoptic.core.databases.data.system_properties import is_readonly, is_system
-from panoptic.core.databases.entity_schema import OP_CREATE
-from panoptic_datadb.errors import ConflictError, WriteError
+from panoptic.core.databases.entity_schema import OP_CREATE, OP_UPDATE
 from panoptic.core.project.write_group import write_group
-from panoptic.routes.deps import get_project
+from panoptic.routes.deps import MAX_INT, Int, get_project
+from panoptic.routes.errors import refusals
 from panoptic.routes.panoptic_routes import require_allowed_path
 
 project_router = APIRouter(prefix='/projects/{project_id}')
@@ -63,61 +63,18 @@ def _dep(project_id: str) -> Project:
     return get_project(project_id)
 
 
-class _job_errors:
-    """An action that did not run to its end becomes a 409: another one of its group is running,
-    or it was stopped."""
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, exc_type, exc, tb):
-        if exc_type is not None and issubclass(exc_type, ActionBusy):
-            raise HTTPException(409, str(exc)) from exc
-        if exc_type is not None and issubclass(exc_type, JobCancelled):
-            raise HTTPException(409, 'cancelled') from exc
-        return False
-
-
 def _run_action(project: Project, action_id: str, user_id: str | None = None,
                 origin: Any = None, **inputs):
     """Run an action of the backend to its end and return its result (`results.py`)."""
-    with _job_errors():
+    with refusals():
         return project.actions.run(action_id, ActionContext(ui_inputs=inputs), user_id=user_id,
                                    origin=origin).result
 
 
 def _start_action(project: Project, action_id: str, user_id: str | None = None, **inputs):
     """Start an action of the backend and return its job (a `Task`)."""
-    with _job_errors():
+    with refusals():
         return project.actions.start(action_id, ActionContext(ui_inputs=inputs), user_id=user_id)
-
-
-class _write_errors:
-    """A refused write becomes an HTTP error the front shows as a notification (its axios
-    interceptor): 409 for a conflict (undo / redo whose result would break the structure,
-    layout §3 deletes, references), 400 for any other refused write (rule 9). Nothing was
-    written in either case."""
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, exc_type, exc, tb):
-        if exc_type is None:
-            return False
-        if issubclass(exc_type, ConflictError):
-            raise HTTPException(409, f'Refused: {exc}') from exc
-        if issubclass(exc_type, WriteError):
-            raise HTTPException(400, f'Refused: {exc}') from exc
-        if issubclass(exc_type, sqlite3.OperationalError) and _is_lock_error(exc):
-            # another write held data.db past busy_timeout: nothing was written, try again
-            raise HTTPException(503, 'The project is busy with another write, try again',
-                                headers={'Retry-After': '2'}) from exc
-        return False
-
-
-def _is_lock_error(exc: sqlite3.OperationalError) -> bool:
-    msg = str(exc)
-    return 'database is locked' in msg or 'database is busy' in msg
 
 
 _TRACKING_FIELDS = frozenset({'commit_id', 'operation'})
@@ -146,8 +103,6 @@ def _structural_chunks(reader):
     The caller receives the instance count via the StopIteration return value:
         n_inst = yield from _structural_chunks(reader)
     """
-    import os as _os
-
     properties = reader.get_properties()
     property_groups = reader.get_property_groups()
     yield msgspec.json.encode(StreamResult(
@@ -175,8 +130,8 @@ def _structural_chunks(reader):
         for inst in batch:
             f         = file_map.get(inst.file_id)
             full_name = (f.name or '') if f else ''
-            basename  = _os.path.basename(full_name)
-            extension = _os.path.splitext(basename)[1].lstrip('.')
+            basename  = os.path.basename(full_name)
+            extension = os.path.splitext(basename)[1].lstrip('.')
             stream_instances.append(FullInstance(
                 id=inst.id,
                 content_id=inst.content_id,
@@ -326,9 +281,22 @@ def stream_db_state(project: Project = Depends(_dep), connection_id: str | None 
     return StreamingResponse(db_state_lines(project, connection_id), media_type='application/x-ndjson')
 
 
+def _id_list(name: str, value: str | None) -> list[int] | None:
+    """The ids of a comma-separated query parameter, None when it is absent."""
+    if not value:
+        return None
+    try:
+        ids = [int(x) for x in value.split(',') if x]
+    except ValueError:
+        ids = [MAX_INT + 1]
+    if any(abs(i) > MAX_INT for i in ids):
+        raise HTTPException(422, f'{name}: expected ids separated by commas')
+    return ids
+
+
 @project_router.get('/delta')
 def get_delta(
-    since: int,
+    since: Int,
     full_prop_ids: str | None = None,
     point_prop_ids: str | None = None,
     instance_ids: str | None = None,
@@ -353,9 +321,9 @@ def get_delta(
     seen may be erased (layout §7 readers rule 4, `Project.client_caught_up`). When `since` is
     older than the erased dead cells, the answer is `{"reset": true}`: the client reloads.
     """
-    def _parse(s: str | None) -> list[int] | None:
-        return [int(x) for x in s.split(',') if x] if s else None
-
+    full_props = _id_list('full_prop_ids', full_prop_ids)
+    point_props = _id_list('point_prop_ids', point_prop_ids)
+    instances = _id_list('instance_ids', instance_ids)
     with project._data_reader() as reader, reader.snapshot():
         if reader.reader.stale(since):
             # deletes after `since` may have no dead row left (erased at project open or below
@@ -363,15 +331,14 @@ def get_delta(
             return _json({'reset': True})
         result = reader.delta_result(
             since,
-            full_prop_ids=_parse(full_prop_ids),
-            point_prop_ids=_parse(point_prop_ids),
-            instance_ids=_parse(instance_ids),
+            full_prop_ids=full_props,
+            point_prop_ids=point_props,
+            instance_ids=instances,
         )
         if files:
             from panoptic.core.databases.datadb import file_reads
             # same snapshot: the raw delta again (delta_result does not hand it out)
-            raw = reader.get_delta(since, _parse(full_prop_ids), _parse(point_prop_ids),
-                                   _parse(instance_ids))
+            raw = reader.get_delta(since, full_props, point_props, instances)
             result.file_delta = file_reads.file_delta(reader, raw, since)
         if levels:
             from panoptic.core.databases.datadb import file_reads
@@ -437,7 +404,7 @@ def get_tags(project: Project = Depends(_dep)):
 
 
 @project_router.get('/tags/counts')
-def get_tag_counts(property_id: int | None = None, level: str = 'instance',
+def get_tag_counts(property_id: Int | None = None, level: str = 'instance',
                    project: Project = Depends(_dep)):
     """instance (default): `[{tag_id, instance_count, sha1_count}]`; `level=file|subimage`:
     `[{tag_id, count}]`, rows of that level holding each tag."""
@@ -450,13 +417,13 @@ def get_tag_counts(property_id: int | None = None, level: str = 'instance',
 
 
 @project_router.get('/allocate/tags')
-def allocate_tags(n: int = 1, project: Project = Depends(_dep)):
+def allocate_tags(n: Int = 1, project: Project = Depends(_dep)):
     ids = _to_ids(project.allocate_tags(n), n)
     return list(ids)
 
 
 @project_router.get('/allocate/property_groups')
-def allocate_property_groups(n: int = 1, project: Project = Depends(_dep)):
+def allocate_property_groups(n: Int = 1, project: Project = Depends(_dep)):
     ids = _to_ids(project.allocate_property_groups(n), n)
     return list(ids)
 
@@ -494,12 +461,14 @@ class _PathRequest(BaseModel):
 
 
 class _IdRequest(BaseModel):
-    id: int
+    id: Int
 
 
 @project_router.post('/folders')
 def add_folder(req: _PathRequest, project: Project = Depends(_dep)):
     require_allowed_path(req.path)
+    if not os.path.isdir(req.path):
+        raise HTTPException(400, f'{req.path!r} is not a folder')
     _start_action(project, 'import.folder', path=req.path)
     return _json(project.get_folders())
 
@@ -512,10 +481,11 @@ class _IIIFImportRequest(BaseModel):
     url: str
     auth: Optional[dict] = None
     headers: Optional[dict[str, str]] = None
+    auth_hosts: Optional[list[str]] = None # other hosts that get the credentials (see IIIFSourceConfig)
     ssl_verify: Optional[bool] = None
     custom_ca_path: Optional[str] = None   # certificate authority of the host, a PEM file
     proxy_url: Optional[str] = None
-    rate_limit_ms: Optional[int] = None    # least time between two requests to the host
+    rate_limit_ms: Optional[int] = Field(None, ge=0, le=60_000)    # least time between two requests to the host
 
 
 def _iiif_config(req: _IIIFImportRequest):
@@ -592,19 +562,19 @@ def resync_file_source(req: _IdRequest, project: Project = Depends(_dep), user_i
 
 
 @project_router.delete('/folder')
-def delete_folder(folder_id: int, project: Project = Depends(_dep), user_id: str = None):
+def delete_folder(folder_id: Int, project: Project = Depends(_dep), user_id: str = None):
     # the folders, their files and the contents they leave unused leave in one undoable
     # commit of the user (media kept until erase_deleted); instances stay. The frontend
     # full-reloads.
-    with _write_errors():
+    with refusals():
         project.delete_folders([folder_id], author=user_id)
     return {'ok': True, 'reload': True}
 
 
 @project_router.delete('/file_source')
-def delete_file_source(source_id: int, project: Project = Depends(_dep), user_id: str = None):
+def delete_file_source(source_id: Int, project: Project = Depends(_dep), user_id: str = None):
     # one undoable commit, as a folder delete
-    with _write_errors():
+    with refusals():
         project.delete_file_sources([source_id], author=user_id)
     return {'ok': True, 'reload': True}
 
@@ -615,8 +585,8 @@ def get_instances(project: Project = Depends(_dep)):
 
 
 class InstanceValuesRequest(BaseModel):
-    ids: list[int]
-    prop_ids: list[int]
+    ids: list[Int]
+    prop_ids: list[Int]
 
 
 @project_router.post('/instances/values')
@@ -638,7 +608,7 @@ def get_instance_values_batch(
 
 @project_router.get('/instances/column/{prop_id}')
 def get_property_column(
-    prop_id: int,
+    prop_id: Int,
     project: Project = Depends(_dep),
 ):
     """Stream all values for a single property column as batched NDJSON.
@@ -703,7 +673,7 @@ def stream_files_base(project: Project = Depends(_dep)):
 
 
 @project_router.get('/files/column/{prop_id}')
-def get_file_column(prop_id: int, project: Project = Depends(_dep)):
+def get_file_column(prop_id: Int, project: Project = Depends(_dep)):
     """Values of a file property keyed by file id, as batched NDJSON.
 
     Each line: {"file_columns": [{"property_id", "ids", "values"}], "state":
@@ -724,8 +694,8 @@ def get_file_column(prop_id: int, project: Project = Depends(_dep)):
 
 
 class FileValuesRequest(BaseModel):
-    ids: list[int]
-    prop_ids: list[int]
+    ids: list[Int]
+    prop_ids: list[Int]
 
 
 @project_router.post('/files/values')
@@ -740,8 +710,8 @@ def get_file_values_batch(body: FileValuesRequest, project: Project = Depends(_d
 
 
 class _FileValueIn(BaseModel):
-    property_id: int
-    file_id: int
+    property_id: Int
+    file_id: Int
     value: Any = None
 
 
@@ -754,8 +724,6 @@ def write_file_values(req: FileValuesWriteRequest, project: Project = Depends(_d
     """Set values of file properties on file ids, in one undoable commit (as /commit/upsert's
     image_values). `value` null clears the cell; a tag value is a list of tag ids. 400 for an
     unknown file or an instance property, 403 for a read-only property."""
-    from panoptic.core.databases.entity_schema import OP_UPDATE
-
     if not req.values:
         return {'ok': True, 'written': 0}
     existing = _readonly_guard(project, {v.property_id for v in req.values})
@@ -775,13 +743,13 @@ def write_file_values(req: FileValuesWriteRequest, project: Project = Depends(_d
         upsert.sha1_values.setdefault(v.property_id, []).append(
             Sha1Value(property_id=v.property_id, sha1=hashes[v.file_id], value=v.value,
                       commit_id=0, operation=OP_UPDATE))
-    with _write_errors():
+    with refusals():
         project.apply_upsert_commit('ui', upsert, author=user_id)
     return {'ok': True, 'written': len(req.values)}
 
 
 class CreateInstancesRequest(BaseModel):
-    file_ids: list[int]
+    file_ids: list[Int]
 
 
 @project_router.post('/instances/create')
@@ -810,7 +778,7 @@ def create_instances_from_files(req: CreateInstancesRequest, project: Project = 
     commit = UpsertCommit()
     for iid, cid in zip(ids, content_ids):
         commit.instances[iid] = Instance(id=iid, file_id=first.get(cid), sha1=hashes[cid])
-    with _write_errors():
+    with refusals():
         project.apply_upsert_commit('ui', commit, author=user_id)
     return {'ids': ids}
 
@@ -845,7 +813,7 @@ def stream_rows_base(level: str, project: Project = Depends(_dep)):
 
 
 @project_router.get('/rows/{level}/column/{prop_id}')
-def get_rows_column(level: str, prop_id: int, project: Project = Depends(_dep)):
+def get_rows_column(level: str, prop_id: Int, project: Project = Depends(_dep)):
     """Values of one property keyed by row id of the level, batched NDJSON lines
     `{property_id, ids, values, total}` (values as JSON strings). 404 unknown property, 400 a
     property with no cells at that level."""
@@ -863,8 +831,8 @@ def get_rows_column(level: str, prop_id: int, project: Project = Depends(_dep)):
 
 
 class _RowValueIn(BaseModel):
-    property_id: int
-    id: int
+    property_id: Int
+    id: Int
     value: Any = None
 
 
@@ -873,8 +841,8 @@ class RowValuesWriteRequest(BaseModel):
 
 
 class RowValuesReadRequest(BaseModel):
-    ids: list[int]
-    prop_ids: list[int]
+    ids: list[Int]
+    prop_ids: list[Int]
 
 
 @project_router.post('/rows/{level}/values')
@@ -889,7 +857,7 @@ def read_row_values(level: str, req: RowValuesReadRequest, project: Project = De
 
 
 class RowIdsRequest(BaseModel):
-    ids: list[int]
+    ids: list[Int]
 
 
 @project_router.post('/rows/{level}/rows')
@@ -936,7 +904,7 @@ def write_row_values(level: str, req: RowValuesWriteRequest, project: Project = 
         for pid, by_row in cells.items():
             out += plugin_api.value_changes(r, pid, by_row, level)
         return out
-    with _write_errors():
+    with refusals():
         project.commit_changes(build, 'ui', author=user_id)
     return {'ok': True, 'written': len(req.values)}
 
@@ -956,37 +924,37 @@ def get_level_counts(project: Project = Depends(_dep)):
 # ---------------------------------------------------------------------------
 
 class _PropIn(BaseModel):
-    id: int = -1
+    id: Int = -1
     name: Optional[str] = None
     type: Optional[str] = None     # frontend field → DB dtype
     dtype: Optional[str] = None    # also accepted
     mode: Optional[str] = None
-    property_group_id: Optional[int] = None
+    property_group_id: Optional[Int] = None
 
 class _TagIn(BaseModel):
-    id: int = -1
-    property_id: Optional[int] = None  # maps to Tag.list_id
-    parents: list[int] = []
+    id: Int = -1
+    property_id: Optional[Int] = None  # maps to Tag.list_id
+    parents: list[Int] = []
     value: Optional[str] = None
-    color: int = -1
+    color: Int = -1
 
 class _IVIn(BaseModel):
-    property_id: int
-    instance_id: int
+    property_id: Int
+    instance_id: Int
     value: Any = None
 
 class _SVIn(BaseModel):
-    property_id: int
-    content_id: int
+    property_id: Int
+    content_id: Int
     value: Any = None
 
 class _FVIn(BaseModel):
-    property_id: int
-    file_id: int
+    property_id: Int
+    file_id: Int
     value: Any = None
 
 class _PGIn(BaseModel):
-    id: int = -1
+    id: Int = -1
     name: Optional[str] = None
 
 class UpsertRequest(BaseModel):
@@ -999,10 +967,10 @@ class UpsertRequest(BaseModel):
     instances: list[Any] = []  # passthrough — not yet supported
 
 class DeleteRequest(BaseModel):
-    empty_instances: list[int] = []
-    empty_properties: list[int] = []
-    empty_tags: list[int] = []
-    empty_property_groups: list[int] = []
+    empty_instances: list[Int] = []
+    empty_properties: list[Int] = []
+    empty_tags: list[Int] = []
+    empty_property_groups: list[Int] = []
     empty_instance_values: list[_IVIn] = []
     empty_image_values: list[_SVIn] = []
 
@@ -1042,10 +1010,21 @@ def _system_guard(project: Project, ids: Iterable[int],
     return existing
 
 
+def _content_hashes(project: Project, values: list[_SVIn]) -> dict[int, str]:
+    """The hash of each content `values` name. 400 for an unknown content."""
+    wanted = {v.content_id for v in values}
+    if not wanted:
+        return {}
+    with project._data_reader() as reader:
+        hashes = reader.reader.content_hashes(wanted)
+    unknown = sorted(wanted - set(hashes))
+    if unknown:
+        raise HTTPException(400, f'Unknown contents: {unknown[:20]}')
+    return hashes
+
+
 @project_router.post('/commit/upsert')
 def upsert_commit_route(req: UpsertRequest, project: Project = Depends(_dep), user_id: str = None):
-    from panoptic.core.databases.entity_schema import OP_CREATE, OP_UPDATE
-
     upsert = UpsertCommit()
     prop_id_map: dict[int, int] = {}
 
@@ -1062,6 +1041,10 @@ def upsert_commit_route(req: UpsertRequest, project: Project = Depends(_dep), us
     touched.update(v.property_id for v in req.image_values)
     touched.update(v.property_id for v in req.file_values)
     existing_props = _readonly_guard(project, (i for i in touched if i is not None and i >= 0))
+
+    unknown = sorted(p.id for p in upd_props if p.id not in existing_props)
+    if unknown:   # new properties come with a negative id
+        raise HTTPException(404, f'Property {unknown[0]} not found')
 
     # The front shows ungrouped properties under display groups with negative ids (DEFAULT -1,
     # METADATA -2) and sends them back: a negative group not created by this request is no group.
@@ -1085,17 +1068,17 @@ def upsert_commit_route(req: UpsertRequest, project: Project = Depends(_dep), us
     for p in upd_props:
         # Merge onto the stored row: a partial update must not wipe fields the client
         # did not send (notably access / system_key / tag_list_id).
-        old = existing_props.get(p.id)
+        old = existing_props[p.id]
         upsert.properties[p.id] = Property(
             id=p.id,
-            dtype=p.type or p.dtype or (old.dtype if old else None) or 'text',
-            mode=p.mode or (old.mode if old else None) or 'sha1',
-            name=p.name if p.name is not None else (old.name if old else ''),
-            access=(old.access if old else None) or 'write',
-            tag_list_id=(old.tag_list_id if old else p.id),
-            system_key=old.system_key if old else None,
+            dtype=p.type or p.dtype or old.dtype or 'text',
+            mode=p.mode or old.mode or 'sha1',
+            name=p.name if p.name is not None else old.name,
+            access=old.access or 'write',
+            tag_list_id=old.tag_list_id,
+            system_key=old.system_key,
             property_group_id=(_group(p.property_group_id) if p.property_group_id is not None
-                               else (old.property_group_id if old else None)),
+                               else old.property_group_id),
             commit_id=0, operation=OP_UPDATE,
         )
 
@@ -1117,11 +1100,20 @@ def upsert_commit_route(req: UpsertRequest, project: Project = Depends(_dep), us
             value=t.value or '', color=t.color,
             commit_id=0, operation=OP_CREATE,
         )
+    # An id >= 0 is an existing tag, or a new one at an id of /allocate/tags. The fields left
+    # out of an update keep their value.
+    partial = {t.id for t in upd_tags if t.value is None
+               or not {'property_id', 'parents', 'color'} <= t.model_fields_set}
+    stored = {t.id: t for t in project.get_tags() if t.id in partial} if partial else {}
     for t in upd_tags:
+        old, given = stored.get(t.id), t.model_fields_set
         list_id = prop_id_map.get(t.property_id, t.property_id)
         upsert.tags[t.id] = Tag(
-            id=t.id, list_id=list_id, parents=_parents(t),
-            value=t.value or '', color=t.color,
+            id=t.id,
+            list_id=old.list_id if old and list_id is None else list_id,
+            parents=old.parents if old and 'parents' not in given else _parents(t),
+            value=old.value if old and t.value is None else t.value or '',
+            color=old.color if old and 'color' not in given else t.color,
             commit_id=0, operation=OP_UPDATE,
         )
 
@@ -1134,13 +1126,7 @@ def upsert_commit_route(req: UpsertRequest, project: Project = Depends(_dep), us
         )
 
     # Content values, by content id (grouped by property_id for UpsertCommit)
-    if req.image_values:
-        wanted = {sv.content_id for sv in req.image_values}
-        with project._data_reader() as reader:
-            hashes = reader.reader.content_hashes(wanted)
-        unknown = sorted(wanted - set(hashes))
-        if unknown:
-            raise HTTPException(400, f'Unknown contents: {unknown[:20]}')
+    hashes = _content_hashes(project, req.image_values)
     for sv in req.image_values:
         pid = prop_id_map.get(sv.property_id, sv.property_id)
         upsert.sha1_values.setdefault(pid, []).append(
@@ -1165,7 +1151,7 @@ def upsert_commit_route(req: UpsertRequest, project: Project = Depends(_dep), us
 
     if (upsert.properties or upsert.tags or upsert.instance_values
             or upsert.sha1_values or upsert.file_values or upsert.property_groups):
-        with _write_errors():
+        with refusals():
             project.apply_upsert_commit('ui', upsert, author=user_id)
 
     return {
@@ -1197,13 +1183,27 @@ def delete_commit_route(req: DeleteRequest, project: Project = Depends(_dep), us
     touched.update(v.property_id for v in req.empty_image_values)
     _readonly_guard(project, (i for i in touched if i is not None), existing)
 
-    # One user action, one undoable commit: the instances (with the images left unused)
-    # and the properties, tags and groups. The frontend full-reloads after an instance delete:
-    # it cannot drop instances from a delta.
+    # A cleared cell is a null value
+    cleared = UpsertCommit()
+    for iv in req.empty_instance_values:
+        cleared.instance_values.setdefault(iv.property_id, []).append(
+            InstanceValue(property_id=iv.property_id, instance_id=iv.instance_id, value=None,
+                          commit_id=0, operation=OP_UPDATE))
+    hashes = _content_hashes(project, req.empty_image_values)
+    for sv in req.empty_image_values:
+        cleared.sha1_values.setdefault(sv.property_id, []).append(
+            Sha1Value(property_id=sv.property_id, sha1=hashes[sv.content_id], value=None,
+                      commit_id=0, operation=OP_UPDATE))
+
+    # One user action, one undo unit: the cleared cells, then the instances (with the images left
+    # unused) and the properties, tags and groups. The frontend full-reloads after an instance
+    # delete: it cannot drop instances from a delta.
     commit = DeleteCommit(instances=set(req.empty_instances), properties=set(req.empty_properties),
                           tags=set(req.empty_tags), property_groups=set(req.empty_property_groups))
-    with _write_errors():
-        project.apply_delete_commit('ui', commit, author=user_id)
+    with refusals(), write_group() as group:
+        if cleared.instance_values or cleared.sha1_values:
+            project.apply_upsert_commit('ui', cleared, author=user_id, group=group)
+        project.apply_delete_commit('ui', commit, author=user_id, group=group)
     return {'ok': True, 'reload': bool(req.empty_instances)}
 
 
@@ -1220,7 +1220,7 @@ def undo_route(project: Project = Depends(_dep), user_id: str = None):
     are never touched: selective undo is per-author (layout §7 rule 6). A deleted row keeps its
     unique key while undo can bring it back, so an undo does not break one; a result the
     writer still refuses answers 409 (ConflictError), nothing written."""
-    with _write_errors():
+    with refusals():
         commit = project.undo(author=user_id)
     if commit is None:
         raise HTTPException(400, 'Nothing to undo')
@@ -1234,7 +1234,7 @@ def redo_route(project: Project = Depends(_dep), user_id: str = None):
     A commit the caller superseded with a later edit is no longer on the redo stack — that
     branch ended when they edited again (layout §7 rule 6). A conflicting redo is refused with
     409, as undo."""
-    with _write_errors():
+    with refusals():
         commit = project.redo(author=user_id)
     if commit is None:
         raise HTTPException(400, 'Nothing to redo')
@@ -1271,12 +1271,12 @@ def get_history(project: Project = Depends(_dep), user_id: str = None, scope: st
 # ---------------------------------------------------------------------------
 
 class _CommitActiveRequest(BaseModel):
-    id: int
+    id: Int
     active: bool
 
 
 @project_router.get('/commits')
-def get_commits_route(project: Project = Depends(_dep), limit: int = 500):
+def get_commits_route(project: Project = Depends(_dep), limit: Int = 500):
     """Full commit timeline (newest first), each carrying id/source/timestamp/active/author.
 
     Commit is an ``array_like`` msgspec struct, so it must be serialized as named fields here
@@ -1293,7 +1293,7 @@ def get_commits_route(project: Project = Depends(_dep), limit: int = 500):
 def set_commit_active_route(req: _CommitActiveRequest, project: Project = Depends(_dep)):
     """Toggle a single commit on/off (non-sequential undo). Grid refreshes via db_update.
     A conflicting toggle is refused with 409, as undo."""
-    with _write_errors():
+    with refusals():
         project.set_commit_active(req.id, req.active)
     return {'ok': True}
 
@@ -1301,7 +1301,7 @@ def set_commit_active_route(req: _CommitActiveRequest, project: Project = Depend
 @project_router.post('/compact')
 def compact_route(req: _IdRequest, project: Project = Depends(_dep)):
     """Fold all commits up to and including req.id into the frozen baseline (irreversible)."""
-    with _write_errors():
+    with refusals():
         project.compact(req.id)
     return {'ok': True}
 
@@ -1314,7 +1314,7 @@ class _DataActionRequest(BaseModel):
 def data_action_route(req: _DataActionRequest, project: Project = Depends(_dep), user_id: str = None):
     """Run one Settings › Data action to its end; `/data/action_progress` shows its steps
     meanwhile. deleteAll is one undoable commit; eraseDeleted is not undoable."""
-    with _write_errors(), _job_errors():
+    with refusals():
         return project.run_data_action(req.kind, author=user_id)
 
 
@@ -1330,7 +1330,7 @@ def data_action_progress_route(project: Project = Depends(_dep)):
 
 def _content_of(project: Project, key: str) -> int:
     """The content id an image URL names. 404 when it is not a content id."""
-    if not key.isdigit():
+    if not key.isdecimal() or int(key) > MAX_INT:
         raise HTTPException(404, f'Image {key} not found')
     return int(key)
 
@@ -1342,7 +1342,7 @@ THUMB_HEADERS = {'Cache-Control': 'private, max-age=3600'}
 
 
 @project_router.get('/image/by_size/{key:path}')
-async def get_image_by_size(key: str, size: int | None = None, project: Project = Depends(_dep)):
+async def get_image_by_size(key: str, size: Int | None = None, project: Project = Depends(_dep)):
     """Serve a stored thumbnail of a content (by content id). size=N picks the best fit; omit
     for the largest available.
 
@@ -1456,9 +1456,9 @@ def dismiss_finished_tasks(project: Project = Depends(_dep)):
 # ---------------------------------------------------------------------------
 
 class ActionContextRequest(BaseModel):
-    instance_ids: list[int] | None = None
-    file_ids: list[int] | None = None   # contents (`contents.id`, the API's files) selected at the file level
-    subimage_ids: list[int] | None = None   # subimages selected at the subimage level
+    instance_ids: list[Int] | None = None
+    file_ids: list[Int] | None = None   # contents (`contents.id`, the API's files) selected at the file level
+    subimage_ids: list[Int] | None = None   # subimages selected at the subimage level
     group_name: str | None = None
     ui_inputs: dict = {}
 
@@ -1495,7 +1495,7 @@ def execute_action(req: ExecuteActionRequest, request: Request, project: Project
         raise HTTPException(404, f'Action {req.function!r} not found')
     ctx = action_context(project, req.context)
     try:
-        with _job_errors():
+        with refusals():
             job = project.actions.start(req.function, ctx, user_id=user_id)
         if job.job.queued:
             return ActionResult(task_id=job.id)
@@ -1597,6 +1597,7 @@ def get_ui_data(key: str, project: Project = Depends(_dep), user_id: str = 'defa
 
 @project_router.post('/ui_data')
 def set_ui_data(req: UiDataRequest, project: Project = Depends(_dep), user_id: str = 'default'):
+    """Store a value under a key; null forgets the key."""
     from panoptic.core.databases.project.models import UserDefaults
     project.set_user_defaults(UserDefaults(user_id=user_id, key=req.key, data=req.data))
     return {'ok': True}
@@ -1616,12 +1617,12 @@ def set_ui_data_bulk(data: dict, project: Project = Depends(_dep), user_id: str 
 
 class _CreateTabRequest(BaseModel):
     id: str
-    state: Any
+    state: dict
     selection: Optional[list] = None
 
 
 class _UpdateTabStateRequest(BaseModel):
-    state: Any
+    state: dict
 
 
 @project_router.get('/tabs')
@@ -1681,7 +1682,7 @@ def list_maps(project: Project = Depends(_dep)):
 
 
 @project_router.get('/map/{map_id}')
-def get_map(map_id: int, project: Project = Depends(_dep)):
+def get_map(map_id: Int, project: Project = Depends(_dep)):
     maps = project.get_maps(id=map_id)
     if not maps:
         raise HTTPException(404, f'Map {map_id} not found')
@@ -1689,13 +1690,13 @@ def get_map(map_id: int, project: Project = Depends(_dep)):
 
 
 @project_router.delete('/map')
-def delete_map(map_id: int, project: Project = Depends(_dep)):
+def delete_map(map_id: Int, project: Project = Depends(_dep)):
     project.delete_map(map_id)
     return {'ok': True}
 
 
 @project_router.get('/atlas/{atlas_id}')
-def get_atlas(atlas_id: int, project: Project = Depends(_dep)):
+def get_atlas(atlas_id: Int, project: Project = Depends(_dep)):
     atlases = project.get_image_atlases(id=atlas_id)
     if not atlases:
         return Response(b'null', media_type='application/json')
@@ -1725,7 +1726,7 @@ def generate_atlas(project: Project = Depends(_dep)):
 
 
 @project_router.get('/atlas_sheet/{atlas_id}/{sheet_nb}')
-def get_atlas_sheet(atlas_id: int, sheet_nb: int, v: Optional[int] = None, project: Project = Depends(_dep)):
+def get_atlas_sheet(atlas_id: Int, sheet_nb: Int, v: Optional[Int] = None, project: Project = Depends(_dep)):
     path = project.folder / 'atlas' / f'{atlas_id}_{sheet_nb}.png'
     if not path.exists():
         raise HTTPException(404, f'Atlas sheet {atlas_id}/{sheet_nb} not found')
@@ -1740,7 +1741,7 @@ def get_vector_types(project: Project = Depends(_dep)):
 
 
 @project_router.post('/dendro/tree')
-def dendro_tree(vector_type_id: int, force: bool = False, job: str | None = None,
+def dendro_tree(vector_type_id: Int, force: bool = False, job: str | None = None,
                 body: bytes = Body(b'', media_type='application/octet-stream'),
                 project: Project = Depends(_dep)):
     """Build (or read from the cache) the tree of the content ids in the body (int32
@@ -1777,8 +1778,8 @@ def dendro_cancel(req: _DendroCancelRequest, project: Project = Depends(_dep)):
 
 class _DendroScoreRequest(BaseModel):
     key: str
-    pos: list[tuple[int, int]]
-    neg: list[tuple[int, int]] = []
+    pos: list[tuple[Int, Int]]
+    neg: list[tuple[Int, Int]] = []
 
 
 @project_router.post('/dendro/score')
@@ -1794,19 +1795,10 @@ def get_vector_stats(project: Project = Depends(_dep)):
     return _json(_run_action(project, 'count.vectors').values)
 
 
-# ---------------------------------------------------------------------------
-# Settings  (V2 stores no custom settings yet — defaults always returned)
-# ---------------------------------------------------------------------------
-
-@project_router.get('/settings')   # TODO: needs testing
+@project_router.get('/settings')
 def get_settings(project: Project = Depends(_dep)):
+    """The default settings: a project stores none."""
     return ProjectSettings()
-
-
-@project_router.post('/settings')  # TODO: needs testing
-def post_settings(settings: ProjectSettings, project: Project = Depends(_dep)):
-    # V2 does not yet persist per-project settings; echo back what was received.
-    return settings
 
 
 # ---------------------------------------------------------------------------
@@ -1814,11 +1806,12 @@ def post_settings(settings: ProjectSettings, project: Project = Depends(_dep)):
 # ---------------------------------------------------------------------------
 
 class _ImageTypeRequest(BaseModel):
-    id: int = -1
+    id: Int = -1
     name: str
-    format: str
-    width: Optional[int] = None
-    height: Optional[int] = None
+    # what an import can write: another format would make every image of an import fail
+    format: Literal['jpeg', 'jpg', 'png', 'webp']
+    width: Optional[int] = Field(None, ge=1, le=16_383)    # the largest side of a webp
+    height: Optional[int] = Field(None, ge=1, le=16_383)
     auto_gen: bool = True
 
 
@@ -1837,19 +1830,21 @@ def upsert_image_type(req: _ImageTypeRequest, project: Project = Depends(_dep)):
     )
     if req.id < 0:
         image_type = project.add_image_type(image_type)
+    elif not any(t.id == req.id for t in project.get_image_types()):
+        raise HTTPException(404, f'Image type {req.id} not found')
     else:
         project.upsert_image_type(image_type)
     return _json(_db_to_dict(image_type))
 
 
 @project_router.delete('/image_types/{type_id}')
-def delete_image_type(type_id: int, project: Project = Depends(_dep)):
+def delete_image_type(type_id: Int, project: Project = Depends(_dep)):
     project.delete_image_type(type_id)
     return {'ok': True}
 
 
 class _GenerateImagesRequest(BaseModel):
-    type_ids: Optional[list[int]] = None
+    type_ids: Optional[list[Int]] = None
 
 
 @project_router.post('/image_types/generate')
@@ -1869,14 +1864,12 @@ def get_image_stats(project: Project = Depends(_dep)):
 # ---------------------------------------------------------------------------
 
 class _TagMergeRequest(BaseModel):
-    tag_ids: list[int]
+    tag_ids: list[Int]
 
 
-@project_router.post('/tags/merge')  # TODO: needs testing
+@project_router.post('/tags/merge')
 def merge_tags_route(req: _TagMergeRequest, project: Project = Depends(_dep), user_id: str = None):
-    from panoptic.core.databases.entity_schema import OP_UPDATE, OP_CREATE
-
-    tag_ids = req.tag_ids
+    tag_ids = list(dict.fromkeys(req.tag_ids))
     if len(tag_ids) < 2:
         raise HTTPException(400, 'Select at least 2 tags to merge')
 
@@ -1893,6 +1886,9 @@ def merge_tags_route(req: _TagMergeRequest, project: Project = Depends(_dep), us
     list_id = main_tag.list_id
     if not all(tag_map.get(tid) and tag_map[tid].list_id == list_id for tid in tag_ids):
         raise HTTPException(400, 'All tags must belong to the same property')
+    existing = {p.id: p for p in project.get_properties()}
+    props = [p for p in existing.values() if p.tag_list_id == list_id]
+    _readonly_guard(project, [p.id for p in props], existing)
 
     # Update main tag: union of all merged parents, excluding the removed set
     all_parent_ids = {
@@ -1929,9 +1925,7 @@ def merge_tags_route(req: _TagMergeRequest, project: Project = Depends(_dep), us
     # Tag properties store values in the tag-specific tables (one row per tag
     # assignment) rather than the generic value tables, so we must query
     # get_sha1_tag_values / get_instance_tag_values.
-    props = project.get_properties()
-    prop  = next((p for p in props if p.tag_list_id == list_id), None)
-    if prop:
+    for prop in props:
         if prop.mode == 'sha1':
             sha1_tags: dict[str, set] = {}
             for row in project.get_sha1_tag_values(property_id=prop.id, operation=OP_CREATE):
@@ -1958,7 +1952,7 @@ def merge_tags_route(req: _TagMergeRequest, project: Project = Depends(_dep), us
                 )
 
     # one undo unit: both commits share one group_id
-    with _write_errors(), write_group() as group:
+    with refusals(), write_group() as group:
         if upsert.tags or upsert.instance_values or upsert.sha1_values:
             project.apply_upsert_commit('ui', upsert, author=user_id, group=group)
         project.apply_delete_commit('ui', DeleteCommit(tags=removed_ids), author=user_id,
@@ -1987,7 +1981,7 @@ def merge_tags_route(req: _TagMergeRequest, project: Project = Depends(_dep), us
 # Vectors — info / delete / default
 # ---------------------------------------------------------------------------
 
-@project_router.get('/vectors_info')   # TODO: needs testing
+@project_router.get('/vectors_info') 
 def get_vectors_info(project: Project = Depends(_dep)):
     vector_types = project.get_vector_types()
     # Retrieve the stored default vector id (None if never set)
@@ -1996,17 +1990,19 @@ def get_vectors_info(project: Project = Depends(_dep)):
     return _json({'vector_types': vector_types, 'default_vector_id': default_id})
 
 
-@project_router.post('/delete_vector_type')  # TODO: needs testing
+@project_router.post('/delete_vector_type')
 def delete_vector_type_route(req: _IdRequest, project: Project = Depends(_dep)):
     project.delete_vector_type(req.id)
     return _json(project.get_vector_types())
 
 
-@project_router.post('/default_vectors')  # TODO: needs testing
+@project_router.post('/default_vectors')
 def set_default_vectors(req: _IdRequest, project: Project = Depends(_dep)):
     from panoptic.core.databases.project.models import UserDefaults
-    project.set_user_defaults(UserDefaults(user_id='system', key='default_vector_id', data=req.id))
     vector_types = project.get_vector_types()
+    if not any(t.id == req.id for t in vector_types):
+        raise HTTPException(404, f'Vector type {req.id} not found')
+    project.set_user_defaults(UserDefaults(user_id='system', key='default_vector_id', data=req.id))
     return _json({'vector_types': vector_types, 'default_vector_id': req.id})
 
 
@@ -2017,12 +2013,12 @@ def set_default_vectors(req: _IdRequest, project: Project = Depends(_dep)):
 class _ImportParseRequest(BaseModel):
     relative: bool = False
     properties: dict[str, Any] = {}
-    exclude: list[int] = []
+    exclude: list[Int] = []
     ignore_empty: bool = False      # key id: an empty cell keeps the value instead of clearing it
 
 
 class _ImportConfirmRequest(BaseModel):
-    exclude: list[int] = []
+    exclude: list[Int] = []
     properties: dict[str, Any] = {}   # col_index_str → {id, name, dtype, mode}
     relative: bool = False
     ignore_empty: bool = False
@@ -2073,7 +2069,7 @@ def import_confirm(req: _ImportConfirmRequest, project: Project = Depends(_dep),
 @project_router.post('/import/tags')
 async def import_tags(
     file: UploadFile,
-    property_id: int = Form(...),
+    property_id: Annotated[int, Form(ge=-MAX_INT - 1, le=MAX_INT)],
     project: Project = Depends(_dep),
 ):
     """Import a tag hierarchy CSV (name; color; parents) into a tag property."""
@@ -2081,7 +2077,7 @@ async def import_tags(
                for p in project.get_properties()):
         raise HTTPException(400, f'Property {property_id} is not a tag property')
     content = await file.read()
-    with _import_errors(), _write_errors():
+    with _import_errors(), refusals():
         project.importer.import_tags(content, property_id)
     return _json(project.get_tags())
 
@@ -2092,12 +2088,12 @@ async def import_tags(
 
 class _ExportRequest(BaseModel):
     name: str | None = None
-    images: list[int] | None = None        # instance ids to export; None = all
-    properties: list[int] = []
+    images: list[Int] | None = None        # instance ids to export; None = all
+    properties: list[Int] = []
     export_images: bool = False
     key: str = 'id'
     level: str = 'instance'                # 'file': one row per file, key file_id
-    file_ids: list[int] | None = None      # level file: files to export; None = all
+    file_ids: list[Int] | None = None      # level file: files to export; None = all
     file_id_column: bool = False           # level instance: add the cover file's id
 
 

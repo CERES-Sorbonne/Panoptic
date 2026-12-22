@@ -6,8 +6,9 @@ processes). `check()` reads the file's change state and emits one event when it 
 the last check.
 
 - `DataFollower` follows data.db: every in-process write also calls `check()` once its
-  connection closed. The state is the last sequence and the `erasure` row, read in one
-  snapshot; the event a `DataChange`.
+  connection closed. The state is the last sequence and `erasure.count`, read in one snapshot;
+  the event a `DataChange`. `erasure.horizon` is not followed: it says which clients must reload,
+  by their own sequence, and `/delta` answers each one (`Reader.stale`).
 - `VectorsFollower` follows vectors.db: the state is the `changes` counter that every write of
   vector types or vectors moves (`vectors.create.CHANGES_TABLE_SQL`); the event a
   `VectorsChange`.
@@ -33,9 +34,10 @@ POLL_INTERVAL = 1.0
 
 @dataclass(frozen=True)
 class DataChange:
-    """`sequence`: the last sequence handed out. `reset`: clients must reload (an erase removed
-    rows the delta cannot give, or the file was replaced or went back). `rewritten`: an erase
-    removed or rewrote log or commit rows (the history changed)."""
+    """`sequence`: the last sequence handed out. `reset`: every client must reload (the file was
+    replaced or went back). `rewritten`: an erase removed or rewrote log or commit rows (the
+    history changed). An erase that changes what clients see takes a sequence: they ask for the
+    delta, and `/delta` answers `reset`."""
     sequence: int
     reset: bool = False
     rewritten: bool = False
@@ -162,21 +164,21 @@ class DataFollower(_Follower):
         self._identity = self._file_identity()
         self._conn = open_data_db(self.path, create=False, upgrade=False, check_same_thread=False)
 
-    def _read(self) -> tuple[int, int, int]:
-        """(sequence, erasure horizon, erasure count)."""
+    def _read(self) -> tuple[int, int]:
+        """(sequence, erasure count)."""
         reader = Reader(self._conn)
         with reader.snapshot() as seq:
-            horizon, count = reader.erasure()
-        return (seq, horizon, count)
+            _horizon, count = reader.erasure()
+        return (seq, count)
 
     def _compare(self) -> DataChange | None:
         replaced = self._conn is None or self._file_identity() != self._identity
         if replaced:
             self._open()
-        seq, horizon, count = self._read()
-        last_seq, last_horizon, last_count = self._state
-        self._state = (seq, horizon, count)
-        reset = replaced or horizon > last_horizon or seq < last_seq
+        seq, count = self._read()
+        last_seq, last_count = self._state
+        self._state = (seq, count)
+        reset = replaced or seq < last_seq
         rewritten = count != last_count
         if not (reset or rewritten or seq > last_seq):
             return None

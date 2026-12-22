@@ -817,16 +817,18 @@ def test_a_compaction_past_an_undone_import_strips_its_contents_from_later_insta
 
 
 def test_an_erase_that_changes_alive_rows_takes_a_sequence_and_resets(db):
-    """Gap 1: an erase that removes or rewrites rows readers see (here a property alive whose
+    """An erase that removes or rewrites rows readers see (here a property alive whose
     tag list is erased loses `tag_list_id`; an emptied instance or an alive file of an erased
     folder likewise) has no dead row for the delta: it takes a sequence and raises
-    `erasure.horizon` to it before committing. An erase of dead rows only takes none.
-    Both move `erasure.count`."""
+    `erasure.horizon` to it before committing. An erase of dead rows only takes none: it raises
+    the horizon to the sequence of their deletes, which a client behind them can no longer learn
+    from a delta. Both move `erasure.count`."""
     r = Reader(db.conn)
     db.commit(Delete(INSTANCES, 3))
     seq = r.sequence()
     assert compaction.erase_deleted(db.conn).count == 1
-    assert r.erasure() == (0, 1) and r.sequence() == seq
+    assert r.erasure() == (seq, 1) and r.sequence() == seq
+    assert r.stale(seq - 1) and not r.stale(seq)
     db.commit(Delete(TAG_LISTS, db.LIST_A))
     seq = r.sequence()
     assert compaction.erase_deleted(db.conn).count == 1
@@ -851,3 +853,59 @@ def test_erasure_count_moves_on_every_erase_and_not_on_a_no_op(db):
     assert compaction.compact(db.conn, top.id) is None and r.erasure()[1] == folded
     db.check()
 
+
+
+# ---------------------------------------------------------------------------------------------
+# erased tags and the `tag` cells that hold them
+
+@pytest.mark.parametrize('compacted', [False, True])
+@pytest.mark.parametrize('what', ['tag', 'list'])
+@pytest.mark.parametrize('prop, tag, tag_list', [('MONO', 'M1', 'LIST_M'), ('IMG_MONO', 'I1', 'LIST_I')])
+def test_an_erased_tag_leaves_the_tag_cells(db, prop, tag, tag_list, what, compacted):
+    pid = getattr(db, prop)
+    db.set(pid, 1, getattr(db, tag))
+    done = db.delete(TAGS, getattr(db, tag)) if what == 'tag' else db.delete(TAG_LISTS, getattr(db, tag_list))
+    if compacted:
+        compaction.compact(db.conn, done.id)
+    assert compaction.erase_deleted(db.conn).count >= 1
+    assert db.value(pid, 1) is None
+    db.check()
+
+
+def test_erasing_the_commit_that_made_a_tag_clears_its_cells(db):
+    made = db.commit(Create(TAGS, -1, {'list_id': db.LIST_M, 'value': 'new'}), author='a')
+    tag = made.new_ids[(TAGS, -1)]
+    db.set(db.MONO, 1, tag)
+    assert compaction.erase_commit(db.conn, made.id)
+    assert db.value(db.MONO, 1) is None and tag not in db.tag_ids()
+
+
+def test_clear_lost_tag_cells(db):
+    """Cells and log rows naming a tag with neither a row nor a log row are cleared, the others
+    stay; a client from before loads again."""
+    db.set(db.MONO, 1, db.M1)
+    db.set(db.MONO, 2, db.M2)
+    db.conn.execute("DELETE FROM tags WHERE id = ?", (db.M1,))
+    db.conn.execute("DELETE FROM entity_log WHERE table_id = ? AND k1 = ?", (TAGS, db.M1))
+    db.conn.commit()
+    r = Reader(db.conn)
+    seq = r.sequence()
+    assert compaction.clear_lost_tag_cells(db.conn) == 2   # the cell, its log row
+    assert (db.value(db.MONO, 1), db.value(db.MONO, 2)) == (None, db.M2)
+    assert r.stale(seq)
+    assert compaction.clear_lost_tag_cells(db.conn) == 0
+
+
+def test_erase_takes_a_file_hidden_in_the_erased_folder(db):
+    """A file moved out of a folder; the folder deleted, then the move undone: the file is back in
+    a deleted folder, so it is not shown, and the erase of the folder takes it."""
+    _c, ids = import_tree(db, n=1)
+    file = db.commit(Create(FILES, -1, {'folder_id': ids['sub'], 'content_id': ids['contents'][0],
+                                        'name': 'x.jpg'})).new_ids[(FILES, -1)]
+    db.commit(Update(FILES, file, {'folder_id': ids['root']}), author='u2')
+    db.delete(FOLDERS, ids['sub'])
+    db.undo('u2')
+    db.check()
+    compaction.erase_deleted(db.conn)
+    db.check()
+    assert one(db, "SELECT COUNT(*) FROM files WHERE id = ?", file) == 0

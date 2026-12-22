@@ -28,6 +28,8 @@ class ProjectFlags(msgspec.Struct, array_like=True):
     #: dropped the erased contents. Still set at open (a stop in between), the project removes
     #: from both files every content data.db no longer holds.
     erase_pending: bool = False
+    #: `compaction.clear_lost_tag_cells` ran on data.db (once per project, at open).
+    tag_cells_checked: bool = False
 
 
 class TabData(msgspec.Struct, array_like=True):

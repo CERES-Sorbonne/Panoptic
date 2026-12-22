@@ -1,7 +1,6 @@
 """Panoptic-level routes — project/plugin registry and filesystem helpers."""
 from __future__ import annotations
 
-import glob
 import os
 import pathlib
 import sys
@@ -34,6 +33,8 @@ def _json(obj) -> Response:
 
 
 def require_allowed_path(path: str) -> None:
+    if '\0' in path:
+        raise HTTPException(400, 'Not a path')
     if not is_allowed_path(path):
         raise HTTPException(403, f'{path} is outside the allowed data paths')
 
@@ -142,6 +143,7 @@ def get_user_data_route(key: str, request: Request):
 @panoptic_router.post('/user_data')
 def set_user_data_route(req: UserDataRequest, request: Request):
     from panoptic.core.databases.panoptic.models import UserData
+    # null forgets the key
     get_panoptic().db.set_user_data(UserData(user_id=_request_user_id(request), key=req.key, data=req.data))
     return {'ok': True}
 
@@ -244,7 +246,10 @@ def update_project_route(req: ProjectUpdateRequest, background_tasks: Background
 
 @panoptic_router.post('/delete_project')
 def delete_project_route(req: ProjectDeleteRequest, background_tasks: BackgroundTasks):
-    get_panoptic().delete_project(req.id, delete_files=req.delete_files)
+    try:
+        get_panoptic().delete_project(req.id, delete_files=req.delete_files)
+    except ValueError as e:
+        raise HTTPException(404, str(e))
     background_tasks.add_task(get_server()._emit_update_projects)
     return _json(get_panoptic().get_projects_state())
 
@@ -312,18 +317,15 @@ def get_image_file(file_path: str):
 # ---------------------------------------------------------------------------
 
 def _images_in_folder(folder_path: str) -> list[str]:
-    types = ('*.jpg', '*.jpeg', '*.png', '*.gif', '*.bmp', '*.tif', '*.tiff')
-    files = []
-    for t in types:
-        files.extend(glob.glob(os.path.join(folder_path, t)))
-    return files
+    try:
+        names = os.listdir(folder_path)
+    except OSError:   # an unplugged or protected folder
+        return []
+    return [os.path.join(folder_path, n) for n in names if n.lower().endswith(IMAGE_EXTENSIONS)]
 
 
 def _list_contents(full_path: str = '/') -> dict:
-    paths = [
-        os.path.join(full_path, p) if full_path != '/' else full_path + p
-        for p in os.listdir(full_path)
-    ]
+    paths = [os.path.join(full_path, p) for p in os.listdir(full_path)]
     # No per-subfolder image count: it lists every child folder, which can take
     # seconds when one is large or on a slow volume (symlink to a USB/exFAT drive).
     directories = [
@@ -338,7 +340,8 @@ def _list_contents(full_path: str = '/') -> dict:
         {'path': p, 'name': pathlib.Path(p).name}
         for p in paths if os.path.isfile(p)
     ]
-    return {'images': _images_in_folder(full_path)[:40], 'directories': directories, 'files': files}
+    images = [p for p in paths if p.lower().endswith(IMAGE_EXTENSIONS)]
+    return {'images': images[:40], 'directories': directories, 'files': files}
 
 
 @panoptic_router.get('/filesystem/ls/{path:path}')
@@ -346,7 +349,14 @@ def filesystem_ls(path: str = ''):
     if platform in ('linux', 'linux2', 'darwin') and not path.startswith('/'):
         path = '/' + path
     require_allowed_path(path)
-    return _list_contents(path)
+    try:
+        return _list_contents(path)
+    except (FileNotFoundError, NotADirectoryError):
+        raise HTTPException(404, f'Folder {path} not found')
+    except PermissionError:
+        raise HTTPException(403, f'No permission to read {path}')
+    except OSError as e:
+        raise HTTPException(400, f'Cannot read {path}: {e.strerror or e}')
 
 
 @panoptic_router.get('/filesystem/info')

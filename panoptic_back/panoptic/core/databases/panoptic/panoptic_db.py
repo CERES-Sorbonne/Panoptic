@@ -122,8 +122,12 @@ class PanopticDB(DbHelper):
         return rows[0] if rows else None
 
     def set_user_data(self, data: UserData) -> None:
+        """Store the item; with data None it is forgotten."""
         with write_transaction(self.conn) as tx:
-            USER_DATA_SCHEMA.upsert(tx, data)
+            if data.data is None:
+                USER_DATA_SCHEMA.delete(tx, user_id=data.user_id, key=data.key)
+            else:
+                USER_DATA_SCHEMA.upsert(tx, data)
 
     # ------------------------------------------------------------------
     # Plugins

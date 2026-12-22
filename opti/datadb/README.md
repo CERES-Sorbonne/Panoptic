@@ -47,14 +47,13 @@ Only *delete* and *erase* name a removal: no *purge*, no *tombstone*, no *exclus
    never goes back), but a create that names it explicitly (a CSV row, a plugin) takes it.
 3. **Every delete is a commit, undoable.** Deleting is all the app does by default.
    Compaction keeps deleted objects as deleted; only an explicit erase removes them.
-4. **Instances and contents are independent.** Deleting files, folders or a file source never
-   deletes an instance: the instance keeps its contents, and each entry keeps its hint to the
-   deleted file. Deleting an instance never touches its contents: a content lives without
-   instances.
+4. **A content lives without instances, an instance does not live without contents.** Deleting
+   an instance never touches its contents. A deleted content leaves every instance list, and an
+   instance left empty is deleted in the same commit.
 5. **A file delete says the content, or that copy of it, is not wanted.** A content left with
-   no alive file is deleted in the same commit (erased, when the files are erased), unless an
-   alive instance still holds it. A missing file is not a deleted file: it stays, marked
-   missing.
+   no alive file is deleted in the same commit (erased, when the files are erased), even when an
+   instance holds it (rule 4). An instance whose content has another file keeps it, with its hint
+   to the deleted file. A missing file is not a deleted file: it stays, marked missing.
 6. **Scans infer nothing, and no rules exist.** A scan adds the files it finds at new places,
    marks missing the ones it does not find, and never deletes, moves or renames anything. A
    deleted file stays deleted: the scan skips its place and reports it. A deleted content found
@@ -85,8 +84,9 @@ Only *delete* and *erase* name a removal: no *purge*, no *tombstone*, no *exclus
 | Dead-cell erase | removes dead value and tag cells every connected front has seen, and all of them at project open. Changes nothing a reader sees. | n/a |
 | `vacuum` | removes the hidden rows of dead tags; the log rebuilds them if the tag comes back | n/a |
 
-Every erase that changes what readers see takes a sequence and stores it in
-`erasure.horizon`: the fronts behind it get `reset` from their next `/delta`, and they reload.
+Every erase stores in `erasure.horizon` the sequence a front must have reached to follow it by
+delta: its own when it changes what readers see, else the one of the last delete it removed. The
+fronts behind it get `reset` from their next `/delta`, and they reload; the others notice nothing.
 `erasure.count` moves on every erase that rewrites the history.
 
 ## 4. Large-operation measures

@@ -12,7 +12,7 @@ import random
 import pytest
 
 from datadb_harness import Db, ids
-from panoptic_datadb.table_ids import PROPERTIES, TAGS
+from panoptic_datadb.table_ids import INSTANCES, INSTANCE_VALUES, PROPERTIES, TAGS
 from panoptic_datadb.writer import Create, Update, Value
 
 
@@ -491,3 +491,16 @@ def test_random_session_undoes_all_the_way_back(tmp_path, seed):
         db.check()
     finally:
         db.close()
+
+
+def test_a_cell_emptied_while_its_owner_was_gone_is_sent(db):
+    """The value undone, then the instance deleted and brought back: a reader from before the undo
+    sees an alive instance, and learns from the dead cell that it holds no value."""
+    from panoptic_datadb.reader import Reader
+    db.set_num(5)
+    seq = db.seq()
+    db.undo()
+    db.delete(INSTANCES, 1)
+    db.undo()
+    changes = Reader(db.conn).changes_since(seq)
+    assert (INSTANCE_VALUES, db.NUM, 1, 0) in {row[:4] for row in changes.dead_rows}

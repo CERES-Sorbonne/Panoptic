@@ -17,8 +17,9 @@ the result tables. For each key the pass compares the resolved row with the stor
   entity alive by its log but never shown (replay order) gets a dead row too (`_dead_rows`).
   A flip brings a dead row back: the same row, `deleted = 0` again (a new commit never does,
   `_refuse_revive`). A value or tag cell that dies
-  on its own stays dead as well (until `reader.erase_dead_cells`); one whose owner died is
-  removed (layout §3: the owner's dead row stands for the rows it owns).
+  on its own stays dead as well (until `reader.erase_dead_cells`); an alive one whose owner died is
+  removed (layout §3: the owner's dead row stands for the rows it owns). When a flip brings an
+  owner back, its cells the log leaves empty get a dead row (`_tell_empty`).
 
 When an owner dies, its owned cells are deleted from the result tables in bulk, with no
 dead row of their own (the tags of a dead list are marked dead); a dead tag is the exception:
@@ -489,16 +490,12 @@ _ADJUST = {INSTANCES: _instance_adjust, INSTANCE_TAG_VALUES: _tag_row_adjust,
 # `owner_dead(owners, table_id, key, stored)`. Such a cell is removed, not marked dead.
 
 def _value_owner_dead(owners, table_id, key, stored):
-    prop = owners.property(key[0])
-    if prop is None or not owners.row_alive(key[1]):
-        return True
-    # a `tag` cell is owned by the tag it holds (layout §3, owned rows)
-    return prop[0] == codec.TAG and kind_matches(table_id, *prop) and not owners.tag_alive(stored[0])
+    # its property or its row. Not its tag: a cell cleared while its tag is dead stays dead, so
+    # that a reader who sees only the tag come back learns the cell is empty
+    return owners.property(key[0]) is None or not owners.row_alive(key[1])
 
 
-def _tag_row_owner_dead(owners, table_id, key, stored):
-    return (owners.property(key[0]) is None or not owners.row_alive(key[1])
-            or not owners.tag_alive(key[2]))
+_tag_row_owner_dead = _value_owner_dead
 
 
 def _tag_owner_dead(owners, table_id, key, stored):
@@ -538,6 +535,8 @@ class Resolver:
         self._tags_died: set = set()
         self._ranges = {}   # table_id -> {k1: [(kind, ids)]} (`_add_range`)
         self._commits: list[int] = []   # `add_commits`
+        # a flip brought an owner back (`_tell_empty`)
+        self._reborn = False
         cur.execute(_PENDING_DDL)
         cur.execute(_IDS_DDL)
         cur.execute(f"DELETE FROM {PENDING_TABLE}")
@@ -611,6 +610,13 @@ class Resolver:
         ranges = self._ranges.pop(table_id, None) or {}
         states = self._fold_pending(info, ranges)
         current = self._stored_pending(info, ranges)
+        if self._reborn and info.log is not LogKind.CHANGES:
+            # the cells whose every log row is undone too: `_tell_empty`
+            for key in self.cur.execute(
+                    f"SELECT k1, k2, k3 FROM {PENDING_TABLE} WHERE table_id = ?{_not_in('k1', ranges)}",
+                    (table_id,)):
+                if key not in states and key not in current:
+                    current[key] = None
         if not states and not current and not ranges:
             return
         owners = _Owners(self.cur, table_id, every_row=bool(ranges))
@@ -641,6 +647,8 @@ class Resolver:
         # entities alive by their log but not shown, with no row: they get a dead row
         entity = info.log is LogKind.CHANGES
         unseen = []
+        # cells with no value and no row, in a pass that brought owners back (`_tell_empty`)
+        empty = [] if self._reborn and not entity else None
         # the hot loop of a large undo: lookups hoisted, the common cases first
         plain = info.log is LogKind.VALUE   # stored form (state,)
         tag_row = info.log is LogKind.TAG_ROW   # stored form: the state tuple itself
@@ -664,6 +672,8 @@ class Resolver:
                 new = to_stored(info, state)
             if old is None:
                 if new is None:
+                    if empty is not None and not owner_dead_rule(owners, table_id, key, None):
+                        empty.append(key)
                     continue
             elif same_row(new, old):
                 continue
@@ -684,6 +694,10 @@ class Resolver:
 
         self._write(info, upserts, deletes, own)
         self._dead_rows(info, unseen)
+        if empty:
+            self._tell_empty(info, empty)
+        if born and not self.strict:
+            self._reborn = True
         if resolved is not None:
             self._keep_hidden(table_id, resolved, owners.hidden)
         if table_id in STRUCTURE_TABLES:
@@ -781,6 +795,7 @@ class Resolver:
                              f"i.instance_id, 0, 0 FROM {IDS_TABLE} t CROSS JOIN instance_files i "
                              "ON i.content_id = t.id")
         if born:
+            self._reborn = self._reborn or not self.strict
             ids = [i for i, _h, _s, _k in born]
             self._add_hidden(CONTENTS, ids)
             self._rows_back(MODE_FILE, ids)
@@ -1125,6 +1140,21 @@ class Resolver:
             if missing:
                 self.cur.executemany(sql, [_without_key(info.id, cols, r) for r in missing])
 
+    def _tell_empty(self, info: TableInfo, keys) -> None:
+        """Cells the log leaves empty, of owners (property, row or tag) that came back: a dead row
+        each. An owner that dies takes its cells with it, and one that died and
+        came back since a reader's sequence reads as alive only (layout §7 readers rule 2): the
+        dead row tells that reader the cell it holds is gone. `value` is NOT NULL: 0, never read."""
+        value = value_columns(info)[0]
+        cols = (*info.keys, value, 'sequence', 'deleted')
+        filler = 0 if info.log is LogKind.VALUE else None
+        self.cur.executemany(
+            f"INSERT INTO {info.table} ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))}) "
+            f"ON CONFLICT ({', '.join(info.keys)}) DO UPDATE SET sequence = excluded.sequence "
+            f"WHERE {info.table}.deleted = 1",
+            [(*key[:len(info.keys)], filler, self.seq, 1) for key in keys])
+        self.counts['dead'] += len(keys)
+
     def _delete_owned(self, table: str, where: str, params) -> None:
         """Delete rows owned by a dead owner: no dead row, no log row (layout §3, owned rows)."""
         self.cur.execute(f"DELETE FROM {table} WHERE {where}", params)
@@ -1188,7 +1218,7 @@ class Resolver:
         dtype, mode = (TABLES[PROPERTIES].fields.index(f) for f in ('dtype', 'mode'))
         for (pid, _, _), old in died:
             for table_id in PROPERTY_ROW_TABLES:
-                self._delete_owned(TABLES[table_id].table, "property_id = ?", (pid,))
+                self._delete_owned(TABLES[table_id].table, "property_id = ? AND deleted = 0", (pid,))
         back = [key[0] for key, _new in born]
         # a property that changed kind (`tag` <-> `multi_tags`) re-resolves all its rows: those
         # of the old kind go, those of the new kind come.
@@ -1201,7 +1231,8 @@ class Resolver:
 
     def _rows_gone(self, mode: str, row_ids) -> None:
         """Instances or contents died: delete their value rows, per property of their mode, one
-        short key range each (layout §3, finding owned rows)."""
+        short key range each (layout §3, finding owned rows). A cell already dead keeps its dead
+        row: if its owner comes back, it is what tells a late reader the cell is empty."""
         if not row_ids:
             return
         self._fill_ids(row_ids)
@@ -1209,7 +1240,7 @@ class Resolver:
                                        (mode,)).fetchall():
             for table_id in MODE_TABLES[mode]:
                 info = TABLES[table_id]
-                self._delete_owned(info.table, f"property_id = ? AND {info.keys[1]} IN "
+                self._delete_owned(info.table, f"property_id = ? AND deleted = 0 AND {info.keys[1]} IN "
                                                f"(SELECT id FROM {IDS_TABLE})", (pid,))
 
     def _rows_back(self, mode: str, row_ids) -> None:

@@ -115,13 +115,16 @@ class ProjectDB(DbHelper):
             TAB_DATA_SCHEMA.delete(tx, id=tab_id)
 
     def set_user_defaults(self, defaults: UserDefaults):
-        with write_transaction(self.conn) as tx:
-            USER_DEFAULTS_SCHEMA.upsert(tx, defaults)
+        self.set_user_defaults_bulk([defaults])
 
     def set_user_defaults_bulk(self, items: list[UserDefaults]):
+        """Store each item; one whose data is None is forgotten."""
         with write_transaction(self.conn) as tx:
             for item in items:
-                USER_DEFAULTS_SCHEMA.upsert(tx, item)
+                if item.data is None:
+                    USER_DEFAULTS_SCHEMA.delete(tx, user_id=item.user_id, key=item.key)
+                else:
+                    USER_DEFAULTS_SCHEMA.upsert(tx, item)
 
     def get_user_defaults(self, user_id: str, key: str) -> Optional[UserDefaults]:
         rows = USER_DEFAULTS_SCHEMA.get(self.conn, user_id=user_id, key=key)

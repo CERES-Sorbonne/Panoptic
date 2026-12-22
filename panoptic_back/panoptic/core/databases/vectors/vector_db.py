@@ -1,3 +1,4 @@
+import json
 import time
 
 import msgspec
@@ -7,7 +8,7 @@ from panoptic.core.databases.row_counts import read_counts
 from panoptic.core.databases.sqlite_db import DbHelper, next_id
 from panoptic_datadb.sqlite_file import write_transaction
 from panoptic.core.databases.vectors.create import (
-    BUMP_CHANGES_SQL, MAP_SHEMA, TREE_SHEMA, VECTOR_SHEMA, VECTOR_TYPE_SHEMA,
+    BUMP_CHANGES_SQL, DROP_STALE_TREES_SQL, MAP_SHEMA, TREE_SHEMA, VECTOR_SHEMA, VECTOR_TYPE_SHEMA,
 )
 from panoptic.core.databases.vectors.models import Map, Tree, Vector, VectorType
 
@@ -162,8 +163,14 @@ class VectorDB(DbHelper):
         return np.fromiter((r[0] for r in rows), np.int64, len(rows))
 
     def upsert_vectors(self, vectors: list[Vector]) -> None:
-        """Insert or replace vectors (keyed by type and content id)."""
+        """Insert or replace vectors (keyed by type and content id). The trees of a type whose
+        vectors are replaced go: they were computed from the old ones."""
+        ids: dict[int, list[int]] = {}
+        for v in vectors:
+            ids.setdefault(int(v.type_id), []).append(int(v.content_id))
         with write_transaction(self.conn) as tx:
+            for type_id, content_ids in ids.items():
+                tx.execute(DROP_STALE_TREES_SQL, (type_id, type_id, json.dumps(content_ids)))
             VECTOR_SHEMA.upsert(tx, vectors)
             tx.execute(BUMP_CHANGES_SQL)
 

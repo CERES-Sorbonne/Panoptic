@@ -22,7 +22,7 @@ import socketio
 import uvicorn
 from fastapi import FastAPI
 import fastapi.encoders as _fe
-from fastapi.exceptions import HTTPException, RequestValidationError
+from fastapi.exceptions import RequestValidationError
 
 def _encode_msgspec_struct(s: msgspec.Struct) -> dict:
     return {f: getattr(s, f) for f in s.__struct_fields__}
@@ -38,6 +38,7 @@ from panoptic.config import PanopticConfig, get_config
 from panoptic.core.panoptic.panoptic import Panoptic
 from panoptic.core.server.panoptic_server import PanopticServer
 from panoptic.core.server.security import APP_ORIGINS, OriginGuard, is_loopback
+from panoptic.routes import errors
 from panoptic.routes.deps import set_dependencies
 from panoptic.routes.panoptic_routes import panoptic_router
 from panoptic.routes.action_routes import action_router
@@ -118,12 +119,7 @@ def create_app(panoptic: Panoptic, config: PanopticConfig) -> FastAPI:
     app.include_router(project_router)
     app.include_router(action_router)
 
-    @app.exception_handler(HTTPException)
-    async def http_exception_handler(request: Request, exc: HTTPException):
-        return JSONResponse(
-            status_code=exc.status_code,
-            content={'name': 'HTTPException', 'message': str(exc.detail)},
-        )
+    errors.install(app)
 
     @app.exception_handler(RequestValidationError)
     async def validation_exception_handler(request: Request, exc: RequestValidationError):

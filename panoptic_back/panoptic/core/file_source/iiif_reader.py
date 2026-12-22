@@ -76,9 +76,10 @@ def _limiter_of(url: str) -> _RateLimiter:
 
 class IIIFHttp:
     """The HTTP requests of one source, with its credentials, TLS, proxy and pace. Shared by the
-    download threads."""
+    download threads. The credentials and headers go to the hosts `config.trusts` for `root`."""
 
-    def __init__(self, config: IIIFSourceConfig, is_cancelled: Callable[[], bool] = lambda: False):
+    def __init__(self, config: IIIFSourceConfig, root: str = '',
+                 is_cancelled: Callable[[], bool] = lambda: False):
         verify: bool | ssl.SSLContext = config.ssl_verify
         try:
             if verify and config.custom_ca_path:
@@ -88,14 +89,37 @@ class IIIFHttp:
             self._client = httpx.Client(
                 timeout=HTTP_TIMEOUT, follow_redirects=True, verify=verify,
                 proxy=config.proxy_url or None,
-                headers=config.apply_all_headers(dict(HTTP_HEADERS)))
+                headers=HTTP_HEADERS, event_hooks={'request': [self._set_credentials]})
         except Exception as e:   # no such certificate file, not a proxy URL
             raise ScanError(f'Wrong connection options: {type(e).__name__}: {e}') from e
+        self._config = config
+        self._root = root
+        self._own_headers = config.apply_all_headers({})
         self._interval = max(0, config.rate_limit_ms or 0) / 1000
         self._is_cancelled = is_cancelled
 
     def close(self) -> None:
         self._client.close()
+
+    def _set_credentials(self, request: httpx.Request) -> None:
+        """Called for each request, redirects included (they copy the headers of the first one)."""
+        trusted = self._config.trusts(str(request.url), self._root)
+        for name, value in self._own_headers.items():
+            if trusted:
+                request.headers[name] = value
+            elif name in request.headers:
+                default = httpx.Headers(HTTP_HEADERS).get(name)
+                if default is not None:
+                    request.headers[name] = default
+                else:
+                    del request.headers[name]
+
+    def _no_credentials_note(self, url: str) -> str:
+        """Why `url` may have refused the request, when it did not get the credentials."""
+        if not self._own_headers or self._config.trusts(url, self._root):
+            return ''
+        return (f' ({urlsplit(url).hostname} is not the host of the source: it does not get its '
+                f'credentials, see auth_hosts)')
 
     def get(self, url: str, retries: int = MAX_RETRIES) -> httpx.Response:
         """GET with exponential backoff on 429/503 (honoring Retry-After) and transient errors.
@@ -144,7 +168,7 @@ class IIIFHttp:
             doc = self.get(url, retries).json()
         except httpx.HTTPStatusError as e:
             raise ScanError(f'Cannot read {url}: HTTP {e.response.status_code} '
-                            f'{e.response.reason_phrase}') from e
+                            f'{e.response.reason_phrase}{self._no_credentials_note(url)}') from e
         except ValueError as e:
             raise ScanError(f'Cannot read {url}: the response is not JSON') from e
         except Exception as e:
@@ -162,7 +186,9 @@ def _process_iiif_item(fetch_url: str, http: IIIFHttp, image_types: list[ImageTy
     try:
         raw = http.get(fetch_url).content
     except Exception as e:
-        logger.error('Download failed for %s: %s: %s', fetch_url, type(e).__name__, e)
+        refused = isinstance(e, httpx.HTTPStatusError) and e.response.status_code in (401, 403)
+        logger.error('Download failed for %s: %s: %s%s', fetch_url, type(e).__name__, e,
+                     http._no_credentials_note(fetch_url) if refused else '')
         return None
     result = process_bytes(raw, image_types)
     if result['error']:
@@ -196,7 +222,7 @@ class IIIFFileSourceReader(FileSourceReader):
     @property
     def http(self) -> IIIFHttp:
         if self._http_client is None:
-            self._http_client = IIIFHttp(self.config, lambda: self.is_cancelled())
+            self._http_client = IIIFHttp(self.config, self.root, lambda: self.is_cancelled())
         return self._http_client
 
     def close(self) -> None:

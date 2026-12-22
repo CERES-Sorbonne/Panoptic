@@ -790,7 +790,7 @@ def _random_structural_write(db, rng, who):
         lst = [list(r) for r in rows(db, "SELECT content_id, file_id FROM instance_files WHERE instance_id = ? "
                                          "ORDER BY position", iid)]
         rng.shuffle(lst)
-        return [Update(INSTANCES, iid, {'files': lst})]
+        return [Update(INSTANCES, iid, {'contents': lst})]
     if kind == 'value' and instances:
         return [Value(db.NUM, rng.choice(instances), rng.choice([None, 1, 2]))]
     if kind == 'sub':

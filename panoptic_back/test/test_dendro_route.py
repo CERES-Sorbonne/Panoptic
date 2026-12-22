@@ -208,3 +208,15 @@ def test_a_broken_vector_does_not_fail_the_tree(client, project):
     assert r.status_code == 200 and _parse(r.content)[0][2] == len(IDS)
     s = np.frombuffer(_score(client, r.headers[cache.KEY_HEADER], [[0, 4]]).content, '<f4')
     assert np.isfinite(s).all()
+
+
+def test_trees_dropped_when_their_vectors_change(client, project):
+    from panoptic.core.databases.vectors.models import Vector
+    ids = IDS[:5]
+    _post(client, ids)
+    key = cache.cache_key(1, sorted(ids))
+    data = project.get_vectors(type_id=1)[0].data
+    project.upsert_vectors([Vector(type_id=1, content_id=10**6, data=data)])   # a new one: the tree holds
+    assert project.has_tree(key)
+    project.upsert_vectors([Vector(type_id=1, content_id=ids[0], data=data)])
+    assert not project.has_tree(key)
