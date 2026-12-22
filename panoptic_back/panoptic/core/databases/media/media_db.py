@@ -1,12 +1,16 @@
 from panoptic.core.databases.media.create import IMAGE_TYPE_SHEMA, IMAGE_SHEMA, IMAGE_ATLAS_SHEMA
 from panoptic.core.databases.media.models import ImageType, Image, ImageAtlas
 from panoptic.core.databases.row_counts import read_counts
-from panoptic.core.databases.sqlite_db import SQLiteWriter
+import msgspec
+
+from panoptic.core.databases.sqlite_db import DbHelper, next_id
+from panoptic_datadb.sqlite_file import write_transaction
 
 
-class MediaDB(SQLiteWriter):
-    """media.db: stored images (thumbnails) and atlases. Vectors, maps and trees are in
-    vectors.db (`VectorDB`)."""
+class MediaDB(DbHelper):
+    """media.db: stored images (thumbnails) and atlases, over a connection opened with
+    `datastore_desc.file`. Vectors, maps and trees are in vectors.db (`VectorDB`). Opening a
+    file older than version 4 needs a `MediaUpgrade` as the open's `owner`."""
     _READ_BATCH = 20_000
 
     # ------------------------------------------------------------------
@@ -17,11 +21,18 @@ class MediaDB(SQLiteWriter):
         return IMAGE_TYPE_SHEMA.get(self.conn, **filters)
 
     def upsert_image_type(self, image_type: ImageType) -> None:
-        with self.transaction() as tx:
+        with write_transaction(self.conn) as tx:
             IMAGE_TYPE_SHEMA.upsert(tx, image_type)
 
+    def add_image_type(self, image_type: ImageType) -> ImageType:
+        """Insert a new image type with an id this file allocates; returns it with that id."""
+        with write_transaction(self.conn) as tx:
+            image_type = msgspec.structs.replace(image_type, id=next_id(tx, 'image_types'))
+            IMAGE_TYPE_SHEMA.upsert(tx, image_type)
+        return image_type
+
     def delete_image_type(self, image_type_id: int) -> None:
-        with self.transaction() as tx:
+        with write_transaction(self.conn) as tx:
             IMAGE_TYPE_SHEMA.delete(tx, id=image_type_id)
             tx.execute("DELETE FROM images WHERE type_id = ?", (image_type_id,))
 
@@ -53,23 +64,29 @@ class MediaDB(SQLiteWriter):
         return out
 
     def upsert_images(self, images: list[Image]) -> None:
-        with self.transaction() as tx:
+        with write_transaction(self.conn) as tx:
             IMAGE_SHEMA.upsert(tx, images)
 
     def delete_image(self, type_id: int, content_id: int) -> None:
-        with self.transaction() as tx:
+        with write_transaction(self.conn) as tx:
             IMAGE_SHEMA.delete(tx, type_id=type_id, content_id=content_id)
 
-    def delete_media(self, content_ids: list[int]) -> None:
-        """Drop every stored image of the given (erased) contents.
+    def content_ids(self) -> list[int]:
+        """Every content id that has a stored image, of any type, sorted. One ordered read of the
+        key per type."""
+        ids = set()
+        for (t,) in self.conn.execute("SELECT id FROM image_types").fetchall():
+            ids.update(r[0] for r in self.conn.execute(
+                "SELECT content_id FROM images WHERE type_id = ?", (t,)))
+        return sorted(ids)
 
-        Called after an erase in data.db; a leftover blob is only wasted disk. One delete per
-        type on the (type_id, content_id) key: a filter on content_id alone would scan.
-        """
+    def delete_contents(self, content_ids: list[int]) -> None:
+        """Drop every stored image of the given contents. One delete per type on the
+        (type_id, content_id) key: a filter on content_id alone would scan."""
         if not content_ids:
             return
         content_ids = list(content_ids)
-        with self.transaction() as tx:
+        with write_transaction(self.conn) as tx:
             type_ids = [r[0] for r in tx.execute("SELECT id FROM image_types")]
             tx.executemany("DELETE FROM images WHERE type_id = ? AND content_id = ?",
                            [(t, c) for t in type_ids for c in content_ids])
@@ -82,5 +99,5 @@ class MediaDB(SQLiteWriter):
         return IMAGE_ATLAS_SHEMA.get(self.conn, **filters)
 
     def upsert_image_atlas(self, atlas: ImageAtlas) -> None:
-        with self.transaction() as tx:
+        with write_transaction(self.conn) as tx:
             IMAGE_ATLAS_SHEMA.upsert(tx, atlas)

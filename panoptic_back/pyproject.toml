@@ -34,28 +34,25 @@ classifiers = [
     "Intended Audience :: Science/Research",
 ]
 dependencies = [
-    "aiofiles",
-    "aiosqlite",
     "fastapi",
-    "fastapi-camelcase",
+    "httpx",
     "numpy",
     "orjson",
     "polars",
     "psutil",
     "pydantic",
-    "pypika",
     "python-multipart",
     "requests",
-    "show-in-file-manager",
+    "scipy",
     "starlette",
     "uvicorn",
-    "pendulum",
-    "imagehash",
     "pillow",
     "python-socketio",
     "watchfiles",
     "msgspec",
     "click",
+    # exact version: the engine defines the data.db format of this release
+    "panoptic-datadb==1.0.0",
     "tomli; python_version < '3.11'"
 ]
 
@@ -118,6 +115,10 @@ dev = [
     "einops",
     "open-clip-torch",
 ]
+
+[tool.uv.sources]
+# the data.db engine, shared with the plugin SDK
+panoptic-datadb = { path = "../panoptic_datadb", editable = true }
 
 [tool.uv]
 # panopticml on PyPI (vision extra) pins old transformers; resolve it apart from dev

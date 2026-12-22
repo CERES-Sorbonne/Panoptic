@@ -2,7 +2,7 @@
 entity_schema.py
 ~~~~~~~~~~~~~~~~
 Automatic SQL schema management derived from msgspec.Struct definitions, for media.db,
-project.db and panoptic.db (data.db has its own layout: `layout3/schema.py`).
+project.db and panoptic.db (data.db has its own layout: `panoptic_datadb.schema`).
 
 Usage
 -----

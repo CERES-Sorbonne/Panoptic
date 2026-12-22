@@ -225,7 +225,7 @@ inside the app, so there is no external-script scenario that would require polli
 Data changes (`data.db` commits) still go through `DbWatcher` polling because external
 scripts can write there. Task state does not need that indirection.
 
-See `task_manager_rewrite.md` and `ui_broadcast_watcher.md` for the full design.
+See `task_manager_rewrite.md` for the task design and `panoptic/core/project/data_follower.py` for data.db change detection.
 
 ---
 

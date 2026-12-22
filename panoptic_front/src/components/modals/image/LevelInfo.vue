@@ -59,7 +59,7 @@ function openParent() {
 
 // Subimage: the parent picture with the crop drawn over it, fitted in the panel.
 const crop = computed(() => props.image.crop)
-const parentUrl = computed(() => props.image.sha1 ? data.baseImgUrl + 'by_size/' + props.image.sha1 + '?size=512' : '')
+const parentUrl = computed(() => props.image.contentId != null ? data.baseImgUrl + 'by_size/' + props.image.contentId + '?size=512' : '')
 const parentBox = ref({ w: 0, h: 0 })
 function onParentLoad(e: Event) {
     const img = e.target as HTMLImageElement

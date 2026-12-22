@@ -24,7 +24,7 @@ try:
 except Exception:  # optional
     pyvips = None
 
-COORD_MAX = 10000          # layout 3 box coordinates: 1/10000 of the EXIF-rotated frame
+COORD_MAX = 10000          # box coordinates: 1/10000 of the EXIF-rotated frame
 AREAS = (0.05, 0.25, 0.60)  # region area as a fraction of the image area
 
 # Set in each worker (process pool) or once (single thread / thread pool).
@@ -62,7 +62,7 @@ def pick_images(data_db, n, seed):
 
 
 def make_box(rng, area):
-    """A random box of `area` (fraction of the frame), in layout 3 coords (0..10000)."""
+    """A random box of `area` (fraction of the frame), in box coords (0..10000)."""
     aspect = math.exp(rng.uniform(math.log(0.5), math.log(2.0)))  # box w/h relative to the frame
     bw = min(1.0, math.sqrt(area * aspect))
     bh = min(1.0, area / bw)

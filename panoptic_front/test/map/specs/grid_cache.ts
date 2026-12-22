@@ -6,11 +6,11 @@ import { blobCloud } from '../harness/data'
 function mapData(n: number, seed = 1): any[] {
     const c = blobCloud(n, 4, seed)
     const data: any[] = []
-    for (let i = 0; i < n; i++) data.push(`sha${i}`, c.xs[i], c.ys[i])
+    for (let i = 0; i < n; i++) data.push(i + 1, c.xs[i], c.ys[i])
     return data
 }
 
-test('mapGrid: one cell per sha1, matching computeGridAssignment', () => {
+test('mapGrid: one cell per map key, matching computeGridAssignment', () => {
     const data = mapData(500)
     const grid = mapGrid(data, 1.5)
     const xs = [], ys = []
@@ -18,7 +18,7 @@ test('mapGrid: one cell per sha1, matching computeGridAssignment', () => {
     const a = computeGridAssignment(xs, ys, 1.5)
     assert.equal(grid.cols, a.cols)
     assert.equal(grid.cells.size, 500)
-    for (let i = 0; i < 500; i++) assert.equal(grid.cells.get(`sha${i}`), a.row[i] * a.cols + a.col[i])
+    for (let i = 0; i < 500; i++) assert.equal(grid.cells.get(i + 1), a.row[i] * a.cols + a.col[i])
 })
 
 test('mapGrid: cached per map and density, last three densities kept', () => {

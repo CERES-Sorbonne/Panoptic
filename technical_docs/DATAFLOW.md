@@ -30,7 +30,7 @@ flowchart LR
         READER["DataReader / DataWriter"]
         MEDIADB["MediaDB"]
         TASKS["TaskManager<br/>(worker thread + multiprocess)"]
-        WATCH["DbWatcher<br/>(seq poll)"]
+        WATCH["DataFollower<br/>(data.db change check)"]
         SERVER["PanopticServer<br/>(socket events + broadcasts)"]
         ROUTES["REST routes<br/>panoptic_router / project_router"]
         PLUGINS["Plugins<br/>(via PluginProjectInterface)"]
@@ -64,7 +64,7 @@ flowchart LR
     PLUGINS --> TASKS
 
     READER --> WATCH
-    PROJECT -- on_commit --> SERVER
+    WATCH -- subscribe --> SERVER
     TASKS -- on_update --> SERVER
     WATCH -- seq++ --> SERVER
 
@@ -200,9 +200,9 @@ sequenceDiagram
     API->>PRJ: apply_upsert_commit('ui', commit)
     PRJ->>DW: write rows + append commit log
     DW->>DB: INSERT (sequence = seq++)
-    PRJ-->>SRV: _fire_on_commit()
-    Note over SRV: read new sequence (1 SELECT)
-    SRV-->>B: socket "db_update" {project_id, sequence}
+    PRJ-->>SRV: follower.check() → DataChange
+    Note over SRV: last sequence + erasure row (1 snapshot)
+    SRV-->>B: socket "db_update" {project_id, sequence, reset, rewritten}
 
     Note over A: optimistic local write<br/>applyValuesToColumnStore()
 
@@ -213,10 +213,11 @@ sequenceDiagram
     Note over B: onChange → CollectionManager.setDirty →<br/>re-filter/sort/group
 ```
 
-Two redundant change-detection paths feed the same `db_update` broadcast:
-- **Push (default):** `Project._fire_on_commit` runs right after a write commits.
-- **Poll (opt-in, `WATCH_PANOPTIC_DB=1`):** `DbWatcher` reads the sequence every 100 ms —
-  catches writes made by plugins/tasks/other processes.
+One change detector feeds the `db_update` broadcast: the project's `DataFollower`.
+- Every in-process data.db write calls `follower.check()` once its connection closed.
+- A follower thread also checks every second: it catches writes made by other processes.
+- `sequence` is the last sequence handed out; `reset`: an erase or a replaced file means the
+  client reloads; `rewritten`: an erase rewrote the history.
 
 Delta merge rules in `dataStore.applyDelta`:
 - Value upserts/deletes → `columnStore.writeSlot` / `markSlotDeleted` for matching slots.
@@ -339,7 +340,7 @@ flowchart TB
 - Socket events + broadcasts: `core/server/panoptic_server.py`
 - REST surface: `routes/panoptic_routes.py`, `routes/project_routes.py`
 - Read/write facade: `core/project/project.py`, `core/databases/data/{data_reader,data_writer}.py`
-- Sequence poll: `core/watcher/db_watcher.py`
+- data.db change follower: `core/project/data_follower.py`
 - Ingestion / atlas: `core/task/{import_source_task,generate_atlas_task,generate_thumbnails_task,task_manager}.py`
 - Plugin sandbox: `core/plugin/plugin_interface.py`
 - Frontend API: `src/data/api/projectApi.ts`

@@ -9,10 +9,13 @@ change. This folder is its whole documentation:
   property type (§4), measurements (§5), rejected options (§6) and the rules every reader and
   writer follows (§7). Code comments cite it as `layout §N`.
 
-The code is the package `panoptic_back/panoptic/core/databases/layout3/` (the name is kept from
-layout 3; the format is layout 8). The plugin SDK holds copies of its modules in
-`panoptic_plugin_sdk/panoptic_plugin/db/layout3/`: after a change, run
-`panoptic_plugin_sdk/tools/sync_layout3.py`, then the same with `--check`. The other files of a
+The engine is the package `panoptic_datadb/` (its own `pyproject.toml`, standard library only):
+the SQLite file rules (`sqlite_file`), the format (`schema`, `table_ids`, `codec`), the writer, the
+resolver, the readers, the plugin API and the API adapters (`adapter`, `adapter_writes`). The
+backend and the plugin SDK both depend on it and import it; each binds the adapters to its own
+API structs (`panoptic.core.databases.datadb.api`, `panoptic_plugin.db.api`). Compaction, erase,
+vacuum, file reads, replay, integrity checks and migration are backend-only, in
+`panoptic_back/panoptic/core/databases/datadb/`. The other files of a
 project (`project.db`, `media.db`) are in [02-storage.md](../02-storage.md).
 
 ## 1. Terms
@@ -28,12 +31,11 @@ project (`project.db`, `media.db`) are in [02-storage.md](../02-storage.md).
 | **sequence** | The counter every write takes. Readers catch up with "what changed since sequence S". | `sequence` |
 | **dead row** | A row with `deleted = 1`. It keeps its id and its keys. Every reader filters `deleted = 0`. | `deleted`, `reader.dead_rows` |
 | **delete** | Removing anything from the project, by any action (the UI's *delete*, *remove* and *exclude* are all this). An `op` 3 in a commit: undoable; the object becomes a dead row and keeps its id, its keys and its history. | `Delete`, `Writer.remove` |
-| **erase** | Forgetting for good, outside commits, with no record kept: the row, its log rows, the rows that hang on it and its media go. Not undoable. | `erase_deleted`, `erase_commit`, compaction |
+| **erase** | Forgetting for good, outside commits, with no record kept: the row, its log rows and the rows that hang on it go. Not undoable. The erase returns the ids of the contents it erased; the project then drops their images and vectors from `media.db` and `vectors.db`. | `erase_deleted`, `erase_commit`, compaction |
 | **missing** | An observation, not a delete: a scan did not find the file or folder. | `files.status`, `folders.status` = 1 |
 | **compaction** | Folds the history up to a commit into commit 0, the baseline. Those commits can no longer be undone. | `compact`, `baseline` |
 
-Only *delete* and *erase* name a removal: no *purge*, no *tombstone*, no *exclusion rule*. The
-code says `tombstones` only for the table of older layouts that the upgrade to layout 8 drops.
+Only *delete* and *erase* name a removal: no *purge*, no *tombstone*, no *exclusion rule*.
 
 ## 2. Rules
 
@@ -78,16 +80,17 @@ code says `tombstones` only for the table of older layouts that the upgrade to l
 | Undo or redo | flips a commit; the touched rows are resolved again from the log. Refused only when a unique key it gives back is held by another row. | redo / undo |
 | Rescan | new files are created; files not found are marked missing (no commit, no undo); nothing is deleted | missing status is not undoable |
 | Compaction up to commit H | commits ≤ H are folded into commit 0. Deleted objects stay deleted, as markers. Objects whose creation was undone are erased. Alive contents that nothing uses are erased. | no |
-| *Erase deleted* | erases the deleted objects (all, or the ones named), with what they own, what refers to them and their media | no |
+| *Erase deleted* | erases the deleted objects (all, or the ones named), with what they own and what refers to them; the project drops the images and vectors of the erased contents | no |
 | *Erase commit* | removes one commit as if it had never been written; what only it created is erased | no |
 | Dead-cell erase | removes dead value and tag cells every connected front has seen, and all of them at project open. Changes nothing a reader sees. | n/a |
 | `vacuum` | removes the hidden rows of dead tags; the log rebuilds them if the tag comes back | n/a |
 
-Every erase takes a sequence and resets the fronts behind it: their next `/delta` answers
-`reset`, and they reload.
+Every erase that changes what readers see takes a sequence and stores it in
+`erasure.horizon`: the fronts behind it get `reset` from their next `/delta`, and they reload.
+`erasure.count` moves on every erase that rewrites the history.
 
-## 4. Not measured yet
+## 4. Large-operation measures
 
-- Deleting a detector run of 1M subcontents, and its undo (1M dead rows, one per subcontent).
-- The log size after compacting at 90% of the commits (history bench, layout §5).
-- The latency of a one-cell UI write while a plugin commits 1M rows (layout §7 rule 10).
+The 1M-subcontent delete and its undo, the log size after compacting at 90% of the commits,
+and the latency of a UI write during a 1M-row plugin commit are measured in layout §5
+(*Large operations*), with the problems they show.

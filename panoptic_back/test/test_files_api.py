@@ -157,7 +157,7 @@ def test_file_write_tags_and_undo(project, client):
 def test_delta_files(project, client):
     pid = _file_prop(project, client)
     fid, _sha1 = _orphan(project)
-    since = project.get_next_sequence() - 1
+    since = project.get_sequence()
     _write(client, [{'property_id': pid, 'file_id': fid, 'value': 'v1'}])
     plain = client.get('/projects/p/delta', params={'since': since}).json()
     assert 'file_delta' not in plain
@@ -182,10 +182,10 @@ def test_delta_behind_the_delta_floor_resets(project, client):
     it reloads. A client at the floor gets its delta."""
     pid = _file_prop(project, client)
     fid, _sha1 = _orphan(project)
-    old = project.get_next_sequence() - 1
+    old = project.get_sequence()
     _write(client, [{'property_id': pid, 'file_id': fid, 'value': 'v1'}])
     _write(client, [{'property_id': pid, 'file_id': fid, 'value': None}])   # a dead cell
-    now = project.get_next_sequence() - 1
+    now = project.get_sequence()
     assert client.get('/projects/p/delta', params={'since': now}).json().get('reset') is None
     project.erase_seen_dead_cells()   # the only client is at `now`: its dead cells go
     with project._data_reader() as r:

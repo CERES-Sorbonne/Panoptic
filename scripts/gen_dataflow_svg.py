@@ -109,7 +109,7 @@ box('C_INGEST', 730, 670, 290, 80, 'backend', ['ImportFolder / Atlas tasks', 'sc
 # right subcol
 box('C_ROUTES', 1050, 175, 290, 90, 'backend', ['REST routes', 'panoptic_router', 'project_router'], True)
 box('C_SERVER', 1050, 290, 290, 95, 'backend', ['PanopticServer', 'socket events', '+ broadcasts'], True)
-box('C_WATCH',  1050, 420, 290, 70, 'backend', ['DbWatcher', 'sequence poll (100 ms)'], True)
+box('C_WATCH',  1050, 420, 290, 70, 'backend', ['DataFollower', 'check after writes + 1 s poll'], True)
 box('C_PLUG',   1050, 520, 290, 75, 'backend', ['Plugins', 'PluginProjectInterface'], True)
 
 # ---- Channels ------------------------------------------------------------
@@ -160,6 +160,7 @@ arrow('C_PROJ', 'r', 'C_SERVER', 'l', 'realtime', afrac=0.6, bfrac=0.3)
 arrow('C_TASK', 'r', 'C_SERVER', 'l', 'realtime', afrac=0.2, bfrac=0.85)
 arrow('B_DATA', 't', 'C_WATCH', 'l', 'realtime', afrac=0.9, bfrac=0.5, dash=True)
 arrow('C_WATCH', 't', 'C_SERVER', 'b', 'realtime', afrac=0.5, bfrac=0.5)
+arrow('C_RW', 'r', 'C_WATCH', 'l', 'realtime', afrac=0.7, bfrac=0.8)
 
 # Backend <-> channels
 arrow('C_ROUTES', 'r', 'D_REST', 'l', 'internal', bidir=True, bfrac=0.5)

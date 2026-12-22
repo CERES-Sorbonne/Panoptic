@@ -10,11 +10,26 @@ from panoptic.core.databases.media.models import Image
 logger = logging.getLogger(__name__)
 
 
+class ScanError(Exception):
+    """The source could not be read: the import fails with this message, and nothing the project
+    knows about the source is marked missing."""
+    action_error_name = 'SourceUnreadable'   # shown to the user (`TaskManager._run`)
+
+
+class RootMissing(ScanError):
+    """The root folder is not there (deleted, moved, disk unplugged): its files are marked
+    missing, and present again once a scan finds them."""
+    action_error_name = 'SourceMissing'
+
+
 @dataclass
 class FolderNode:
     path: str
     name: str
     parent_path: Optional[str]
+    # The folder is there but its content could not be read: never created, and what the project
+    # knows under it is not marked missing
+    unread: bool = False
 
 
 @dataclass
@@ -38,19 +53,29 @@ class FileSourceReader(ABC):
     executor: str = 'thread'  # 'thread' (network-bound) or 'process' (CPU-bound)
     max_workers: int = 4
     worker_fn: Callable  # module-level, executor-submittable: worker_fn(*args) -> dict | None
+    # False when an unread folder may go by another name than the one the project has for it
+    exact_names: bool = True
 
     def __init__(self, project, root: str):
         self.project = project
         self.root = root  # folder path for local, manifest/collection URL for IIIF
         self.file_source_id: int | None = None  # set once ensure_source() resolves it
+        # Asked between the steps of a scan, set by the import task
+        self.is_cancelled: Callable[[], bool] = lambda: False
+
+    @abstractmethod
+    def existing_source_id(self) -> int | None:
+        """Id of the FileSource that already holds this root, None when it was never imported."""
 
     @abstractmethod
     def ensure_source(self) -> int:
-        """Return this source's FileSource id, creating the row if needed."""
+        """Return this source's FileSource id, creating the row if needed. Called after the scan."""
 
     @abstractmethod
     def scan(self) -> tuple[list[FolderNode], list[ItemRef]]:
-        """Discover the folder tree and importable items under self.root."""
+        """Discover the folder tree and importable items under self.root. Writes nothing.
+        Raises `ScanError` when the root cannot be read; a folder below it that cannot is
+        returned with `unread`."""
 
     @abstractmethod
     def worker_args(self, item: ItemRef) -> tuple:
@@ -64,20 +89,36 @@ class FileSourceReader(ABC):
         """
         raise NotImplementedError(f'{type(self).__name__} does not support fetch_bytes')
 
+    def close(self) -> None:
+        """Release what the reader holds open. Called at the end of an import."""
+
+    def on_scan_failed(self, fs_id: int, error: str, removed: int = 0) -> None:
+        """The scan of a known source failed: the last counts stay, with the error."""
+        source = next((s for s in self.project.get_file_sources() if s.id == fs_id), None)
+        if source is None:
+            return
+        update_file_source(self.project, fs_id, 'sync_status', sync_status={
+            **(source.sync_status or {}), 'status': 'failed', 'error': error, 'failed_at': _now(),
+            'removed_count': removed})
+
     def on_import_complete(self, fs_id: int, done: int, failed: int, total: int, removed: int = 0,
-                           skipped: int = 0) -> None:
+                           skipped: int = 0, unread: int = 0) -> None:
         """Post-import hook: snapshots generic sync status onto the FileSource row.
 
         Subclasses that track dtype-specific history (e.g. IIIF) should call
         ``super().on_import_complete(...)`` first, then layer their own metadata.
         """
-        update_sync_status(self.project, fs_id, done, failed, total, removed, skipped)
+        update_sync_status(self.project, fs_id, done, failed, total, removed, skipped, unread)
 
 
 # ---------------------------------------------------------------------------
 # Shared DB-write helpers — identical for every source type today, so a single
 # copy lives here instead of one per task.
 # ---------------------------------------------------------------------------
+
+def _now() -> str:
+    return datetime.now(timezone.utc).replace(tzinfo=None).isoformat() + 'Z'
+
 
 def update_file_source(project, fs_id: int, commit_source: str, **overrides) -> None:
     """Patch a FileSource row, preserving any field not passed in ``overrides``."""
@@ -94,18 +135,19 @@ def update_file_source(project, fs_id: int, commit_source: str, **overrides) -> 
 
 
 def update_sync_status(project, fs_id: int, done: int, failed: int, total: int, removed: int = 0,
-                       skipped: int = 0) -> None:
+                       skipped: int = 0, unread: int = 0) -> None:
     """Compute and persist a generic last-sync snapshot for a FileSource. `removed`: the files
     marked missing (a resync never deletes). `skipped`: files left out because a dead file holds
     their place or their picture is dead (deleted in Panoptic: only undo or redo brings them
-    back)."""
+    back). `unread`: folders whose content could not be read. `partial`: something failed, or the
+    import was stopped (`done` < `total`)."""
     folders = project.get_folders(source_id=fs_id)
     folder_ids = [f.id for f in folders]
     file_count = len(project.get_files(folder_id=folder_ids)) if folder_ids else 0
 
     sync_status = {
-        'last_synced_at': datetime.now(timezone.utc).replace(tzinfo=None).isoformat() + 'Z',
-        'status': 'partial' if failed > 0 else 'success',
+        'last_synced_at': _now(),
+        'status': 'partial' if failed or unread or done < total else 'success',
         'folder_count': len(folders),
         'file_count': file_count,
         'imported_count': done - failed,
@@ -114,6 +156,8 @@ def update_sync_status(project, fs_id: int, done: int, failed: int, total: int, 
     }
     if skipped:
         sync_status['skipped_count'] = skipped
+    if unread:
+        sync_status['unread_count'] = unread
     update_file_source(project, fs_id, 'sync_status', sync_status=sync_status)
 
 
@@ -125,7 +169,7 @@ def import_folder_tree(
     id for every node it placed. `report`, when given, gets `skipped_folders`: the folders left
     out because a dead folder (deleted in Panoptic) holds their place.
 
-    Layout 3 keeps a folder's name and parent only; its path is computed from the source's
+    data.db keeps a folder's name and parent only; its path is computed from the source's
     root_url (layout §3). The scan tree is therefore matched by (parent, name), from the
     source's root folder down:
 
@@ -134,7 +178,8 @@ def import_folder_tree(
     - a local import of a folder inside the source's root gets the folders in between;
     - a local import whose tree holds another local source's root leaves that subtree to it;
     - siblings with the same scanned name (repeated IIIF labels) take `name`, `name (2)` …
-      in scan order, the names the writer gives them (`adapter_writes.unique_name`).
+      in scan order, the names the writer gives them (`adapter_writes.unique_name`);
+    - an `unread` folder is matched, never made.
     """
     sources = {s.id: s for s in project.get_file_sources()}
     source = sources.get(fs_id)
@@ -194,7 +239,7 @@ def import_folder_tree(
         found = children.get(key, {}).get(name) if isinstance(key, int) else None
         if found is not None:
             path_to_id[node.path] = found
-        else:
+        elif not node.unread:
             new_folders.append((node, key, node.name))
             if isinstance(key, int):   # under a new folder, nothing can hold the place
                 wanted[node.path] = (key, name)

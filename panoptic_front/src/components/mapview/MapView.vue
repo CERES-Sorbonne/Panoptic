@@ -206,17 +206,17 @@ onUnmounted(() => zoomModal.hide(zoomOwner))
 // hovered image (and not at all during the find game).
 const zoomedId = computed(() => zoomModal.open && zoomModal.owner === zoomOwner ? zoomModal.image?.id : null)
 
-// The map is keyed by sha1 (one point per sha1) or, for an instance map on instance rows, by
-// instance id (`pointsPerInstance`); the tree by slot.
-let sha1ToPoint: { [sha1: string]: PointData } = {}
-let keyToPoint = new Map<string | number, PointData>()
+// The map is keyed by content id (one point per image) or, for an instance map on instance
+// rows, by instance id (`pointsPerInstance`); the tree by slot.
+let contentToPoint = new Map<number, PointData>()
+let keyToPoint = new Map<number, PointData>()
 let pointsPerInstance = false
-// The point drawing a slot: its instance's in an instance map, else its sha1's.
+// The point drawing a slot: its instance's in an instance map, else its content's.
 function slotPoint(slot: number, perInstance = pointsPerInstance, byKey = keyToPoint,
-    bySha1 = sha1ToPoint): PointData | undefined {
+    byContent = contentToPoint): PointData | undefined {
     if (perInstance) return byKey.get(columnStore.instanceIds()[slot])
-    const sha1 = columnStore.sha1s()[slot]
-    return sha1 ? bySha1[sha1] : undefined
+    const c = columnStore.contentOf(slot)
+    return c !== null ? byContent.get(c) : undefined
 }
 // Display leaves of the current tree, with the colour they paint their points with. A ref (not a
 // plain let) since the group-list island reads it directly in the template.
@@ -240,8 +240,8 @@ let gridCells: { cols: number, rows: number, cellPoint: Int32Array } | null = nu
 let timeline: MapTimeline | null = null
 // The time axis is drawn along the bottom of the map (the HUDs move up to clear it).
 const hasTimeAxis = ref(false)
-// Index in `points` of each sha1's point.
-let pointIndex = new Map<string | number, number>()
+// Index in `points` of each map key's point.
+let pointIndex = new Map<number, number>()
 // For each point, the index in `leaves` of the group whose colour it takes (-1: none).
 let pointLeaf = new Int32Array(0)
 
@@ -249,7 +249,7 @@ let pointLeaf = new Int32Array(0)
 
 // Sheet-load progress of the renderer's latest atlas load (null until a load starts).
 const atlasLoad = ref<AtlasLoadProgress | null>(null)
-// Points on the current map whose sha1 has no atlas cell. The atlas layers skip them, so they
+// Points on the current map whose content has no atlas cell. The atlas layers skip them, so they
 // are not drawn at all — in image mode or point mode.
 const mapMissingCount = ref(0)
 
@@ -615,7 +615,7 @@ function applyThreshold() {
 
 // Selection tint and z lift, on top of the style updateColors set. Selection ticks run only this.
 //
-// A point stands for a whole sha1-pile (possibly several instances, each independently
+// A point stands for every instance of its image (possibly several instances, each independently
 // selectable in the scrollers — see PileLine.vue), so it is tinted when any slot of its pile is
 // selected, matching the pile-wide select/deselect handleLasso does.
 function updateSelection(baseZChanged = false) {
@@ -688,24 +688,24 @@ function applyLayout(pts: PointData[], mapId: number) {
     }
 }
 
-// Value of the time property for each point of the map ([sha1, x, y, ...]), NaN when it has none.
-// Several instances of one sha1 take the first value found.
+// Value of the time property for each point of the map ([key, x, y, ...]), NaN when it has none.
+// Several instances of one image take the first value found.
 function mapTimes(mapData: any[], propId: number): Float64Array {
     const { buf, index } = columnStore.rawColumn(propId)
     const raw = buf as Float64Array | undefined
-    // keyed like the map: by sha1, or by instance id for an instance map on instance rows
-    const keys: ArrayLike<string | number> = pointsPerInstance ? columnStore.instanceIds() : columnStore.sha1s()
+    // keyed like the map: by content id, or by instance id for an instance map on instance rows
+    const keys: ArrayLike<number> = pointsPerInstance ? columnStore.instanceIds() : columnStore.contentIds()
     const deleted = columnStore.deletedMask()
-    const bySha1 = new Map<string | number, number>()
+    const byKey = new Map<number, number>()
     if (raw) {
         for (let s = 0; s < columnStore.slotCount(); s++) {
             const key = keys[s], v = raw[index ? index[s] : s]
-            if (key != null && Number.isFinite(v) && !deleted[s] && !bySha1.has(key)) bySha1.set(key, v)
+            if (key > 0 && Number.isFinite(v) && !deleted[s] && !byKey.has(key)) byKey.set(key, v)
         }
     }
     const n = Math.floor(mapData.length / 3)
     const times = new Float64Array(n)
-    for (let i = 0; i < n; i++) times[i] = bySha1.get(mapData[i * 3]) ?? NaN
+    for (let i = 0; i < n; i++) times[i] = byKey.get(mapData[i * 3]) ?? NaN
     return times
 }
 
@@ -882,55 +882,55 @@ async function showMap(mapId: number, force = false) {
     const sizeIds = [widthPropId, heightPropId]
 
     const values = media.maps[mapId].data
-    const allSha1s = columnStore.sha1s()
+    const allContents = columnStore.contentIds()
     const allIds = columnStore.instanceIds()
 
-    // The map draws exactly what the tree holds: the root's slots, mapped to sha1 (one point per
-    // sha1, first slot wins). No second membership source — this is the same set the scrollers
-    // iterate. A filter matching nothing draws nothing.
-    const sha1ToId: { [sha1: string]: number } = {}
+    // The map draws exactly what the tree holds: the root's slots, mapped to content (one point
+    // per image, first slot wins). No second membership source — this is the same set the
+    // scrollers iterate. A filter matching nothing draws nothing.
+    const contentToId = new Map<number, number>()
     if (slots) {
         for (let i = 0; i < slots.length; i++) {
-            const sha1 = allSha1s[slots[i]]
-            if (sha1 && !(sha1 in sha1ToId)) sha1ToId[sha1] = allIds[slots[i]]
+            const c = allContents[slots[i]]
+            if (c > 0 && !contentToId.has(c)) contentToId.set(c, allIds[slots[i]])
         }
     } else {
         for (let s = 0; s < columnStore.slotCount(); s++) {
-            const sha1 = allSha1s[s]
-            if (sha1 && !(sha1 in sha1ToId)) sha1ToId[sha1] = allIds[s]
+            const c = allContents[s]
+            if (c > 0 && !contentToId.has(c)) contentToId.set(c, allIds[s])
         }
     }
 
     // An instance map ([instance id, x, y, ...]) draws one point per instance, so an image with
     // several instances shows several times. Only instance rows have those ids: on file or
-    // subimage rows its points fall back to one per image, through the instances' sha1.
+    // subimage rows its points fall back to one per image, through the instances' content.
     const byInstance = media.maps[mapId].key === 'instance'
     const perInstance = byInstance && columnStore.rowKind === 'instance'
     const instanceRows = byInstance && !perInstance ? rowStore('instance') : null
     const drawn = perInstance && slots ? new Set(slots) : null
     const deleted = columnStore.deletedMask()
 
-    const newSha1ToPoint: { [sha1: string]: PointData } = {}
-    const newKeyToPoint = new Map<string | number, PointData>()
-    const keyToIndex = new Map<string | number, number>()
+    const newContentToPoint = new Map<number, PointData>()
+    const newKeyToPoint = new Map<number, PointData>()
+    const keyToIndex = new Map<number, number>()
     const res: PointData[] = []
     for (let i = 0; i < values.length; i += 3) {
-        const key = values[i]
-        let sha1: string, instanceId: number | undefined
+        const key: number = values[i]
+        let contentId: number | null, instanceId: number | undefined
         if (perInstance) {
             const slot = columnStore.slotMap.get(key)
             if (slot === undefined || deleted[slot] || (drawn && !drawn.has(slot)) || keyToIndex.has(key)) continue
-            sha1 = allSha1s[slot]
+            contentId = columnStore.contentOf(slot)
             instanceId = key
-            if (!sha1) continue
+            if (contentId === null) continue
         } else {
             if (instanceRows) {
                 const slot = instanceRows.slotMap.get(key)
-                sha1 = slot === undefined ? null : instanceRows.sha1s()[slot]
-                if (!sha1) continue
-            } else sha1 = key
-            instanceId = sha1ToId[sha1]
-            if (instanceId === undefined || sha1 in newSha1ToPoint) continue
+                contentId = slot === undefined ? null : instanceRows.contentOf(slot)
+                if (contentId === null) continue
+            } else contentId = key
+            instanceId = contentToId.get(contentId)
+            if (instanceId === undefined || newContentToPoint.has(contentId)) continue
         }
 
         // `Instance` (data.instances) carries no width/height — those are system columns,
@@ -940,7 +940,7 @@ async function showMap(mapId: number, force = false) {
             width = data.getSysField(instanceId, 'width')
             height = data.getSysField(instanceId, 'height')
         } else {
-            const fslot = files.firstSlotOfSha1(sha1)
+            const fslot = files.slotMap.get(contentId)
             if (fslot !== undefined && sizeIds[0] !== undefined) {
                 width = files.readSlot(sizeIds[0], fslot)
                 height = files.readSlot(sizeIds[1], fslot)
@@ -956,7 +956,7 @@ async function showMap(mapId: number, force = false) {
             sy: values[i + 2],
             z: BASE_Z,
             color: defaultColor,
-            sha1: sha1,
+            contentId,
             ratio,
             order: 1,
             border: 0.0,
@@ -969,17 +969,17 @@ async function showMap(mapId: number, force = false) {
         keyToIndex.set(key, res.length)
         res.push(p)
         newKeyToPoint.set(key, p)
-        if (!(sha1 in newSha1ToPoint)) newSha1ToPoint[sha1] = p
+        if (!newContentToPoint.has(contentId)) newContentToPoint.set(contentId, p)
     }
 
     const newPointOfSlot = new Int32Array(columnStore.slotCount()).fill(-1)
     const drawnSlots = slots ?? newPointOfSlot.keys()
     for (const slot of drawnSlots) {
-        const point = slotPoint(slot, perInstance, newKeyToPoint, newSha1ToPoint)
+        const point = slotPoint(slot, perInstance, newKeyToPoint, newContentToPoint)
         if (point) newPointOfSlot[slot] = keyToIndex.get(point.key)!
     }
 
-    sha1ToPoint = newSha1ToPoint
+    contentToPoint = newContentToPoint
     keyToPoint = newKeyToPoint
     pointsPerInstance = perInstance
     pointIndex = keyToIndex
@@ -1002,7 +1002,7 @@ async function showMap(mapId: number, force = false) {
         return
     }
     let missing = 0
-    for (const p of res) if (!atlas.sha1Mapping[p.sha1]) missing++
+    for (const p of res) if (!atlas.mapping[p.contentId]) missing++
     mapMissingCount.value = missing
 
     // If the renderer isn't ready yet, store args so the renderer watcher can call createMap
@@ -1018,13 +1018,13 @@ async function showMap(mapId: number, force = false) {
 
 // ── Actions ───────────────────────────────────────────────────────────────────
 
-// A point stands for its sha1, so this takes every instance sharing it (sha1-pile rule); in an
-// instance map a point is its one instance.
+// A point stands for its image, so this takes every instance of it; in an instance map a point
+// is its one instance.
 function selectPoints(selectedPoints: PointData[], remove: boolean) {
     const ids: number[] = []
     for (const point of selectedPoints) {
         if (pointsPerInstance) { ids.push(point.id!); continue }
-        const instanceIds = columnStore.getInstancesBySha1(point.sha1)
+        const instanceIds = columnStore.getInstancesByContent(point.contentId)
         if (instanceIds.length) ids.push(...instanceIds)
     }
     if (remove) props.collection.unselectImages(ids)
@@ -1061,7 +1061,7 @@ async function paintPoints(selectedPoints: PointData[], remove: boolean) {
     for (const p of selectedPoints) paintPending.set(p, !remove)
     refreshPaint()
     try {
-        await paintTag(property.id, tag.id, selectedPoints.map(p => p.sha1), remove, columnStore,
+        await paintTag(property.id, tag.id, selectedPoints.map(p => p.contentId), remove, columnStore,
             pointsPerInstance ? new Set(selectedPoints.map(p => p.id!)) : undefined)
     } catch (e) {
         console.error('tag brush: commit failed', e)
@@ -1286,8 +1286,8 @@ let findFeedbackTimer: number | undefined
 
 function nextFindTarget() {
     // Only images the atlas draws can be found on the map.
-    const mapping = media.atlas?.sha1Mapping
-    const pts = points.value.filter(p => !isPointHidden(p) && (!mapping || mapping[p.sha1]))
+    const mapping = media.atlas?.mapping
+    const pts = points.value.filter(p => !isPointHidden(p) && (!mapping || mapping[p.contentId]))
     if (!pts.length) { stopFind(); return }
     let next = pts[Math.floor(Math.random() * pts.length)]
     if (pts.length > 1) while (next === findTarget.value) next = pts[Math.floor(Math.random() * pts.length)]

@@ -296,9 +296,14 @@ def del_plugin_route(plugin_id: str):
 
 @panoptic_router.get('/images/{file_path:path}')
 def get_image_file(file_path: str):
+    """An image of the disk, for the previews of the file explorer. Other files are refused."""
     if platform in ('linux', 'linux2', 'darwin') and not file_path.startswith('/'):
         file_path = '/' + file_path
     require_allowed_path(file_path)
+    if not file_path.lower().endswith(IMAGE_EXTENSIONS):
+        raise HTTPException(400, f'{file_path} is not an image')
+    if not os.path.isfile(file_path):
+        raise HTTPException(404, f'{file_path} not found')
     return FileResponse(path=file_path)
 
 

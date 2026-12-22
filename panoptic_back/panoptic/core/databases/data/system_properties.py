@@ -11,7 +11,7 @@ class SystemProperty(NamedTuple):
     col: str     # column name in that source table ('path' is built from the folder path and name)
 
 
-# Their data.db rows have fixed ids: layout3/table_ids.py SYSTEM_PROPERTY_ROWS (keep in step).
+# Their data.db rows have fixed ids: panoptic_datadb.table_ids SYSTEM_PROPERTY_ROWS (keep in step).
 SYSTEM_PROPERTIES: list[SystemProperty] = [
     SystemProperty('id',         'id',     'id',   'instance', 'id'),
     SystemProperty('sha1',       'sha1',   'sha1', 'instance', 'sha1'),

@@ -19,7 +19,7 @@ const props = defineProps<{
 const col = useRowColumnStore()
 const viewMode = inject(instanceViewKey, () => 'single' as const)
 
-const hashes = computed(() => {
+const images = computed(() => {
     col.imagesVersion
     const slot = col.slotMap.get(props.instanceId)
     return slot === undefined ? [] : col.imagesOf(slot)
@@ -30,11 +30,11 @@ const coverMode = inject(imageCoverKey, () => false)
 
 <template>
     <div class="instance-image" :style="{ width: props.width + 'px', height: props.height + 'px' }">
-        <MosaicImage v-if="mode !== 'single' && hashes.length > 1" :instance-id="props.instanceId" :hashes="hashes"
+        <MosaicImage v-if="mode !== 'single' && images.length > 1" :instance-id="props.instanceId" :images="images"
             :mode="mode" :width="props.width" :height="props.height" :show-hidden="false" />
         <CenteredImage v-else :instance-id="props.instanceId" :width="props.width" :height="props.height"
             :cover="coverMode()" />
-        <div v-if="hashes.length > 1" class="image-count num">{{ hashes.length }}</div>
+        <div v-if="images.length > 1" class="image-count num">{{ images.length }}</div>
     </div>
 </template>
 

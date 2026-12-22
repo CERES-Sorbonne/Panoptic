@@ -4,6 +4,7 @@ import time
 from abc import ABC, abstractmethod
 from typing import Callable
 
+from panoptic.core.actions.job import JobInfo
 from panoptic.models.models import TaskState
 
 
@@ -31,6 +32,8 @@ class Task(ABC):
         # Vector type the task computes vectors for, None for other tasks
         self.vector_type_id: int | None = None
         self.state = TaskState(id='unregistered', name=self.name, key=self.key)
+        # Who started it, how it ended, what it returned (`ActionPanel`)
+        self.job = JobInfo()
 
         self._cancel_event   = threading.Event()
         self._finished_event = threading.Event()
@@ -93,8 +96,9 @@ class Task(ABC):
         self.state.started_at = time.monotonic()
         self._notify()
 
-    def wait(self):
-        self._finished_event.wait()
+    def wait(self, timeout: float | None = None) -> bool:
+        """Wait for the end of the task. False when `timeout` (seconds) came first."""
+        return self._finished_event.wait(timeout)
 
     def _notify(self):
         """Internal: push the state to the listeners. Task code uses the methods above."""

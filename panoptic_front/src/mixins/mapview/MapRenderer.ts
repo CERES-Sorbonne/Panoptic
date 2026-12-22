@@ -273,7 +273,7 @@ export class MapRenderer {
         this.hoveredPoint = foundPoint
 
         if (foundPoint) {
-            const instanceId = foundPoint.id ?? (this.rows ?? useColumnStore()).getInstancesBySha1(foundPoint.sha1)[0]
+            const instanceId = foundPoint.id ?? (this.rows ?? useColumnStore()).getInstancesByContent(foundPoint.contentId)[0]
             if (!this.hoverPreview) {
                 this.hdLayer.unhover()
                 this.hoverPointLayer.unhover()

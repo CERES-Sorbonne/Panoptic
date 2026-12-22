@@ -31,16 +31,18 @@ def _open_panoptic() -> Panoptic:
               help='Fichier de configuration TOML (sinon PANOPTIC_CONFIG, sinon ~/.panoptic/panoptic_config.toml)')
 @click.option('--db', 'db_path', metavar='CHEMIN',
               help='Base Panoptic principale (fichier .db ou dossier). Par défaut : ~/.panoptic/panoptic.db')
+@click.option('--host', metavar='ADRESSE',
+              help='Adresse d\'écoute. Par défaut : 127.0.0.1 (cette machine seulement) ; 0.0.0.0 ouvre au réseau, sans mot de passe')
 @click.option('--dry', is_flag=True, help='Run setup then exit without starting the server (CI checks)')
 @click.pass_context
-def cli(ctx, config_path, db_path, dry):
+def cli(ctx, config_path, db_path, host, dry):
     """Panoptic CLI
 
     Sans arguments, lance l'API Panoptic.
     Avec des commandes, utilise le CLI.
     """
     try:
-        config = load_config(config_path, db=db_path)
+        config = load_config(config_path, db=db_path, host=host)
     except ConfigError as e:
         raise click.ClickException(str(e))
     set_config(config)

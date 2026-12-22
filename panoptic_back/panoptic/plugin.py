@@ -4,6 +4,10 @@
 
 The older deep import paths (panoptic.core..., panoptic.models...) keep working.
 """
+from panoptic.core.actions.progress import ProgressReporter
+from panoptic.core.actions.results import (
+    ActionError, Clusters, Done, Exported, MapCreated, Ranking, Started, Value, VectorTypeCreated,
+)
 from panoptic.core.databases.data.models import (
     Commit, DataCommit, DeleteCommit, File, FileSource, FileValue, Folder, Instance,
     InstanceValue, Property, PropertyGroup, Sha1Value, Tag, UpsertCommit,
@@ -22,6 +26,9 @@ __all__ = [
     'APlugin', 'PluginProjectInterface', 'Task', 'TaskCancelled',
     # actions
     'ActionContext', 'ActionResult', 'Group', 'Score', 'ScoreList', 'Notif', 'NotifType',
+    'ActionError', 'ProgressReporter',
+    # what an action returns
+    'Clusters', 'Ranking', 'MapCreated', 'VectorTypeCreated', 'Exported', 'Started', 'Done', 'Value',
     # action parameter markers
     'FilePath', 'FolderPath', 'InputFile', 'OwnVectorType', 'PropertyId',
     # data.db

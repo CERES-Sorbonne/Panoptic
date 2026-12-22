@@ -133,8 +133,8 @@ export class AtlasLayerManager {
         // Group points by sheet index
         const sheetPointsMap: PointData[][] = Array.from({ length: atlas.atlasNb }, () => [])
         for (let p of points) {
-            if (!atlas.sha1Mapping[p.sha1]) continue
-            let sheetIndex = atlas.sha1Mapping[p.sha1][0]
+            if (!atlas.mapping[p.contentId]) continue
+            let sheetIndex = atlas.mapping[p.contentId][0]
             sheetPointsMap[sheetIndex].push(p)
         }
 

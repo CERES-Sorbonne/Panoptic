@@ -31,23 +31,23 @@ def iface(project):
     return project.make_plugin_interface('plugin')
 
 
-# images are 40-hex sha1s in layout 3 (rule 9)
+# images are 40-hex sha1s in data.db (rule 9)
 A, B, C = 'a' * 40, 'b' * 40, 'c' * 40
 S = {i: f'{i:x}' * 40 for i in (1, 2, 3, 4)}
 
 
 def _create_files(writer, hashes) -> dict:
     """Files (contents) by hash, created in one commit: `{hash: id}`."""
-    from panoptic.core.databases.layout3.table_ids import CONTENTS
-    from panoptic.core.databases.layout3.writer import Create
+    from panoptic_datadb.table_ids import CONTENTS
+    from panoptic_datadb.writer import Create
     ids = writer.register_contents(hashes)
     writer.commit('import', None, [Create(CONTENTS, i, {'hash': h}) for h, i in ids.items()])
     return ids
 
 
 def _add_images(project, sha1s):
-    """Images known to the project (layout 3 refuses values of an unknown image)."""
-    from panoptic.core.databases.layout3 import codec
+    """Images known to the project (data.db refuses values of an unknown image)."""
+    from panoptic_datadb import codec
     with project._data_writer() as w:
         _create_files(w.writer, [codec.hash_from_hex(s) for s in sha1s])
 
@@ -200,7 +200,8 @@ def test_media_db_v1_vectors_upgraded(tmp_path):
         assert {v.content_id for v in p.get_vectors(type_id=1)} == {ids[A], ids[B]}
         assert p.get_vectors(type_id=1)[0].data.tolist() == [0, 1, 2]
         assert [(i.content_id, i.data) for i in p.get_images()] == [(ids[A], b'a')]
-        assert p._media._get_db_version() == 4
+        from panoptic.core.databases.media.create import datastore_desc
+        assert datastore_desc.file.version.read(p._media.conn)[0] == 4
     finally:
         p.close()
 
@@ -373,7 +374,7 @@ def test_set_sha1_values_scalar(project, iface):
     assert iface.set_sha1_values(prop.id, {A: 1, B: 2}) is not None   # asserted again (intent)
     assert iface.set_sha1_values(prop.id, {}) is None
 
-    # None clears the cell, as the UI does (layout 3 keeps no empty row: v2 listed A: None)
+    # None clears the cell, as the UI does (data.db keeps no empty row: v2 listed A: None)
     iface.set_sha1_values(prop.id, {A: None})
     values = {v.sha1: v.value for v in iface.get_sha1_values(property_id=prop.id)}
     assert values == {B: 2}
@@ -422,7 +423,7 @@ def test_set_sha1_values_many_is_one_commit(project, iface):
 
 
 def test_set_instance_values(project, iface):
-    _structure(project)   # values need alive instances in layout 3
+    _structure(project)   # values need alive instances in data.db
     prop = iface.ensure_property('note', 'Note', 'text', mode='id')
     tags = iface.ensure_property('kind', 'Kind', 'multi_tags', mode='id')
     iface.set_instance_values_many({prop.id: {101: 'x', 102: 'y'}, tags.id: {101: ['k']}})
@@ -446,7 +447,7 @@ def test_set_values_checks_the_property(iface):
 def test_set_values_fire_on_commit(project, iface):
     _add_images(project, [A, B, C])
     fired = []
-    project._on_commit = lambda: fired.append(1)
+    project.follower.subscribe(lambda change: fired.append(1))
     prop = iface.ensure_property('score', 'Score', 'number')
     fired.clear()
     iface.set_sha1_values(prop.id, {A: 1})
@@ -552,11 +553,11 @@ def test_deprecated_db_aliases_still_work(iface):
 
 
 # ---------------------------------------------------------------------------
-# Layout 5: subimages, weighted tags, sets (09 §5)
+# Subimages, weighted tags, sets (09 §5)
 # ---------------------------------------------------------------------------
 
 def _image_ids(project, sha1s) -> list[int]:
-    from panoptic.core.databases.layout3 import codec
+    from panoptic_datadb import codec
     with project._data_writer() as w:
         ids = _create_files(w.writer, [codec.hash_from_hex(s) for s in sha1s])
     return [ids[codec.hash_from_hex(s)] for s in sha1s]

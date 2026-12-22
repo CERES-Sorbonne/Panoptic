@@ -17,6 +17,8 @@ def test_defaults_without_file():
     config = load_config(env={})
     assert config.db == os.path.expanduser('~/.panoptic/panoptic.db')
     assert config.port == 8000
+    assert config.host == '127.0.0.1'
+    assert config.allowed_origins == []
     assert config.gzip is False
     assert not config.watch_plugins
     assert config.data_paths == []
@@ -47,6 +49,33 @@ def test_precedence_cli_over_env_over_file(tmp_path):
     assert config.db == str(tmp_path / 'env.db')
     assert not config.watch_plugins
     assert load_config(path, db=str(tmp_path / 'cli.db'), env=env).db == str(tmp_path / 'cli.db')
+
+
+def test_host_cli_over_env_over_file(tmp_path):
+    path = write(tmp_path / 'c.toml', 'host = "10.0.0.1"')
+    assert load_config(path, env={}).host == '10.0.0.1'
+    assert load_config(path, env={'PANOPTIC_HOST': '0.0.0.0'}).host == '0.0.0.0'
+    assert load_config(path, env={'PANOPTIC_HOST': '0.0.0.0'}, host='127.0.0.1').host == '127.0.0.1'
+
+
+def test_data_dir_holds_the_db(tmp_path):
+    data_dir = str(tmp_path / 'data') + '/'   # not there yet
+    assert load_config(env={'PANOPTIC_DATA_DIR': data_dir}).db == str(tmp_path / 'data' / 'panoptic.db')
+    path = write(tmp_path / 'c.toml', 'db = "file.db"')
+    assert load_config(path, env={'PANOPTIC_DATA_DIR': data_dir}).db == str(tmp_path / 'data' / 'panoptic.db')
+    env = {'PANOPTIC_DATA_DIR': data_dir, 'PANOPTIC_DB': str(tmp_path / 'env.db')}
+    assert load_config(env=env).db == str(tmp_path / 'env.db')
+    assert load_config(env={'PANOPTIC_DATA_DIR': ''}).db == os.path.expanduser('~/.panoptic/panoptic.db')
+
+
+def test_allowed_origins(tmp_path):
+    path = write(tmp_path / 'c.toml', 'allowed_origins = ["https://Lab.example/", "http://10.0.0.1:80"]')
+    assert load_config(path, env={}).allowed_origins == ['https://lab.example', 'http://10.0.0.1:80']
+    env = {'PANOPTIC_ALLOWED_ORIGINS': 'https://a.example, http://b.example:8080,'}
+    assert load_config(path, env=env).allowed_origins == ['https://a.example', 'http://b.example:8080']
+    for bad in ('*', 'lab.example', 'https://lab.example/app'):
+        with pytest.raises(ConfigError, match='allowed_origins'):
+            load_config(env={'PANOPTIC_ALLOWED_ORIGINS': bad})
 
 
 def test_config_path_from_env(tmp_path):

@@ -1,6 +1,6 @@
 import type { Group } from "@/core/group/types"
 import type { InstanceEntry } from "@/data/stores/instanceStore"
-import { deletedID, PropertyType, Tag, Folder, Property, Instance, TagIndex, ActionContext, GroupResult, ScoreIndex, InstanceIndex, Sha1ToInstances, GroupScoreList, LoadState, DbCommit } from "@/data/models"
+import { deletedID, PropertyType, Tag, Folder, Property, Instance, TagIndex, ActionContext, GroupResult, ScoreIndex, InstanceIndex, ContentToInstances, GroupScoreList, LoadState, DbCommit } from "@/data/models"
 import { Ref, computed, inject, ref, watch } from "vue"
 import chroma from 'chroma-js';
 
@@ -341,14 +341,13 @@ export function allChildrenSha1Groups(group: Group) {
     return group.children.every(recursive)
 }
 
-export function convertScoreListToGroupScoreList(group: GroupResult, sha1Index: Sha1ToInstances) {
+export function convertScoreListToGroupScoreList(group: GroupResult, contentIndex: ContentToInstances) {
     if (!group.scores) return
 
     const index: ScoreIndex = {}
-    if (group.sha1s) {
-        for (let i = 0; i < group.sha1s.length; i++) {
-            const sha1 = group.sha1s[i]
-            for (const instanceId of (sha1Index[sha1] ?? [])) {
+    if (group.contentIds) {
+        for (let i = 0; i < group.contentIds.length; i++) {
+            for (const instanceId of (contentIndex[group.contentIds[i]] ?? [])) {
                 index[instanceId] = group.scores.values[i]
             }
         }
@@ -376,7 +375,6 @@ export function isFinished(state: LoadState): boolean {
         state.finishedTags &&
         state.finishedInstanceValues &&
         state.finishedImageValues &&
-        state.finishedFileValues &&
         state.finishedPropertyGroups
 }
 

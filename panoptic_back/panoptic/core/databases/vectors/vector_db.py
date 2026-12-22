@@ -1,39 +1,44 @@
 import time
 
+import msgspec
 import numpy as np
 
 from panoptic.core.databases.row_counts import read_counts
-from panoptic.core.databases.sqlite_db import SQLiteWriter
+from panoptic.core.databases.sqlite_db import DbHelper, next_id
+from panoptic_datadb.sqlite_file import write_transaction
 from panoptic.core.databases.vectors.create import (
-    MAP_SHEMA, TREE_SHEMA, VECTOR_SHEMA, VECTOR_TYPE_SHEMA,
+    BUMP_CHANGES_SQL, MAP_SHEMA, TREE_SHEMA, VECTOR_SHEMA, VECTOR_TYPE_SHEMA,
 )
 from panoptic.core.databases.vectors.models import Map, Tree, Vector, VectorType
 
 
-class VectorDB(SQLiteWriter):
-    """vectors.db: vector types, vectors, maps and trees (see `vectors.create`)."""
+class VectorDB(DbHelper):
+    """vectors.db: vector types, vectors, maps and trees (see `vectors.create`), over a
+    connection opened with `vectors_desc.file`."""
 
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        self._own_writes = 0   # vector writes on this connection (`vector_signature`)
+    def change_count(self) -> int:
+        """The `changes` counter: moves on every write of vector types or vectors, from any
+        connection or process (`create.CHANGES_TABLE_SQL`)."""
+        return self.conn.execute("SELECT count FROM changes").fetchone()[0]
 
-    def vector_signature(self) -> tuple[int, int]:
-        """Changes whenever the vectors may have changed: `data_version` moves on commits of
-        other connections (plugins write vectors.db directly), the counter on this one's."""
-        return self.conn.execute("PRAGMA data_version").fetchone()[0], self._own_writes
+    def content_ids(self) -> list[int]:
+        """Every content id that has a vector, of any type, sorted."""
+        ids = set()
+        for (t,) in self.conn.execute("SELECT id FROM vector_types").fetchall():
+            ids.update(self.get_vector_content_ids(t).tolist())
+        return sorted(ids)
 
     def delete_contents(self, content_ids: list[int]) -> None:
-        """Drop the vectors of the given (erased) contents. Called after an erase in data.db:
-        a leftover vector is only wasted disk (content ids are never reused). One delete per
-        type on the (type_id, content_id) key: a filter on content_id alone would scan."""
+        """Drop the vectors of the given contents. One delete per type on the
+        (type_id, content_id) key: a filter on content_id alone would scan."""
         if not content_ids:
             return
         content_ids = list(content_ids)
-        with self.transaction() as tx:
+        with write_transaction(self.conn) as tx:
             type_ids = [r[0] for r in tx.execute("SELECT id FROM vector_types")]
             tx.executemany("DELETE FROM vectors WHERE type_id = ? AND content_id = ?",
                            [(t, c) for t in type_ids for c in content_ids])
-        self._own_writes += 1
+            tx.execute(BUMP_CHANGES_SQL)
 
     # ------------------------------------------------------------------
     # VectorType
@@ -43,15 +48,24 @@ class VectorDB(SQLiteWriter):
         return VECTOR_TYPE_SHEMA.get(self.conn, **filters)
 
     def upsert_vector_type(self, vector_type: VectorType) -> None:
-        with self.transaction() as tx:
+        with write_transaction(self.conn) as tx:
             VECTOR_TYPE_SHEMA.upsert(tx, vector_type)
+            tx.execute(BUMP_CHANGES_SQL)
+
+    def add_vector_type(self, vector_type: VectorType) -> VectorType:
+        """Insert a new vector type with an id this file allocates; returns it with that id."""
+        with write_transaction(self.conn) as tx:
+            vector_type = msgspec.structs.replace(vector_type, id=next_id(tx, 'vector_types'))
+            VECTOR_TYPE_SHEMA.upsert(tx, vector_type)
+            tx.execute(BUMP_CHANGES_SQL)
+        return vector_type
 
     def delete_vector_type(self, vector_type_id: int) -> None:
-        with self.transaction() as tx:
+        with write_transaction(self.conn) as tx:
             VECTOR_TYPE_SHEMA.delete(tx, id=vector_type_id)
             tx.execute("DELETE FROM vectors WHERE type_id = ?", (vector_type_id,))
             tx.execute("DELETE FROM trees WHERE vector_type_id = ?", (vector_type_id,))
-        self._own_writes += 1
+            tx.execute(BUMP_CHANGES_SQL)
 
     # ------------------------------------------------------------------
     # Vector
@@ -149,9 +163,9 @@ class VectorDB(SQLiteWriter):
 
     def upsert_vectors(self, vectors: list[Vector]) -> None:
         """Insert or replace vectors (keyed by type and content id)."""
-        with self.transaction() as tx:
+        with write_transaction(self.conn) as tx:
             VECTOR_SHEMA.upsert(tx, vectors)
-        self._own_writes += 1
+            tx.execute(BUMP_CHANGES_SQL)
 
     # ------------------------------------------------------------------
     # Map
@@ -161,11 +175,18 @@ class VectorDB(SQLiteWriter):
         return MAP_SHEMA.get(self.conn, **filters)
 
     def upsert_map(self, map_: Map) -> None:
-        with self.transaction() as tx:
+        with write_transaction(self.conn) as tx:
             MAP_SHEMA.upsert(tx, map_)
 
+    def add_map(self, map_: Map) -> Map:
+        """Insert a new map with an id this file allocates; returns it with that id."""
+        with write_transaction(self.conn) as tx:
+            map_ = msgspec.structs.replace(map_, id=next_id(tx, 'maps'))
+            MAP_SHEMA.upsert(tx, map_)
+        return map_
+
     def delete_map(self, map_id: int) -> None:
-        with self.transaction() as tx:
+        with write_transaction(self.conn) as tx:
             MAP_SHEMA.delete(tx, id=map_id)
 
     # ------------------------------------------------------------------
@@ -181,7 +202,7 @@ class VectorDB(SQLiteWriter):
 
     def put_tree(self, key: str, vector_type_id: int, data: bytes, keep: int | None = None) -> None:
         """Store a tree, then keep only the `keep` newest ones (all with None)."""
-        with self.transaction() as tx:
+        with write_transaction(self.conn) as tx:
             TREE_SHEMA.upsert(tx, Tree(key, vector_type_id, time.time(), data))
             if keep is not None:
                 tx.execute("DELETE FROM trees WHERE key NOT IN "

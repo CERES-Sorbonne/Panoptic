@@ -131,7 +131,7 @@ uvicorn.run(socketio.ASGIApp(sio, app))
 
 ### DbWatcher ownership
 
-`PanopticServer2` owns one `DbWatcher` per loaded project. When `PanopticServer2.load_project(uid)` is called, it calls `panoptic.load_project(uid)` (sync), then creates the `DbWatcher` and schedules it with `asyncio.ensure_future`. When `close_project` is called, it calls `watcher.stop()` (flag-based, sync-safe). See `ui_broadcast_watcher.md` for the full wiring detail.
+Each loaded `Project` owns one `DataFollower` (`panoptic/core/project/data_follower.py`). It checks data.db after every in-process write and on a 1 s poll thread for writes from other processes, and the server turns each change into a socket `db_update`.
 
 ---
 

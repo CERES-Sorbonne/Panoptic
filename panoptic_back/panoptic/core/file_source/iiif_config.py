@@ -3,9 +3,16 @@
 Provides dataclasses that wrap the JSON metadata stored in FileSource.metadata,
 with validation and convenient access patterns.
 """
-from dataclasses import dataclass, field, asdict
+from dataclasses import dataclass, field, asdict, replace
 from datetime import datetime, timezone
 from typing import Literal, Optional
+from urllib.parse import urlsplit, urlunsplit
+
+#: what a client sees in place of a stored secret
+MASK = '***'
+
+#: the settings an import request can carry (the rest is kept by the source itself)
+_SETTINGS = ('auth', 'headers', 'rate_limit_ms', 'ssl_verify', 'custom_ca_path', 'proxy_url')
 
 
 @dataclass
@@ -60,6 +67,15 @@ class IIIFSourceConfig:
     import_history: IIIFImportHistory = field(default_factory=IIIFImportHistory)
     metadata_version: int = 1
 
+    def updated_with(self, new: 'IIIFSourceConfig') -> 'IIIFSourceConfig':
+        """This (stored) config with the settings `new` gives. A setting is given when
+        `from_dict` read it, even with its default value (`auth: {'type': 'none'}` removes the
+        credentials), or when it differs from the default."""
+        default = IIIFSourceConfig()
+        given = getattr(new, '_given', frozenset())
+        return replace(self, **{k: getattr(new, k) for k in _SETTINGS
+                                if k in given or getattr(new, k) != getattr(default, k)})
+
     def to_dict(self) -> dict:
         """Convert to JSON-serializable dict for storage."""
         d = asdict(self)
@@ -86,7 +102,9 @@ class IIIFSourceConfig:
             else:
                 parsed[k] = v
 
-        return cls(**parsed)
+        config = cls(**parsed)
+        config._given = frozenset(k for k in _SETTINGS if data.get(k))
+        return config
 
     def apply_auth_headers(self, headers: dict) -> dict:
         """Apply authentication to request headers based on config.
@@ -138,3 +156,26 @@ class IIIFSourceConfig:
         self.import_history.last_import_status = status
         self.import_history.last_import_count = count
         self.import_history.total_canvases = total
+
+
+def masked_metadata(metadata: Optional[dict]) -> Optional[dict]:
+    """The metadata of a source as clients get it: no token, password, header value or proxy
+    login."""
+    if not isinstance(metadata, dict):
+        return metadata
+    out = dict(metadata)
+    if isinstance(out.get('auth'), dict):
+        out['auth'] = {k: MASK if v and k in ('token', 'password') else v
+                       for k, v in out['auth'].items()}
+    if isinstance(out.get('headers'), dict):
+        out['headers'] = {k: MASK for k in out['headers']}
+    if out.get('proxy_url'):
+        out['proxy_url'] = _without_login(out['proxy_url'])
+    return out
+
+
+def _without_login(url: str) -> str:
+    parts = urlsplit(url)
+    if '@' not in parts.netloc:
+        return url
+    return urlunsplit(parts._replace(netloc=f"{MASK}@{parts.netloc.rsplit('@', 1)[1]}"))

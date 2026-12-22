@@ -470,7 +470,7 @@ export async function apiCompact(id: number) {
     return res.data
 }
 
-export type DataActionKind = 'deleteAll' | 'eraseDeleted' | 'vacuum' | 'integrity'
+export type DataActionKind = 'deleteAll' | 'eraseDeleted' | 'vacuum' | 'integrity' | 'exportMedia'
 
 export async function apiDataAction(kind: DataActionKind): Promise<{ count: number, reload: boolean, problems?: string[] }> {
     const res = await projectApi.post('/data/action', { kind })
@@ -514,7 +514,6 @@ export async function apiCommitDelete(commit: DbCommit): Promise<any> {
     if (commit.emptyPropertyGroups?.length) fixed.empty_property_groups = commit.emptyPropertyGroups
     if (commit.emptyInstanceValues?.length) fixed.empty_instance_values = commit.emptyInstanceValues.map(v => keysToSnake(v))
     if (commit.emptyImageValues?.length) fixed.empty_image_values = commit.emptyImageValues.map(v => keysToSnake(v))
-    if (commit.emptyFileValues?.length) fixed.empty_file_values = commit.emptyFileValues.map(v => keysToSnake(v))
     const res = await projectApi.post('/commit/delete', fixed)
     return keysToCamel(res.data)
 }
@@ -638,6 +637,7 @@ export async function apiStreamLoadState(callback: (data: LoadResult) => void) {
 
 export type InstanceBaseBatch = {
     ids: number[]
+    contentIds: (number | null)[]
     sha1s: (string | null)[]
     fileIds: (number | null)[]
     total?: number
@@ -684,17 +684,16 @@ export async function apiGenerateAtlas() {
 
 /** `/delta` answers `{reset: true}` when the deletes since `since` are no longer known (the
  *  backend restarted, or dropped them): only a reload brings the page back in sync. */
-function resetIfStale(data: any) {
-    if (data?.reset) {
-        location.reload()
-        throw new Error('delta: out of sync with the backend, reloading')
-    }
+export type DeltaReset = { reset: true }
+
+export function isDeltaReset(data: any): data is DeltaReset {
+    return !!data?.reset
 }
 
 export async function apiGetDelta(
     since: number,
     opts?: { fullPropIds?: number[]; pointPropIds?: number[]; instanceIds?: number[]; files?: boolean; levels?: RowLevel[] }
-): Promise<LoadResult & { fileDelta?: FileDelta, levelDeltas?: Partial<Record<RowLevel, LevelDelta>> }> {
+): Promise<DeltaReset | (LoadResult & { fileDelta?: FileDelta, levelDeltas?: Partial<Record<RowLevel, LevelDelta>> })> {
     const params: Record<string, string> = { since: String(since) }
     if (opts?.files) params.files = 'true'
     if (opts?.levels?.length) params.levels = opts.levels.join(',')
@@ -702,7 +701,7 @@ export async function apiGetDelta(
     if (opts?.pointPropIds?.length) params.point_prop_ids = opts.pointPropIds.join(',')
     if (opts?.instanceIds?.length)  params.instance_ids   = opts.instanceIds.join(',')
     const res = await projectApi.get('/delta', { params })
-    resetIfStale(res.data)
+    if (isDeltaReset(res.data)) return { reset: true }
     return keysToCamel(res.data) as LoadResult & { fileDelta?: FileDelta, levelDeltas?: Partial<Record<RowLevel, LevelDelta>> }
 }
 // ---------------------------------------------------------------------------
@@ -795,9 +794,9 @@ export async function apiSetFileValues(values: FileValueWrite[]): Promise<{ ok: 
 }
 
 /** The delta since a sequence with its file part (`fileDelta`); the other fields as apiGetDelta. */
-export async function apiGetDeltaWithFiles(since: number): Promise<LoadResult & { fileDelta?: FileDelta }> {
+export async function apiGetDeltaWithFiles(since: number): Promise<DeltaReset | (LoadResult & { fileDelta?: FileDelta })> {
     const res = await projectApi.get('/delta', { params: { since: String(since), files: 'true' } })
-    resetIfStale(res.data)
+    if (isDeltaReset(res.data)) return { reset: true }
     return keysToCamel(res.data) as LoadResult & { fileDelta?: FileDelta }
 }
 
@@ -832,8 +831,8 @@ export type RowBaseBatch = {
     paths?: (string | null)[] | (string | null)[][]
     /** instance only: how many images the instance has */
     fileCounts?: number[]
-    /** instance only: the hashes of all its images when it has several (cover first), else null */
-    imageHashes?: (string[] | null)[]
+    /** instance only: the content ids of all its images when it has several (cover first), else null */
+    imageIds?: (number[] | null)[]
     /** file (`/rows/file/rows` only) */
     sizes?: number[]
     kinds?: number[]

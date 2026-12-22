@@ -19,6 +19,16 @@ type Column = any[]
 /** Id of the sha1 system property in every stub row store. */
 export const SHA1_PROP_ID = 9900
 
+// The content id of a hash, the same in every stub store (the real stores read it from the
+// rows: an instance's cover, a file's own id, a subimage's file).
+const contentIdsByHash = new Map<string, number>()
+/** The content id the stub stores give the rows of this hash. */
+export function contentIdOf(sha1: string): number {
+    let c = contentIdsByHash.get(sha1)
+    if (c === undefined) { c = contentIdsByHash.size + 1; contentIdsByHash.set(sha1, c) }
+    return c
+}
+
 function makeRowStub(rowKind: 'instance' | 'file' | 'subimage') {
 
     const state = {
@@ -58,6 +68,13 @@ function makeRowStub(rowKind: 'instance' | 'file' | 'subimage') {
         slotMap: state.slotMap,
         instanceIds() { return state.ids },
         sha1s() { return state.sha1s },
+        contentIds() { return new Int32Array(state.sha1s.map(h => h ? contentIdOf(h) : -1)) },
+        contentOf(slot: number) { const h = state.sha1s[slot]; return h ? contentIdOf(h) : null },
+        getInstancesByContent(contentId: number) {
+            const ids: number[] = []
+            state.sha1s.forEach((h, s) => { if (h && contentIdOf(h) === contentId) ids.push(state.ids[s]) })
+            return ids
+        },
         slotCount() { return state.ids.length },
         slotEpoch() { return state.epoch },
 
@@ -230,7 +247,8 @@ export function rowSource(kind: RowKind | undefined): any {
         media(slot: number) {
             const rows = rowStore(k)
             const crop = rows.cropOf(slot)
-            return crop ? { sha1: rows.sha1s()[slot] ?? null, crop } : { sha1: rows.sha1s()[slot] ?? null }
+            const contentId = rows.contentOf(slot)
+            return crop ? { contentId, crop } : { contentId }
         },
     }
 }

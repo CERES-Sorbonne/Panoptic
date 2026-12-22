@@ -1,6 +1,6 @@
 """Writes made by a plugin through PluginProjectInterface.
 
-They bypass Project, so the interface itself must fire the project's commit callback,
+They bypass Project, so the interface itself must tell the project's data follower,
 otherwise connected clients never fetch the new delta.
 """
 from enum import Enum
@@ -24,7 +24,7 @@ def project(tmp_path):
 @pytest.fixture
 def fired(project):
     calls = []
-    project._on_commit = lambda: calls.append(1)
+    project.follower.subscribe(lambda change: calls.append(change.sequence))
     return calls
 
 
@@ -34,15 +34,16 @@ def test_plugin_writes_fire_on_commit(project, fired):
     prop = plugin.add_property('score', 'number', 'sha1')
     assert len(fired) == 1
 
-    sha1 = 'abc' + '0' * 37   # a 40-hex image the project knows (layout 3 refuses others)
-    from panoptic.core.databases.layout3 import codec
+    sha1 = 'abc' + '0' * 37   # a 40-hex image the project knows (data.db refuses others)
+    from panoptic_datadb import codec
     with project._data_writer() as w:
-        from panoptic.core.databases.layout3.table_ids import CONTENTS
-        from panoptic.core.databases.layout3.writer import Create
+        from panoptic_datadb.table_ids import CONTENTS
+        from panoptic_datadb.writer import Create
         fid = w.writer.register_contents([codec.hash_from_hex(sha1)])[codec.hash_from_hex(sha1)]
         w.writer.commit('import', None, [Create(CONTENTS, fid, {'hash': codec.hash_from_hex(sha1)})])
+    assert len(fired) == 2   # the project's own write
     plugin.apply_commit(DataCommit(sha1_values=[Sha1Value(property_id=prop.id, sha1=sha1, value=3)]))
-    assert len(fired) == 2
+    assert len(fired) == 3
 
 
 def test_add_property_group(project, fired):

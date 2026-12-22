@@ -24,7 +24,7 @@ TASK_FIELDS = {'id', 'name', 'key', 'total', 'done', 'failed', 'running', 'finis
 TASK_STABLE = ('id', 'name', 'key', 'total', 'done', 'failed', 'running', 'finished', 'cancelled',
                'owner', 'vector_type_id', 'remain')
 #: socket events whose count / payload depends on timing: checked by dedicated asserts only
-NOISY_EVENTS = {'tasks', 'db_update', 'project_progress'}
+NOISY_EVENTS = {'tasks', 'jobs', 'db_update', 'project_progress'}
 
 #: the steps of a project open and close, in order (project_progress)
 OPEN_STEPS = ['check', 'project_db', 'migrate', 'upkeep', 'media', 'setup', 'watchers']
@@ -132,6 +132,8 @@ def inst_row(c, inst: dict) -> dict:
     out = dict(inst)
     out['id'] = c.norm.inst(inst['id'])
     out['file_id'] = c.norm.file(inst['file_id'])
+    if 'content_id' in out:
+        out['content_id'] = c.norm.content(inst['content_id'])
     return out
 
 
@@ -148,7 +150,10 @@ def norm_chunk(c, chunk: dict | None) -> dict | None:
     if chunk.get('empty_file_values'):
         chunk['empty_file_values'] = sorted_list({**v, 'file_id': c.norm.file(v['file_id'])}
                                                  for v in chunk['empty_file_values'])
-    for key in ('properties', 'tags', 'property_groups', 'empty_image_values'):
+    if chunk.get('empty_image_values'):
+        chunk['empty_image_values'] = sorted_list({**v, 'content_id': c.norm.content(v['content_id'])}
+                                                  for v in chunk['empty_image_values'])
+    for key in ('properties', 'tags', 'property_groups'):
         if chunk.get(key):
             chunk[key] = sorted_list(chunk[key])
     for key in ('empty_properties', 'empty_tags', 'empty_property_groups', 'empty_instances'):
@@ -196,7 +201,7 @@ def norm_stream_result(c, line: dict, value_mapper=None) -> dict:
     if 'instance_values' in out:
         out['instance_values'] = norm_columns(c, out['instance_values'], 'ids', c.norm.inst, value_mapper)
     if 'image_values' in out:
-        out['image_values'] = norm_columns(c, out['image_values'], 'sha1s', lambda s: s)
+        out['image_values'] = norm_columns(c, out['image_values'], 'content_ids', c.norm.content)
     if 'file_values' in out:
         out['file_values'] = norm_columns(c, out['file_values'], 'file_ids', c.norm.file)
     return out
@@ -234,6 +239,16 @@ def file_of(c, rel: str) -> int:
 
 def sha1_of(c, rel: str) -> str:
     return c.fixture['files'][rel]
+
+
+def content_of(c, rel: str) -> int:
+    """The content id (`contents.id`) of an image of the fixture, read from /files/base."""
+    ids = c.data.get('content_by_sha1')
+    if ids is None:
+        _r, lines, _raw = c.api.stream_ndjson('/files/base')
+        ids = {h: i for line in lines for i, h in zip(line['ids'], line['hashes'])}
+        c.data['content_by_sha1'] = ids
+    return ids[sha1_of(c, rel)]
 
 
 def prop_by_key(c, key: str) -> int:
@@ -306,13 +321,14 @@ def test_00_server_routes(ctx):
     c.golden.check('00_err_unknown_route', {'status': r.status_code, 'content_type': ctype(r),
                                             'body': body(r)})
 
-    # CORS: every origin allowed, no credentials
-    r = c.api.http.options('/projects', headers={'Origin': 'http://example.org',
+    # CORS: the origins of the app only, no credentials
+    r = c.api.http.options('/projects', headers={'Origin': 'http://localhost:5173',
                                                  'Access-Control-Request-Method': 'POST'})
     assert r.status_code == 200
-    assert r.headers.get('access-control-allow-origin') == '*'
+    assert r.headers.get('access-control-allow-origin') == 'http://localhost:5173'
     r = c.api.get('/projects', headers={'Origin': 'http://example.org'})
-    assert r.headers.get('access-control-allow-origin') == '*'
+    assert r.status_code == 403
+    assert 'access-control-allow-origin' not in r.headers
 
 
 # ---------------------------------------------------------------------------
@@ -468,6 +484,8 @@ def test_05_import_folder(ctx):
                 rel = Path(os.path.relpath(p, c.images)).as_posix()
                 file_by_path[rel] = pid
                 c.norm.file_map[pid] = f'<file:{rel}>'
+        for cid, h in zip(line['ids'], line['hashes']):
+            c.norm.content_map[cid] = f'<content:{c.fixture["sha1_to_paths"][h][0]}>'
     assert sorted(file_by_path) == sorted(c.fixture['files'])
 
     # instances are created explicitly: one per path, through a CSV import with key `id`
@@ -507,14 +525,16 @@ def test_06_reads_after_import(ctx):
     check(c, '06_file_sources', c.api.pget('/file_sources'))
     check(c, '06_folder_counts', c.api.pget('/folders/counts'))
     check(c, '06_instances_arrays', c.api.pget('/instances'),
-          lambda d: sorted_list(([c.norm.inst(i), c.norm.file(f), s] for i, f, s in d), key=lambda x: x[0]))
+          lambda d: sorted_list(([c.norm.inst(i), c.norm.file(f), s, c.norm.content(cid)] for i, f, s, cid in d),
+                                key=lambda x: x[0]))
 
     def base_tr(line):
-        assert len(line['ids']) == len(line['sha1s']) == len(line['file_ids'])
-        rows = sorted_list(([c.norm.inst(i), s, c.norm.file(f)] for i, s, f in
-                            zip(line['ids'], line['sha1s'], line['file_ids'])), key=lambda x: x[0])
-        return {**{k: v for k, v in line.items() if k not in ('ids', 'sha1s', 'file_ids')},
-                'rows[id,sha1,file_id]': rows}
+        assert len(line['ids']) == len(line['content_ids']) == len(line['sha1s']) == len(line['file_ids'])
+        rows = sorted_list(([c.norm.inst(i), c.norm.content(cid), s, c.norm.file(f)] for i, cid, s, f in
+                            zip(line['ids'], line['content_ids'], line['sha1s'], line['file_ids'])),
+                           key=lambda x: x[0])
+        return {**{k: v for k, v in line.items() if k not in ('ids', 'content_ids', 'sha1s', 'file_ids')},
+                'rows[id,content_id,sha1,file_id]': rows}
     lines = check_stream(c, '06_instances_base', '/instances/base', base_tr)
     assert lines[0]['total'] == 30
     assert sorted(lines[0]['ids']) == lines[0]['ids'], 'instances/base is ordered by id'
@@ -541,7 +561,8 @@ def test_06_reads_after_import(ctx):
 
     def db_state_tr(d):
         d['files'] = sorted_list(([c.norm.file(f[0])] + f[1:] for f in d['files']), key=lambda x: x[0])
-        d['instances'] = sorted_list(([c.norm.inst(i[0]), c.norm.file(i[1]), i[2]] for i in d['instances']),
+        d['instances'] = sorted_list(([c.norm.inst(i[0]), c.norm.file(i[1]), i[2], c.norm.content(i[3])]
+                                      for i in d['instances']),
                                      key=lambda x: x[0])
         return d
     check(c, '06_db_state_arrays', c.api.pget('/db_state'), db_state_tr)
@@ -555,25 +576,25 @@ def test_07_images(ctx):
     c = ctx
     png, jpg = 'a/img_a02.png', 'a/img_a03.jpg'
     for rel in (png, jpg):
-        sha1 = sha1_of(c, rel)
-        for path, params in [(f'/image/by_size/{sha1}', {'size': 128}), (f'/image/by_size/{sha1}', {}),
-                             (f'/image/small/{sha1}', {}), (f'/image/medium/{sha1}', {}),
-                             (f'/image/large/{sha1}', {})]:
+        cid = content_of(c, rel)
+        for path, params in [(f'/image/by_size/{cid}', {'size': 128}), (f'/image/by_size/{cid}', {}),
+                             (f'/image/small/{cid}', {}), (f'/image/medium/{cid}', {}),
+                             (f'/image/large/{cid}', {})]:
             r = c.api.pget(path, params=params)
             assert r.status_code == 200, (path, r.text[:300])
             assert ctype(r).startswith('image/'), (path, ctype(r))
             assert len(r.content) > 100
-        r = c.api.pget(f'/image/raw/{sha1}')
+        r = c.api.pget(f'/image/raw/{cid}')
         assert r.status_code == 200
         assert ctype(r) == ('image/png' if rel.endswith('.png') else 'image/jpeg')
         assert r.content == (c.images / rel).read_bytes()
     # a thumbnail that covers the requested size is served as a jpeg thumbnail
-    r = c.api.pget(f'/image/by_size/{sha1_of(c, png)}', params={'size': 32})
+    r = c.api.pget(f'/image/by_size/{content_of(c, png)}', params={'size': 32})
     assert ctype(r) == 'image/jpeg'
     # bigger than every stored thumbnail: the local original is served
-    r = c.api.pget(f'/image/by_size/{sha1_of(c, png)}', params={'size': 4096})
+    r = c.api.pget(f'/image/by_size/{content_of(c, png)}', params={'size': 4096})
     assert ctype(r) == 'image/png' and r.content == (c.images / png).read_bytes()
-    missing = '0' * 40
+    missing = 999999
     check_error(c, '07_err_image_small_missing', c.api.pget(f'/image/small/{missing}'), 404)
     check_error(c, '07_err_image_raw_missing', c.api.pget(f'/image/raw/{missing}'), 404)
     check_error(c, '07_err_image_by_size_missing', c.api.pget(f'/image/by_size/{missing}'), 404)
@@ -581,11 +602,12 @@ def test_07_images(ctx):
     r = c.api.pget('/atlas/0')
 
     def atlas_tr(d):
-        mapping = d.pop('sha1_mapping')
-        assert sorted(mapping) == sorted(c.fixture['sha1_to_paths'])
+        mapping = d.pop('mapping')
+        assert sorted(int(k) for k in mapping) == sorted(content_of(c, paths[0])
+                                                         for paths in c.fixture['sha1_to_paths'].values())
         cells = sorted(tuple(v) for v in mapping.values())
-        assert len(set(cells)) == len(cells), 'one atlas cell per sha1'
-        d['sha1_mapping_cells'] = sorted([list(v) for v in mapping.values()])
+        assert len(set(cells)) == len(cells), 'one atlas cell per content'
+        d['mapping_cells'] = sorted([list(v) for v in mapping.values()])
         # newest sheet mtime in ms: changes every build, so only its type is compared
         assert isinstance(d['version'], int) and d['version'] > 0
         d['version'] = '<mtime_ms>'
@@ -637,10 +659,10 @@ def test_08_commits(ctx):
             {'property_id': props['Status'], 'instance_id': inst_of(c, d00), 'value': [tags['done']]},
         ],
         'image_values': [
-            {'property_id': props['Score'], 'sha1': sha1_of(c, a00), 'value': 4.5},
-            {'property_id': props['Score'], 'sha1': sha1_of(c, a01), 'value': 2},
-            {'property_id': props['Keywords'], 'sha1': sha1_of(c, a00), 'value': [tags['cat'], tags['animal']]},
-            {'property_id': props['Keywords'], 'sha1': sha1_of(c, d00), 'value': [tags['dog']]},
+            {'property_id': props['Score'], 'content_id': content_of(c, a00), 'value': 4.5},
+            {'property_id': props['Score'], 'content_id': content_of(c, a01), 'value': 2},
+            {'property_id': props['Keywords'], 'content_id': content_of(c, a00), 'value': [tags['cat'], tags['animal']]},
+            {'property_id': props['Keywords'], 'content_id': content_of(c, d00), 'value': [tags['dog']]},
         ],
     })
     check(c, '08_upsert_values', r)
@@ -722,7 +744,9 @@ def test_08_commits(ctx):
     # merge tags (TagModal)
     r = c.api.ppost('/tags/merge', json={'tag_ids': [tags['todo'], tags['done']]})
     check(c, '08_merge_tags', r, lambda d: {**d, 'instance_values': sorted_list(
-        {**v, 'instance_id': c.norm.inst(v['instance_id'])} for v in d['instance_values'])})
+        {**v, 'instance_id': c.norm.inst(v['instance_id'])} for v in d['instance_values']),
+        'image_values': sorted_list({**v, 'content_id': c.norm.content(v['content_id'])}
+                                    for v in d['image_values'])})
     check_error(c, '08_err_merge_one_tag', c.api.ppost('/tags/merge', json={'tag_ids': [tags['todo']]}), 400)
     check(c, '08_tag_counts_after_merge', c.api.pget('/tags/counts'),
           lambda d: sorted_list(d, key=lambda x: x['tag_id']))

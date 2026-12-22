@@ -140,7 +140,7 @@ def test_new_files_hook(project, iface):
     assert len(got) == 1 and order[-1] == 'import'
     # unloading the plugin drops its callback
     project.unload_plugin('plugin')
-    assert project._on_new_files_callbacks == []
+    assert project.plugin_host._on_new_files_callbacks == []
 
 
 def test_subimages_give_file_id(project, iface):

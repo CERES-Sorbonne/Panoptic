@@ -213,9 +213,9 @@ Les étapes suivantes impliquent d'avoir cloné le dépôt et sont recommandées
 Pour tester et modifier le fonctionnement backend, nous fournissons un front-end déjà compilé dans le dossier html du back.
 * aller dans le dossier `panoptic_back`
 * pour installer les dépendances
-    - `python3 setup.py install` simplement pour utiliser panoptic
-    - `pip3 install -e .` pour développer
-    - `pip3 install -r requirements.txt` et il faut ajouter `panoptic_back` au PYTHON_PATH également pour développer
+    - `pip3 install ../panoptic_datadb .` simplement pour utiliser panoptic
+    - `pip3 install -e ../panoptic_datadb -e .` (ou `pip3 install -r requirements.txt`) pour développer
+    - avec [uv](https://docs.astral.sh/uv/), `uv sync` installe les deux, plus les dépendances de PanopticML
 * lancer `python panoptic/main.py`
 
 

@@ -8,7 +8,9 @@ test('whole cells on 1920x1080 at 150', () => {
     assert.equal(s.MH, 7)
     assert.equal(s.W, 11)
     assert.equal(s.H, 7)
-    assert.equal(s.cs, Math.min(1920 / 11, 1080 / 7))
+    assert.equal(s.cw, 1920 / 11)
+    assert.equal(s.ch, 1080 / 7)
+    assert.equal(s.cs, Math.max(s.cw, s.ch))
 })
 
 test('tiny box keeps 3x3', () => {
@@ -44,7 +46,8 @@ test('cellRect', () => {
     const s = computeScreen(1920, 1080, 150, 4, true)
     const centre = (s.W * s.H - 1) / 2
     const r = cellRect(s, centre)
-    assert.equal(r.size, s.cs - 4)
-    assert.ok(Math.abs(r.left + r.size / 2 - 960) < 1e-9)
-    assert.ok(Math.abs(r.top + r.size / 2 - 540) < 1e-9)
+    assert.equal(r.width, s.cw - 4)
+    assert.equal(r.height, s.ch - 4)
+    assert.ok(Math.abs(r.left + r.width / 2 - 960) < 1e-9)
+    assert.ok(Math.abs(r.top + r.height / 2 - 540) < 1e-9)
 })

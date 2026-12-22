@@ -33,7 +33,7 @@ export class World {
      * A clustering run that has been started and not yet answered. The tree keeps changing
      * while it is in flight, which is the race the async ops are here for.
      */
-    pendingCluster: { promise: Promise<void>, groups: Group[] } | null = null
+    pendingCluster: { promise: Promise<unknown>, groups: Group[] } | null = null
 
     constructor(gm: GroupManager) { this.gm = gm }
 

@@ -7,6 +7,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Callable
 
+from panoptic.core.actions.results import declared_results
 from panoptic.core.databases.media.models import VectorType
 from panoptic.models.action_models import (
     ActionContext, ActionResult, FilePath, FolderPath, FunctionDescription,
@@ -92,7 +93,11 @@ def _add_conditions(fn_name: str, params: list[ParamDescription],
 
 
 def build_function_description(plugin_name: str, fn: Callable, hooks: list[str] = None,
-                               visible_if: dict[str, dict[str, list]] = None) -> FunctionDescription:
+                               visible_if: dict[str, dict[str, list]] = None, run: str = 'now',
+                               unique: bool = False, exclusive: str | None = None) -> FunctionDescription:
+    """`run`, `unique`, `exclusive`: how the action runs (`ActionPanel`)."""
+    if run not in ('now', 'queued'):
+        raise ValueError(f"run of {fn.__name__}: 'now' or 'queued', not {run!r}")
     fn_name = fn.__name__
     doc = fn.__doc__ or ''
     description = doc[:doc.index('@')].strip() if '@' in doc else doc.strip() or None
@@ -105,6 +110,11 @@ def build_function_description(plugin_name: str, fn: Callable, hooks: list[str] 
         description=description,
         params=params,
         hooks=hooks or [],
+        run=run,
+        unique=unique,
+        # groups of two plugins never block each other
+        exclusive=f'{plugin_name}:{exclusive}' if exclusive else None,
+        results=declared_results(fn, hooks),
     )
 
 
@@ -113,11 +123,14 @@ def build_function_description(plugin_name: str, fn: Callable, hooks: list[str] 
 # ---------------------------------------------------------------------------
 
 class Action:
-    def __init__(self, fn: Callable, description: FunctionDescription, owner: str | None = None):
+    def __init__(self, fn: Callable, description: FunctionDescription, owner: str | None = None,
+                 makes_task: bool = False):
         self.id = description.id
         self._fn = fn
         self.description = description
         self.owner = owner  # plugin that registered the action
+        # `fn` returns the `Task` that does the work (None: nothing to do) instead of doing it
+        self.makes_task = makes_task
 
     def _visible(self, desc: ParamDescription, ui_inputs: dict) -> bool:
         """A hidden parameter keeps its default, even if the UI still sends its last value."""
@@ -153,8 +166,9 @@ class ActionRegistry:
     def __init__(self):
         self.actions: dict[str, Action] = {}
 
-    def add(self, fn: Callable, description: FunctionDescription, owner: str | None = None) -> None:
-        self.actions[description.id] = Action(fn, description, owner)
+    def add(self, fn: Callable, description: FunctionDescription, owner: str | None = None,
+            makes_task: bool = False) -> None:
+        self.actions[description.id] = Action(fn, description, owner, makes_task)
 
     def easy_add(self, plugin_name: str, fn: Callable, hooks: list[str] = None,
                  visible_if: dict[str, dict[str, list]] = None) -> FunctionDescription:

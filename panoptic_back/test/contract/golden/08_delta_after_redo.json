@@ -2,29 +2,29 @@
   "body": {
     "image_values": [
       {
-        "key": "sha1s",
+        "key": "content_ids",
         "property_id": 1002,
         "rows": [
           [
-            "<sha1:a/img_a00.png>",
+            "<content:a/img_a00.png>",
             "4.5"
           ],
           [
-            "<sha1:a/img_a01.jpg>",
+            "<content:a/img_a01.jpg>",
             "2"
           ]
         ]
       },
       {
-        "key": "sha1s",
+        "key": "content_ids",
         "property_id": 1003,
         "rows": [
           [
-            "<sha1:a/img_a00.png>",
+            "<content:a/img_a00.png>",
             "[1,2]"
           ],
           [
-            "<sha1:b/deep/img_d00.png>",
+            "<content:b/deep/img_d00.png>",
             "[3]"
           ]
         ]
@@ -65,7 +65,6 @@
       "counter_image_value": 0,
       "counter_instance": 0,
       "counter_instance_value": 0,
-      "finished_file_values": true,
       "finished_image_values": true,
       "finished_instance": true,
       "finished_instance_values": true,

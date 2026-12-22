@@ -4,6 +4,7 @@ import sqlite3
 from pathlib import Path
 
 import numpy as np
+import pytest
 from PIL import Image as PilImage
 
 from panoptic.core.databases.media.media_db import MediaDB
@@ -11,7 +12,14 @@ from panoptic.core.databases.media.models import ImageType, Image, VectorType, V
 from panoptic.core.databases.media.create import datastore_desc
 from panoptic.core.databases.vectors.create import PAGE_SIZE, vectors_desc
 from panoptic.core.databases.vectors.vector_db import VectorDB
+from panoptic.core.databases.sqlite_db import open_helper
+from panoptic_datadb.sqlite_file import CREATE, close_conn, open_conn
 from panoptic.core.project.project import Project
+
+
+def _open(make, desc, path, upgrade=None):
+    """A helper on a new connection to `path` (closed by the test with `close_conn`)."""
+    return make(open_conn(desc.file, path, CREATE, owner=upgrade))
 
 media_db_path = Path("~/tmp/media.db").expanduser()
 
@@ -20,8 +28,7 @@ def _setup() -> MediaDB:
     media_db_path.parent.mkdir(parents=True, exist_ok=True)
     if media_db_path.exists():
         media_db_path.unlink()
-    db = MediaDB(str(media_db_path), datastore_desc)
-    db.start()
+    db = _open(MediaDB, datastore_desc, media_db_path)
     return db
 
 
@@ -29,8 +36,7 @@ def _vsetup() -> VectorDB:
     path = media_db_path.parent / 'vectors.db'
     for p in (path, Path(f'{path}-wal'), Path(f'{path}-shm')):
         p.unlink(missing_ok=True)
-    db = VectorDB(str(path), vectors_desc)
-    db.start()
+    db = _open(VectorDB, vectors_desc, path)
     return db
 
 
@@ -187,13 +193,13 @@ def test_vector_matrix_is_every_vector_of_a_type_in_id_order():
     assert len(ids) == 0 and len(matrix) == 0
 
 
-def test_delete_media_drops_images_of_the_contents():
+def test_delete_contents_drops_images_of_the_contents():
     db = _setup()
     for t in db.get_image_types():
         db.delete_image_type(t.id)
     db.upsert_image_type(ImageType(id=1, name='small', format='jpeg', width=128, height=128))
     db.upsert_images([Image(1, c, b'j') for c in (1, 2, 3)])
-    db.delete_media([1, 3, 99])
+    db.delete_contents([1, 3, 99])
     assert [i.content_id for i in db.get_images()] == [2]
     assert db.get_image_keys([1, 2, 3]) == {(1, 2)}
 
@@ -202,10 +208,10 @@ def test_delete_contents_drops_their_vectors():
     db = _vsetup()
     db.upsert_vector_type(VectorType(id=1, source='x', params={}))
     db.upsert_vectors([Vector(1, c, np.ones(2, np.float32)) for c in (1, 2, 3)])
-    sig = db.vector_signature()
+    sig = db.change_count()
     db.delete_contents([1, 3, 99])
     assert [v.content_id for v in db.get_vectors(type_id=1)] == [2]
-    assert db.vector_signature() != sig
+    assert db.change_count() != sig
 
 
 def test_vectors_db_has_large_pages_and_trees():
@@ -286,14 +292,13 @@ def _project_with_types(folder: Path, types: list[ImageType], images: list[Image
     project = Project(folder)
     project.start()
     project.close()
-    db = MediaDB(str(folder / 'media.db'), datastore_desc)
-    db.start()
+    db = _open(MediaDB, datastore_desc, folder / 'media.db')
     for t in db.get_image_types():
         db.delete_image_type(t.id)
     for t in types:
         db.upsert_image_type(t)
     db.upsert_images(images)
-    db.close()
+    close_conn(db.conn)
     project = Project(folder)
     project.start()
     return project
@@ -393,8 +398,7 @@ def test_by_size_keeps_the_thumbnail_when_the_original_cannot_be_shown(tmp_path,
 
 def test_get_vectors_by_content_id_small_and_large_lists(tmp_path, monkeypatch):
     """A small id list looks each id up on the key, a large one scans the type once: same rows."""
-    db = VectorDB(str(tmp_path / 'vectors.db'), vectors_desc)
-    db.start()
+    db = _open(VectorDB, vectors_desc, tmp_path / 'vectors.db')
     vecs = [Vector(type_id=t, content_id=i + 1, data=np.full(4, i, np.float32))
             for t in (1, 2) for i in range(50)]
     db.upsert_vectors(vecs)
@@ -411,20 +415,43 @@ def test_get_vectors_by_content_id_small_and_large_lists(tmp_path, monkeypatch):
     assert len(db.get_vectors(type_id=2)) == 50
 
 
+class _Upgrade:
+    """A `MediaUpgrade` with no project: the content ids are given, the old rows kept here."""
+
+    def __init__(self, ids=None):
+        self.ids = ids or {}
+        self.rows: dict[str, dict] = {}
+
+    def content_ids_by_sha1(self):
+        return self.ids
+
+    def put_old_rows(self, table, columns, rows):
+        kept = self.rows.setdefault(table, {})
+        for row in rows:   # replace, as INSERT OR REPLACE on the key would
+            r = dict(zip(columns, row))
+            kept[(r.get('type_id'), r.get('content_id'), r.get('id'))] = r
+
+
+def test_old_media_db_needs_an_upgrade(tmp_path):
+    """media.db reads no other file: an old one opened with no `upgrade` is refused."""
+    import sqlite3
+    from panoptic.core.databases.media.create import UpgradeNeeded
+    _v3_media(tmp_path / 'media.db', 2)
+    with pytest.raises(UpgradeNeeded):
+        _open(MediaDB, datastore_desc, tmp_path / 'media.db')
+    conn = sqlite3.connect(tmp_path / 'media.db')
+    assert conn.execute("SELECT value FROM _version").fetchone()[0] == 3
+    conn.close()
+
+
 def test_upgrade_v2_rekeys_media_by_content_id(tmp_path):
     """A v2 media.db (images and atlas by sha1, vectors with a sha1 column) becomes v4: every
-    row keyed by the content id holding its hash in data.db; unknown hashes are dropped; the
-    vectors end up in vectors.db."""
+    row keyed by the content id its opener gives for the sha1; unknown sha1s are dropped; the
+    vectors are handed to the opener."""
     import json
     import sqlite3
     h = lambda i: f'{i:040x}'
-    data = sqlite3.connect(tmp_path / 'data.db')
-    data.execute("CREATE TABLE contents (id INTEGER PRIMARY KEY, hash BLOB, deleted INTEGER)")
-    data.executemany("INSERT INTO contents VALUES (?, ?, ?)",
-                     [(10, b'\x01' + bytes.fromhex(h(1)), 0), (11, b'\x01' + bytes.fromhex(h(2)), 1),
-                      (12, None, 0)])
-    data.commit()
-    data.close()
+    upgrade = _Upgrade({h(1): 10, h(2): 11})
     media = sqlite3.connect(tmp_path / 'media.db')
     media.executescript(f"""
         CREATE TABLE _version (key TEXT PRIMARY KEY NOT NULL, value INTEGER NOT NULL);
@@ -445,15 +472,13 @@ def test_upgrade_v2_rekeys_media_by_content_id(tmp_path):
     media.commit()
     media.close()
 
-    db = MediaDB(str(tmp_path / 'media.db'), datastore_desc)
-    db.start()
+    db = _open(MediaDB, datastore_desc, tmp_path / 'media.db', upgrade)
     assert db.conn.execute("SELECT value FROM _version").fetchone()[0] == 4
     assert sorted((i.content_id, i.data) for i in db.get_images()) == [(10, b'\x01'), (11, b'\x02')]
     assert db.conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'vectors'").fetchone() is None
     assert db.get_image_atlases()[0].mapping == {10: (0, 0), 11: (0, 1)}
-    db.close()
-    with VectorDB(str(tmp_path / 'vectors.db'), vectors_desc) as vdb:
-        assert sorted(v.content_id for v in vdb.get_vectors(type_id=1)) == [10, 12]
+    close_conn(db.conn)
+    assert sorted(r['content_id'] for r in upgrade.rows['vectors'].values()) == [10, 12]
 
 
 def test_upgrade_v2_interrupted_resumes_at_next_open(tmp_path, monkeypatch):
@@ -462,12 +487,7 @@ def test_upgrade_v2_interrupted_resumes_at_next_open(tmp_path, monkeypatch):
     import sqlite3
     from panoptic.core.databases.media import create
     h = lambda i: f'{i:040x}'
-    data = sqlite3.connect(tmp_path / 'data.db')
-    data.execute("CREATE TABLE contents (id INTEGER PRIMARY KEY, hash BLOB, deleted INTEGER)")
-    data.executemany("INSERT INTO contents VALUES (?, ?, 0)",
-                     [(100 + i, b'\x01' + bytes.fromhex(h(i))) for i in range(25)])
-    data.commit()
-    data.close()
+    upgrade = _Upgrade({h(i): 100 + i for i in range(25)})
     media = sqlite3.connect(tmp_path / 'media.db')
     media.executescript("""
         CREATE TABLE _version (key TEXT PRIMARY KEY NOT NULL, value INTEGER NOT NULL);
@@ -493,12 +513,10 @@ def test_upgrade_v2_interrupted_resumes_at_next_open(tmp_path, monkeypatch):
                 return orig(sql, *args)
         return real(Conn(), table, *a, **k)
     monkeypatch.setattr(create, '_move_rows', dying_move)
-    db = MediaDB(str(tmp_path / 'media.db'), datastore_desc)
     try:
-        db.start()
+        _open(MediaDB, datastore_desc, tmp_path / 'media.db', upgrade)
     except KeyboardInterrupt:
-        pass
-    db.conn.close()
+        pass   # the open closes its connection
     conn = sqlite3.connect(tmp_path / 'media.db')
     assert conn.execute("SELECT value FROM _version").fetchone()[0] == 2
     assert conn.execute("SELECT count(*) FROM images").fetchone()[0] == 8
@@ -506,12 +524,11 @@ def test_upgrade_v2_interrupted_resumes_at_next_open(tmp_path, monkeypatch):
     conn.close()
 
     monkeypatch.setattr(create, '_move_rows', real)
-    db = MediaDB(str(tmp_path / 'media.db'), datastore_desc)
-    db.start()
+    db = _open(MediaDB, datastore_desc, tmp_path / 'media.db', upgrade)
     assert db.conn.execute("SELECT value FROM _version").fetchone()[0] == 4
     assert sorted((i.content_id, i.data) for i in db.get_images()) == [(100 + i, bytes([i])) for i in range(25)]
     assert db.conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'images_old'").fetchone() is None
-    db.close()
+    close_conn(db.conn)
 
 
 def _v3_media(path, n_vectors):
@@ -535,16 +552,27 @@ def _v3_media(path, n_vectors):
     media.close()
 
 
+def _project_upgrade(folder):
+    """The project's upgrade of a media.db in `folder`, on a started vectors.db there."""
+    from panoptic.core.project.media_upgrade import ProjectMediaUpgrade
+    vdb = _open(VectorDB, vectors_desc, folder / 'vectors.db')
+    return vdb, ProjectMediaUpgrade(folder / 'data.db', vdb)
+
+
 def test_upgrade_v3_moves_vectors_and_maps_to_vectors_db(tmp_path):
+    """Through the project, the vector rows of a v3 media.db land in vectors.db (its large
+    pages) and the old dendro cache goes."""
     _v3_media(tmp_path / 'media.db', 30)
     (tmp_path / 'dendro').mkdir()
     (tmp_path / 'dendro' / 'old.npz').write_bytes(b'x')
-    with MediaDB(str(tmp_path / 'media.db'), datastore_desc) as db:
+    vdb, upgrade = _project_upgrade(tmp_path)
+    with open_helper(MediaDB, datastore_desc, tmp_path / 'media.db', owner=upgrade) as db:
         assert db.conn.execute("SELECT value FROM _version").fetchone()[0] == 4
         tables = {r[0] for r in db.conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         assert not tables & {'vectors', 'vector_types', 'maps'}
+    close_conn(vdb.conn)
     assert not (tmp_path / 'dendro').exists()
-    with VectorDB(str(tmp_path / 'vectors.db'), vectors_desc) as vdb:
+    with open_helper(VectorDB, vectors_desc, tmp_path / 'vectors.db') as vdb:
         assert vdb.conn.execute("PRAGMA page_size").fetchone()[0] == PAGE_SIZE
         assert vdb.get_vector_types()[0].params == {'model': 'm'}
         assert vdb.get_maps(id=3)[0].data == [1, 2]
@@ -559,45 +587,39 @@ def test_upgrade_v3_interrupted_resumes_at_next_open(tmp_path, monkeypatch):
     from panoptic.core.databases.media import create
     _v3_media(tmp_path / 'media.db', 25)
     monkeypatch.setattr(create, 'VECTOR_MOVE_BATCH', 4)
-    db = MediaDB(str(tmp_path / 'media.db'), datastore_desc)
-    real = sqlite3.Connection.execute
-    deletes = []
+    vdb, upgrade = _project_upgrade(tmp_path)
+    deletes, real = [], {}
 
     class Conn:
         def __getattr__(self, name):
-            return getattr(db._real, name)
+            return getattr(real['conn'], name)
 
         def execute(self, sql, *args):
-            if sql.startswith('DELETE FROM main.vectors'):
+            if sql.startswith('DELETE FROM vectors'):
                 deletes.append(1)
                 if len(deletes) == 3:
                     raise KeyboardInterrupt
-            return db._real.execute(sql, *args)
+            return real['conn'].execute(sql, *args)
 
-    orig_handle = db._handle_migrations
+    from panoptic_datadb.sqlite_file import VersionTable
+    orig_upgrade = VersionTable.upgrade
 
-    def handle():
-        db._real = db.conn
-        db.conn = Conn()
-        try:
-            orig_handle()
-        finally:
-            db.conn = db._real
-    db._handle_migrations = handle
-    try:
-        db.start()
-    except KeyboardInterrupt:
-        pass
-    db.conn.execute("ROLLBACK") if db.conn.in_transaction else None
-    db.conn.close()
+    def upgrade_steps(self, conn, path, version, owner):
+        real['conn'] = conn
+        orig_upgrade(self, Conn(), path, version, owner)
+    monkeypatch.setattr(VersionTable, 'upgrade', upgrade_steps)
+    with pytest.raises(KeyboardInterrupt):
+        _open(MediaDB, datastore_desc, tmp_path / 'media.db', upgrade)   # the open closes its connection
+    monkeypatch.setattr(VersionTable, 'upgrade', orig_upgrade)
     conn = sqlite3.connect(tmp_path / 'media.db')
     assert conn.execute("SELECT value FROM _version").fetchone()[0] == 3
     assert conn.execute("SELECT count(*) FROM vectors").fetchone()[0] == 17
     conn.close()
 
-    with MediaDB(str(tmp_path / 'media.db'), datastore_desc) as db:
+    with open_helper(MediaDB, datastore_desc, tmp_path / 'media.db', owner=upgrade) as db:
         assert db.conn.execute("SELECT value FROM _version").fetchone()[0] == 4
-    with VectorDB(str(tmp_path / 'vectors.db'), vectors_desc) as vdb:
+    close_conn(vdb.conn)
+    with open_helper(VectorDB, vectors_desc, tmp_path / 'vectors.db') as vdb:
         assert sorted(v.content_id for v in vdb.get_vectors(type_id=1)) == list(range(25))
 
 
@@ -618,21 +640,21 @@ def test_image_counts_follow_every_write():
     db.upsert_images([Image(1, 4, b'b'), Image(1, 5, b'b'), Image(1, 6, b'b'), Image(1, 6, b'c')])
     assert db.get_image_stats() == _counted(db.conn, 'images') == {1: 6, 2: 1}
     db.delete_image(1, 6)
-    db.delete_media([1, 2, 99])
+    db.delete_contents([1, 2, 99])
     assert db.get_image_stats() == _counted(db.conn, 'images') == {1: 3}
     db.delete_image_type(1)
     assert db.get_image_stats() == {}
-    db.close()
+    close_conn(db.conn)
 
 
 def test_counts_of_an_existing_file_are_filled_at_open_and_follow_other_writers(tmp_path):
     path = tmp_path / 'vectors.db'
-    with VectorDB(str(path), vectors_desc) as db:
+    with open_helper(VectorDB, vectors_desc, path) as db:
         db.upsert_vectors([Vector(1, c, np.zeros(2, np.float32)) for c in range(4)])
         for name in ('replace', 'insert', 'delete'):
             db.conn.execute(f"DROP TRIGGER vector_counts_{name}")
         db.conn.execute("DROP TABLE vector_counts")
-    with VectorDB(str(path), vectors_desc) as db:
+    with open_helper(VectorDB, vectors_desc, path) as db:
         assert db.get_vector_stats()['count'] == {1: 4}
         other = sqlite3.connect(path)   # a plugin
         other.executemany("INSERT OR REPLACE INTO vectors VALUES (?, ?, x'00000000')",

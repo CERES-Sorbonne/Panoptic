@@ -36,6 +36,13 @@ class Tree(NamedTuple):
     order: np.ndarray
 
 
+def _unit_rows(emb) -> np.ndarray:
+    """The rows as float32 unit vectors. A value that is not finite counts as 0: one broken
+    vector must not fail the tree of all the others."""
+    emb = np.nan_to_num(np.asarray(emb, np.float32), nan=0.0, posinf=0.0, neginf=0.0)
+    return emb / np.maximum(np.linalg.norm(emb, axis=1, keepdims=True), 1e-12)
+
+
 def pca_reduce(x, dims=64, sample=20_000, seed=0) -> np.ndarray:
     """Project rows on their top `dims` principal axes, fitted on a random sample."""
     x = np.asarray(x, np.float32)
@@ -83,7 +90,7 @@ def kmeans_labels(x, k, iters=25, sample=100_000, seed=0, report=None) -> np.nda
 
 def build_tree(emb, seed=0, report=None) -> Tree:
     """Tree over the rows of emb. Raises ScipyMissing when scipy is not installed.
-    `report(key, fraction=, detail=)` (dendro.jobs.Job.report) is told the steps `pca`,
+    `report(key, fraction=, detail=)` (`CoreActions.dendro_tree`) is told the steps `pca`,
     `kmeans` (the first split, the long one), `tree` (images placed) and `order`; it may raise
     to stop the build."""
     report = report or (lambda key=None, fraction=None, detail=None: None)
@@ -92,8 +99,7 @@ def build_tree(emb, seed=0, report=None) -> Tree:
     except ImportError as e:
         raise ScipyMissing(str(e)) from e
 
-    emb = np.asarray(emb, np.float32)
-    emb = emb / np.maximum(np.linalg.norm(emb, axis=1, keepdims=True), 1e-12)
+    emb = _unit_rows(emb)
     n, d = emb.shape
     report('pca')
     proj = pca_reduce(emb, 64, seed=seed) if d > 64 else emb
@@ -199,8 +205,7 @@ COORD_DIMS = 64
 def ordered_coords(emb, order, dims=COORD_DIMS, seed=0) -> np.ndarray:
     """Unit vectors on their top `dims` principal axes (centred), one row per order
     position, as float16: the compact copy the score route reads."""
-    emb = np.asarray(emb, np.float32)
-    emb = emb / np.maximum(np.linalg.norm(emb, axis=1, keepdims=True), 1e-12)
+    emb = _unit_rows(emb)
     x = pca_reduce(emb, dims, seed=seed)
     if x is emb:   # too few dimensions to reduce: centre only
         x = emb - emb.mean(axis=0)

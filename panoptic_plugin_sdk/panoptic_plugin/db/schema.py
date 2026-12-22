@@ -1,5 +1,5 @@
 """Minimal schema knowledge of media.db and project.db (see the python reference
-`panoptic/core/databases/{media,project}`). data.db (layout 3) is described by `layout3.schema`.
+`panoptic/core/databases/{media,project}`). data.db is described by `panoptic_datadb.schema`.
 
 Every query names its columns explicitly: column order can differ in migrated databases
 (e.g. `commits.redoable` was appended by ALTER TABLE), so `SELECT *` is never used.
@@ -146,11 +146,8 @@ MAPS = Table('maps', m.Map, ('id', 'source', 'name', 'key', 'count', 'data'), ('
 # project.db
 # ---------------------------------------------------------------------------
 
-# Keys of the id_registry key-value table (project/models.py IdRegistry)
-ID_REGISTRY_KEYS = ('file_sources', 'folders', 'files', 'instances', 'properties', 'tags',
-                    'property_groups', 'vector_types', 'image_types', 'image_atlas', 'maps')
 # Kinds a plugin may allocate
-PLUGIN_ID_KINDS = ('properties', 'tags', 'property_groups', 'vector_types', 'maps')
+PLUGIN_ID_KINDS = ('properties', 'tags', 'property_groups')   # reserved in data.db
 
 
 def plugin_params_user_id(plugin_name: str) -> str:

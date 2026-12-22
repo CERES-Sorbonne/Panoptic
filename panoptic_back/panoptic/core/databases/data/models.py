@@ -13,7 +13,7 @@ class Commit(msgspec.Struct, array_like=True):
     source: str
     timestamp: datetime
     # `active` is the *enabled* bit of the versioning model: a commit contributes to the
-    # resolved state iff active == 1. Undo/redo flip it (layout3 `Writer.set_commit_active`).
+    # resolved state iff active == 1. Undo/redo flip it (datadb `Writer.set_commit_active`).
     active: int
     # Who authored the commit. Enables per-user, non-sequential selective undo: a user undoes
     # their own most-recent enabled commit regardless of its position in the global log.
@@ -85,6 +85,7 @@ class Instance(msgspec.Struct, array_like=True):
     id: Annotated[int, PrimaryKey]
     file_id: Optional[int]
     sha1: Annotated[Optional[str], Index]
+    content_id: Optional[int] = None   # the cover content (`contents.id`), set on reads
 
 class Property(msgspec.Struct, array_like=True):
     # data fields default to None so a delete stub is just Property(id=i, operation=OP_DELETE)
@@ -131,6 +132,7 @@ class Sha1Value(msgspec.Struct, array_like=True):
     value: Optional[Any] = None
     commit_id: Optional[int] = None
     operation: Optional[int] = None
+    content_id: Optional[int] = None   # the content of `sha1` (`contents.id`), set on reads
 
 class FileValue(msgspec.Struct, array_like=True):
     property_id: Annotated[int, PrimaryKey]
@@ -178,7 +180,7 @@ class UpsertCommit(msgspec.Struct):
     instance_values: dict[int, list[InstanceValue]] = msgspec.field(default_factory=dict)
     sha1_values: dict[int, list[Sha1Value]] = msgspec.field(default_factory=dict)
     file_values: dict[int, list[FileValue]] = msgspec.field(default_factory=dict)
-    # Instances with several images (layout 5): instance id -> its images in order, each a
+    # Instances with several images: instance id -> its images in order, each a
     # (sha1, path id or None). It replaces the one image of that id's entry in `instances`,
     # whose own sha1 / file_id stay its first image (what the API shows).
     instance_images: dict[int, list[tuple[str, Optional[int]]]] = msgspec.field(default_factory=dict)

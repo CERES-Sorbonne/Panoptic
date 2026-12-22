@@ -695,7 +695,15 @@
                         "erase": "Effacement des lignes et de l'historique",
                         "vacuum": "Libération des lignes de tags morts",
                         "media": "Suppression des miniatures et vecteurs",
-                        "integrity": "Vérification de chaque table"
+                        "integrity": "Vérification de chaque table",
+                        "exportMedia": "Écriture du sha1 de chaque contenu"
+                    },
+                    "exportMedia": {
+                        "label": "Rendre vignettes et vecteurs exportables",
+                        "info": "Écrit le sha1 de chaque contenu dans media.db et vectors.db. Un autre projet qui reçoit ces fichiers garde les vignettes et vecteurs des images qu'il possède (retrouvées par sha1) au lieu de les recalculer. À relancer avant de copier : les ajouts ultérieurs ne sont pas couverts.",
+                        "button": "Rendre exportable",
+                        "confirm": "",
+                        "done": "{count} contenus indexés en {time}"
                     },
                     "integrity": {
                         "label": "Vérifier le fichier de données",

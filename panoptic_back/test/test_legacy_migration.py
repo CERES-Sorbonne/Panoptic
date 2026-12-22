@@ -12,7 +12,7 @@ import pytest
 
 from panoptic.core.databases.panoptic.create import panoptic_db_desc
 from panoptic.core.databases.panoptic.models import LegacyMigration
-from panoptic.core.databases.panoptic.panoptic_db import PanopticDB
+from panoptic.core.databases.panoptic.panoptic_db import PanopticDB, open_panoptic_db
 from panoptic.core.panoptic.panoptic import Panoptic
 
 FIXTURES = Path(__file__).parent.parent / 'panoptic' / 'migration' / 'tests' / 'fixtures'
@@ -77,9 +77,9 @@ def test_panoptic_db_v1_upgrades_to_latest(tmp_path):
     conn.commit()
     conn.close()
 
-    db = PanopticDB(str(db_path))
+    db = PanopticDB(open_panoptic_db(db_path))
     try:
-        assert db._get_db_version() == panoptic_db_desc.version
+        assert panoptic_db_desc.file.version.read(db.conn)[0] == panoptic_db_desc.version
         assert db._table_exists('legacy_migrations')
         assert db._table_exists('user_data')
         # pre-existing rows survive the upgrade
@@ -89,7 +89,7 @@ def test_panoptic_db_v1_upgrades_to_latest(tmp_path):
         # the config key exists with its default
         assert db.config.legacy_scan_dismissed is False
     finally:
-        db.close()
+        db.conn.close()
 
 
 # ---------------------------------------------------------------------------
@@ -271,10 +271,10 @@ def test_migrate_fixture_end_to_end(panoptic, tmp_path):
     # every pipeline stage was reported
     stages = [stage for _, stage in states]
     assert 'read-legacy' in stages and 'check' in stages
-    # the migrator's v2 data.db is brought to layout 3 right away
-    assert 'data_layout3' in stages
-    from panoptic.core.databases.layout3.migrate_source import KIND_LAYOUT3, detect
-    assert detect(dest / 'data.db')[0] == KIND_LAYOUT3
+    # the migrator's v2 data.db is brought to the current layout right away
+    assert 'data_db' in stages
+    from panoptic.core.databases.datadb.migrate_source import KIND_CURRENT, detect
+    assert detect(dest / 'data.db')[0] == KIND_CURRENT
     assert list(dest.glob('data.db.backup-*')) and list(dest.glob('data.db.migration-*.json'))
     assert states[-1][0] == 'done'
 
@@ -288,7 +288,7 @@ def test_migrate_fixture_end_to_end(panoptic, tmp_path):
     # and it actually opens
     project = panoptic.load_project(run.project_id)
     try:
-        assert project.migration is None   # already layout 3 when it opened
+        assert project.migration is None   # already current when it opened
         assert len(project.get_instances()) == 12
         assert len(project.get_folders()) == 2
         assert len(project.get_properties()) == 24

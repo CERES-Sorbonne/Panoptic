@@ -26,7 +26,6 @@ import os
 from concurrent.futures import ProcessPoolExecutor
 
 from panoptic.core.databases.media.models import Image
-from panoptic.core.databases.project.project_db import ProjectDB
 from panoptic.core.file_source.processing import ImageTypeSpec, render
 from panoptic.core.task.task import Task
 
@@ -123,5 +122,5 @@ class GenerateThumbnailsTask(Task):
     def _clear(self):
         if not self._clear_flag:
             return
-        with ProjectDB(self._project.project_db_path) as db:
+        with self._project.conns.project.use() as db:
             db.set_flag(FLAG, False)

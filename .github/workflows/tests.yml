@@ -26,15 +26,26 @@ jobs:
         with:
           python-version: '3.13'
           cache: pip
-          cache-dependency-path: panoptic_back/pyproject.toml
+          cache-dependency-path: |
+            panoptic_back/pyproject.toml
+            panoptic_datadb/pyproject.toml
+            panoptic_plugin_sdk/pyproject.toml
 
       - name: Installation des dépendances
+        # Le venv s'appelle .venv : les tests du SDK y cherchent le backend de référence.
+        # websocket-client : client Socket.IO des tests de contrat.
         run: |
-          python -m pip install --upgrade pip
-          pip install -e . pytest
+          python -m venv .venv
+          .venv/bin/python -m pip install --upgrade pip
+          .venv/bin/python -m pip install -e ../panoptic_datadb -e "../panoptic_plugin_sdk[numpy]" -e . pytest websocket-client
 
-      - name: Tests
-        run: python -m pytest test panoptic/core/task/tests --tb=short
+      # Couvre aussi panoptic_datadb (test/datadb)
+      - name: Tests du backend
+        run: .venv/bin/python -m pytest test panoptic/core/task/tests --tb=short
+
+      - name: Tests du SDK de plugins
+        working-directory: panoptic_plugin_sdk
+        run: ../panoptic_back/.venv/bin/python -m pytest tests --tb=short
 
   frontend:
     name: Frontend (node --test)

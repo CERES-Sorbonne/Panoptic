@@ -159,3 +159,52 @@ def test_old_cache_gets_coords(client, project):
     assert cache.has_coords(project, key)
     t2 = cache.load(project, key)
     assert all(np.array_equal(getattr(tree, f), getattr(t2, f)) for f in tree._fields[2:])   # tree kept
+
+
+def test_two_projects_share_nothing(client, project, tmp_path):
+    """The same vector type id and the same change counter in two open projects."""
+    other = Project(tmp_path / 'other')
+    other.start()
+    try:
+        for i in (1, 2):
+            other.upsert_vector_type(VectorType(id=i, source='test', params={}))
+        rng = np.random.default_rng(1)
+        other.upsert_vectors([Vector(type_id=1, content_id=c, data=rng.normal(size=8).astype(np.float32))
+                              for c in range(1, 11)])
+        assert other.get_vector_signature(1) == project.get_vector_signature(1)
+        assert len(cache.vector_content_ids(project, 1)) == 30
+        assert cache.vector_content_ids(other, 1).tolist() == list(range(1, 11))
+
+        # the same ids give the same key: each project scores on its own vectors
+        ids = np.arange(1, 11)
+        key = cache.tree_response(project, 1, ids)[1]
+        assert cache.tree_response(other, 1, ids)[1] == key
+        mine, theirs = cache.load_coords(project, key), cache.load_coords(other, key)
+        assert not np.array_equal(mine, theirs)
+        assert cache.load_coords(project, key) is mine
+    finally:
+        other.close()
+    assert other not in cache._mem and project in cache._mem   # dropped at close
+
+
+def test_builds_of_two_projects_are_separate_jobs(client, project, tmp_path):
+    from panoptic.core.dendro import jobs
+    r = client.post('/projects/p/dendro/tree', params={'vector_type_id': 1, 'job': 'j'},
+                    content=np.asarray(IDS, '<i4').tobytes(),
+                    headers={'Content-Type': 'application/octet-stream'})
+    assert r.status_code == 200
+    other = Project(tmp_path / 'other')
+    other.start()
+    try:
+        assert jobs.find(project, 'j') is not None and jobs.find(other, 'j') is None
+        assert jobs.cancel(other, 'j') is False
+    finally:
+        other.close()
+
+
+def test_a_broken_vector_does_not_fail_the_tree(client, project):
+    project.upsert_vectors([Vector(type_id=1, content_id=3, data=np.full(8, np.nan, np.float32))])
+    r = _post(client, IDS)
+    assert r.status_code == 200 and _parse(r.content)[0][2] == len(IDS)
+    s = np.frombuffer(_score(client, r.headers[cache.KEY_HEADER], [[0, 4]]).content, '<f4')
+    assert np.isfinite(s).all()

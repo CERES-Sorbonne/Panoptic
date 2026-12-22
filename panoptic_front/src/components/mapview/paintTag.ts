@@ -26,7 +26,7 @@ function sameTags(a: number[], b: number[]) {
  * highlight reads it too). The instance store would miss them: it keeps no entry for an instance
  * fetched while it had no value.
  */
-export async function paintTag(propertyId: number, tagId: number, sha1s: string[], remove: boolean,
+export async function paintTag(propertyId: number, tagId: number, contentIds: number[], remove: boolean,
     rows?: RowStore, onlyInstances?: Set<number>) {
     const data = useDataStore()
     const columnStore = rows ?? useColumnStore()
@@ -38,7 +38,7 @@ export async function paintTag(propertyId: number, tagId: number, sha1s: string[
         if (property.mode === PropertyMode.id) return
         await columnStore.requireFullColumn(propertyId)
         const ids: number[] = [], values: number[][] = []
-        for (const sha1 of sha1s) for (const id of columnStore.getInstancesBySha1(sha1)) {
+        for (const c of contentIds) for (const id of columnStore.getInstancesByContent(c)) {
             const slot = columnStore.slotMap.get(id)
             const raw = slot === undefined ? null : columnStore.readSlot(propertyId, slot)
             const old = Array.isArray(raw) ? raw : []
@@ -53,8 +53,8 @@ export async function paintTag(propertyId: number, tagId: number, sha1s: string[
 
     await columnStore.requireFullColumn(propertyId)
     // `onlyInstances` (an instance map: a point is one instance) keeps an instance property's
-    // writes to those instances; a sha1 property still holds one value per image.
-    const idsBySha1 = sha1s.map(sha1 => columnStore.getInstancesBySha1(sha1)
+    // writes to those instances; a file property still holds one value per image.
+    const idsByContent = contentIds.map(c => columnStore.getInstancesByContent(c)
         .filter(id => !onlyInstances || property.mode === PropertyMode.sha1 || onlyInstances.has(id)))
     const current = (id: number): number[] => {
         const slot = columnStore.slotMap.get(id)
@@ -64,13 +64,13 @@ export async function paintTag(propertyId: number, tagId: number, sha1s: string[
 
     const instanceValues: InstancePropertyValue[] = []
     const imageValues: ImagePropertyValue[] = []
-    sha1s.forEach((sha1, i) => {
-        const ids = idsBySha1[i]
+    contentIds.forEach((contentId, i) => {
+        const ids = idsByContent[i]
         if (property.mode === PropertyMode.sha1) {
             if (!ids.length) return
             const old = current(ids[0])
             const value = nextValue(property.type, old, tagId, remove)
-            if (!sameTags(old, value)) imageValues.push({ propertyId, sha1, value })
+            if (!sameTags(old, value)) imageValues.push({ propertyId, contentId, value })
             return
         }
         for (const instanceId of ids) {

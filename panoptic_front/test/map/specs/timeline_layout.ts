@@ -142,12 +142,12 @@ test('timeline: positions are monotone and give more room to dense periods', () 
     assert.ok(share > 0.5, `1850-2010 takes ${share}`)
 })
 
-test('timeline: mapTimeline keys the cells by sha1', () => {
-    const data = ['a', 0, 1, 'b', 1, 0, 'c', 2, 2]
+test('timeline: mapTimeline keys the cells by the map key', () => {
+    const data = [1, 0, 1, 2, 1, 0, 3, 2, 2]
     const tl = mapTimeline(data, [1900, NaN, 1901])
     assert.equal(tl.cells.size, 3)
     assert.equal(new Set(tl.cells.values()).size, 3)
-    assert.ok(tl.cells.get('b')! % tl.cols >= tl.axis.undatedCol)
+    assert.ok(tl.cells.get(2)! % tl.cols >= tl.axis.undatedCol)
 })
 
 test('ticks: numbers, coarse levels first, whole values for whole data', () => {

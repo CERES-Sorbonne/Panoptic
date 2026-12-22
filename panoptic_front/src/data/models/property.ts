@@ -82,7 +82,7 @@ export interface InstancePropertyValue {
 
 export interface ImagePropertyValue {
     propertyId: number
-    sha1: string
+    contentId: number
     value: any
 }
 
@@ -94,13 +94,7 @@ export interface FilePropertyValue {
 
 export interface ImageValuesArray {
     propertyId: number
-    sha1s: string[]
-    values: any[]
-}
-
-export interface FileValuesArray {
-    propertyId: number
-    fileIds: number[]
+    contentIds: number[]
     values: any[]
 }
 

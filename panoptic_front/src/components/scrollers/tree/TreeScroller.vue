@@ -7,7 +7,7 @@ import GroupLineVue from './GroupLine.vue';
 import { Group, SelectedImages } from '@/core/GroupManager'
 import type { GroupInspector } from '@/core/group/inspector'
 import { keyState } from '@/data/composables/keyState';
-import { Property, Sha1Scores, PropertyMode, ModalId } from '@/data/models';
+import { Property, ContentScores, PropertyMode, ModalId } from '@/data/models';
 import { GroupLine, ImageLine } from '@/components/scrollers/types';
 import {
     GROUP_LINE_SIZE, TreeGeometry, type TreeLineParams, leafLine, lineFirstSlots, treeCellWalk, treeLinesBuiltKey, treeSource, cardViewKey } from './treeLines';
@@ -36,7 +36,7 @@ const props = defineProps<{
     manager: GroupInspector,
     properties: Property[],
     hideOptions?: boolean,
-    sha1Scores?: Sha1Scores,
+    contentScores?: ContentScores,
     hideIfModal?: boolean
     preview?: SelectedImages
     // Group headers stick to the top while their group is scrolled through (default). Off: they
@@ -408,7 +408,7 @@ watch(() => props.manager.version.value, triggerUpdate)
                         @hover="v => hoverGroupBorder = v" @unhover="hoverGroupBorder = -1" />
                     <PileLine v-else :image-size="imageItem(line)!.imageSize" :item="imageItem(line)!"
                         :result="props.manager.result" :properties="visiblePropertiesCluster" :header-property="pileHeaderProperty"
-                        :sha1-scores="props.sha1Scores" :preview="props.preview"
+                        :content-scores="props.contentScores" :preview="props.preview"
                         @update:selected-image="e => updateImageSelection(e, imageItem(line)!)"
                         :parent-ids="imageLineParents(line.node)" @scroll="scrollTo"
                         @hover="v => hoverGroupBorder = v" @unhover="hoverGroupBorder = -1" />

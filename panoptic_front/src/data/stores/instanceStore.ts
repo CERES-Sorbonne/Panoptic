@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { computed, markRaw, reactive, shallowRef } from 'vue'
-import { deletedID, ImageValuesArray, InstanceValuesArray, FileValuesArray, LoadResult, isLocalProperty } from '../models'
+import { deletedID, ImageValuesArray, InstanceValuesArray, LoadResult, isLocalProperty } from '../models'
 import { apiGetRowValues, projectApi } from '../api/projectApi'
 import { SERVER_PREFIX } from '../api/panopticApi'
 import { RowKind, rowStore } from './columnStore'
@@ -11,6 +11,8 @@ export type PropertyValueStatus = 'pending' | 'confirmed' | 'error'
 
 export interface InstanceEntry {
     id: number
+    /** The content shown: an instance's cover, a file's own id, a subimage's file. */
+    contentId: number | null
     sha1: string
     imageUrl: string
     properties: Record<number, any>
@@ -18,7 +20,7 @@ export interface InstanceEntry {
     selected: boolean
     /** 'file' / 'subimage' for an entry of those row stores: `id` is then a file / subimage id. */
     rowKind?: RowKind
-    /** Subimage entries: the rectangle shown, fractions of the EXIF-rotated frame of `sha1`. */
+    /** Subimage entries: the rectangle shown, fractions of the EXIF-rotated frame of `contentId`. */
     crop?: { x0: number, y0: number, x1: number, y1: number }
 
     width?: number
@@ -28,7 +30,7 @@ export interface InstanceEntry {
 
 // Placeholder used by components that render before an instance has streamed in.
 export function emptyInstanceEntry(id: number): InstanceEntry {
-    return { id, sha1: '', imageUrl: '', properties: {}, propertyStatus: {}, selected: false }
+    return { id, contentId: null, sha1: '', imageUrl: '', properties: {}, propertyStatus: {}, selected: false }
 }
 
 type Registration = { instanceIds: number[]; propIds: number[] }
@@ -118,11 +120,13 @@ function createEntryStore(rowKind: RowKind) {
         const pid = projectId ?? usePanopticStore().connectionState?.connectedProject ?? ''
         const slot = columnStore.slotMap.get(id)
         const sha1 = slot !== undefined ? (columnStore.sha1s()[slot] ?? '') : ''
+        const contentId = slot !== undefined ? columnStore.contentOf(slot) : null
         // 1. Create the base entry object
         const entry: InstanceEntry = {
             id,
+            contentId,
             sha1,
-            imageUrl: `${SERVER_PREFIX}/projects/${pid}/image/by_size/${sha1}`,
+            imageUrl: contentId !== null ? `${SERVER_PREFIX}/projects/${pid}/image/by_size/${contentId}` : '',
             properties: {},
             propertyStatus: {},
             selected: slot !== undefined ? columnStore.isSelected(slot) : false,
@@ -293,29 +297,10 @@ function createEntryStore(rowKind: RowKind) {
     function importImageValuesArray(arrays: ImageValuesArray[]) {
         for (const arr of arrays) {
             const prop = dataStore.properties?.[arr.propertyId]
-            for (let i = 0; i < arr.sha1s.length; i++) {
+            for (let i = 0; i < arr.contentIds.length; i++) {
                 const value = JSON.parse(arr.values[i])
                 if (value === undefined) continue
-                for (const id of columnStore.getInstancesBySha1(arr.sha1s[i])) {
-                    if (instanceData[id]) {
-                        instanceData[id].properties[arr.propertyId] = value
-                        instanceData[id].propertyStatus[arr.propertyId] = 'confirmed'
-                        if (prop?.systemKey) {
-                            instanceData[id][prop.systemKey] = value
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    function importFileValuesArray(arrays: FileValuesArray[]) {
-        for (const arr of arrays) {
-            const prop = dataStore.properties?.[arr.propertyId]
-            for (let i = 0; i < arr.fileIds.length; i++) {
-                const value = JSON.parse(arr.values[i])
-                if (value === undefined) continue
-                for (const id of columnStore.getInstancesByFileId(arr.fileIds[i])) {
+                for (const id of columnStore.getInstancesByContent(arr.contentIds[i])) {
                     if (instanceData[id]) {
                         instanceData[id].properties[arr.propertyId] = value
                         instanceData[id].propertyStatus[arr.propertyId] = 'confirmed'
@@ -406,7 +391,6 @@ function createEntryStore(rowKind: RowKind) {
 
         if (result.instanceValues?.length) importInstanceValuesArray(active(result.instanceValues) as InstanceValuesArray[])
         if (result.imageValues?.length) importImageValuesArray(active(result.imageValues) as ImageValuesArray[])
-        if (result.fileValues?.length) importFileValuesArray(active(result.fileValues) as FileValuesArray[])
     }
 
     function clear() {

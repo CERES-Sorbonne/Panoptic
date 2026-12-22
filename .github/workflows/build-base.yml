@@ -24,6 +24,7 @@ jobs:
           images: ${{ secrets.DOCKER_USERNAME }}/panoptic-clip-base
 
           tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
             type=sha,enable=true,priority=100,prefix=sha-,suffix=,format=short
             type=ref,event=branch
             type=ref,event=pr
@@ -34,7 +35,7 @@ jobs:
         uses: docker/build-push-action@3b5e8027fcad23fda98b2e3ac259d8d67585f671
         with:
           context: .
-          file: ./Dockerfile-base.dockerfile
+          file: ./docker/cpu/Dockerfile-panoptic-clip-base
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}

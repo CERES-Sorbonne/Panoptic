@@ -7,6 +7,7 @@ the project's plugin list, and re-loaded via a fresh LoadPluginTask.
 from __future__ import annotations
 
 import asyncio
+import logging
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -18,6 +19,9 @@ from panoptic.core.databases.panoptic.models import PluginKey
 if TYPE_CHECKING:
     from panoptic.core.project.project import Project
 
+logger = logging.getLogger(__name__)
+
+# parts of a changed file's path inside the plugin folder
 _IGNORE = ('__pycache__', '.pyc', '.pyo', '.pyd', '.swp', '.tmp', '~', '.git', '.DS_Store')
 
 
@@ -30,39 +34,35 @@ class PluginWatcher:
         path = Path(key.install_path)
         if path.is_file():
             path = path.parent
-        print(f'[PluginWatcher] watch({key.id!r}): install_path={key.install_path!r} source_type={key.source_type!r} exists={path.exists()}')
-        if path.exists():
-            self._watching[str(path)] = key
-            print(f'[PluginWatcher] registered {key.id!r} → {path}')
-        else:
-            print(f'[PluginWatcher] SKIPPED {key.id!r} — path does not exist: {path}')
+        if not path.exists():
+            logger.warning('plugin %r is not watched: %s does not exist', key.id, path)
+            return
+        self._watching[str(path.resolve())] = key   # changes come with resolved paths
+        logger.debug('plugin %r: watching %s', key.id, path)
 
     async def run(self) -> None:
         if not self._watching:
-            print('[PluginWatcher] no paths to watch — watcher not started')
             return
-        print(f'[PluginWatcher] started, watching: {list(self._watching.keys())}')
+        logger.info('watching plugins: %s', ', '.join(self._watching))
         try:
             async for changes in awatch(*self._watching.keys()):
                 await self._handle_changes(changes)
         except asyncio.CancelledError:
-            print('[PluginWatcher] stopped (cancelled)')
-        except Exception as e:
-            print(f'[PluginWatcher] ERROR in run(): {e}')
-            import traceback; traceback.print_exc()
+            pass   # the project closes
+        except Exception:
+            logger.exception('the plugin watcher stopped')
 
     async def _handle_changes(self, changes: set[tuple]) -> None:
         to_reload: dict[str, PluginKey] = {}
         for _, file_path in changes:
-            if any(p in file_path for p in _IGNORE):
-                continue
-            key = next(
-                (k for watched, k in self._watching.items() if file_path.startswith(watched)),
-                None,
-            )
-            if key:
-                print(f'[PluginWatcher] change detected in {key.id!r}: {Path(file_path).name}')
-                to_reload[key.id] = key
+            path = Path(file_path)
+            for watched, key in self._watching.items():
+                if not path.is_relative_to(watched):
+                    continue
+                inside = str(path.relative_to(watched))
+                if not any(p in inside for p in _IGNORE):
+                    logger.debug('plugin %r: %s changed', key.id, inside)
+                    to_reload[key.id] = key
 
         if not to_reload:
             return
@@ -72,22 +72,34 @@ class PluginWatcher:
             await self._reload(key)
 
     async def _reload(self, key: PluginKey) -> None:
-        print(f'[PluginWatcher] reloading {key.id!r} ...')
         try:
             # Unload first so the old instance's actions, callbacks and tasks are gone
             await asyncio.to_thread(self._project.unload_plugin, key.id)
             _clear_module_cache(key)
             self._project.load_plugin(key.id)
-            print(f'[PluginWatcher] reload task queued for {key.id!r}')
-        except Exception as e:
-            print(f'[PluginWatcher] reload ERROR for {key.id!r}: {e}')
-            import traceback; traceback.print_exc()
+            logger.info('plugin %r changed: reloading it', key.id)
+        except Exception:
+            logger.exception('could not reload plugin %r', key.id)
 
 
 def _clear_module_cache(key: PluginKey) -> None:
-    module_name = key.id
-    to_remove = [n for n in sys.modules if n == module_name or n.startswith(f'{module_name}.')]
+    """Forget the plugin's modules: those under its id, and those loaded from its folder under
+    another name (`from my_plugin.x import y`, with a plugin registered as `MyPlugin`)."""
+    root = Path(key.install_path)
+    # a one-file plugin has no folder of its own: only its id counts
+    roots = {root, root.resolve()} if root.is_dir() else set()
+    to_remove = [name for name, module in list(sys.modules.items())
+                 if name == key.id or name.startswith(f'{key.id}.')
+                 or any(_is_inside(module, r) for r in roots)]
     for name in to_remove:
-        del sys.modules[name]
-    if to_remove:
-        print(f'[PluginWatcher] cleared {len(to_remove)} cached module(s) for {key.id!r}')
+        sys.modules.pop(name, None)
+    logger.debug('plugin %r: %d cached modules dropped', key.id, len(to_remove))
+
+
+def _is_inside(module, root: Path) -> bool:
+    """The module's file is in `root`, but not in a virtual environment kept there."""
+    file = getattr(module, '__file__', None)
+    if not isinstance(file, str):
+        return False
+    path = Path(file)
+    return path.is_relative_to(root) and 'site-packages' not in path.relative_to(root).parts

@@ -77,7 +77,8 @@ export interface ImageAtlas {
     height: number
     cellWidth: number
     cellHeight: number
-    sha1Mapping: Record<string, [number, number]>
+    // content id -> [sheet, cell]
+    mapping: Record<number, [number, number]>
     // Changes when the sheets on disk are rebuilt (the backend always reuses id 0), so this is
     // what tells the renderer and the browser cache that the sheets changed.
     version?: number
@@ -101,15 +102,15 @@ export interface PointData {
     desaturate?: number
     // 1 = visible, 0 = hidden by the similarity search's score threshold.
     opacity?: number
-    sha1: string
-    // The point's entry in the map data: its sha1 in a sha1 map (one point per image), its
+    contentId: number
+    // The point's entry in the map data: its content id in an image map (one point per image), its
     // instance id in an instance map (one point per instance, an image can show several times).
-    key: string | number
+    key: number
     // Position in the projection; x/y are where the current layout draws the point.
     sx: number
     sy: number
     ratio: number,
-    // One instance of the sha1 pile the point draws
+    // One instance of the pile of instances of the image the point draws
     id?: number,
     border?: number
     borderColor?: string

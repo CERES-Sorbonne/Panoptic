@@ -3,6 +3,7 @@
 The CSVs in test/data describe the 10 images of test/data/images (number_1..number_10.png),
 with one column per property type.
 """
+import csv
 from pathlib import Path
 
 import pytest
@@ -10,6 +11,7 @@ import pytest
 from instance_helpers import add_instance_per_path
 
 from panoptic.core.databases.data.models import Instance, UpsertCommit
+from panoptic.core.exporter import ExportError
 from panoptic.core.project.project import Project
 
 DATA = Path(__file__).parent / 'data'
@@ -389,7 +391,7 @@ def test_id_reimport_creates_instance(project, tmp_path):
 
 
 def _instance_paths(project, inst_id: int) -> list[str]:
-    """File names of an instance's images, in their order (layout 5 instance_files)."""
+    """File names of an instance's images, in their order (instance_files)."""
     names = {f.id: f.name for f in project.get_files()}
     with project._data_reader() as reader:
         rows = reader.conn.execute("SELECT file_id FROM instance_files WHERE instance_id = ? "
@@ -462,8 +464,8 @@ def test_id_reimport_refuses_deleted_and_pathless_ids(project, tmp_path):
 
 def _instance_with_key(project, key: str) -> int:
     """A new instance holding `key` on the first picture, written straight to data.db."""
-    from panoptic.core.databases.layout3.table_ids import INSTANCES
-    from panoptic.core.databases.layout3.writer import Create
+    from panoptic_datadb.table_ids import INSTANCES
+    from panoptic_datadb.writer import Create
     with project._data_writer() as w:
         cid = w.conn.execute("SELECT id FROM contents WHERE deleted = 0 AND hash IS NOT NULL "
                              "ORDER BY id LIMIT 1").fetchone()[0]
@@ -576,3 +578,151 @@ def test_id_import_new_property_defaults_to_instance_mode(project, tmp_path):
     csv_path.write_text(f'id;note[text]\n{seven};x\n')
     confirm = project.importer.parse_headers(str(csv_path))
     assert confirm['col_to_property']['1']['mode'] == 'id'
+
+
+# ---------------------------------------------------------------------------
+# Export folder and image files
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def export_client(project, monkeypatch):
+    """The /export route on the project, without opening the file manager."""
+    import subprocess
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from panoptic.routes import project_routes
+    monkeypatch.setattr(subprocess, 'Popen', lambda *a, **kw: None)
+    app = FastAPI()
+    app.include_router(project_routes.project_router)
+    app.dependency_overrides[project_routes._dep] = lambda: project
+    return TestClient(app)
+
+
+def _images_csv(export_dir) -> list[dict]:
+    with open(Path(export_dir) / 'images.csv', encoding='utf-8', newline='') as f:
+        return list(csv.DictReader(f, delimiter=';'))
+
+
+def _same_names(project: Project, root: Path) -> dict[int, bytes]:
+    """Import a/1.png, b/1.png, c/1.PNG and c/1_2.png, all different: {instance id: its bytes}."""
+    known = {i.id for i in project.get_instances()}
+    sources = sorted(IMAGES.rglob('*.png'))
+    for name, src in zip(('a/1.png', 'b/1.png', 'c/1.PNG', 'c/1_2.png'), sources):
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(src.read_bytes() + name.encode())   # other bytes, other content
+    project.import_folder(str(root)).wait()
+    add_instance_per_path(project)
+    paths = _paths(project)
+    return {i: Path(paths[i]).read_bytes() for i in paths if i not in known}
+
+
+def _paths(project: Project) -> dict[int, str]:
+    with project._data_reader() as reader:
+        insts = reader.get_instances()
+        by_file = reader.file_system_values('path', [i.file_id for i in insts])
+        return {i.id: by_file[i.file_id] for i in insts}
+
+
+@pytest.mark.parametrize('name', ['../x', '..', '.', 'a/b', 'a\\b', 'C:x', 'x?', 'x\ny', 'con', 'NUL.txt', 'x.',
+                                  'x' * 300])
+def test_export_refuses_a_name_that_is_not_a_folder_name(project, name):
+    with pytest.raises(ExportError):
+        project.exporter.export_data(path=str(project.folder), name=name, properties=[])
+    assert not (project.folder / 'exports').exists()
+
+
+def test_export_absolute_name_keeps_that_folder(project, export_client, tmp_path):
+    victim = tmp_path / 'victim'
+    victim.mkdir()
+    (victim / 'photo.png').write_bytes(b'x')
+    r = export_client.post('/projects/p/export', json={'name': str(victim)})
+    assert r.status_code == 400 and 'refused' in r.json()['detail']
+    assert (victim / 'photo.png').read_bytes() == b'x'
+
+
+def test_export_never_replaces_a_folder(project):
+    folder = project.folder / 'exports' / 'mine'
+    folder.mkdir(parents=True)
+    (folder / 'notes.txt').write_text('keep')
+    outs = [project.exporter.export_data(path=str(project.folder), name='mine', level='file', properties=[])
+            for _ in range(2)]
+    assert [Path(o).name for o in outs] == ['mine_2', 'mine_3']
+    assert [p.name for p in folder.iterdir()] == ['notes.txt']
+
+
+@pytest.mark.parametrize('name', [None, '', '  '])
+def test_export_without_name_is_the_date(project, name):
+    out = Path(project.exporter.export_data(path=str(project.folder), name=name, level='file', properties=[]))
+    assert out.parent == project.folder / 'exports' and out.name[:2] == '20'
+
+
+def test_failed_export_leaves_no_folder(project, monkeypatch):
+    def fail(*a, **kw):
+        raise RuntimeError('boom')
+    monkeypatch.setattr(project.exporter, '_write_file_csv', fail)
+    with pytest.raises(RuntimeError):
+        project.exporter.export_data(path=str(project.folder), name='x', level='file', properties=[])
+    assert list((project.folder / 'exports').iterdir()) == []
+
+
+def test_export_images_with_the_same_name(project, tmp_path):
+    content = _same_names(project, tmp_path / 'twins')
+    outs = [project.exporter.export_data(path=str(project.folder), name='x', copy_images=True,
+                                         instance_ids=list(content)) for _ in range(2)]
+    rows = _images_csv(outs[0])
+    assert _images_csv(outs[1]) == rows   # same rows, same names
+    assert {int(r['id']) for r in rows} == set(content)
+    paths = _paths(project)
+    for r in rows:
+        assert r['error'] == '' and r['source'] == paths[int(r['id'])]
+        assert (Path(outs[0]) / 'images' / r['image']).read_bytes() == content[int(r['id'])]
+    names = {r['image'].lower() for r in rows}
+    assert len(names) == 4 and '1.png' in names
+    assert next(r['image'] for r in rows if r['source'].endswith('1_2.png')) == '1_2.png'
+    assert len(list((Path(outs[0]) / 'images').iterdir())) == 4
+
+
+def test_export_images_of_files(project, tmp_path):
+    content = _same_names(project, tmp_path / 'twins')
+    out = project.exporter.export_data(path=str(project.folder), name='x', copy_images=True, level='file')
+    rows = _images_csv(out)
+    assert len({r['image'].lower() for r in rows}) == len(rows) == 10 + len(content)
+    for r in rows:
+        assert (Path(out) / 'images' / r['image']).read_bytes() == Path(r['source']).read_bytes()
+
+
+def test_export_shared_file_is_copied_once(project):
+    first = project.get_instances()[0]
+    path = _paths(project)[first.id]
+    rows = [(1, path), (2, path), (3, None)]
+    from panoptic.core.actions.progress import ProgressReporter
+    from panoptic.core.exporter import _ImageCopier
+    folder = project.folder / 'exports' / 'x'
+    folder.mkdir(parents=True)
+    assert _ImageCopier(str(folder)).run('id', rows, ProgressReporter()) == 0
+    assert len(list((folder / 'images').iterdir())) == 1
+    assert [(r['image'], r['error']) for r in _images_csv(folder)] == [
+        (Path(path).name, ''), (Path(path).name, ''), ('', 'no file')]
+
+
+def test_export_reports_missing_images(project, export_client, tmp_path):
+    content = _same_names(project, tmp_path / 'twins')
+    (tmp_path / 'twins' / 'b' / '1.png').unlink()
+    r = export_client.post('/projects/p/export', json={'name': 'x', 'export_images': True, 'images': list(content)})
+    assert r.status_code == 200 and r.json()['missing_images'] == 1
+    rows = _images_csv(r.json()['path'])
+    lost = [r for r in rows if r['error']]
+    assert len(rows) == 4 and len(lost) == 1
+    assert lost[0]['image'] == '' and lost[0]['error'] == 'file not found'
+    assert lost[0]['source'].endswith('1.png')
+
+
+@pytest.mark.parametrize('body', [{'level': 'nope'}, {'key': 'nope'}, {'name': '../x'}])
+def test_export_route_refusals_are_400(export_client, body):
+    assert export_client.post('/projects/p/export', json=body).status_code == 400
+
+
+def test_export_route_folder_that_cannot_be_made_is_400(project, export_client):
+    (project.folder / 'exports').write_text('a file')
+    assert export_client.post('/projects/p/export', json={'name': 'x'}).status_code == 400

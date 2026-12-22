@@ -1,0 +1,16 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "panoptic-datadb"
+# After a change of the engine, raise this version and the pin in panoptic_back/pyproject.toml:
+# the release refuses changed code under a version that is already published.
+version = "1.0.0"
+description = "data.db engine of Panoptic: format, writer, readers and API adapters, shared by the backend and the plugin SDK"
+requires-python = ">=3.10"
+license = { text = "MPL-2.0" }
+dependencies = []
+
+[tool.hatch.build.targets.wheel]
+packages = ["panoptic_datadb"]

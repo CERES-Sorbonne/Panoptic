@@ -1,5 +1,6 @@
 import logging
 import uuid
+from pathlib import Path
 
 from panoptic.core.databases.panoptic.create import (
     panoptic_db_desc,
@@ -13,34 +14,49 @@ from panoptic.core.databases.panoptic.create import (
 from panoptic.core.databases.panoptic.models import (
     PanopticConfig, User, UserData, ProjectKey, PluginKey, LegacyMigration,
 )
-from panoptic.core.databases.sqlite_db import SQLiteWriter
+from panoptic.core.databases.sqlite_db import DbHelper
+from panoptic_datadb.sqlite_file import CREATE, open_conn, write_transaction
 
 DEFAULT_USER_ID = "default"
 
-class PanopticDB(SQLiteWriter):
+def prepare_panoptic_db(conn) -> None:
+    """Seed a just opened panoptic.db: its config keys, the instance id of a new file, the
+    default user."""
+    with write_transaction(conn) as tx:
+        PANOPTIC_CONFIG_SCHEMA.ensure_keys(tx)
+    config = PANOPTIC_CONFIG_SCHEMA.get(conn)
+    if not config.id:
+        config = PanopticConfig(id=str(uuid.uuid4()), name=config.name, description=config.description)
+        with write_transaction(conn) as tx:
+            PANOPTIC_CONFIG_SCHEMA.set(tx, config)
+        logging.info(f"Created new Panoptic instance with id: {config.id}")
+    with write_transaction(conn) as tx:
+        if not USERS_SCHEMA.get(tx, id=DEFAULT_USER_ID):
+            USERS_SCHEMA.upsert(tx, User(id=DEFAULT_USER_ID, name="default",
+                                         description="default user", password_hash=None))
 
-    def __init__(self, path: str):
-        super().__init__(path, panoptic_db_desc)
-        self.config: PanopticConfig = PanopticConfig()
-        self.start()
-        self._init_config()
 
-    def _init_config(self):
-        with self.transaction() as tx:
-            PANOPTIC_CONFIG_SCHEMA.ensure_keys(tx)
-        self.config = PANOPTIC_CONFIG_SCHEMA.get(self.conn)
-        if not self.config.id:
-            self.config = PanopticConfig(id=str(uuid.uuid4()), name=self.config.name, description=self.config.description)
-            with self.transaction() as tx:
-                PANOPTIC_CONFIG_SCHEMA.set(tx, self.config)
-            logging.info(f"Created new Panoptic instance with id: {self.config.id}")
+def open_panoptic_db(path: str | Path):
+    """A connection to panoptic.db, made or upgraded when needed, then seeded
+    (`prepare_panoptic_db`). Its owner closes it."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = open_conn(panoptic_db_desc.file, path, CREATE)
+    try:
+        prepare_panoptic_db(conn)
+    except BaseException:
+        conn.close()
+        raise
+    return conn
 
-        with self.transaction() as tx:
-            users = USERS_SCHEMA.get(tx, id=DEFAULT_USER_ID)
-            if not users:
-                default_user = User(id=DEFAULT_USER_ID, name="default", description="default user", password_hash=None)
-                USERS_SCHEMA.upsert(tx, default_user)
 
+class PanopticDB(DbHelper):
+    """panoptic.db (projects, users, plugins, config) over a connection opened by
+    `open_panoptic_db`."""
+
+    def __init__(self, conn):
+        super().__init__(conn)
+        self.config: PanopticConfig = PANOPTIC_CONFIG_SCHEMA.get(conn)
 
     # ------------------------------------------------------------------
     # Projects
@@ -57,17 +73,17 @@ class PanopticDB(SQLiteWriter):
             name=name or _Path(path).name,
             excluded_plugins=excluded_plugins or [],
         )
-        with self.transaction() as tx:
+        with write_transaction(self.conn) as tx:
             PROJECTS_SCHEMA.upsert(tx, project)
         return project
 
     def update_project(self, project: ProjectKey) -> ProjectKey:
-        with self.transaction() as tx:
+        with write_transaction(self.conn) as tx:
             PROJECTS_SCHEMA.upsert(tx, project)
         return project
 
     def delete_project(self, id_: str) -> None:
-        with self.transaction() as tx:
+        with write_transaction(self.conn) as tx:
             PROJECTS_SCHEMA.delete(tx, id=id_)
 
     # ------------------------------------------------------------------
@@ -84,16 +100,16 @@ class PanopticDB(SQLiteWriter):
             description=description,
             password_hash=password_hash,
         )
-        with self.transaction() as tx:
+        with write_transaction(self.conn) as tx:
             USERS_SCHEMA.upsert(tx, user)
         return user
 
     def update_user(self, user: User) -> None:
-        with self.transaction() as tx:
+        with write_transaction(self.conn) as tx:
             USERS_SCHEMA.upsert(tx, user)
 
     def delete_user(self, user_id: str) -> None:
-        with self.transaction() as tx:
+        with write_transaction(self.conn) as tx:
             USERS_SCHEMA.delete(tx, id=user_id)
             USER_DATA_SCHEMA.delete(tx, user_id=user_id)
 
@@ -106,7 +122,7 @@ class PanopticDB(SQLiteWriter):
         return rows[0] if rows else None
 
     def set_user_data(self, data: UserData) -> None:
-        with self.transaction() as tx:
+        with write_transaction(self.conn) as tx:
             USER_DATA_SCHEMA.upsert(tx, data)
 
     # ------------------------------------------------------------------
@@ -123,16 +139,16 @@ class PanopticDB(SQLiteWriter):
             source_type=source_type,
             source_path=source_path,
         )
-        with self.transaction() as tx:
+        with write_transaction(self.conn) as tx:
             PLUGINS_SCHEMA.upsert(tx, plugin)
         return plugin
 
     def update_plugin(self, plugin: PluginKey) -> None:
-        with self.transaction() as tx:
+        with write_transaction(self.conn) as tx:
             PLUGINS_SCHEMA.upsert(tx, plugin)
 
     def delete_plugin(self, plugin_id: str) -> None:
-        with self.transaction() as tx:
+        with write_transaction(self.conn) as tx:
             PLUGINS_SCHEMA.delete(tx, id=plugin_id)
 
     # ------------------------------------------------------------------
@@ -140,7 +156,7 @@ class PanopticDB(SQLiteWriter):
     # ------------------------------------------------------------------
 
     def set_config_key(self, key: str, value) -> PanopticConfig:
-        with self.transaction() as tx:
+        with write_transaction(self.conn) as tx:
             PANOPTIC_CONFIG_SCHEMA.set_key(tx, key, value)
         self.config = PANOPTIC_CONFIG_SCHEMA.get(self.conn)
         return self.config
@@ -157,10 +173,10 @@ class PanopticDB(SQLiteWriter):
         return rows[0] if rows else None
 
     def set_legacy_migration(self, migration: LegacyMigration) -> LegacyMigration:
-        with self.transaction() as tx:
+        with write_transaction(self.conn) as tx:
             LEGACY_MIGRATIONS_SCHEMA.upsert(tx, migration)
         return migration
 
     def delete_legacy_migration(self, legacy_path: str) -> None:
-        with self.transaction() as tx:
+        with write_transaction(self.conn) as tx:
             LEGACY_MIGRATIONS_SCHEMA.delete(tx, legacy_path=legacy_path)

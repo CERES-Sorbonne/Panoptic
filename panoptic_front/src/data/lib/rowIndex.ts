@@ -4,7 +4,7 @@
  *
  * - The cover index maps each instance slot to the slot of its cover file in the file rows
  *   (-1: the file is not loaded). A file property on an instance row is read through it.
- * - The reverse (the instance slots of a file) walks the instance rows' sha1 chains.
+ * - The reverse (the instance slots of a file) walks the instance rows' content chains.
  * - Subimage rows have the same parent index (subimage slot → slot of its file); their file
  *   property values are their own, not read through it.
  */

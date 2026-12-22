@@ -2,7 +2,7 @@ export const deletedID = -999999999
 export const deletedName = 'Deleted'
 
 // Thin runtime object — only what's needed for display/identity.
-// All other fields (sha1, width, height, folderId, …) live in the column store.
+// All other fields (contentId, sha1, width, height, folderId, …) live in the column store.
 export interface Instance {
     id: number
     imageUrl: string   // base URL — append ?size=N for a specific thumbnail size
@@ -14,6 +14,7 @@ export interface Instance {
 // Used only at import time to populate the column store and index maps.
 export interface RawInstance {
     id: number
+    contentId: number | null
     name: string
     sha1: string
     ahash: string
@@ -29,6 +30,6 @@ export interface InstanceIndex {
     [id: number]: Instance
 }
 
-export type Sha1ToInstances = { [sha1: string]: number[] }
+export type ContentToInstances = { [contentId: number]: number[] }
 
-export type Sha1Scores = { [sha1: string]: number }
+export type ContentScores = { [contentId: number]: number }

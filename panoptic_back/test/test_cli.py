@@ -54,3 +54,9 @@ def test_invalid_config_is_a_clean_error(tmp_path):
     result = CliRunner().invoke(cli, ['--config', str(config), '--dry'])
     assert result.exit_code != 0
     assert 'unknown field `prot`' in result.output
+
+
+def test_host_option(tmp_path):
+    result = CliRunner().invoke(cli, ['--db', str(tmp_path), '--host', '0.0.0.0', '--dry'])
+    assert result.exit_code == 0, result.output
+    assert get_config().host == '0.0.0.0'

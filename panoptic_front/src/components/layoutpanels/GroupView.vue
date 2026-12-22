@@ -221,16 +221,15 @@ function onClearClusters(groupId: number) {
 // call ClusterManager.drain to pull the same images out of the cluster/empty bucket — O(delta), no
 // regroup, so only the acted-on pile moves and unworked piles stay put.
 
-// Instance descriptors (id + sha1) for a card's images, read from the OWNING collection tree.
+// Instance descriptors (id + content) for a card's images, read from the OWNING collection tree.
 // A card that has been sub-clustered carries no slots of its own, so its leaves are walked:
 // assigning it is a statement about everything it shows.
 function clusterInstances(groupId: number) {
     const g = props.collection.result?.index?.[groupId]
     if (!g) return [] as Instance[]
     const ids = col.instanceIds()
-    const sha1s = col.sha1s()
     // rowKind routes the writes of file / subimage rows to their own values
-    return groupSlots(g).map(slot => ({ id: ids[slot], sha1: sha1s[slot], rowKind: col.rowKind } as any as Instance))
+    return groupSlots(g).map(slot => ({ id: ids[slot], contentId: col.contentOf(slot), rowKind: col.rowKind } as any as Instance))
 }
 
 // From the per-card typed property input (ClusterPropertyInput): the value is already typed
@@ -314,10 +313,9 @@ function instancesForGroup(gid: number): Instance[] {
     const g = props.collection.result?.index?.[gid]
     if (!g) return []
     const ids = col.instanceIds()
-    const sha1s = col.sha1s()
     return groupSlots(g).map(slot => ({
         id: ids[slot],
-        imageUrl: data.baseImgUrl + 'by_size/' + sha1s[slot],
+        imageUrl: data.baseImgUrl + 'by_size/' + col.contentOf(slot),
         rowKind: col.rowKind,
     }))
 }
@@ -374,8 +372,7 @@ async function onPaneAdd(idx: number, payload: { instance: Instance, index: numb
         // A group with no shared value clears the moved image's value.
         if (targetPropertyId.value != null) {
             const pid = targetPropertyId.value
-            const sha1s = col.sha1s()
-            const img = { id: payload.instance.id, sha1: sha1s[slot], rowKind: col.rowKind } as any as Instance
+            const img = { id: payload.instance.id, contentId: col.contentOf(slot), rowKind: col.rowKind } as any as Instance
             const target = groupTargetValue(targetGid)
             await data.setPropertyValue(pid, img, target.has ? target.value : undefined)
         }

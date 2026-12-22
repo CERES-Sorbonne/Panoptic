@@ -5,21 +5,6 @@ import numpy
 
 from panoptic.core.databases.entity_schema import PrimaryKey
 
-class IdRegistry(msgspec.Struct, array_like=True):
-    file_sources: int = 1
-    folders: int = 1
-    files: int = 1
-    instances: int = 1
-    properties: int = 1
-    tags: int = 1
-    property_groups: int = 1
-
-    vector_types: int = 1
-    image_types: int = 1
-    image_atlas: int = 1
-    maps: int = 1
-
-
 class ProjectConfig(msgspec.Struct, array_like=True):
     id: Optional[str] = None
     name: Optional[str] = None
@@ -39,13 +24,11 @@ class ProjectFlags(msgspec.Struct, array_like=True):
     #: them from the original files, then clears this. Set by the legacy
     #: migration, and by anything that leaves the media DB incomplete.
     thumbnails_dirty: bool = False
+    #: an erase is under way: set before data.db erases, cleared once media.db and vectors.db
+    #: dropped the erased contents. Still set at open (a stop in between), the project removes
+    #: from both files every content data.db no longer holds.
+    erase_pending: bool = False
 
-
-class PluginData(msgspec.Struct, array_like=True):
-    plugin_id: Annotated[int, PrimaryKey]
-    key: Annotated[str, PrimaryKey]
-
-    data: Any
 
 class TabData(msgspec.Struct, array_like=True):
     id: Annotated[str, PrimaryKey]

@@ -1,0 +1,275 @@
+"""The SDK on data.db: v2 refusal, write units (09 §5.3,
+layout §7 rule 10), ids from data.db, snapshots, the runtime's units through MockBackend,
+and cross-implementation checks with the backend."""
+import json
+import sqlite3
+
+import pytest
+from panoptic_datadb.codec import ValueTypeError
+
+from conftest import IMAGES, SHA, arun, ref_available, run_ref
+from panoptic_plugin import (
+    ActionContext, DataCommit, Plugin, ProjectData, ProjectVersionError, Property, Sha1Value, Tag,
+    action,
+)
+from panoptic_plugin.testing import MockBackend, run_plugin_in_thread
+
+
+@pytest.fixture
+def data(project):
+    d = ProjectData('MyPlugin', project)
+    yield d
+    d.close()
+
+
+def raw(project, sql, params=()):
+    conn = sqlite3.connect(str(project / 'data.db'))
+    try:
+        return conn.execute(sql, params).fetchall()
+    finally:
+        conn.close()
+
+
+def plugin_commits(project):
+    return raw(project, "SELECT id, active, redoable, author FROM commits WHERE source = 'plugin:MyPlugin' ORDER BY id")
+
+
+# ---------------------------------------------------------------------------------------------
+# versions, vendored core
+
+def test_v2_project_is_refused(tmp_path):
+    path = tmp_path / 'old'
+    path.mkdir()
+    conn = sqlite3.connect(str(path / 'data.db'))
+    conn.execute("CREATE TABLE _version (key TEXT PRIMARY KEY NOT NULL, value INTEGER NOT NULL)")
+    conn.commit()
+    conn.close()
+    for db in ('media', 'vectors', 'project'):
+        sqlite3.connect(str(path / f'{db}.db')).close()
+    with pytest.raises(ProjectVersionError, match='Open the project in Panoptic first'):
+        ProjectData('MyPlugin', path)
+
+
+def test_new_project_is_current_layout_with_system_properties(project):
+    assert raw(project, "PRAGMA user_version") == [(8,)]   # layout 8
+    d = ProjectData('MyPlugin', project)
+    try:
+        keys = {p.system_key for p in d.get_properties() if p.system_key}
+        assert {'id', 'sha1', 'width', 'path'} <= keys
+        files = d.get_files()
+        assert files[0].width == 10 and files[0].format == 'jpeg'
+        assert len(d.get_file_sources()) == 2      # one per root
+    finally:
+        d.close()
+
+
+# ---------------------------------------------------------------------------------------------
+# write units (09 §5.3, rule 10)
+
+def test_unit_is_one_commit_and_answers_from_its_buffer(data, project):
+    with data.write_unit(author='alice') as unit:
+        prop = data.get_or_create_property('score', 'number', 'sha1')
+        assert data.get_or_create_property('score', 'number', 'sha1').id == prop.id   # from the buffer
+        res = data.set_values(prop.id, {SHA['a1']: 2})
+        assert res.pending and res.commit is None
+        tags = data.add_property('labels', 'multi_tags', 'id')
+        cat = data.add_tag(tags.id, 'cat')
+        assert cat.id > 0 and cat.list_id == tags.id
+        first = data.get_instances()[0].id
+        data.set_values(tags.id, {first: [cat.id]})
+        # nothing is written before the unit ends: no commit, no log
+        assert data.property(prop.id) is not None and data.get_properties(id=prop.id) == []
+        assert plugin_commits(project) == []
+        assert raw(project, "SELECT COUNT(*) FROM content_values WHERE property_id = ?", (prop.id,)) == [(0,)]
+    cid = unit.result_commit.id
+    assert plugin_commits(project) == [(cid, 1, 1, 'alice')]
+    assert raw(project, "SELECT COUNT(DISTINCT commit_id) FROM entity_log WHERE commit_id = ?", (cid,)) == [(1,)]
+    assert data.values(prop.id)[first] == 2 and data.values(tags.id) == {first: [cat.id]}
+    assert unit.result_commit.id == cid and unit.result_commit.source == 'plugin:MyPlugin'
+
+
+def test_unit_takes_one_sequence(data, project):
+    prop = data.add_property('score', 'number', 'sha1')
+    with data.write_unit():
+        data.set_values(prop.id, {SHA['a1']: 1})
+        before = raw(project, "SELECT id FROM sequence")[0][0]
+    after = raw(project, "SELECT id FROM sequence")[0][0]
+    assert after == before + 1      # one commit, one sequence
+
+
+def test_failed_unit_writes_nothing(data, project):
+    prop = data.add_property('score', 'number', 'sha1')
+    n = len(plugin_commits(project))
+    with pytest.raises(RuntimeError):
+        with data.write_unit():
+            data.set_values(prop.id, {SHA['a1']: 1})
+            raise RuntimeError('boom')
+    assert len(plugin_commits(project)) == n and data.values(prop.id) == {}
+    # a value its property refuses (rule 9): refused at the commit, nothing written
+    with pytest.raises(ValueTypeError):
+        data.set_values(prop.id, {SHA['a1']: 'not a number'})
+    assert len(plugin_commits(project)) == n and raw(project, "SELECT COUNT(*) FROM entity_log "
+                                                     "WHERE commit_id NOT IN (SELECT id FROM commits)") == [(0,)]
+
+
+def test_unit_is_undone_as_one(data, project):
+    with data.write_unit(author='bob'):
+        prop = data.add_property('score', 'number', 'sha1')
+        data.set_values(prop.id, {SHA['a1']: 1, SHA['b1']: 2})
+    from panoptic_datadb.writer import Writer
+    with data.pool.data_writer() as conn:
+        Writer(conn).undo('bob')
+    assert data.property(prop.id) is None
+
+
+def test_ids_come_from_data_db(data, project):
+    res = data.commit(DataCommit(
+        properties=[new_prop := Property(id=-1, dtype='tag', mode='sha1', name='k')],
+        tags=[Tag(id=-1, list_id=-1, value='x')],
+        sha1_values=[Sha1Value(property_id=-1, sha1=SHA['a1'], value=[-1])]))
+    pid, tid = res.real_id('properties', -1), res.real_id('tags', -1)
+    seqs = dict(raw(project, "SELECT name, seq FROM sqlite_sequence"))
+    assert seqs['properties'] >= pid and seqs['tags'] >= tid   # base table names (layout 8)
+    assert data.values(pid) and new_prop.id == -1    # the caller's commit is not changed
+
+
+def test_snapshot_holds_one_state(data, project):
+    prop = data.add_property('score', 'number', 'sha1')
+    with data.snapshot() as seq:
+        assert data.values(prop.id) == {}
+        other = ProjectData('Other', project)
+        try:
+            other.set_values(prop.id, {SHA['a1']: 5})
+        finally:
+            other.close()
+        assert data.values(prop.id) == {} and data.sequence() == seq
+    assert set(data.values(prop.id).values()) == {5}
+
+
+# ---------------------------------------------------------------------------------------------
+# runtime: action calls, tasks and hooks are units
+
+class UnitPlugin(Plugin):
+    @action(hooks=['execute'])
+    def label(self, context: ActionContext):
+        """Two writes, one commit."""
+        prop = self.project.get_or_create_property('label', 'text', 'id')
+        self.project.set_values(prop.id, {i: 'x' for i in context.instance_ids})
+        self.project.set_values(prop.id, {context.instance_ids[0]: 'y'})
+        return {'value': prop.id}
+
+    @action
+    def labels_in_task(self, context: ActionContext):
+        """A task whose run is one unit."""
+        def run(task):
+            prop = self.project.get_or_create_property('task_label', 'text', 'id')
+            for v in ('a', 'b'):
+                self.project.set_values(prop.id, {i: v for i in context.instance_ids})
+        return {'task_id': self.tasks.run(run, name='labels').id}
+
+    @action
+    def fails(self, context: ActionContext):
+        """Writes, then fails: nothing is written."""
+        prop = self.project.get_or_create_property('never', 'text', 'id')
+        self.project.set_values(prop.id, {context.instance_ids[0]: 'z'})
+        raise ValueError('failed on purpose')
+
+
+def test_runtime_units_through_the_backend(project):
+    async def scenario():
+        backend = MockBackend(project, plugin_name='MyPlugin')
+        await backend.start()
+        thread, _ = run_plugin_in_thread(UnitPlugin('MyPlugin'), backend.env())
+        try:
+            await backend.wait_ready()
+            ids = [i.id for i in backend._data.get_instances()]
+            res = await backend.execute('MyPlugin.label', {'instance_ids': ids, 'user_id': 'alice'})
+            prop = res['value']
+            res = await backend.execute('MyPlugin.labels_in_task', {'instance_ids': ids})
+            await backend.wait_for(lambda: backend.tasks[res['task_id']]['state'] == 'done')
+            with pytest.raises(Exception):
+                await backend.execute('MyPlugin.fails', {'instance_ids': ids})
+            return prop, ids, list(backend.db_changes)
+        finally:
+            await backend.shutdown()
+            await backend.stop()
+
+    prop, ids, changes = arun(scenario())
+    applied = [cid for e in changes if e.get('db') == 'data' for cid in e.get('commit_ids') or []]
+    assert len(applied) == 2   # the failed call wrote nothing
+    d = ProjectData('MyPlugin', project)
+    try:
+        vals = d.values(prop)
+        assert vals[ids[0]] == 'y' and all(vals[i] == 'x' for i in ids[1:])
+        assert d.find_property('never') is None
+        assert set(d.values(d.find_property('task_label').id).values()) == {'b'}
+    finally:
+        d.close()
+    assert [c[0] for c in plugin_commits(project)] == applied
+    assert [c[3] for c in plugin_commits(project)] == ['alice', None]
+
+
+# ---------------------------------------------------------------------------------------------
+# cross-implementation (the backend's own Project and adapter)
+
+@pytest.mark.skipif(not ref_available(), reason='python reference env not available')
+def test_backend_project_read_and_written_by_the_sdk(ref_project):
+    d = ProjectData('MyPlugin', ref_project)
+    try:
+        assert [i.sha1 for i in d.get_instances()] == [x[2] for x in IMAGES]
+        assert d.file_path(d.file_ids_of([SHA['b1']])[SHA['b1']]) == '/data/b/b1.jpg'
+        prop = d.add_property('score', 'number', 'sha1')
+        d.set_values(prop.id, {SHA['dup']: 4.5})
+    finally:
+        d.close()
+    got = json.loads(run_ref('read', ref_project, prop.id))
+    assert sorted(got.values()) == [4.5, 4.5]
+    # the backend writes, the SDK reads
+    commits = ref_project.parent / 'commits.json'
+    commits.write_text(json.dumps([{'source': 'other', 'commit': {
+        'sha1_values': [{'property_id': prop.id, 'sha1': SHA['a1'], 'value': 1}]}}]))
+    run_ref('apply', ref_project, commits)
+    d = ProjectData('MyPlugin', ref_project)
+    try:
+        assert sorted(d.values(prop.id).values()) == [1, 4.5, 4.5]
+    finally:
+        d.close()
+
+
+# ---------------------------------------------------------------------------------------------
+# plugin API: subimages, weighted tags, sets (09 §5)
+
+def test_subimages_and_weighted_tags_in_one_unit(data, project):
+    img1, img2 = [r[0] for r in raw(project, "SELECT id FROM contents ORDER BY id LIMIT 2")]
+    with data.write_unit(author='bob'):
+        det = data.add_property('det', 'weighted_multi_tags', 'sha1')
+        cat = data.add_tag(det.id, 'cat').id
+        subs = data.create_subimages([(img1, 0.1, 0.2, 0.5, 0.6), (img2, 0, 0, 1, 1)])
+        data.set_weighted_tags(det.id, {subs[0]: [(cat, 0.9)], subs[1]: [(cat, 0.4)]}, level='subimage')
+        assert data.subimages() == []                                 # reads show the file
+    assert len(plugin_commits(project)) == 1
+    rows = data.subimages(image_ids=[img1])
+    assert [(r['id'], r['x0'], r['y0'], r['x1'], r['y1']) for r in rows] == [(subs[0], 0.1, 0.2, 0.5, 0.6)]
+    assert data.cell_values(det.id, level='subimage') == {subs[0]: [(cat, 0.9)], subs[1]: [(cat, 0.4)]}
+    from panoptic_datadb.writer import Writer
+    with data.pool.data_writer() as conn:
+        Writer(conn).undo('bob')                                      # the whole unit
+    assert data.subimages() == []
+    with pytest.raises(ValueError):
+        data.create_subimages([(img1, 0, 0, 1.5, 1)])
+
+
+def test_subcontents_labels_polygons_and_nesting(data, project):
+    img1, = [r[0] for r in raw(project, "SELECT id FROM contents ORDER BY id LIMIT 1")]
+    face, = data.create_subcontents([img1], [(0.1, 0.1, 0.5, 0.5)], labels=['face'],
+                                    polygons=[[0.1, 0.1, 0.5, 0.1, 0.3, 0.5]])
+    eye, = data.create_subcontents([face], [(0.2, 0.2, 0.3, 0.3)], labels=['eye'])
+    rows = {r['id']: r for r in data.subcontents(root_ids=[img1])}
+    assert (rows[face]['label'], rows[face]['parent_id'], rows[face]['polygon']) == (
+        'face', img1, [0.1, 0.1, 0.5, 0.1, 0.3, 0.5])
+    assert (rows[eye]['parent_id'], rows[eye]['root_id']) == (face, img1)
+    assert [r['id'] for r in data.subimages(file_ids=[img1])] == [face, eye]
+    with pytest.raises(ValueError):
+        data.create_subcontents([img1], [(0.1, 0.1, 0.5, 0.5)], polygons=[[0.1, 0.1, 0.9, 0.9, 0.2, 0.3]])
+    data.delete_subcontents([face])
+    assert data.subcontents() == []

@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
 import { computed, ref, shallowRef, triggerRef } from 'vue'
 import {
-    CommitHistory, DbCommit, FilePropertyValue, FileSource, FileSourceIndex, FileValuesArray, Folder, FolderNode, FolderIndex,
+    CommitHistory, DbCommit, FilePropertyValue, FileSource, FileSourceIndex, Folder, FolderNode, FolderIndex,
     ImagePropertyValue, ImageValuesArray, Instance, InstancePropertyValue, InstanceValuesArray,
     LoadResult, Property, PropertyGroup, PropertyGroupId, PropertyGroupIndex,
     PropertyGroupNode, PropertyGroupOrder, PropertyIndex, PropertyMode, PropertyType,
@@ -70,6 +70,8 @@ export const useDataStore = defineStore('dataStore', () => {
     const lastSequence  = ref<number>(0)
 
     const onUndo        = ref(0)
+    // bumped when the backend rewrote the commit history; views caching a history list refetch
+    const historyRewritten = ref(0)
     const onChange      = new EventEmitter()
     // Same contract as onChange, for file rows: emits a Set of file ids.
     const onFileChange  = new EventEmitter()
@@ -372,15 +374,8 @@ export const useDataStore = defineStore('dataStore', () => {
         }
         if (commit.emptyImageValues?.length) {
             for (const v of commit.emptyImageValues) {
-                const ids = columnStore.getInstancesBySha1(v.sha1)
-                console.log('[delta] emptyImageValue -> instances', { propId: v.propertyId, sha1: v.sha1, ids })
-                for (const id of ids) clearValueCell(v.propertyId, id)
-            }
-        }
-        if (commit.emptyFileValues?.length) {
-            for (const v of commit.emptyFileValues) {
-                const ids = columnStore.getInstancesByFileId(v.fileId)
-                console.log('[delta] emptyFileValue -> instances', { propId: v.propertyId, fileId: v.fileId, ids })
+                const ids = columnStore.getInstancesByContent(v.contentId)
+                console.log('[delta] emptyImageValue -> instances', { propId: v.propertyId, contentId: v.contentId, ids })
                 for (const id of ids) clearValueCell(v.propertyId, id)
             }
         }
@@ -388,8 +383,9 @@ export const useDataStore = defineStore('dataStore', () => {
         // --- Execute Imports ---
         if (commit.instances?.length) {
             const newIds: number[] = [], newSha1s: string[] = [], newFileIds: number[] = []
+            const newContents: (number | null)[] = []
             for (const inst of commit.instances as any[]) {
-                // Instances pushed via commit only carry id/sha1/fileId — merge onto the
+                // Instances pushed via commit only carry id/contentId/sha1/fileId — merge onto the
                 // existing entry (if any) so properties/propertyStatus survive, and give a
                 // brand-new entry the full InstanceEntry shape so later property writes
                 // don't hit an undefined `properties`/`propertyStatus`.
@@ -401,15 +397,16 @@ export const useDataStore = defineStore('dataStore', () => {
                         properties: {},
                         propertyStatus: {},
                         selected: false,
-                        imageUrl: `${baseImgUrl.value}by_size/${inst.sha1}`,
+                        imageUrl: `${baseImgUrl.value}by_size/${inst.contentId}`,
                         ...inst,
                     }
                 }
                 dirtyInstances.add(inst.id)
                 newIds.push(inst.id); newSha1s.push(inst.sha1); newFileIds.push(inst.fileId)
+                newContents.push(inst.contentId ?? null)
             }
             // Register new instances as column-store slots so the grid/grouping sees them.
-            columnStore.addInstances(newIds, newSha1s, newFileIds)
+            columnStore.addInstances(newIds, newSha1s, newFileIds, newContents)
         }
         if (commit.propertyGroups?.length) importPropertyGroups(commit.propertyGroups)
         if (commit.properties?.length)     importProperties(commit.properties)
@@ -448,15 +445,12 @@ export const useDataStore = defineStore('dataStore', () => {
                 emptyInstances: c.emptyInstances?.length ?? 0,
                 emptyInstanceValues: c.emptyInstanceValues?.length ?? 0,
                 emptyImageValues: c.emptyImageValues?.length ?? 0,
-                emptyFileValues: c.emptyFileValues?.length ?? 0,
             } : null,
             instanceValueChunks: delta.instanceValues?.map(v => ({ propertyId: v.propertyId, n: (v as any).ids?.length ?? 0 })),
-            imageValueChunks: delta.imageValues?.map(v => ({ propertyId: v.propertyId, n: v.sha1s?.length ?? 0 })),
-            fileValueChunks: delta.fileValues?.map(v => ({ propertyId: v.propertyId, n: v.fileIds?.length ?? 0 })),
+            imageValueChunks: delta.imageValues?.map(v => ({ propertyId: v.propertyId, n: v.contentIds?.length ?? 0 })),
         })
         if (c?.emptyInstanceValues?.length) console.log('[delta] emptyInstanceValues', JSON.parse(JSON.stringify(c.emptyInstanceValues)))
         if (c?.emptyImageValues?.length) console.log('[delta] emptyImageValues', JSON.parse(JSON.stringify(c.emptyImageValues)))
-        if (c?.emptyFileValues?.length) console.log('[delta] emptyFileValues', JSON.parse(JSON.stringify(c.emptyFileValues)))
 
         const needsPropertyTree = delta.chunk ? hasPropertyChanges(delta.chunk) : false
         if (delta.chunk)           applyCommit(delta.chunk, true)
@@ -477,8 +471,7 @@ export const useDataStore = defineStore('dataStore', () => {
 
         // Mark affected instances dirty so onChange fires and collections re-evaluate
         delta.instanceValues?.forEach(chunk => chunk.ids?.forEach(id => dirtyInstances.add(id)))
-        delta.imageValues?.forEach(chunk => chunk.sha1s?.forEach(sha1 => columnStore.getInstancesBySha1(sha1).forEach(id => dirtyInstances.add(id))))
-        delta.fileValues?.forEach(chunk => chunk.fileIds?.forEach(fid => columnStore.getInstancesByFileId(fid).forEach(id => dirtyInstances.add(id))))
+        delta.imageValues?.forEach(chunk => chunk.contentIds?.forEach(c => columnStore.getInstancesByContent(c).forEach(id => dirtyInstances.add(id))))
 
         if (delta.state?.maxSequence > lastSequence.value) lastSequence.value = delta.state.maxSequence
         triggerRefs()
@@ -515,7 +508,7 @@ export const useDataStore = defineStore('dataStore', () => {
         if (ld.ids?.length && ld.fileCounts) {
             const loaded = columnStore.fullColumnStatus[FILE_COUNT_PROP_ID] === 'loaded'
             const ids = columnStore.instanceIds()
-            for (const s of columnStore.setFileCounts(ld.ids, ld.fileCounts, ld.imageHashes)) {
+            for (const s of columnStore.setFileCounts(ld.ids, ld.fileCounts, ld.imageIds)) {
                 if (loaded) columnStore.writeSlot(FILE_COUNT_PROP_ID, s, columnStore.fileCountOf(s))
                 const entry = instanceStore.instanceData[ids[s]]
                 if (entry) {
@@ -753,11 +746,11 @@ export const useDataStore = defineStore('dataStore', () => {
                 instanceStore.instanceData[v.instanceId].properties[v.propertyId] = v.value
             }
         })
-        // A file property (by hash) lives once, in the file rows: the instances read it through
+        // A file property (by content) lives once, in the file rows: the instances read it through
         // their cover file, so only their display entries are written here.
         const fileProps = new Set<number>()
         imageValues?.forEach(v => {
-            for (const fileId of fileColumnStore.getInstancesBySha1(v.sha1)) {
+            for (const fileId of fileColumnStore.getInstancesByContent(v.contentId)) {
                 const slot = fileColumnStore.slotMap.get(fileId)!
                 if (fileColumnStore.fullColumnStatus[v.propertyId] === 'loaded') {
                     fileColumnStore.writeSlot(v.propertyId, slot, v.value)
@@ -766,7 +759,7 @@ export const useDataStore = defineStore('dataStore', () => {
                 fileEntryStore.setLocalValue(fileId, v.propertyId, v.value, 'confirmed')
                 dirtyFiles.add(fileId)
             }
-            col.getInstancesBySha1(v.sha1).forEach(id => {
+            col.getInstancesByContent(v.contentId).forEach(id => {
                 dirtyInstances.add(id)
                 instanceStore.setLocalValue(id, v.propertyId, v.value, 'confirmed')
             })
@@ -803,8 +796,7 @@ export const useDataStore = defineStore('dataStore', () => {
         const hasDelete = !!(
             commit.emptyInstances?.length || commit.emptyProperties?.length ||
             commit.emptyTags?.length || commit.emptyPropertyGroups?.length ||
-            commit.emptyInstanceValues?.length || commit.emptyImageValues?.length ||
-            commit.emptyFileValues?.length
+            commit.emptyInstanceValues?.length || commit.emptyImageValues?.length
         )
         let res: DbCommit = {}
         if (hasUpsert) {
@@ -961,11 +953,9 @@ export const useDataStore = defineStore('dataStore', () => {
         const imageValues: ImagePropertyValue[] = []
         fileIds.forEach((id, i) => {
             fileEntryStore.setLocalValue(id, propertyId, values[i], 'pending')
-            const slot = fileColumnStore.slotMap.get(id)
-            const sha1 = slot === undefined ? null : fileColumnStore.sha1s()[slot]
-            if (!sha1) return
-            imageValues.push({ propertyId, sha1, value: values[i] })
-            for (const inst of columnStore.getInstancesBySha1(sha1)) {
+            if (!fileColumnStore.slotMap.has(id)) return
+            imageValues.push({ propertyId, contentId: id, value: values[i] })
+            for (const inst of columnStore.getInstancesByContent(id)) {
                 previousInstances.set(inst, instanceStore.instanceData[inst]?.properties[propertyId])
                 instanceStore.setLocalValue(inst, propertyId, values[i], 'pending')
             }
@@ -986,8 +976,9 @@ export const useDataStore = defineStore('dataStore', () => {
     function _coverFileIds(imgs: Instance[]): number[] {
         const ids = new Set<number>()
         for (const i of imgs) {
-            const fileId = fileColumnStore.getInstancesBySha1((i as any).sha1)[0]
-            if (fileId !== undefined) ids.add(fileId)
+            const slot = columnStore.slotMap.get(i.id)
+            const fileId = slot === undefined ? null : columnStore.contentOf(slot)
+            if (fileId !== null && fileColumnStore.slotMap.has(fileId)) ids.add(fileId)
         }
         return [...ids]
     }
@@ -1066,7 +1057,7 @@ export const useDataStore = defineStore('dataStore', () => {
 
         for (const v of instanceValues) writeOne(v.propertyId, v.instanceId, v.value)
         for (const v of imageValues) {
-            for (const id of columnStore.getInstancesBySha1(v.sha1)) writeOne(v.propertyId, id, v.value)
+            for (const id of columnStore.getInstancesByContent(v.contentId)) writeOne(v.propertyId, id, v.value)
         }
 
         try {
@@ -1212,6 +1203,12 @@ export const useDataStore = defineStore('dataStore', () => {
         history.value = res
     }
 
+    /** Refetches the history after the backend rewrote it (compaction, erase). */
+    async function onHistoryRewritten() {
+        historyRewritten.value++
+        await getHistory()
+    }
+
     async function getPropertyOrderFromStorage() {
         return (await apiGetUIData(UIDataKeys.PROPERTY_ORDER)) as PropertyGroupOrder
     }
@@ -1323,7 +1320,7 @@ export const useDataStore = defineStore('dataStore', () => {
         setFileValues, setSubimageValues, createInstancesFromFiles,
         get onSelectionChange() { return columnStore.onSelectionChange },
 
-        onUndo, baseImgUrl, baseUrl,
+        onUndo, historyRewritten, onHistoryRewritten, baseImgUrl, baseUrl,
         addFolder, importIiif, reImportFolder, deleteFolder, deleteFileSource, resyncFileSource,
         addProperty, updateProperty, deleteProperty,
         setPropertyValue, setTagPropertyValue, setPropertyValues,

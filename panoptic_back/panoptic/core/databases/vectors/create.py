@@ -18,9 +18,25 @@ TREE_SHEMA = EntitySchema(Tree, 'trees')
 
 ALL_SCHEMAS = [VECTOR_TYPE_SHEMA, VECTOR_SHEMA, MAP_SHEMA, TREE_SHEMA]
 
+# One row: a counter that every write of vector types or vectors adds 1 to, in its own
+# transaction (`VectorDB`, the plugin SDK's `VectorWriter`, `export_keys.remap_vectors`, the media
+# upgrade). It tells any connection, of any process, that the vectors changed
+# (`VectorsFollower`, the dendro cache).
+CHANGES_TABLE_SQL = """
+CREATE TABLE IF NOT EXISTS changes (
+    count INTEGER NOT NULL
+);
+INSERT INTO changes SELECT 0 WHERE NOT EXISTS (SELECT 1 FROM changes);
+"""
+BUMP_CHANGES_SQL = "UPDATE changes SET count = count + 1"
+
 vectors_desc = DbDescription(
     version=1,
     tables={**{s.table: s.create_table_sql() for s in ALL_SCHEMAS},
-            'vector_counts': count_table_sql('vector_counts', 'vectors')},
+            'vector_counts': count_table_sql('vector_counts', 'vectors'),
+            'changes': CHANGES_TABLE_SQL},
     page_size=PAGE_SIZE,
+    name='vectors.db',
+    # derived from `vectors` (rebuilt from it when missing); `changes` starts at 0
+    added_in_place=frozenset({'vector_counts', 'changes'}),
 )

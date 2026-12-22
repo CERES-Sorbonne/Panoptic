@@ -4,20 +4,19 @@
 (commit 0f293319^): per-entity `_log` tables, a deleted property (14), a deleted tag (103)
 and an undone edit of instance 1 / property 10 ('undone', inactive commit).
 
-The app opens data.db layout 3 only: an older file is listed as openable ("migrated when
-opened") and `convert_project` runs the layout 3 migration (`layout3.migrate`).
+The app opens the current data.db layout only: an older file is listed as openable ("migrated
+when opened") and `convert_project` runs the migration (`datadb.migrate`).
 """
 import sqlite3
 from pathlib import Path
 
 import pytest
 
-from panoptic.core.databases.layout3.adapter import Adapter
-from panoptic.core.databases.layout3.adapter_writes import ApiWriter
-from panoptic.core.databases.layout3.schema import open_data_db
+from panoptic.core.databases.datadb.api import Adapter, ApiWriter
+from panoptic_datadb.schema import open_data_db
 from panoptic.core.databases.data.models import DataCommit, InstanceValue
 from panoptic.core.project.conversion import (
-    MIGRATED_WHEN_OPENED, MIGRATION_DEFERRED, STATUS_INCOMPATIBLE, STATUS_MISSING, STATUS_OK, check_project,
+    MIGRATED_WHEN_OPENED, STATUS_INCOMPATIBLE, STATUS_MISSING, STATUS_OK, check_project,
     convert_project,
 )
 

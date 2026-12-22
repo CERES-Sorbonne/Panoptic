@@ -1,6 +1,6 @@
 # Sub-image serving: stored miniature vs crop at request time
 
-Question: when the front shows a sub-image (a layout 3 box: integer coords 0..10000 of the
+Question: when the front shows a sub-image (a box: integer coords 0..10000 of the
 EXIF-rotated frame, `opti/01` §3), do we need a stored miniature per box, or is cutting the
 region out at request time fast enough?
 

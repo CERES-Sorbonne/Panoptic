@@ -103,7 +103,7 @@ export interface ExecuteActionPayload {
 
 export interface GroupResult {
     ids?: number[]
-    sha1s?: string[]
+    contentIds?: number[]
     scores?: ScoreList
 
     score?: Score

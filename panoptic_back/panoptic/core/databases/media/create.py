@@ -1,12 +1,15 @@
+"""media.db: image types, stored images (thumbnails) and atlases, keyed by content id.
+
+media.db reads and writes no other file. Its old versions (1 to 3) were keyed by sha1 and held
+the vectors; upgrading one needs two things only its opener has, passed as the `owner` of
+`open_conn` (`MediaUpgrade`)."""
 import json
-import shutil
-import sqlite3
+from typing import Protocol
 
 from panoptic.core.databases.entity_schema import EntitySchema
 from panoptic.core.databases.db_description import DbDescription
 from panoptic.core.databases.media.models import ImageType, Image, ImageAtlas
 from panoptic.core.databases.row_counts import count_table_sql
-from panoptic.core.databases.vectors.create import VECTOR_SHEMA, vectors_desc
 
 IMAGE_TYPE_SHEMA = EntitySchema(ImageType, 'image_types')
 IMAGE_SHEMA = EntitySchema(Image, 'images')
@@ -27,21 +30,32 @@ for s in ALL_SCHEMAS:
 tables_config['image_counts'] = count_table_sql('image_counts', 'images')
 
 
-def _sha1_content_ids(db) -> dict[str, int]:
-    """hex sha1 -> content id, read from the project's data.db next to media.db (alive or dead
-    rows: undo may revive them; an alive row wins over a dead one of the same hash)."""
-    ids = {}
-    data_path = db.db_path.parent / 'data.db'
-    if data_path.exists():
-        src = sqlite3.connect(f'file:{data_path}?mode=ro', uri=True)
-        try:
-            for content_id, blob in src.execute(
-                    "SELECT id, hash FROM contents WHERE length(hash) = 21 AND unicode(hash) = 1 "
-                    "ORDER BY deleted DESC, id"):
-                ids[bytes(blob)[1:].hex()] = content_id
-        finally:
-            src.close()
-    return ids
+class MediaUpgrade(Protocol):
+    """What upgrading an old media.db needs from outside it."""
+
+    def content_ids_by_sha1(self) -> dict[str, int]:
+        """Hex sha1 -> content id of every content known (v1 to v3: rows were keyed by sha1;
+        a row whose sha1 is not in it is dropped)."""
+
+    def put_old_rows(self, table: str, columns: tuple[str, ...], rows: list[tuple]) -> None:
+        """Keep rows of `vector_types`, `vectors` or `maps`, which leave media.db at v3 -> v4.
+        Called again with the same rows after an interrupted upgrade: replace, do not add."""
+
+
+class UpgradeNeeded(RuntimeError):
+    """An old media.db opened with no `upgrade`."""
+
+
+def _upgrade(conn, owner) -> MediaUpgrade:
+    if owner is None:
+        path = conn.execute("PRAGMA database_list").fetchone()[2]
+        raise UpgradeNeeded(f"{path} is an old media.db: open it through its project to upgrade it")
+    return owner
+
+
+# The shape of `vectors` in media.db from v2 to v3, before it left the file
+_OLD_VECTORS_DDL = ("CREATE TABLE vectors (type_id INTEGER NOT NULL, content_id INTEGER NOT NULL, "
+                    "data ARRAY NOT NULL, PRIMARY KEY (type_id, content_id))")
 
 
 def _has_column(conn, table: str, column: str) -> bool:
@@ -91,16 +105,15 @@ def _move_rows(conn, table: str, ddl: str, select: str, join: str = '') -> None:
             return
 
 
-def _vectors_by_content_id(db) -> None:
+def _vectors_by_content_id(conn, owner) -> None:
     """v1 -> v2: vectors keyed (type_id, content_id), sha1 kept as a column (batched move)."""
-    conn = db.conn
     if not (_has_table(conn, 'vectors_old')
             or (_has_column(conn, 'vectors', 'sha1') and not _has_column(conn, 'vectors', 'content_id'))):
-        return   # a new file (start() creates the tables), or already keyed by content id
+        return   # a new file (the open creates the tables), or already keyed by content id
     conn.execute("CREATE TEMP TABLE IF NOT EXISTS sha1_ids "
                  "(sha1 TEXT PRIMARY KEY, content_id INTEGER NOT NULL)")
     conn.execute("DELETE FROM temp.sha1_ids")
-    conn.executemany("INSERT INTO temp.sha1_ids VALUES (?, ?)", _sha1_content_ids(db).items())
+    conn.executemany("INSERT INTO temp.sha1_ids VALUES (?, ?)", _upgrade(conn, owner).content_ids_by_sha1().items())
     conn.execute("DROP INDEX IF EXISTS idx_vectors_sha1")
     _move_rows(conn, 'vectors',
                "CREATE TABLE vectors (type_id INTEGER NOT NULL, content_id INTEGER NOT NULL, "
@@ -109,17 +122,16 @@ def _vectors_by_content_id(db) -> None:
     conn.execute("DROP TABLE temp.sha1_ids")
 
 
-def _media_by_content_id(db) -> None:
+def _media_by_content_id(conn, owner) -> None:
     """v2 -> v3: everything keyed by content id. `images` re-keyed (type_id, content_id),
     `vectors` loses its sha1 column, the atlas maps content ids to cells. Rows whose sha1 has
     no content are dropped. The two big tables move in batches (`_move_rows`)."""
-    conn = db.conn
     images = _has_column(conn, 'images', 'sha1') or _has_table(conn, 'images_old')
     vectors = _has_column(conn, 'vectors', 'sha1') or _has_table(conn, 'vectors_old')
     atlas = _has_column(conn, 'image_atlas', 'sha1_mapping')
     if not (images or vectors or atlas):
         return
-    ids = _sha1_content_ids(db) if images or atlas else {}
+    ids = _upgrade(conn, owner).content_ids_by_sha1() if images or atlas else {}
     if images:
         conn.execute("CREATE TEMP TABLE IF NOT EXISTS sha1_ids "
                      "(sha1 TEXT PRIMARY KEY, content_id INTEGER NOT NULL)")
@@ -130,8 +142,7 @@ def _media_by_content_id(db) -> None:
         conn.execute("DROP TABLE temp.sha1_ids")
     if vectors:
         conn.execute("DROP INDEX IF EXISTS idx_vectors_sha1")
-        _move_rows(conn, 'vectors', VECTOR_SHEMA.create_table_sql().strip().rstrip(';'),
-                   "o.type_id, o.content_id, o.data")
+        _move_rows(conn, 'vectors', _OLD_VECTORS_DDL, "o.type_id, o.content_id, o.data")
     if atlas:
         conn.execute("BEGIN")
         try:
@@ -148,55 +159,42 @@ def _media_by_content_id(db) -> None:
             raise
 
 
-# Vector rows (2-5 KB) moved per transaction by `_vectors_to_own_file`
+# Vector rows (2-5 KB) handed over per batch by `_vectors_to_own_file`
 VECTOR_MOVE_BATCH = 5000
 
 
-def _vectors_to_own_file(db) -> None:
-    """v3 -> v4: vector types, vectors and maps move to vectors.db (`vectors.create`).
+def _vectors_to_own_file(conn, owner) -> None:
+    """v3 -> v4: vector types, vectors and maps leave media.db (they are in vectors.db now).
 
-    The file is attached; each batch is copied in one transaction (INSERT OR REPLACE) and
-    deleted from media.db in a second one: a commit over two WAL files is not atomic, so a
-    crash between them leaves a copy behind, never a loss, and the next open resumes. The
-    pages freed in media.db are reused by new thumbnails (no VACUUM: it would need a full copy
-    of a file that can be 100+ GB). The old dendro .npz cache is dropped: trees are kept in
-    vectors.db now."""
-    from panoptic.core.databases.vectors.vector_db import VectorDB
-    conn = db.conn
-    shutil.rmtree(db.db_path.parent / 'dendro', ignore_errors=True)
+    Each batch is handed to `upgrade.put_old_rows`, then deleted here in a transaction of its
+    own: a stop between the two leaves the batch in both places, never lost, and the next open
+    hands it over again. The freed pages are reused by new thumbnails (no VACUUM: it would need
+    a full copy of a file that can be 100+ GB)."""
     tables = [t for t in ('vector_types', 'maps', 'vectors') if _has_table(conn, t)]
     if not tables:
         return
-    path = db.db_path.parent / 'vectors.db'
-    with VectorDB(path, vectors_desc):
-        pass   # created with its page size and tables
-    conn.execute("ATTACH DATABASE ? AS vdb", (str(path),))
-    try:
-        for table in tables:
-            cols = ', '.join(r[1] for r in conn.execute(f"PRAGMA vdb.table_info({table})"))
-            while True:
-                last = conn.execute(f"SELECT rowid FROM main.{table} ORDER BY rowid "
-                                    f"LIMIT 1 OFFSET ?", (VECTOR_MOVE_BATCH - 1,)).fetchone()
-                where = "" if last is None else f" WHERE rowid <= {int(last[0])}"
-                for sql in (f"INSERT OR REPLACE INTO vdb.{table} ({cols}) "
-                            f"SELECT {cols} FROM main.{table}{where}",
-                            f"DELETE FROM main.{table}{where}"):
-                    conn.execute("BEGIN")
-                    try:
-                        conn.execute(sql)
-                        conn.execute("COMMIT")
-                    except BaseException:
-                        conn.execute("ROLLBACK")
-                        raise
-                if last is None:
-                    break
-            conn.execute(f"DROP TABLE main.{table}")
-    finally:
-        conn.execute("DETACH DATABASE vdb")
+    upgrade = _upgrade(conn, owner)
+    for table in tables:
+        columns = tuple(r[1] for r in conn.execute(f"PRAGMA table_info({table})"))
+        select = ', '.join(columns)
+        while rows := conn.execute(f"SELECT rowid, {select} FROM {table} ORDER BY rowid LIMIT ?",
+                                   (VECTOR_MOVE_BATCH,)).fetchall():
+            upgrade.put_old_rows(table, columns, [r[1:] for r in rows])
+            conn.execute("BEGIN")
+            try:
+                conn.execute(f"DELETE FROM {table} WHERE rowid <= ?", (rows[-1][0],))
+                conn.execute("COMMIT")
+            except BaseException:
+                conn.execute("ROLLBACK")
+                raise
+        conn.execute(f"DROP TABLE {table}")
 
 
 datastore_desc = DbDescription(
     version=4,
     tables=tables_config,
-    migrations={1: _vectors_by_content_id, 2: _media_by_content_id, 3: _vectors_to_own_file}
+    migrations={1: _vectors_by_content_id, 2: _media_by_content_id, 3: _vectors_to_own_file},
+    name='media.db',
+    # derived from `images` (rebuilt from it when missing)
+    added_in_place=frozenset({'image_counts'}),
 )

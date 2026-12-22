@@ -384,7 +384,6 @@ function filterByRegexMask(
 async function filterByPluginMask(
     col: RowStore, slots: Int32Array, mask: Uint8Array, fnc: string, ctx: ActionContext
 ): Promise<GroupScoreList | undefined> {
-    const sha1PropId = col.systemProps.SHA1
     const ids = col.instanceIds()
     const activeInstanceIds: number[] = []
     for (let i = 0; i < slots.length; i++) {
@@ -393,9 +392,9 @@ async function filterByPluginMask(
     // Build the payload from a clone: `ctx` is `state.query.ctx`, which is
     // reactive. Mutating it here would retrigger CollectionManager's deep watch
     // on filterManager.state and loop the recompute endlessly.
-    // File rows send their ids as file ids (the backend fills sha1s from them).
+    // File rows send their ids as file ids.
     // Subimage rows send their ids; the backend searches their files (the result is matched
-    // back by hash).
+    // back by content).
     const payloadCtx = col.rowKind === 'file'
         ? { ...ctx, instanceIds: [], fileIds: activeInstanceIds }
         : col.rowKind === 'subimage'
@@ -404,24 +403,23 @@ async function filterByPluginMask(
     const result = await apiCallActions({ function: fnc, context: payloadCtx } as ExecuteActionPayload)
     if (!result?.groups?.length) return
     const group = result.groups[0]
-    const filteredSet = new Set(group.sha1s)
-    // sha1 -> score and id -> score, read from the plugin's parallel arrays.
+    const filteredSet = new Set(group.contentIds)
+    // content -> score and id -> score, read from the plugin's parallel arrays.
     const values = group.scores?.values
-    const sha1Score = new Map<string, number>()
+    const contentScore = new Map<number, number>()
     const idScore = new Map<number, number>()
     if (values) {
-        group.sha1s?.forEach((sha1, i) => sha1Score.set(sha1, values[i]))
+        group.contentIds?.forEach((c, i) => contentScore.set(c, values[i]))
         group.ids?.forEach((id, i) => idScore.set(id, values[i]))
     }
     const valueIndex: { [instanceId: number]: number } = {}
     for (let i = 0; i < slots.length; i++) {
         if (!mask[i]) continue
-        if (sha1PropId === null) { mask[i] = 0; continue }
-        const sha1 = col.readSlot(sha1PropId, slots[i])
-        if (sha1 == null || !filteredSet.has(sha1)) { mask[i] = 0; continue }
+        const c = col.contentOf(slots[i])
+        if (c === null || !filteredSet.has(c)) { mask[i] = 0; continue }
         if (values) {
             const id = ids[slots[i]]
-            const v = idScore.get(id) ?? sha1Score.get(sha1)
+            const v = idScore.get(id) ?? contentScore.get(c)
             if (v !== undefined) valueIndex[id] = v
         }
     }
@@ -524,7 +522,7 @@ export class FilterManager {
         const col = this.col
         const filterCols = this.getRequiredColumns()
         // Text and regex scan every text and tag column. A plugin query only matches the
-        // backend's answer against sha1s: loading the text columns for it held the request back
+        // backend's answer against content ids: loading the text columns for it held the request back
         // until all of them had downloaded, which after a page reload is most of the wait.
         const query = this.state.query
         let queryCols: number[] = []

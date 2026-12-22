@@ -211,10 +211,10 @@ async function onSimilarCall(res: ActionResult) {
 }
 
 // Instance data lives in the column store (the Instance object only carries
-// id / imageUrl), so sha1 and property values are read through the slot.
-function sha1Of(image: Instance): string {
+// id / imageUrl), so its content and property values are read through the slot.
+function contentOf(image: Instance): number | null {
     const slot = col.slotMap.get(image.id)
-    return slot !== undefined ? col.sha1s()[slot] as string : undefined
+    return slot !== undefined ? col.contentOf(slot) : null
 }
 
 function valueOf(image: Instance, propertyId: number): any {
@@ -222,7 +222,7 @@ function valueOf(image: Instance, propertyId: number): any {
     return slot !== undefined ? col.readSlot(propertyId, slot) : undefined
 }
 
-// Writes of accept / remove. Instance rows: instance values and by-sha1 file values. File and
+// Writes of accept / remove. Instance rows: instance values and by-content file values. File and
 // subimage rows: the rows' own values (`instanceId` is then a file / subimage id); an
 // instance property does not apply there and is skipped.
 async function writeValues(instanceValues: InstancePropertyValue[], imageValues: ImagePropertyValue[]) {
@@ -244,8 +244,8 @@ async function acceptRecommend(images: Instance[]) {
     if (!images.length) return
     const imageValues: ImagePropertyValue[] = []
     const instanceValues: InstancePropertyValue[] = []
-    // Images of the same sha1 pile write a sha1 value only once
-    const writtenSha1 = new Set<string>()
+    // Images of the same content write a file value only once
+    const writtenContent = new Set<string>()
 
     images.forEach(image => {
         propertyValues.forEach(v => {
@@ -262,11 +262,11 @@ async function acceptRecommend(images: Instance[]) {
             if (prop.mode == PropertyMode.id || rowKind !== 'instance') {
                 instanceValues.push({ instanceId: image.id, propertyId: prop.id, value })
             } else {
-                const sha1 = sha1Of(image)
-                const key = prop.id + ':' + sha1
-                if (writtenSha1.has(key)) return
-                writtenSha1.add(key)
-                imageValues.push({ propertyId: prop.id, sha1, value })
+                const contentId = contentOf(image)
+                const key = prop.id + ':' + contentId
+                if (contentId === null || writtenContent.has(key)) return
+                writtenContent.add(key)
+                imageValues.push({ propertyId: prop.id, contentId, value })
             }
         })
     })
@@ -276,15 +276,15 @@ async function acceptRecommend(images: Instance[]) {
     images.forEach(image => matchingIds(image).forEach(id => accepted.add(id)))
 }
 
-// Ids to hide for a recommendation. For a sha1 group every instance sharing the
-// image's sha1 is included (they are the same picture).
+// Ids to hide for a recommendation. For a group by content every instance sharing the
+// image's content is included (they are the same picture).
 function matchingIds(image: Instance): number[] {
     if (searchResult.value?.isSha1Group) {
         const ids = col.instanceIds()
-        const sha1s = col.sha1s()
-        const sha1 = sha1Of(image)
+        const contents = col.contentIds()
+        const c = contentOf(image)
         return Array.from(searchResult.value.slots)
-            .filter(s => sha1s[s] == sha1)
+            .filter(s => contents[s] === c)
             .map(s => ids[s])
     }
     return [image.id]
@@ -321,7 +321,8 @@ async function removeFromGroup(images: Instance[]) {
             if (prop.mode == PropertyMode.id || rowKind !== 'instance') {
                 instanceValues.push({ instanceId: image.id, propertyId: prop.id, value })
             } else {
-                imageValues.push({ propertyId: prop.id, sha1: sha1Of(image), value })
+                const contentId = contentOf(image)
+                if (contentId !== null) imageValues.push({ propertyId: prop.id, contentId, value })
             }
         })
     })

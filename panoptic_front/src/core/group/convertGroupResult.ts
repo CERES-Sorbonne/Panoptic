@@ -1,4 +1,4 @@
-import { ActionContext, GroupResult, Sha1ToInstances } from "@/data/models"
+import { ActionContext, ContentToInstances, GroupResult } from "@/data/models"
 import { RowKind, RowStore, rowSource } from "@/data/stores/columnStore"
 import { convertScoreListToGroupScoreList, getTmpId } from "@/utils/utils"
 import { buildGroup } from "./builders"
@@ -7,7 +7,7 @@ import { ClusterParam, Group, GroupType } from "./types"
 /**
  * The action context of rows of one level: instance rows send
  * instance ids, file rows file ids, subimage rows subimage ids (the backend fills the files
- * and their sha1s). `rowKind` stays in the front: it tells which store the result ids belong to.
+ * and their contents). `rowKind` stays in the front: it tells which store the result ids belong to.
  */
 export function levelContext(kind: RowKind, ids: number[], base: ActionContext = {}): ActionContext {
     if (kind === 'file') return { ...base, rowKind: kind, instanceIds: [], fileIds: ids, subimageIds: undefined }
@@ -31,17 +31,17 @@ function _idsToSlots(col: RowStore, ids: number[]): number[] {
 }
 
 export function convertClusterGroupResult(groups: GroupResult[], ctx: ActionContext, funcInfo?: { function: string, inputs: ClusterParam[] }) {
-    // Results by sha1 map back to the context's rows of the same hash: a subimage row has
-    // its file's hash, so the subimages of one file land in the same group.
+    // Results by content map back to the context's rows of the same content: a subimage row
+    // has its file's content, so the subimages of one file land in the same group.
     const col = rowSource(ctx.rowKind ?? 'instance').rows
-    const sha1Index: { [sha1: string]: number[] } = {}
+    const contentIndex: ContentToInstances = {}
     for (const id of contextIds(ctx)) {
         const slot = col.slotMap.get(id)
         if (slot === undefined) continue
-        const sha1 = col.sha1s()[slot]
-        if (!sha1) continue
-        if (!sha1Index[sha1]) sha1Index[sha1] = []
-        sha1Index[sha1].push(id)
+        const c = col.contentOf(slot)
+        if (c === null) continue
+        if (!contentIndex[c]) contentIndex[c] = []
+        contentIndex[c].push(id)
     }
 
     return groups.map((group) => {
@@ -49,7 +49,7 @@ export function convertClusterGroupResult(groups: GroupResult[], ctx: ActionCont
         if (group.ids) {
             ids.push(...group.ids)
         } else {
-            group.sha1s.forEach(sha1 => sha1Index[sha1]?.forEach(id => ids.push(id)))
+            group.contentIds?.forEach(c => contentIndex[c]?.forEach(id => ids.push(id)))
         }
         const res = buildGroup(getTmpId(), _idsToSlots(col, ids), GroupType.Cluster)
         res.meta.score = Math.round(group.score?.value ?? undefined)
@@ -60,7 +60,7 @@ export function convertClusterGroupResult(groups: GroupResult[], ctx: ActionCont
         res.name = group.name
         res.isSha1Group = group.ids ? false : true
         res.score = group.score
-        res.scores = convertScoreListToGroupScoreList(group, sha1Index)
+        res.scores = convertScoreListToGroupScoreList(group, contentIndex)
         return res
     })
 }
@@ -69,14 +69,14 @@ export function convertSearchGroupResult(groups: GroupResult[], kind: RowKind = 
     const col = rowSource(kind).rows
 
     return groups.map((group) => {
-        const sha1Index: Sha1ToInstances = {}
+        const contentIndex: ContentToInstances = {}
         const ids: number[] = []
         if (group.ids) {
             ids.push(...group.ids)
         } else {
-            for (const sha1 of (group.sha1s ?? [])) {
-                const instanceIds = col.getInstancesBySha1(sha1)
-                sha1Index[sha1] = instanceIds
+            for (const c of (group.contentIds ?? [])) {
+                const instanceIds = col.getInstancesByContent(c)
+                contentIndex[c] = instanceIds
                 ids.push(...instanceIds)
             }
         }
@@ -85,7 +85,7 @@ export function convertSearchGroupResult(groups: GroupResult[], kind: RowKind = 
         res.name = group.name
         res.isSha1Group = !group.ids
         res.score = group.score
-        res.scores = convertScoreListToGroupScoreList(group, sha1Index)
+        res.scores = convertScoreListToGroupScoreList(group, contentIndex)
         return res
     })
 }

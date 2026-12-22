@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[2]
 REF_PYTHON = ROOT / 'panoptic_back' / '.venv' / 'bin' / 'python'
 REF_HELPER = Path(__file__).with_name('ref_helper.py')
 
-# 40-hex sha1 of each test image (layout 3 stores images by their hash)
+# 40-hex sha1 of each test image (data.db stores images by their hash)
 SHA = {k: hashlib.sha1(k.encode()).hexdigest() for k in ('a1', 'a2', 'dup', 'b1')}
 
 IMAGES = [

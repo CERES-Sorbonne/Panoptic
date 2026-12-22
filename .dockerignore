@@ -1,0 +1,23 @@
+# The images only need panoptic_back, panoptic_datadb, README.md and docker/entrypoint.sh
+.git
+.github
+.claude
+.opencode
+bench
+install
+opti
+panoptic_front
+panoptic_plugin_sdk
+target
+technical_docs
+tools
+panoptic_back/dev_plugins
+panoptic_back/notes
+panoptic_back/test
+**/.venv
+**/.idea
+**/.DS_Store
+**/.pytest_cache
+**/__pycache__
+**/dist
+**/node_modules

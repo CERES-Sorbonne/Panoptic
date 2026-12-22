@@ -2,13 +2,16 @@
 from __future__ import annotations
 
 import logging
-import re
+from contextlib import contextmanager
 import sqlite3
 import orjson
 from sys import platform
 from typing import Any, Iterable, Literal, Optional
 
 import msgspec
+from anyio import from_thread
+
+from panoptic.core.databases.datadb.api import Adapter
 from fastapi import APIRouter, Body, Depends, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, ValidationError
@@ -21,15 +24,18 @@ from panoptic.core.databases.data.models import (
 )
 from panoptic.models.models import ProjectSettings
 from panoptic.core.project.project import Project
+from panoptic.core.actions.panel import ActionBusy, JobCancelled
+from panoptic.core.actions.results import ActionError, action_result
+from panoptic.core.importer.importer import CsvImportError
+from panoptic.core.exporter import ExportError
 from panoptic.models.action_models import ActionContext, ActionResult
-from panoptic.core.task.task import TaskCancelled
 from panoptic.models.stream_models import (
-    FileValuesColumn, FullInstance, ImageValuesColumn, InstanceValuesColumn,
+    FullInstance, ImageValuesColumn, InstanceValuesColumn,
     LoadState, StreamChunk, StreamResult, TagCount,
 )
 from panoptic.core.databases.data.system_properties import is_readonly, is_system
 from panoptic.core.databases.entity_schema import OP_CREATE
-from panoptic.core.databases.layout3.errors import ConflictError, WriteError
+from panoptic_datadb.errors import ConflictError, WriteError
 from panoptic.core.project.write_group import write_group
 from panoptic.routes.deps import get_project
 from panoptic.routes.panoptic_routes import require_allowed_path
@@ -55,6 +61,35 @@ def _dumps(v) -> str:
 
 def _dep(project_id: str) -> Project:
     return get_project(project_id)
+
+
+class _job_errors:
+    """An action that did not run to its end becomes a 409: another one of its group is running,
+    or it was stopped."""
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        if exc_type is not None and issubclass(exc_type, ActionBusy):
+            raise HTTPException(409, str(exc)) from exc
+        if exc_type is not None and issubclass(exc_type, JobCancelled):
+            raise HTTPException(409, 'cancelled') from exc
+        return False
+
+
+def _run_action(project: Project, action_id: str, user_id: str | None = None,
+                origin: Any = None, **inputs):
+    """Run an action of the backend to its end and return its result (`results.py`)."""
+    with _job_errors():
+        return project.actions.run(action_id, ActionContext(ui_inputs=inputs), user_id=user_id,
+                                   origin=origin).result
+
+
+def _start_action(project: Project, action_id: str, user_id: str | None = None, **inputs):
+    """Start an action of the backend and return its job (a `Task`)."""
+    with _job_errors():
+        return project.actions.start(action_id, ActionContext(ui_inputs=inputs), user_id=user_id)
 
 
 class _write_errors:
@@ -103,18 +138,18 @@ def _db_to_dict(obj: msgspec.Struct) -> dict:
 _STREAM_BATCH = 10_000
 
 
-def _structural_chunks(project: Project):
-    """Yield NDJSON bytes for properties, tags, and instances (no values).
+def _structural_chunks(reader):
+    """Yield NDJSON bytes for properties, tags, and instances (no values), read through
+    `reader` (an `Adapter`, inside the caller's snapshot).
 
     Shared by both db_state_stream and db_state_slim.
-    Yields (bytes, n_inst) on the final instance batch; all earlier yields are bytes.
-    The caller receives n_inst via the StopIteration return value:
-        n_inst = yield from _structural_chunks(project)
+    The caller receives the instance count via the StopIteration return value:
+        n_inst = yield from _structural_chunks(reader)
     """
     import os as _os
 
-    properties = project.get_properties()
-    property_groups = project.get_property_groups()
+    properties = reader.get_properties()
+    property_groups = reader.get_property_groups()
     yield msgspec.json.encode(StreamResult(
         chunk=StreamChunk(
             properties=[_db_to_dict(p) for p in properties],
@@ -123,14 +158,14 @@ def _structural_chunks(project: Project):
         state=LoadState(finished_property=True, finished_property_groups=True),
     )) + b'\n'
 
-    tags = project.get_tags()
+    tags = reader.get_tags()
     yield msgspec.json.encode(StreamResult(
         chunk=StreamChunk(tags=[_db_to_dict(t) for t in tags]),
         state=LoadState(finished_property=True, finished_property_groups=True, finished_tags=True),
     )) + b'\n'
 
-    files     = project.get_files()
-    instances = project.get_instances()
+    files     = reader.get_files()
+    instances = reader.get_instances()
     n_inst    = len(instances)
     file_map  = {f.id: f for f in files}
     counter   = 0
@@ -144,6 +179,7 @@ def _structural_chunks(project: Project):
             extension = _os.path.splitext(basename)[1].lstrip('.')
             stream_instances.append(FullInstance(
                 id=inst.id,
+                content_id=inst.content_id,
                 sha1=inst.sha1,
                 name=basename,
                 ahash='',
@@ -171,6 +207,23 @@ def _structural_chunks(project: Project):
     return n_inst
 
 
+@contextmanager
+def _stream_snapshot(project: Project):
+    """`with _stream_snapshot(project) as (reader, sequence)`: an `Adapter` on a connection of
+    its own, inside one read snapshot at `sequence`, for a whole streamed response. Everything
+    the stream reads is data.db exactly at `sequence`, so the `max_sequence` it ends with is the
+    state it sent and the client's first delta starts right after it.
+
+    The connection is not a pooled per-thread one: a StreamingResponse generator may resume on
+    another thread between chunks. A long WAL read snapshot does not block writers (they append
+    to the WAL); it only keeps checkpoints from moving the pages after it into the file until
+    the stream ends."""
+    with project.conns.data_readonly() as conn:
+        reader = Adapter(conn)
+        with reader.snapshot() as sequence:
+            yield reader, sequence
+
+
 @project_router.get('/db_state_slim')
 def stream_db_state_slim(project: Project = Depends(_dep), connection_id: str | None = None):
     """Stream structural project state (properties + instances, no values) as NDJSON.
@@ -179,10 +232,9 @@ def stream_db_state_slim(project: Project = Depends(_dep), connection_id: str | 
     touching value tables, so it finishes much faster on large projects.
     """
     def _generate():
-        start_sequence = project.get_next_sequence() - 1
-        project.client_caught_up(connection_id, start_sequence)
-
-        n_inst = yield from _structural_chunks(project)
+        with _stream_snapshot(project) as (reader, start_sequence):
+            project.client_caught_up(connection_id, start_sequence)
+            n_inst = yield from _structural_chunks(reader)
 
         yield msgspec.json.encode(StreamResult(
             state=LoadState(
@@ -190,7 +242,6 @@ def stream_db_state_slim(project: Project = Depends(_dep), connection_id: str | 
                 finished_property=True, finished_property_groups=True,
                 finished_tags=True, finished_instance=True,
                 finished_instance_values=True, finished_image_values=True,
-                finished_file_values=True,
                 counter_instance=n_inst,
                 max_sequence=start_sequence,
             ),
@@ -199,111 +250,80 @@ def stream_db_state_slim(project: Project = Depends(_dep), connection_id: str | 
     return StreamingResponse(_generate(), media_type='application/x-ndjson')
 
 
+def db_state_lines(project: Project, connection_id: str | None = None):
+    """The NDJSON lines of /db_state_stream: the full project state, read in one snapshot."""
+    with _stream_snapshot(project) as (reader, start_sequence):
+        project.client_caught_up(connection_id, start_sequence)
+        n_inst = yield from _structural_chunks(reader)
+
+        # ---- Values: streamed in batches via fetchmany (single scan per table) ----
+        # Each value is re-encoded as a JSON string because the frontend
+        # calls JSON.parse() on every entry (matching the v1 wire format).
+        n_iv = reader.count_instance_values()
+        n_sv = reader.count_sha1_values()
+
+        iv_counter = 0
+        for batch in reader.iter_instance_values(_STREAM_BATCH):
+            iv_cols: dict[int, InstanceValuesColumn] = {}
+            for iv in batch:
+                col = iv_cols.setdefault(iv.property_id, InstanceValuesColumn(iv.property_id, [], []))
+                col.ids.append(iv.instance_id)
+                col.values.append(_dumps(iv.value))
+            iv_counter += len(batch)
+            yield msgspec.json.encode(StreamResult(
+                instance_values=list(iv_cols.values()),
+                state=LoadState(
+                    max_instance=n_inst, max_instance_value=n_iv,
+                    max_image_value=n_sv,
+                    finished_property=True, finished_property_groups=True,
+                    finished_tags=True, finished_instance=True,
+                    finished_instance_values=iv_counter >= n_iv,
+                    counter_instance=n_inst, counter_instance_value=iv_counter,
+                ),
+            )) + b'\n'
+
+        sv_counter = 0
+        for batch in reader.iter_sha1_values(_STREAM_BATCH):
+            sv_cols: dict[int, ImageValuesColumn] = {}
+            for sv in batch:
+                col = sv_cols.setdefault(sv.property_id, ImageValuesColumn(sv.property_id, [], []))
+                col.content_ids.append(sv.content_id)
+                col.values.append(_dumps(sv.value))
+            sv_counter += len(batch)
+            yield msgspec.json.encode(StreamResult(
+                image_values=list(sv_cols.values()),
+                state=LoadState(
+                    max_instance=n_inst, max_instance_value=n_iv,
+                    max_image_value=n_sv,
+                    finished_property=True, finished_property_groups=True,
+                    finished_tags=True, finished_instance=True,
+                    finished_instance_values=True,
+                    finished_image_values=sv_counter >= n_sv,
+                    counter_instance=n_inst, counter_instance_value=n_iv,
+                    counter_image_value=sv_counter,
+                ),
+            )) + b'\n'
+
+    # Always emit a final chunk so the frontend unblocks even when all value
+    # tables are empty and none of the iter_* loops above executed.
+    yield msgspec.json.encode(StreamResult(
+        state=LoadState(
+            max_instance=n_inst, max_instance_value=n_iv,
+            max_image_value=n_sv,
+            finished_property=True, finished_property_groups=True,
+            finished_tags=True, finished_instance=True,
+            finished_instance_values=True, finished_image_values=True,
+            counter_instance=n_inst, counter_instance_value=n_iv,
+            counter_image_value=n_sv,
+            max_sequence=start_sequence,
+        ),
+    )) + b'\n'
+
+
 @project_router.get('/db_state_stream')
 def stream_db_state(project: Project = Depends(_dep), connection_id: str | None = None):
     """Stream full project state as newline-delimited JSON LoadResult chunks."""
-    import json as _json
-
-    def _generate():
-        # Capture sequence BEFORE entity reads so any concurrent write during the
-        # stream is caught by the first delta call (duplicates are idempotent).
-        start_sequence = project.get_next_sequence() - 1
-        project.client_caught_up(connection_id, start_sequence)
-
-        n_inst = yield from _structural_chunks(project)
-
-        # ---- Values: streamed in batches via fetchmany (single scan per table) ----
-        # COUNT(*) is O(1) in SQLite and gives us the max for the progress bars.
-        # iter_*_values() uses cursor.fetchmany() — one SELECT, no rescanning.
-        # Each value is re-encoded as a JSON string because the frontend
-        # calls JSON.parse() on every entry (matching the v1 wire format).
-        with project._data_reader() as reader:
-            n_iv = reader.count_instance_values()
-            n_sv = reader.count_sha1_values()
-            n_fv = reader.count_file_values()
-
-            iv_counter = 0
-            for batch in reader.iter_instance_values(_STREAM_BATCH):
-                iv_cols: dict[int, InstanceValuesColumn] = {}
-                for iv in batch:
-                    col = iv_cols.setdefault(iv.property_id, InstanceValuesColumn(iv.property_id, [], []))
-                    col.ids.append(iv.instance_id)
-                    col.values.append(_dumps(iv.value))
-                iv_counter += len(batch)
-                yield msgspec.json.encode(StreamResult(
-                    instance_values=list(iv_cols.values()),
-                    state=LoadState(
-                        max_instance=n_inst, max_instance_value=n_iv,
-                        max_image_value=n_sv, max_file_value=n_fv,
-                        finished_property=True, finished_property_groups=True,
-                        finished_tags=True, finished_instance=True,
-                        finished_instance_values=iv_counter >= n_iv,
-                        counter_instance=n_inst, counter_instance_value=iv_counter,
-                    ),
-                )) + b'\n'
-
-            sv_counter = 0
-            for batch in reader.iter_sha1_values(_STREAM_BATCH):
-                sv_cols: dict[int, ImageValuesColumn] = {}
-                for sv in batch:
-                    col = sv_cols.setdefault(sv.property_id, ImageValuesColumn(sv.property_id, [], []))
-                    col.sha1s.append(sv.sha1)
-                    col.values.append(_dumps(sv.value))
-                sv_counter += len(batch)
-                yield msgspec.json.encode(StreamResult(
-                    image_values=list(sv_cols.values()),
-                    state=LoadState(
-                        max_instance=n_inst, max_instance_value=n_iv,
-                        max_image_value=n_sv, max_file_value=n_fv,
-                        finished_property=True, finished_property_groups=True,
-                        finished_tags=True, finished_instance=True,
-                        finished_instance_values=True,
-                        finished_image_values=sv_counter >= n_sv,
-                        counter_instance=n_inst, counter_instance_value=n_iv,
-                        counter_image_value=sv_counter,
-                    ),
-                )) + b'\n'
-
-            fv_counter = 0
-            for batch in reader.iter_file_values(_STREAM_BATCH):
-                fv_cols: dict[int, FileValuesColumn] = {}
-                for fv in batch:
-                    col = fv_cols.setdefault(fv.property_id, FileValuesColumn(fv.property_id, [], []))
-                    col.file_ids.append(fv.file_id)
-                    col.values.append(_dumps(fv.value))
-                fv_counter += len(batch)
-                yield msgspec.json.encode(StreamResult(
-                    file_values=list(fv_cols.values()),
-                    state=LoadState(
-                        max_instance=n_inst, max_instance_value=n_iv,
-                        max_image_value=n_sv, max_file_value=n_fv,
-                        finished_property=True, finished_property_groups=True,
-                        finished_tags=True, finished_instance=True,
-                        finished_instance_values=True, finished_image_values=True,
-                        finished_file_values=fv_counter >= n_fv,
-                        counter_instance=n_inst, counter_instance_value=n_iv,
-                        counter_image_value=n_sv, counter_file_value=fv_counter,
-                        max_sequence=start_sequence,
-                    ),
-                )) + b'\n'
-
-        # Always emit a final chunk so the frontend unblocks even when all value
-        # tables are empty and none of the iter_* loops above executed.
-        yield msgspec.json.encode(StreamResult(
-            state=LoadState(
-                max_instance=n_inst, max_instance_value=n_iv,
-                max_image_value=n_sv, max_file_value=n_fv,
-                finished_property=True, finished_property_groups=True,
-                finished_tags=True, finished_instance=True,
-                finished_instance_values=True, finished_image_values=True,
-                finished_file_values=True,
-                counter_instance=n_inst, counter_instance_value=n_iv,
-                counter_image_value=n_sv, counter_file_value=n_fv,
-                max_sequence=start_sequence,
-            ),
-        )) + b'\n'
-
-    return StreamingResponse(_generate(), media_type='application/x-ndjson')
+    return StreamingResponse(db_state_lines(project, connection_id), media_type='application/x-ndjson')
 
 
 @project_router.get('/delta')
@@ -336,12 +356,11 @@ def get_delta(
     def _parse(s: str | None) -> list[int] | None:
         return [int(x) for x in s.split(',') if x] if s else None
 
-    if project.delta_floor.stale(since):
-        # deletes after `since` may have no dead row left (erased at project open or below
-        # the clients' floor): the client cannot catch up by delta and reloads
-        return _json({'reset': True})
-    project.client_caught_up(connection_id, since)
     with project._data_reader() as reader, reader.snapshot():
+        if reader.reader.stale(since):
+            # deletes after `since` may have no dead row left (erased at project open or below
+            # the clients' floor): the client cannot catch up by delta and reloads
+            return _json({'reset': True})
         result = reader.delta_result(
             since,
             full_prop_ids=_parse(full_prop_ids),
@@ -349,18 +368,19 @@ def get_delta(
             instance_ids=_parse(instance_ids),
         )
         if files:
-            from panoptic.core.databases.layout3 import file_reads
+            from panoptic.core.databases.datadb import file_reads
             # same snapshot: the raw delta again (delta_result does not hand it out)
             raw = reader.get_delta(since, _parse(full_prop_ids), _parse(point_prop_ids),
                                    _parse(instance_ids))
             result.file_delta = file_reads.file_delta(reader, raw, since)
         if levels:
-            from panoptic.core.databases.layout3 import file_reads
+            from panoptic.core.databases.datadb import file_reads
             try:
                 result.level_deltas = file_reads.levels_delta(
                     reader, [x for x in levels.split(',') if x], since)
             except file_reads.LevelError as e:
                 raise HTTPException(400, str(e))
+    project.client_caught_up(connection_id, since)
     return Response(content=msgspec.json.encode(result), media_type='application/json')
 
 
@@ -421,14 +441,12 @@ def get_tag_counts(property_id: int | None = None, level: str = 'instance',
                    project: Project = Depends(_dep)):
     """instance (default): `[{tag_id, instance_count, sha1_count}]`; `level=file|subimage`:
     `[{tag_id, count}]`, rows of that level holding each tag."""
-    from panoptic.core.databases.layout3 import file_reads
-    if level == 'instance':
-        return project.get_tag_counts(property_id=property_id)
-    level = file_reads.http_level(level)
-    if level not in file_reads.LEVELS:
-        raise HTTPException(400, f'Unknown level {level!r}')
-    with project._data_reader() as reader:
-        return file_reads.tag_counts(reader, level, property_id)
+    from panoptic.core.databases.datadb import file_reads
+    if level != 'instance':
+        level = file_reads.http_level(level)
+        if level not in file_reads.LEVELS:
+            raise HTTPException(400, f'Unknown level {level!r}')
+    return _run_action(project, 'count.tags', property_id=property_id, level=level).values
 
 
 @project_router.get('/allocate/tags')
@@ -448,22 +466,27 @@ def get_folders(project: Project = Depends(_dep)):
     return _json([_db_to_dict(f) for f in project.get_folders()])
 
 
+def _public_sources(project: Project) -> list[FileSource]:
+    """The file sources without their secrets (tokens, passwords, header values)."""
+    from panoptic.core.file_source.iiif_config import masked_metadata
+    return [msgspec.structs.replace(fs, metadata=masked_metadata(fs.metadata))
+            for fs in project.get_file_sources()]
+
+
 @project_router.get('/file_sources')
 def get_file_sources(project: Project = Depends(_dep)):
-    return _json([_db_to_dict(fs) for fs in project.get_file_sources()])
+    return _json([_db_to_dict(fs) for fs in _public_sources(project)])
 
 
 @project_router.get('/folders/counts')
 def get_folder_counts(level: str = 'instance', project: Project = Depends(_dep)):
     """`{folder_id: rows under it}` of the level (instance by default), parents included."""
-    from panoptic.core.databases.layout3 import file_reads
-    if level == 'instance':
-        return project.count_instances_per_folder()
-    level = file_reads.http_level(level)
-    if level not in file_reads.LEVELS:
-        raise HTTPException(400, f'Unknown level {level!r}')
-    with project._data_reader() as reader:
-        return file_reads.folder_counts(reader, level)
+    from panoptic.core.databases.datadb import file_reads
+    if level != 'instance':
+        level = file_reads.http_level(level)
+        if level not in file_reads.LEVELS:
+            raise HTTPException(400, f'Unknown level {level!r}')
+    return _run_action(project, 'count.folders', level=level).values
 
 
 class _PathRequest(BaseModel):
@@ -477,7 +500,7 @@ class _IdRequest(BaseModel):
 @project_router.post('/folders')
 def add_folder(req: _PathRequest, project: Project = Depends(_dep)):
     require_allowed_path(req.path)
-    project.import_folder(req.path)
+    _start_action(project, 'import.folder', path=req.path)
     return _json(project.get_folders())
 
 
@@ -488,7 +511,18 @@ class _UrlRequest(BaseModel):
 class _IIIFImportRequest(BaseModel):
     url: str
     auth: Optional[dict] = None
-    headers: Optional[dict] = None
+    headers: Optional[dict[str, str]] = None
+    ssl_verify: Optional[bool] = None
+    custom_ca_path: Optional[str] = None   # certificate authority of the host, a PEM file
+    proxy_url: Optional[str] = None
+    rate_limit_ms: Optional[int] = None    # least time between two requests to the host
+
+
+def _iiif_config(req: _IIIFImportRequest):
+    from panoptic.core.file_source.iiif_config import IIIFSourceConfig
+    if req.custom_ca_path:
+        require_allowed_path(req.custom_ca_path)
+    return IIIFSourceConfig.from_dict(req.model_dump(exclude={'url'}, exclude_none=True))
 
 
 @project_router.post('/import/iiif')
@@ -506,14 +540,11 @@ def import_iiif(req: _IIIFImportRequest, project: Project = Depends(_dep)):
             "X-Custom": "value"
         }
     }
+    A known source keeps the options the request leaves out; `"auth": {"type": "none"}` removes
+    its credentials.
     """
-    from panoptic.core.file_source.iiif_config import IIIFSourceConfig
-    config = IIIFSourceConfig.from_dict({
-        'auth': req.auth or {},
-        'headers': req.headers or {},
-    })
-    project.import_iiif_with_config(req.url, config)
-    return _json(project.get_file_sources())
+    _start_action(project, 'import.iiif', url=req.url, config=_iiif_config(req))
+    return _json(_public_sources(project))
 
 
 @project_router.post('/iiif/test')
@@ -532,65 +563,12 @@ def test_iiif_connection(req: _IIIFImportRequest, project: Project = Depends(_de
         }
     }
     """
-    import httpx
-    from panoptic.core.file_source.iiif_config import IIIFSourceConfig
-    from panoptic.core.file_source.iiif_reader import HTTP_HEADERS, IIIFFileSourceReader, _get_with_retry
+    from panoptic.core.file_source.iiif_reader import IIIFFileSourceReader
 
-    url = req.url.strip()
-    if not url:
+    if not req.url.strip():
         return _json({'success': False, 'error': 'URL is required'})
-
-    # Apply auth and custom headers from config (same headers/config shape as a real import)
-    config = IIIFSourceConfig.from_dict({
-        'auth': req.auth or {},
-        'headers': req.headers or {},
-    })
-    headers = config.apply_all_headers(dict(HTTP_HEADERS))
-
-    try:
-        # Fetch the manifest with retries
-        try:
-            resp = _get_with_retry(url, headers)
-        except httpx.HTTPStatusError as e:
-            return _json({
-                'success': False,
-                'error': f'HTTP {e.response.status_code}: {e.response.reason_phrase}',
-            })
-
-        # Verify response is JSON
-        try:
-            entry = resp.json()
-        except Exception as e:
-            return _json({
-                'success': False,
-                'error': f'Response is not valid JSON: {str(e)[:100]}',
-            })
-
-        # Same parsing IIIFFileSourceReader uses at import time, so this preview
-        # can't drift from what an actual import would see.
-        version = IIIFFileSourceReader._detect_version(entry)
-        node_type = IIIFFileSourceReader._node_type(entry)
-        item_count = (
-            len(IIIFFileSourceReader._collection_children(entry, version))
-            if node_type == 'Collection'
-            else len(IIIFFileSourceReader._manifest_canvases(entry, version))
-        )
-
-        return _json({
-            'success': True,
-            'title': IIIFFileSourceReader._node_id(entry),
-            'label': IIIFFileSourceReader._label(entry, version),
-            'version': version,
-            'type': node_type,
-            'itemCount': item_count,
-        })
-
-    except Exception as e:
-        logger.exception('IIIF test endpoint error: %s', e)
-        return _json({
-            'success': False,
-            'error': f'Error testing connection: {str(e)[:100]}',
-        })
+    reader = IIIFFileSourceReader(project, req.url, config=_iiif_config(req), image_types=[])
+    return _json(reader.probe())
 
 
 @project_router.post('/reimport_folder')
@@ -601,13 +579,15 @@ def reimport_folder(req: _IdRequest, project: Project = Depends(_dep)):
         raise HTTPException(404, f'Folder {req.id} not found')
     if not folder.path:
         raise HTTPException(400, f'Folder {req.id} has no path')
-    project.import_folder(folder.path)
+    _start_action(project, 'import.folder', path=folder.path)
     return _json([_db_to_dict(f) for f in folders])
 
 
 @project_router.post('/file_source/resync')
-def resync_file_source(req: _IdRequest, project: Project = Depends(_dep)):
-    project.resync_file_source(req.id)
+def resync_file_source(req: _IdRequest, project: Project = Depends(_dep), user_id: str = None):
+    if not any(s.id == req.id for s in project.get_file_sources()):
+        raise HTTPException(404, f'File source {req.id} not found')
+    _start_action(project, 'import.resync', user_id=user_id, source_id=req.id)
     return {'ok': True}
 
 
@@ -688,9 +668,9 @@ def get_property_column(
 def stream_instances_base(project: Project = Depends(_dep)):
     """Stream instance base columns as batched NDJSON for ColumnStore initialisation.
 
-    Each line: {"ids": [...], "sha1s": [...], "file_ids": [...]}
-    All three arrays are the same length; sha1s[i] and file_ids[i] correspond
-    to ids[i]. IDs are sent once per batch — not repeated across chunks.
+    Each line: {"ids": [...], "content_ids": [...], "sha1s": [...], "file_ids": [...]}
+    All four arrays are the same length; content_ids[i] (the cover content), sha1s[i] (its
+    hash) and file_ids[i] correspond to ids[i]. IDs are sent once per batch — not repeated across chunks.
     """
     def _generate():
         with project._data_reader() as reader:
@@ -712,7 +692,7 @@ def stream_files_base(project: Project = Depends(_dep)):
     Each line: {"ids", "hashes", "sizes", "kinds", "path_ids", "paths"}, same length;
     path_ids[i] / paths[i] are lists (present paths first). `total` on the first line.
     """
-    from panoptic.core.databases.layout3 import file_reads
+    from panoptic.core.databases.datadb import file_reads
 
     def _generate():
         with project._data_reader() as reader:
@@ -730,7 +710,7 @@ def get_file_column(prop_id: int, project: Project = Depends(_dep)):
     {counter_file_value, max_file_value}}; values are JSON strings. 404 for an unknown
     property, 400 for an instance property.
     """
-    from panoptic.core.databases.layout3 import file_reads
+    from panoptic.core.databases.datadb import file_reads
 
     with project._data_reader() as reader:
         try:
@@ -751,7 +731,7 @@ class FileValuesRequest(BaseModel):
 @project_router.post('/files/values')
 def get_file_values_batch(body: FileValuesRequest, project: Project = Depends(_dep)):
     """{file_id: {prop_id: value}} for some files and file properties (instance ones skipped)."""
-    from panoptic.core.databases.layout3 import file_reads
+    from panoptic.core.databases.datadb import file_reads
 
     with project._data_reader() as reader:
         result = file_reads.file_values(reader, body.ids, body.prop_ids)
@@ -837,11 +817,11 @@ def create_instances_from_files(req: CreateInstancesRequest, project: Project = 
 
 # ---------------------------------------------------------------------------
 # Rows by level: one set of routes for instance, file and
-# subimage rows. Shapes in layout3/file_reads.py (`rows_base_lines`, `rows_column_lines`).
+# subimage rows. Shapes in datadb/file_reads.py (`rows_base_lines`, `rows_column_lines`).
 # ---------------------------------------------------------------------------
 
 def _level(level: str) -> str:
-    from panoptic.core.databases.layout3 import file_reads
+    from panoptic.core.databases.datadb import file_reads
     level = file_reads.http_level(level)
     if level not in file_reads.LEVELS:
         raise HTTPException(404, f'Unknown level {level!r}')
@@ -853,7 +833,7 @@ def stream_rows_base(level: str, project: Project = Depends(_dep)):
     """Rows of a level as batched NDJSON: `ids`, `parents` (instance: cover storage file id;
     subimage: file id; none for files) and the level's extras; `total` and `level` on the
     first line."""
-    from panoptic.core.databases.layout3 import file_reads
+    from panoptic.core.databases.datadb import file_reads
     level = _level(level)
 
     def _generate():
@@ -869,7 +849,7 @@ def get_rows_column(level: str, prop_id: int, project: Project = Depends(_dep)):
     """Values of one property keyed by row id of the level, batched NDJSON lines
     `{property_id, ids, values, total}` (values as JSON strings). 404 unknown property, 400 a
     property with no cells at that level."""
-    from panoptic.core.databases.layout3 import file_reads
+    from panoptic.core.databases.datadb import file_reads
     level = _level(level)
     with project._data_reader() as reader:
         try:
@@ -902,7 +882,7 @@ def read_row_values(level: str, req: RowValuesReadRequest, project: Project = De
     """`{row_id: {prop_id: value}}` of some rows of a level (the visible ones), so a large
     level is not loaded whole column by column. Properties without cells at the level are
     skipped; rows without a value are left out."""
-    from panoptic.core.databases.layout3 import file_reads
+    from panoptic.core.databases.datadb import file_reads
     level = _level(level)
     with project._data_reader() as reader:
         return file_reads.level_values(reader, level, req.ids, req.prop_ids)
@@ -916,7 +896,7 @@ class RowIdsRequest(BaseModel):
 def read_rows(level: str, req: RowIdsRequest, project: Project = Depends(_dep)):
     """Some rows of a level in the `/rows/{level}/base` shape (one object, no `total`): a file's
     paths, a subimage's file and rectangle, an instance's cover. Unknown ids are left out."""
-    from panoptic.core.databases.layout3 import file_reads
+    from panoptic.core.databases.datadb import file_reads
     level = _level(level)
     with project._data_reader() as reader:
         return file_reads.level_rows(reader, level, sorted({int(i) for i in req.ids}))
@@ -928,7 +908,8 @@ def write_row_values(level: str, req: RowValuesWriteRequest, project: Project = 
     """Set values on rows of a level in one undoable commit. `value` null clears the cell; a
     tag value is a list of tag ids. 400 unknown row or a property with no cells at that level
     (computed system properties included), 403 read-only, 404 unknown property."""
-    from panoptic.core.databases.layout3 import file_reads, plugin_api
+    from panoptic_datadb import plugin_api
+    from panoptic.core.databases.datadb import file_reads
     level = _level(level)
     if not req.values:
         return {'ok': True, 'written': 0}
@@ -963,10 +944,7 @@ def write_row_values(level: str, req: RowValuesWriteRequest, project: Project = 
 @project_router.get('/counts')
 def get_level_counts(project: Project = Depends(_dep)):
     """{instances, files, paths, files_with_instance, subimages}."""
-    from panoptic.core.databases.layout3 import file_reads
-
-    with project._data_reader() as reader:
-        return file_reads.level_counts(reader)
+    return _run_action(project, 'count.levels').values
 
 
 # ---------------------------------------------------------------------------
@@ -999,7 +977,7 @@ class _IVIn(BaseModel):
 
 class _SVIn(BaseModel):
     property_id: int
-    sha1: str
+    content_id: int
     value: Any = None
 
 class _FVIn(BaseModel):
@@ -1027,7 +1005,6 @@ class DeleteRequest(BaseModel):
     empty_property_groups: list[int] = []
     empty_instance_values: list[_IVIn] = []
     empty_image_values: list[_SVIn] = []
-    empty_file_values: list[_FVIn] = []
 
 
 def _to_ids(val: Any, n: int) -> range:
@@ -1156,11 +1133,18 @@ def upsert_commit_route(req: UpsertRequest, project: Project = Depends(_dep), us
                           value=iv.value, commit_id=0, operation=OP_UPDATE)
         )
 
-    # Sha1 values (grouped by property_id for UpsertCommit)
+    # Content values, by content id (grouped by property_id for UpsertCommit)
+    if req.image_values:
+        wanted = {sv.content_id for sv in req.image_values}
+        with project._data_reader() as reader:
+            hashes = reader.reader.content_hashes(wanted)
+        unknown = sorted(wanted - set(hashes))
+        if unknown:
+            raise HTTPException(400, f'Unknown contents: {unknown[:20]}')
     for sv in req.image_values:
         pid = prop_id_map.get(sv.property_id, sv.property_id)
         upsert.sha1_values.setdefault(pid, []).append(
-            Sha1Value(property_id=pid, sha1=sv.sha1,
+            Sha1Value(property_id=pid, sha1=hashes[sv.content_id],
                       value=sv.value, commit_id=0, operation=OP_UPDATE)
         )
 
@@ -1211,7 +1195,6 @@ def delete_commit_route(req: DeleteRequest, project: Project = Depends(_dep), us
     touched = set()
     touched.update(v.property_id for v in req.empty_instance_values)
     touched.update(v.property_id for v in req.empty_image_values)
-    touched.update(v.property_id for v in req.empty_file_values)
     _readonly_guard(project, (i for i in touched if i is not None), existing)
 
     # One user action, one undoable commit: the instances (with the images left unused)
@@ -1324,16 +1307,14 @@ def compact_route(req: _IdRequest, project: Project = Depends(_dep)):
 
 
 class _DataActionRequest(BaseModel):
-    kind: Literal['deleteAll', 'eraseDeleted', 'vacuum', 'integrity']
+    kind: Literal['deleteAll', 'eraseDeleted', 'vacuum', 'integrity', 'exportMedia']
 
 
 @project_router.post('/data/action')
 def data_action_route(req: _DataActionRequest, project: Project = Depends(_dep), user_id: str = None):
     """Run one Settings › Data action to its end; `/data/action_progress` shows its steps
     meanwhile. deleteAll is one undoable commit; eraseDeleted is not undoable."""
-    if project.data_action is not None and project.data_action.status == 'running':
-        raise HTTPException(409, 'a data action is already running')
-    with _write_errors():
+    with _write_errors(), _job_errors():
         return project.run_data_action(req.kind, author=user_id)
 
 
@@ -1347,19 +1328,11 @@ def data_action_progress_route(project: Project = Depends(_dep)):
 # Images
 # ---------------------------------------------------------------------------
 
-_HEX40 = re.compile(r'[0-9a-f]{40}')
-
-
 def _content_of(project: Project, key: str) -> int:
-    """The content id an image URL names: a content id, or (the frontend still sends them) a
-    hex sha1, resolved by hash. 404 when no alive content matches."""
-    if _HEX40.fullmatch(key):   # first: a sha1 can be all digits
-        cid = project.content_ids([key]).get(key)
-    else:
-        cid = int(key) if key.isdigit() else None
-    if cid is None:
+    """The content id an image URL names. 404 when it is not a content id."""
+    if not key.isdigit():
         raise HTTPException(404, f'Image {key} not found')
-    return cid
+    return int(key)
 
 
 # Stored thumbnails: the browser may reuse them for an hour without asking again (the front
@@ -1370,7 +1343,7 @@ THUMB_HEADERS = {'Cache-Control': 'private, max-age=3600'}
 
 @project_router.get('/image/by_size/{key:path}')
 async def get_image_by_size(key: str, size: int | None = None, project: Project = Depends(_dep)):
-    """Serve a stored thumbnail of a content (id, or hex sha1). size=N picks the best fit; omit
+    """Serve a stored thumbnail of a content (by content id). size=N picks the best fit; omit
     for the largest available.
 
     When no stored thumbnail is N big, the original file is served instead if it is
@@ -1458,6 +1431,9 @@ class TaskIdRequest(BaseModel):
 def stop_task(req: TaskIdRequest, project: Project = Depends(_dep)):
     """Stop a queued or running task. Clients follow its state through `tasks` events."""
     if not project.stop_task(req.id):
+        task = project.actions.job(req.id)
+        if task is not None and task.state.running and not task.job.stoppable:
+            raise HTTPException(409, f'{task.state.name} cannot be stopped')
         raise HTTPException(404, f'Task {req.id!r} is not queued or running')
     return True
 
@@ -1496,42 +1472,63 @@ def _fill_context_files(project: Project, ctx: ActionContext) -> None:
     """Set `ctx.file_ids` (when not sent: the parent files of the selected subimages, else the
     cover files of the selected instances) and
     `ctx.sha1s` (their hex sha1, same order; files of another hash are left out)."""
-    from panoptic.core.databases.layout3 import plugin_api as l5
-    from panoptic.core.databases.layout3 import file_reads
+    from panoptic_datadb import plugin_api
+    from panoptic.core.databases.datadb import file_reads
     if not ctx.file_ids and not ctx.instance_ids and not ctx.subimage_ids:
         return
     with project._data_reader() as a:
         if not ctx.file_ids and ctx.subimage_ids:
             ctx.file_ids = file_reads.subimage_files(a, ctx.subimage_ids)
         elif not ctx.file_ids:
-            ctx.file_ids = l5.cover_contents(a.reader, list(dict.fromkeys(ctx.instance_ids)))
+            ctx.file_ids = plugin_api.cover_contents(a.reader, list(dict.fromkeys(ctx.instance_ids)))
         hashes = a.reader.content_hashes(ctx.file_ids)
     ctx.sha1s = [hashes[f] for f in ctx.file_ids if f in hashes]
 
 
 @project_router.post('/action_execute')
-def execute_action(req: ExecuteActionRequest, project: Project = Depends(_dep)):
+def execute_action(req: ExecuteActionRequest, request: Request, project: Project = Depends(_dep),
+                   user_id: str = None):
+    """Run an action of a plugin to its end and return its `ActionResult`; a queued one gives the
+    `task_id` of its job at once. The job goes on when the client leaves, and keeps its result:
+    see `/jobs`."""
+    if req.function not in project.actions.get_all():
+        raise HTTPException(404, f'Action {req.function!r} not found')
+    ctx = action_context(project, req.context)
+    try:
+        with _job_errors():
+            job = project.actions.start(req.function, ctx, user_id=user_id)
+        if job.job.queued:
+            return ActionResult(task_id=job.id)
+        done = project.actions.wait(job, caller_left=lambda: client_left(request))
+    except JobCancelled:
+        return ActionResult.info('Stopped', name='Stopped')
+    except ActionError as e:
+        return ActionResult.error(e.action_error_name, str(e))
+    if isinstance(done.returned, ActionResult):
+        return done.returned
+    return action_result(project, done.result, done.notifs)
+
+
+def action_context(project: Project, req: ActionContextRequest) -> ActionContext:
     ctx = ActionContext(
-        instance_ids=req.context.instance_ids,
-        file_ids=req.context.file_ids,
-        subimage_ids=req.context.subimage_ids,
-        group_name=req.context.group_name,
-        ui_inputs=req.context.ui_inputs,
+        instance_ids=req.instance_ids,
+        file_ids=req.file_ids,
+        subimage_ids=req.subimage_ids,
+        group_name=req.group_name,
+        ui_inputs=req.ui_inputs,
     )
     _fill_context_files(project, ctx)
-    if req.function not in project.action.actions:
-        raise HTTPException(404, f'Action {req.function!r} not found')
-    try:
-        result = project.action.call(req.function, ctx)
-    except TaskCancelled:
-        # the action ran a task (`run_task`) that the user stopped
-        return ActionResult.info('Stopped', name='Stopped')
-    return result  # ActionResult is a dataclass — FastAPI serialises it
+    return ctx
+
+
+def client_left(request: Request) -> bool:
+    """Whether the client closed the connection, from the thread of a route."""
+    return from_thread.run(request.is_disconnected)
 
 
 @project_router.get('/actions')
 def get_actions(project: Project = Depends(_dep)):
-    return project.action.get_all()
+    return project.actions.get_all()
 
 
 @project_router.get('/plugins_info')
@@ -1659,9 +1656,28 @@ def delete_tab(tab_id: str, project: Project = Depends(_dep)):
 # Media — maps and atlases
 # ---------------------------------------------------------------------------
 
+def _map_dicts(project: Project, maps) -> list[dict]:
+    """Maps as the UI reads them. A map keyed by image is stored as [sha1, x, y, ...]; the UI
+    gets [content_id, x, y, ...], points of a hash with no alive content left out."""
+    out = [_db_to_dict(m) for m in maps]
+    by_image = [d for d in out if d.get('key') != 'instance' and d.get('data')]
+    if by_image:
+        with project._data_reader() as r:
+            ids = r.reader.content_ids(list({k for d in by_image for k in d['data'][0::3]
+                                             if isinstance(k, str)}))
+        for d in by_image:
+            data, flat = d['data'], []
+            for i in range(0, len(data) - 2, 3):
+                cid = ids.get(data[i]) if isinstance(data[i], str) else data[i]
+                if cid is not None:
+                    flat += (cid, data[i + 1], data[i + 2])
+            d['data'] = flat
+    return out
+
+
 @project_router.get('/list_maps')
 def list_maps(project: Project = Depends(_dep)):
-    return [_db_to_dict(m) for m in project.get_maps()]
+    return _map_dicts(project, project.get_maps())
 
 
 @project_router.get('/map/{map_id}')
@@ -1669,7 +1685,7 @@ def get_map(map_id: int, project: Project = Depends(_dep)):
     maps = project.get_maps(id=map_id)
     if not maps:
         raise HTTPException(404, f'Map {map_id} not found')
-    return _db_to_dict(maps[0])
+    return _map_dicts(project, maps[:1])[0]
 
 
 @project_router.delete('/map')
@@ -1698,22 +1714,13 @@ def get_atlas(atlas_id: int, project: Project = Depends(_dep)):
         'cell_width': a.cell_width,
         'cell_height': a.cell_height,
         'mapping': a.mapping,
-        # the map view still finds cells by sha1: the same cells by hash, until it moves to ids
-        'sha1_mapping': _hex_keys(project, a.mapping),
     }), media_type='application/json')
-
-
-def _hex_keys(project: Project, by_content: dict[int, tuple]) -> dict[str, tuple]:
-    with project._data_reader() as r:
-        hexes = r.reader.content_hashes()   # one scan: the atlas covers every content
-    return {hexes[c]: v for c, v in by_content.items() if c in hexes}
 
 
 @project_router.post('/atlas/generate')
 def generate_atlas(project: Project = Depends(_dep)):
     """(Re)build the thumbnail atlas from every image's small rendition."""
-    from panoptic.core.task.generate_atlas_task import GenerateAtlasTask
-    project.add_task(GenerateAtlasTask(project))
+    _start_action(project, 'atlas.generate')
     return {'ok': True}
 
 
@@ -1740,30 +1747,21 @@ def dendro_tree(vector_type_id: int, force: bool = False, job: str | None = None
     little-endian, one per slot group). Its steps are polled with `/dendro/progress?job=`
     (`job`: the client's id); `/dendro/cancel` stops it (answered 409)."""
     import numpy as np
-    from panoptic.core.dendro import jobs
-    from panoptic.core.dendro.cache import KEY_HEADER, tree_response
+    from panoptic.core.dendro.cache import KEY_HEADER
     if len(body) % 4:
         raise HTTPException(400, 'Body must be int32 content ids')
     content_ids = np.frombuffer(body, '<i4')
-    job = jobs.start(job)
-    try:
-        data, key = tree_response(project, vector_type_id, content_ids, force, report=job.report)
-    except jobs.Cancelled:
-        jobs.end(job, 'cancelled')
-        raise HTTPException(409, 'cancelled')
-    except Exception as e:
-        jobs.end(job, str(e))
-        raise
-    jobs.end(job)
+    data, key = _run_action(project, 'dendro.tree', origin=job, vector_type_id=vector_type_id,
+                            content_ids=content_ids, force=force).value
     headers = {KEY_HEADER: key} if key else None
     return Response(content=data, media_type='application/octet-stream', headers=headers)
 
 
 @project_router.get('/dendro/progress')
-def dendro_progress(job: str):
+def dendro_progress(job: str, project: Project = Depends(_dep)):
     """Steps of the dendro build `job`, null when unknown (not started yet, or long ended)."""
     from panoptic.core.dendro import jobs
-    return jobs.snapshot(job)
+    return jobs.snapshot(project, job)
 
 
 class _DendroCancelRequest(BaseModel):
@@ -1771,10 +1769,10 @@ class _DendroCancelRequest(BaseModel):
 
 
 @project_router.post('/dendro/cancel')
-def dendro_cancel(req: _DendroCancelRequest):
+def dendro_cancel(req: _DendroCancelRequest, project: Project = Depends(_dep)):
     """Ask the build `job` to stop at its next batch or iteration."""
     from panoptic.core.dendro import jobs
-    return {'ok': jobs.cancel(req.job)}
+    return {'ok': jobs.cancel(project, req.job)}
 
 
 class _DendroScoreRequest(BaseModel):
@@ -1793,7 +1791,7 @@ def dendro_score(req: _DendroScoreRequest, project: Project = Depends(_dep)):
 
 @project_router.get('/vector_stats')
 def get_vector_stats(project: Project = Depends(_dep)):
-    return _json(project.get_vector_stats())
+    return _json(_run_action(project, 'count.vectors').values)
 
 
 # ---------------------------------------------------------------------------
@@ -1833,15 +1831,14 @@ def get_image_types(project: Project = Depends(_dep)):
 @project_router.post('/image_types')
 def upsert_image_type(req: _ImageTypeRequest, project: Project = Depends(_dep)):
     from panoptic.core.databases.media.models import ImageType
-    if req.id < 0:
-        type_id = project.allocate_image_types(1)
-    else:
-        type_id = req.id
     image_type = ImageType(
-        id=type_id, name=req.name, format=req.format,
+        id=req.id, name=req.name, format=req.format,
         width=req.width, height=req.height, auto_gen=req.auto_gen,
     )
-    project.upsert_image_type(image_type)
+    if req.id < 0:
+        image_type = project.add_image_type(image_type)
+    else:
+        project.upsert_image_type(image_type)
     return _json(_db_to_dict(image_type))
 
 
@@ -1858,18 +1855,13 @@ class _GenerateImagesRequest(BaseModel):
 @project_router.post('/image_types/generate')
 def generate_images(req: _GenerateImagesRequest, project: Project = Depends(_dep)):
     """(Re)generate missing renditions for the given image types (all of them by default)."""
-    from panoptic.core.task.generate_thumbnails_task import GenerateThumbnailsTask
-
-    type_ids = req.type_ids
-    if type_ids is None:
-        type_ids = [t.id for t in project.get_image_types()]
-    project.add_task(GenerateThumbnailsTask(project, clear_flag=False, type_ids=type_ids))
+    _start_action(project, 'thumbnails.generate', type_ids=req.type_ids)
     return {'ok': True}
 
 
 @project_router.get('/image_stats')
 def get_image_stats(project: Project = Depends(_dep)):
-    return project.get_image_stats()
+    return _run_action(project, 'count.images').values
 
 
 # ---------------------------------------------------------------------------
@@ -1972,6 +1964,7 @@ def merge_tags_route(req: _TagMergeRequest, project: Project = Depends(_dep), us
         project.apply_delete_commit('ui', DeleteCommit(tags=removed_ids), author=user_id,
                                     group=group)
 
+    content_ids = project.content_ids(list({v.sha1 for vals in upsert.sha1_values.values() for v in vals}))
     return {
         'empty_tags': list(removed_ids),
         'tags': [
@@ -1984,7 +1977,7 @@ def merge_tags_route(req: _TagMergeRequest, project: Project = Depends(_dep), us
             for vals in upsert.instance_values.values() for v in vals
         ],
         'image_values': [
-            {'property_id': v.property_id, 'sha1': v.sha1, 'value': v.value}
+            {'property_id': v.property_id, 'content_id': content_ids.get(v.sha1), 'value': v.value}
             for vals in upsert.sha1_values.values() for v in vals
         ],
     }
@@ -2035,40 +2028,61 @@ class _ImportConfirmRequest(BaseModel):
     ignore_empty: bool = False
 
 
-@project_router.post('/import/upload')   # TODO: needs testing
-async def import_upload(file: UploadFile, project: Project = Depends(_dep)):
-    """Save the uploaded CSV to the project folder and parse its headers."""
+class _import_errors:
+    """An import step that cannot run (no upload, not a valid CSV) becomes a 400."""
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        if exc_type is not None and issubclass(exc_type, CsvImportError):
+            raise HTTPException(400, str(exc)) from exc
+        return False
+
+
+@project_router.post('/import/upload')
+async def import_upload(file: UploadFile, project: Project = Depends(_dep), user_id: str = None):
+    """Save the uploaded CSV to the project folder and parse its headers. The upload, its check
+    and its import are a session of the user (`ImportSessions`)."""
     content = await file.read()
-    return project.importer.upload(file.filename or 'import.csv', content)
+    return project.import_sessions.of(user_id).upload(file.filename or 'import.csv', content)
 
 
-@project_router.post('/import/parse')   # TODO: needs testing
-def import_parse(req: _ImportParseRequest, project: Project = Depends(_dep)):
+@project_router.post('/import/parse')
+def import_parse(req: _ImportParseRequest, project: Project = Depends(_dep), user_id: str = None):
     """Map CSV rows to instances; with key id, also preview what the import changes."""
-    return project.importer.verify_mapping(relative=req.relative, ignore_empty=req.ignore_empty,
-                                           exclude=req.exclude, properties=req.properties)
+    with _import_errors():
+        return project.import_sessions.of(user_id).verify_mapping(
+            relative=req.relative, ignore_empty=req.ignore_empty,
+            exclude=req.exclude, properties=req.properties)
 
 
-@project_router.post('/import/confirm')   # TODO: needs testing
-def import_confirm(req: _ImportConfirmRequest, project: Project = Depends(_dep)):
+@project_router.post('/import/confirm')
+def import_confirm(req: _ImportConfirmRequest, project: Project = Depends(_dep), user_id: str = None):
     """Queue a background task writing the imported CSV data to the database."""
-    task = project.importer.start_import(
-        exclude=req.exclude,
-        properties=req.properties,
-        ignore_empty=req.ignore_empty,
-    )
+    with _import_errors():
+        task = _start_action(
+            project, 'import.csv', user_id=user_id,
+            exclude=req.exclude,
+            properties=req.properties,
+            ignore_empty=req.ignore_empty,
+        )
     return {'task_id': task.id}
 
 
-@project_router.post('/import/tags')   # TODO: needs testing
+@project_router.post('/import/tags')
 async def import_tags(
     file: UploadFile,
     property_id: int = Form(...),
     project: Project = Depends(_dep),
 ):
     """Import a tag hierarchy CSV (name; color; parents) into a tag property."""
+    if not any(p.id == property_id and p.dtype in ('tag', 'multi_tags')
+               for p in project.get_properties()):
+        raise HTTPException(400, f'Property {property_id} is not a tag property')
     content = await file.read()
-    project.importer.import_tags(content, property_id)
+    with _import_errors(), _write_errors():
+        project.importer.import_tags(content, property_id)
     return _json(project.get_tags())
 
 
@@ -2087,22 +2101,29 @@ class _ExportRequest(BaseModel):
     file_id_column: bool = False           # level instance: add the cover file's id
 
 
-@project_router.post('/export')   # TODO: needs testing
+@project_router.post('/export')
 def export_route(req: _ExportRequest, project: Project = Depends(_dep)):
+    """`{path}` of the new folder, and with `export_images` the number of `missing_images`
+    (images.csv names them). 400 for a refused name, key or level, or a folder that cannot be
+    written."""
     import subprocess, sys
-    if req.level not in ('instance', 'file'):
-        raise HTTPException(400, f'Unknown export level {req.level!r}')
-    export_path = project.exporter.export_data(
-        path=str(project.folder),
-        name=req.name,
-        instance_ids=req.images,
-        properties=req.properties,
-        copy_images=req.export_images,
-        key=req.key,
-        level=req.level,
-        content_ids=req.file_ids,
-        file_id_column=req.file_id_column,
-    )
+    try:
+        done = _run_action(
+            project, 'export.data',
+            name=req.name,
+            instance_ids=req.images,
+            properties=req.properties,
+            copy_images=req.export_images,
+            key=req.key,
+            level=req.level,
+            content_ids=req.file_ids,
+            file_id_column=req.file_id_column,
+        )
+    except ExportError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except OSError as exc:   # disk full, no permission...
+        raise HTTPException(400, f'The export cannot be written: {exc}') from exc
+    export_path = done.path
     # Try to reveal the folder in the file manager (best-effort, non-blocking)
     try:
         if sys.platform == 'darwin':
@@ -2111,4 +2132,6 @@ def export_route(req: _ExportRequest, project: Project = Depends(_dep)):
             subprocess.Popen(['xdg-open', export_path])
     except Exception:
         pass
+    if req.export_images:
+        return {'path': export_path, 'missing_images': done.missing_images}
     return {'path': export_path}

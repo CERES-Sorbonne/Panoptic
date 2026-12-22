@@ -22,7 +22,7 @@ import { useProjectLoadStore } from './projectLoadStore'
 import { useDataStore } from './dataStore'
 import { useMediaStore } from './mediaStore'
 import { useColumnStore, useFileColumnStore } from './columnStore'
-import { apiGetDelta, mapVectorType } from '../api/projectApi'
+import { apiGetDelta, isDeltaReset, mapVectorType } from '../api/projectApi'
 
 const CONNECTION_ID_KEY = 'panoptic_connection_id'
 
@@ -40,31 +40,92 @@ export const useSocketStore = defineStore('socketStore', () => {
     let socket: Socket = null
     const loaded = ref(false)
 
+    // Data sync follower: brings dataStore up to the backend's last sequence. requestSync is
+    // the only entry; at most one fetch runs, and requests during it queue one more run.
     let isSyncing = false
-    let pendingUpdate = false
+    let syncQueued = false
+    let retryDelay = 0
+    let retryTimer: ReturnType<typeof setTimeout> | null = null
+    const RETRY_MAX_MS = 10_000
 
-    async function processDelta() {
+    function reloadPage(reason: string) {
+        console.warn('[socketStore] out of sync with the backend, reloading:', reason)
+        location.reload()
+    }
+
+    function scheduleRetry() {
+        if (retryTimer) return
+        retryDelay = retryDelay ? Math.min(retryDelay * 2, RETRY_MAX_MS) : 1000
+        retryTimer = setTimeout(() => {
+            retryTimer = null
+            requestSync('retry')
+        }, retryDelay)
+    }
+
+    async function requestSync(reason: string) {
         const dataStore = useDataStore()
-        if (!dataStore.isLoaded || isSyncing) return
+        if (!dataStore.isLoaded) {
+            // the isLoaded watcher runs the queued sync once the project is loaded
+            syncQueued = true
+            return
+        }
+        if (isSyncing) {
+            syncQueued = true
+            return
+        }
         isSyncing = true
-        pendingUpdate = false
+        syncQueued = false
+        let failed = false
         try {
             const fullPropIds = [...new Set([
                 ...useColumnStore().getFullyLoadedPropIds(),
                 ...useFileColumnStore().getFullyLoadedPropIds(),
             ])]
-            console.log('[delta] processDelta fetch', { since: dataStore.lastSequence, fullPropIds })
             const delta = await apiGetDelta(dataStore.lastSequence, { fullPropIds, pointPropIds: [], instanceIds: [], levels: ['instance', 'file', 'subimage'] })
+            if (isDeltaReset(delta)) {
+                reloadPage('delta reset (' + reason + ')')
+                return
+            }
             await dataStore.applyDelta(delta)
+            retryDelay = 0
+        } catch (err) {
+            console.error('[socketStore] sync failed (' + reason + '):', err)
+            failed = true
         } finally {
             isSyncing = false
-            if (pendingUpdate) processDelta()
         }
+        if (failed) {
+            if (useDataStore().isLoaded) scheduleRetry()
+            return
+        }
+        if (syncQueued) requestSync('queued')
     }
 
-    // Flush any update that arrived while the initial stream load was still in progress
+    type DbUpdate = { project_id?: string, sequence?: number, reset?: boolean, rewritten?: boolean }
+
+    function onDbUpdate(data: DbUpdate) {
+        const openProject = usePanopticStore().connectionState?.connectedProject
+        if (data?.project_id && openProject && data.project_id !== openProject) return
+        if (data?.reset) {
+            reloadPage('db_update reset')
+            return
+        }
+        const dataStore = useDataStore()
+        if (data?.rewritten && dataStore.isLoaded) dataStore.onHistoryRewritten()
+        if (typeof data?.sequence === 'number' && dataStore.isLoaded && data.sequence <= dataStore.lastSequence) return
+        requestSync('db_update')
+    }
+
     watch(() => useDataStore().isLoaded, (isLoaded) => {
-        if (isLoaded && pendingUpdate) processDelta()
+        if (isLoaded) {
+            if (syncQueued) requestSync('loaded')
+        } else {
+            // no project: drop pending work and retries
+            syncQueued = false
+            retryDelay = 0
+            if (retryTimer) clearTimeout(retryTimer)
+            retryTimer = null
+        }
     })
 
     function init() {
@@ -83,9 +144,13 @@ export const useSocketStore = defineStore('socketStore', () => {
             }
         })
 
+        let connectedOnce = false
         socket.on('connect', () => {
             console.log('[socketStore] Socket connected')
             usePanopticStore().setConnect()
+            // events sent while disconnected are lost: catch up after each reconnect
+            if (connectedOnce) requestSync('reconnect')
+            connectedOnce = true
         })
 
         socket.on("connect_error", (err) => {
@@ -141,11 +206,7 @@ export const useSocketStore = defineStore('socketStore', () => {
             useProjectStore().importState(keysToCamel(data))
         })
 
-        socket.on('db_update', () => {
-            console.log('[delta] socket db_update received')
-            pendingUpdate = true
-            processDelta()
-        })
+        socket.on('db_update', onDbUpdate)
 
         socket.on('tasks', (data) => {
             const payload = keysToCamel(data) as { projectId: string, tasks: TaskState[] }

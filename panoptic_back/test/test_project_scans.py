@@ -3,12 +3,12 @@ import sqlite3
 
 import pytest
 
-from panoptic.core.databases.project.project_db import ProjectDB
+from panoptic.core.databases.project.project_db import project_db
 
 
 @pytest.fixture
 def db(tmp_path):
-    with ProjectDB(tmp_path / 'project.db') as d:
+    with project_db(tmp_path / 'project.db') as d:
         yield d
 
 
@@ -46,12 +46,12 @@ def test_path_and_folder_scans(db):
 
 def test_a_version_1_project_db_gets_the_scan_tables(tmp_path):
     path = tmp_path / 'project.db'
-    with ProjectDB(path) as d:
+    with project_db(path) as d:
         for table in ('scans', 'pending_changes', 'path_scans', 'folder_scans'):
             d.conn.execute(f"DROP TABLE {table}")
         d.conn.execute("UPDATE _version SET value = 1")
-    with ProjectDB(path) as d:
-        assert d.conn.execute("SELECT value FROM _version").fetchone() == (2,)
+    with project_db(path) as d:
+        assert d.conn.execute("SELECT value FROM _version").fetchone() == (3,)
         assert d.start_scan(1, 0) == 1
     conn = sqlite3.connect(path)
     names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master")}

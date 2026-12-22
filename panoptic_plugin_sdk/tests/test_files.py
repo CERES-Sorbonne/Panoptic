@@ -5,7 +5,7 @@ import pytest
 
 from conftest import IMAGES, SHA, arun
 from panoptic_plugin import ActionContext, Plugin, ProjectData, action
-from panoptic_plugin.db.layout3.writer import Writer
+from panoptic_datadb.writer import Writer
 from panoptic_plugin.testing import MockBackend, add_images, create_project, run_plugin_in_thread
 
 

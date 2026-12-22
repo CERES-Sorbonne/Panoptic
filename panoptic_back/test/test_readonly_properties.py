@@ -138,7 +138,7 @@ def test_plugin_readonly_property_refused_by_routes(project):
     # its values can't be cleared piecemeal...
     with pytest.raises(HTTPException) as e:
         delete_commit_route(
-            DeleteRequest(empty_image_values=[{'property_id': prop.id, 'sha1': 'abc'}]), project)
+            DeleteRequest(empty_image_values=[{'property_id': prop.id, 'content_id': 1}]), project)
     assert e.value.status_code == 403
 
 

@@ -32,6 +32,9 @@ class LoadPluginTask(Task):
         for key in self._plugin_keys:
             if self._cancel_event.is_set():
                 break
+            if not self._enabled(key):   # disabled since the task was queued
+                self.state.done += 1
+                continue
             if self._project.is_plugin_loaded(key.id):
                 self.state.done += 1
                 continue
@@ -46,6 +49,8 @@ class LoadPluginTask(Task):
                 )
                 plugin.start()
                 self._project.add_plugin(plugin)
+                if not self._enabled(key):   # disabled while it was starting
+                    self._project.unload_plugin(key.id)
                 self.state.done += 1
                 logger.info(f'Loaded plugin {key.id!r}')
             except BaseException as e:
@@ -60,6 +65,9 @@ class LoadPluginTask(Task):
         self.state.finished = True
         self._finished_event.set()
         self._notify()
+
+    def _enabled(self, key: PluginKey) -> bool:
+        return any(k.id == key.id for k in self._project.get_plugin_keys())
 
 
 # ---------------------------------------------------------------------------
@@ -80,7 +88,9 @@ def _import_plugin(key: PluginKey):
     module_name = key.id
     file_path = str(init)
 
-    sys.path.insert(0, str(Path(path).parent))
+    parent = str(Path(path).parent)
+    if parent not in sys.path:
+        sys.path.insert(0, parent)
 
     spec = importlib.util.spec_from_file_location(module_name, file_path)
     if spec is None or spec.loader is None:

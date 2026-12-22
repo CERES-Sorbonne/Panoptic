@@ -1,6 +1,6 @@
 import uuid
 from pathlib import Path
-from panoptic.core.databases.panoptic.panoptic_db import PanopticDB, DEFAULT_USER_ID
+from panoptic.core.databases.panoptic.panoptic_db import PanopticDB, DEFAULT_USER_ID, open_panoptic_db
 from panoptic.core.databases.panoptic.models import User, UserData, ProjectKey, PluginKey
 
 
@@ -11,7 +11,7 @@ def _setup():
     if db_path.exists():
         db_path.unlink()
 
-    db = PanopticDB(str(db_path))
+    db = PanopticDB(open_panoptic_db(db_path))
     return db
 
 

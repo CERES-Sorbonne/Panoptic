@@ -1,6 +1,6 @@
 """Testing helpers for plugin authors (and the SDK's own tests).
 
-* :func:`create_project` builds an empty project (data.db layout 3, media.db, vectors.db, project.db) as the
+* :func:`create_project` builds an empty project (data.db, media.db, vectors.db, project.db) as the
   backend does, :func:`add_images` adds structural rows (source / folder / file / instance) the
   way an import would (one commit).
 * :class:`MockBackend` is a minimal backend side of the plugin protocol: a WebSocket server that
@@ -22,10 +22,10 @@ from . import models as m
 from . import protocol as P
 from .db import schema as s
 from .db.ddl import DB_VERSIONS, DDL, PAGE_SIZES, VERSION_TABLE_SQL
-from .db.layout3._compat import UpsertCommit
-from .db.layout3.adapter import Adapter
-from .db.layout3.adapter_writes import ApiWriter
-from .db.layout3.schema import open_data_db
+from panoptic_datadb.schema import open_data_db
+
+from .db.api import Adapter, ApiWriter
+from .db.api_models import UpsertCommit
 from .project import ProjectData
 from .rpc import RpcError, RpcPeer
 
@@ -35,7 +35,7 @@ from .rpc import RpcError, RpcPeer
 # ---------------------------------------------------------------------------
 
 def create_project(path: str | Path, name: str | None = None) -> Path:
-    """Create the three databases of an empty project as the backend does: data.db layout 5
+    """Create the three databases of an empty project as the backend does: data.db
     (the system properties come with the file, at their fixed ids) with the empty default
     local file source (one ``system`` commit), media.db, vectors.db and project.db with the backend's
     schema."""
@@ -59,8 +59,6 @@ def create_project(path: str | Path, name: str | None = None) -> Path:
             for sql in DDL[db].values():
                 conn.executescript(sql)
             if db == 'project':
-                for key in s.ID_REGISTRY_KEYS:
-                    conn.execute("INSERT OR IGNORE INTO id_registry (key, value) VALUES (?, ?)", (key, json.dumps(1)))
                 for key, value in (('id', str(uuid.uuid4())), ('name', name or path.name), ('description', None)):
                     conn.execute("INSERT OR IGNORE INTO project_config (key, value) VALUES (?, ?)",
                                  (key, json.dumps(value) if value is not None else None))

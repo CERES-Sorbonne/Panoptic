@@ -22,9 +22,9 @@ const props = defineProps<{
     // Fill the whole box instead of fitting inside it: the image is scaled up until it covers
     // width AND height, and the overflow is cropped (centred, so it crops evenly on both sides).
     cover?:      boolean
-    // Another image of the instance (one of its files, by hash) instead of its cover. Its size
-    // is read from the loaded image.
-    sha1?:       string
+    // Another image of the instance (one of its files, by content id) instead of its cover. Its
+    // size is read from the loaded image.
+    contentId?:  number
 }>()
 
 const panoptic   = usePanopticStore()
@@ -34,10 +34,10 @@ const loadedUrl  = ref<string | null>(null)
 const activeUrl  = ref('')
 let loadTimer: ReturnType<typeof setTimeout> | null = null
 
-const entrySha1 = computed(() => instanceStore.instanceData[props.instanceId]?.sha1 as string | undefined)
-const sha1 = computed(() => props.sha1 ?? entrySha1.value)
+const entryContent = computed(() => instanceStore.instanceData[props.instanceId]?.contentId ?? undefined)
+const contentId = computed(() => props.contentId ?? entryContent.value)
 // The entry's size is its cover's: another image of the instance has its own.
-const ownImage = computed(() => !props.sha1 || props.sha1 === entrySha1.value)
+const ownImage = computed(() => props.contentId === undefined || props.contentId === entryContent.value)
 const imageWidth  = computed(() => ownImage.value
     ? instanceStore.instanceData[props.instanceId]?.width as number | undefined
     : natural.value?.w)
@@ -63,27 +63,27 @@ const requestSize = computed(() => {
     return 2 ** Math.ceil(Math.log2(px))
 })
 
-function buildUrl(s: string, size: number): string {
+function buildUrl(s: number, size: number): string {
     const projectId = panoptic.connectionState?.connectedProject
     return `${SERVER_PREFIX}/projects/${projectId}/image/by_size/${s}?size=${size}`
 }
 
 // The image shown (or loading) and the size it was asked at.
-let shownSha1: string | undefined
+let shownContent: number | undefined
 let shownSize = 0
 
-watch([sha1, requestSize], ([s, size]) => {
-    if (!s) {
+watch([contentId, requestSize], ([s, size]) => {
+    if (s == null) {
         // No image for this instance → clear.
         if (loadTimer) clearTimeout(loadTimer)
         activeUrl.value = ''
         loadedUrl.value = null
-        shownSha1 = undefined
+        shownContent = undefined
         shownSize = 0
         return
     }
-    if (s !== shownSha1) natural.value = null
-    if (s === shownSha1) {
+    if (s !== shownContent) natural.value = null
+    if (s === shownContent) {
         // Same image in a box that changed size. A smaller box keeps what it has; a
         // bigger one loads the sharper version off-screen; the current image
         // stays visible until swapWhenDecoded swaps it in.
@@ -95,7 +95,7 @@ watch([sha1, requestSize], ([s, size]) => {
         return
     }
     if (loadTimer) clearTimeout(loadTimer)
-    shownSha1 = s
+    shownContent = s
     shownSize = size
     const url = buildUrl(s, size)
     if (loadedUrlCache.has(url)) {

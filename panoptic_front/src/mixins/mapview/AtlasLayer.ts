@@ -222,7 +222,7 @@ export class AtlasLayer {
         const uvArray = uvAttr.array as Float32Array
 
         this.points.forEach((p, i) => {
-            const mapping = this.atlas.sha1Mapping[p.sha1]
+            const mapping = this.atlas.mapping[p.contentId]
             if (mapping) {
                 const cellIndex = mapping[1]
                 offArray[i * 2] = (cellIndex % gridCols) / gridCols

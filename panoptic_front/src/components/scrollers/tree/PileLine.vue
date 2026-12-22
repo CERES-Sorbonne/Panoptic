@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useRowColumnStore } from '@/data/composables/useRows'
-import { Property, Sha1Scores } from '@/data/models';
+import { Property, ContentScores } from '@/data/models';
 import { ScrollerPileLine } from '@/components/scrollers/types';
 import ImageVue from './Image.vue';
 import { ImageIterator, SelectedImages } from '@/core/GroupManager';
@@ -22,7 +22,7 @@ const props = defineProps<{
     properties: Property[]
     // The card level's property: each pile shows its value and count in a header row.
     headerProperty?: Property
-    sha1Scores: Sha1Scores
+    contentScores: ContentScores
     preview?: SelectedImages
 }>()
 

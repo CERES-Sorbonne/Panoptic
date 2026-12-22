@@ -62,6 +62,7 @@ const actions: { key: ActionKey, icon: string, danger: boolean }[] = [
     { key: 'eraseDeleted', icon: 'bi-x-octagon', danger: true },
     { key: 'vacuum', icon: 'bi-wind', danger: false },
     { key: 'integrity', icon: 'bi-shield-check', danger: false },
+    { key: 'exportMedia', icon: 'bi-box-arrow-up', danger: false },
 ]
 const confirmAction = ref<ActionKey | null>(null)
 // the action shown with its steps: running, done or failed

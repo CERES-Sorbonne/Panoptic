@@ -9,6 +9,8 @@ from typing import Any
 from pydantic import BaseModel
 from pydantic_core import core_schema
 
+from panoptic.core.actions.progress import ProgressReporter
+
 
 # ---------------------------------------------------------------------------
 # Sentinel types used as function parameter type annotations
@@ -65,6 +67,13 @@ class FunctionDescription(BaseModel):
     description: str | None = None
     params: list[ParamDescription] = []
     hooks: list[str] = []
+    # How the action runs (`ActionPanel`)
+    run: str = 'now'               # 'now', or 'queued' behind the other queued work
+    unique: bool = False           # started twice with the same inputs: one run, shared
+    exclusive: str | None = None   # one running action at a time in this group
+    stoppable: bool = True
+    # Kinds of result the action returns (`core/actions/results.py`), empty when not declared
+    results: list[str] = []
 
 
 # ---------------------------------------------------------------------------
@@ -82,6 +91,9 @@ class ActionContext:
     subimage_ids: list[int] | None = None
     group_name: str | None = None
     ui_inputs: dict[str, Any] = field(default_factory=dict)
+    user_id: str | None = None
+    # Where the action reports what it does: `with ctx.progress.step('Clustering') as step:`
+    progress: ProgressReporter = field(default_factory=ProgressReporter)
 
 
 # ---------------------------------------------------------------------------
@@ -110,6 +122,8 @@ class Score:
 class Group:
     ids: list[int] | None = None
     sha1s: list[str] | None = None
+    # contents (`contents.id`): what the UI receives; a plugin may give sha1s instead
+    content_ids: list[int] | None = None
     scores: ScoreList | None = None
     score: Score | None = None
     name: str | None = None

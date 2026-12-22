@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from panoptic.core.databases.panoptic.models import LegacyMigration
+from panoptic_datadb.sqlite_file import FOREIGN, READ_ONLY, open_conn
 
 logger = logging.getLogger(__name__)
 
@@ -30,7 +31,7 @@ logger = logging.getLogger(__name__)
 BYTES_PER_INSTANCE = 1200
 
 STATUS_DONE = 'done'
-LAYOUT3_STEP = 'data_layout3'
+DATA_DB_STEP = 'data_db'
 STATUS_FAILED = 'failed'
 STATUS_DISMISSED = 'dismissed'
 
@@ -126,7 +127,7 @@ def _sidecar_warning(db_path: str) -> Optional[str]:
 def _count_instances(db_path: str) -> tuple[Optional[int], Optional[str]]:
     """Cheap read-only image count. Never raises."""
     try:
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        conn = open_conn(FOREIGN, db_path, READ_ONLY)
     except sqlite3.Error as exc:
         return None, f"cannot open {db_path} read-only: {exc}"
     try:
@@ -398,7 +399,7 @@ class LegacyMigrationService:
 
         source_db = os.path.join(run.legacy_path, 'panoptic.db')
         run.status = 'running'
-        run.stage_count = len(PIPELINE) + 1    # + the data.db layout 3 migration
+        run.stage_count = len(PIPELINE) + 1    # + the data.db migration
         self._emit(run)
 
         self.reports_dir.mkdir(parents=True, exist_ok=True)
@@ -424,14 +425,12 @@ class LegacyMigrationService:
             detection = detect_db(source_db)
             report.set_detection(detection)
             run_pipeline(detection, source_db, run.dest_path, report, home_db=None)
-            # the migrator writes a v2 data.db; the app opens layout 3 only
-            from panoptic.core.databases.layout3.migrate import migrate_project, needs_migration
+            # the migrator writes a v2 data.db; the app opens the current layout only
+            from panoptic.core.databases.datadb.migrate import migrate_project, needs_migration
             if needs_migration(run.dest_path):
-                from panoptic.core.project.conversion import assert_migration_available
-                assert_migration_available(run.dest_path)
-                l3 = migrate_project(run.dest_path)
-                report.step(LAYOUT3_STEP, f"data.db migrated in {l3.seconds:.1f} s; backup "
-                                          f"{os.path.join(run.dest_path, l3.backup)}")
+                migrated = migrate_project(run.dest_path)
+                report.step(DATA_DB_STEP, f"data.db migrated in {migrated.seconds:.1f} s; backup "
+                                          f"{os.path.join(run.dest_path, migrated.backup)}")
             report.status = 'ok'
 
             key = self._panoptic.import_project(run.dest_path)

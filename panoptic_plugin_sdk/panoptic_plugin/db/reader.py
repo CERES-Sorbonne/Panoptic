@@ -1,7 +1,7 @@
 """Read helpers over data.db / media.db / vectors.db / project.db, restricted to what plugins need.
 
-data.db (layout 3) is read through the backend's own read adapter (`layout3.adapter.Adapter`,
-copied by tools/sync_layout3.py), which serves the v2 shapes plugins know: hex sha1s, modes
+data.db is read through the backend's own read adapter (`panoptic_datadb.adapter.Adapter`,
+bound to the SDK structs in `db/api.py`), which serves the v2 shapes plugins know: hex sha1s, modes
 `id` / `sha1`, a tag's `list_id` = its property, `tag` cells as lists, files with width /
 height / format. media.db, vectors.db and project.db are read with plain SQL.
 """
@@ -13,9 +13,11 @@ from typing import Any
 from .. import models as m
 from . import schema as s
 from .connection import ConnectionPool
-from .layout3 import plugin_api as l5
-from .layout3.adapter import Adapter
-from .layout3.reader import Reader
+from panoptic_datadb import plugin_api
+from panoptic_datadb.reader import Reader
+
+from .api import Adapter
+
 
 def _parse_filters(filters: dict) -> tuple[str | None, list | None, dict, dict]:
     lists, scalars = {}, {}
@@ -149,7 +151,7 @@ class ProjectReader:
     # ------------------------------------------------------------------
 
     def _get(self, name: str, filters: dict) -> list:
-        # v2 `state`: 1 alive rows (all layout 3 rows are), -1 deleted rows (not served), 0 all
+        # v2 `state`: 1 alive rows (all data.db rows are), -1 deleted rows (not served), 0 all
         state = filters.pop('state', 1)
         if state == -1:
             return []
@@ -188,10 +190,6 @@ class ProjectReader:
 
     def get_sha1_values(self, **filters) -> list[m.Sha1Value]:
         return self._get('get_sha1_values', filters)
-
-    def get_file_values(self, **filters) -> list[m.FileValue]:
-        """Always empty: file-mode properties no longer exist (layout 3)."""
-        return []
 
     def get_instance_tag_values(self, **filters) -> list[m.InstanceTagValue]:
         return self._get('get_instance_tag_values', filters)
@@ -272,7 +270,7 @@ class ProjectReader:
         return dict(zip(ids, vals))
 
     # ------------------------------------------------------------------
-    # data.db — layout 7: subcontents, cells by row id (09 §5.1, `layout3.plugin_api`)
+    # data.db: subcontents, cells by row id (09 §5.1, `panoptic_datadb.plugin_api`)
     # Rows are named by id; ``level`` is 'instance' | 'file' | 'subcontent' (None: any content
     # of a 'file' property; 'image' is accepted for 'file', 'subimage' for 'subcontent');
     # subcontent coordinates are fractions 0..1 of the root content's frame.
@@ -285,17 +283,17 @@ class ProjectReader:
                     root_ids: list[int] | None = None) -> list[dict]:
         """Subcontent rows {id, parent_id, root_id, label, x0, y0, x1, y1, polygon}
         (fractions 0..1 of the root's frame), by id."""
-        return l5.read_subcontents(self._reader(), None if parent_ids is None else list(parent_ids),
+        return plugin_api.read_subcontents(self._reader(), None if parent_ids is None else list(parent_ids),
                                    None if ids is None else list(ids),
                                    None if root_ids is None else list(root_ids))
 
     def subimages(self, file_ids: list[int] | None = None, ids: list[int] | None = None, *,
                   image_ids: list[int] | None = None) -> list[dict]:
-        """`subcontents` under the root contents `file_ids`, at any depth (the layout 6 name;
+        """`subcontents` under the root contents `file_ids`, at any depth (the older name;
         `file_id` and `image_id` repeat `root_id`, `image_ids=` is accepted for `file_ids=`)."""
         if file_ids is None:
             file_ids = image_ids
-        return l5.read_subimages(self._reader(), None if file_ids is None else list(file_ids),
+        return plugin_api.read_subimages(self._reader(), None if file_ids is None else list(file_ids),
                                  None if ids is None else list(ids))
 
     # ------------------------------------------------------------------
@@ -308,7 +306,7 @@ class ProjectReader:
         """Files by id: {file_id, sha1, kind, size, path_ids, paths} (hex sha1, full paths,
         present ones first). `ids`: only these files; `folder_id`: files with a path in that
         folder or under it. Files with no instance are listed."""
-        return l5.read_contents(self._reader(), None if ids is None else list(ids), folder_id)
+        return plugin_api.read_contents(self._reader(), None if ids is None else list(ids), folder_id)
 
     def file_sha1s(self, file_ids: list[int] | None = None) -> dict[int, str]:
         """{file id: hex sha1} (all files when None)."""
@@ -325,7 +323,7 @@ class ProjectReader:
             return list(dict.fromkeys(ctx.file_ids))
         r = self._reader()
         if ctx.instance_ids:
-            return l5.cover_contents(r, list(dict.fromkeys(ctx.instance_ids)))
+            return plugin_api.cover_contents(r, list(dict.fromkeys(ctx.instance_ids)))
         return [fid for (fid,) in r.conn.execute("SELECT id FROM contents WHERE deleted = 0 ORDER BY id")]
 
     def sha1s_of(self, ctx) -> list[str]:
@@ -342,7 +340,7 @@ class ProjectReader:
     def cell_values(self, property_id: int, level: str | None = None, ids: list[int] | None = None) -> dict:
         """{row id: value} of one property at one level. Weighted cells are lists of
         (tag id, weight), multi_tags cells lists of tag ids."""
-        return l5.read_values(self._reader(), property_id, level, ids)
+        return plugin_api.read_values(self._reader(), property_id, level, ids)
 
     # ------------------------------------------------------------------
     # data.db — files on disk
@@ -365,8 +363,8 @@ class ProjectReader:
     # ------------------------------------------------------------------
 
     def sequence(self) -> int:
-        """One more than the last data.db sequence handed out (the v2 meaning)."""
-        return self._adapter().get_next_sequence()
+        """The last data.db sequence handed out."""
+        return self._adapter().get_sequence()
 
     def max_commit_id(self) -> int:
         return self._adapter().get_max_commit_id()

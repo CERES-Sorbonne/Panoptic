@@ -130,8 +130,8 @@ async function apply() {
                 const value: InstancePropertyValue = { propertyId: propId, instanceId: img.id, value: stampValue }
                 instanceValues.push(value)
             } else {
-                const value: ImagePropertyValue = { propertyId: propId, sha1: columnStore.sha1s()[slot], value: stampValue }
-                imageValues.push(value)
+                const contentId = columnStore.contentOf(slot)
+                if (contentId !== null) imageValues.push({ propertyId: propId, contentId, value: stampValue } as ImagePropertyValue)
             }
         }
     }

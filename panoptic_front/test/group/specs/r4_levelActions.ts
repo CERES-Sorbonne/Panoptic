@@ -9,7 +9,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { contextIds, convertClusterGroupResult, levelContext } from '@/core/group/convertGroupResult'
 import { reset } from '../harness/world'
-import { fileRows, subimageRows } from '../harness/stubs/columnStore'
+import { contentIdOf, fileRows, subimageRows } from '../harness/stubs/columnStore'
 
 test('R4.1 levelContext sends the ids of the level', () => {
     const i = levelContext('instance', [1, 2], { groupName: 'g' })
@@ -21,14 +21,14 @@ test('R4.1 levelContext sends the ids of the level', () => {
     assert.deepEqual([contextIds(i), contextIds(f), contextIds(s), contextIds({ instanceIds: [9] })], [[1, 2], [3], [4, 5], [9]])
 })
 
-test('R4.2 sha1 clusters map back to the rows of the level', () => {
+test('R4.2 clusters by content map back to the rows of the level', () => {
     reset()
     fileRows.setSha1s(['a', 'b', 'c'])                 // file ids 1000..1002
     subimageRows.setSha1s(['a', 'a', 'b', 'c'])        // subimages 1000..1003, two on file 'a'
-    const files = convertClusterGroupResult([{ sha1s: ['a', 'c'] }, { sha1s: ['b'] }],
+    const files = convertClusterGroupResult([{ contentIds: [contentIdOf('a'), contentIdOf('c')] }, { contentIds: [contentIdOf('b')] }],
         levelContext('file', [1000, 1001, 1002]))
     assert.deepEqual(files.map(g => Array.from(g.slots)), [[0, 2], [1]])
-    const subs = convertClusterGroupResult([{ sha1s: ['a'] }, { sha1s: ['b', 'c'] }],
+    const subs = convertClusterGroupResult([{ contentIds: [contentIdOf('a')] }, { contentIds: [contentIdOf('b'), contentIdOf('c')] }],
         levelContext('subimage', [1000, 1001, 1002, 1003]))
     assert.deepEqual(subs.map(g => Array.from(g.slots)), [[0, 1], [2, 3]])
 })

@@ -1,5 +1,6 @@
 [
   "atlas",
   "db_update",
+  "jobs",
   "tasks"
 ]

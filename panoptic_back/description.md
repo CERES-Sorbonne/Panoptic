@@ -22,9 +22,8 @@ The following steps involve cloning the directory and are recommended for users 
 To test and modify the backend operation, we provide an already built frontend in the backend html folder.
 * go to the `panoptic-back` folder
 * to install the dependencies
-    - `python setup.py install` to simply use panoptic
-    - `pip install -e .` to develop
-    - `pip install -r requirements.txt` and you have to add `panoptic-back` to the PYTHON_PATH for developping purpose too
+    - `pip install ../panoptic_datadb .` to simply use panoptic
+    - `pip install -e ../panoptic_datadb -e .` (or `pip install -r requirements.txt`) to develop
 * run `python panoptic/main.py`
 
 

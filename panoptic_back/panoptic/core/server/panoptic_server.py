@@ -3,7 +3,7 @@
 Responsibilities:
 - Socket.IO event registration (connect, disconnect, load_project, close_project)
 - Connection-state tracking: sid → connection_id → project_id
-- DbWatcher lifecycle per loaded project
+- data.db changes of each loaded project (its `DataFollower`) → socket db_update
 - sync→async callback bridge for task updates
 - Broadcasts: update_projects, update_plugins, update_users, connection_state, commits, tasks,
   project_progress (the steps of a project open or close, sent to every client)
@@ -18,18 +18,19 @@ import threading
 import time
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Optional
+from typing import Callable, Optional
 
 import anyio
+import msgspec
 
 import socketio
 
 from panoptic.core.databases.panoptic.models import User
 from panoptic.core.databases.panoptic.panoptic_db import DEFAULT_USER_ID
+from panoptic.core.actions.job import job_view
 from panoptic.models.models import TaskState
 from panoptic.core.panoptic.panoptic import Panoptic
 from panoptic.core.project.load_progress import LoadProgress
-from panoptic.core.watcher.db_watcher import DbWatcher, WATCH_PANOPTIC_DB
 from panoptic.config import get_config
 from panoptic.core.plugin.plugin_watcher import PluginWatcher
 
@@ -74,9 +75,8 @@ class PanopticServer:
         self._connection_states:      dict[str, ConnectionState] = {}
         self._connect_id_counter = 0
 
-        # DbWatcher per loaded project (id → watcher) + its asyncio task
-        self._watchers:      dict[str, DbWatcher]          = {}
-        self._watcher_tasks: dict[str, asyncio.Task]       = {}
+        # the unsubscribe call of each loaded project's db_update bridge (id → call)
+        self._follower_unsubs: dict[str, Callable[[], None]] = {}
 
         # PluginWatcher per loaded project (only active with watch_plugins)
         self._plugin_watchers:      dict[str, PluginWatcher] = {}
@@ -164,25 +164,18 @@ class PanopticServer:
         return on_state
 
     async def shutdown(self) -> None:
-        """Tear down all watchers so every data.db reader connection closes before the
-        process exits. Without this, SQLite leaves behind -wal/-shm files."""
-        watcher_ids = list(self._watchers.keys())
-        for id_ in watcher_ids:
-            await self._detach_watcher(id_)
+        """Tear down all watchers and db_update bridges before the process exits, then
+        checkpoint each data.db so SQLite leaves no -wal/-shm files behind."""
+        for id_ in set(self._follower_unsubs) | set(self._plugin_watchers):
+            self._unfollow(id_)
             await self._detach_plugin_watcher(id_)
-        # Final TRUNCATE checkpoint on every still-loaded project's data DB.
-        # The readers are now gone, so the checkpoint will succeed.
+        # a final TRUNCATE checkpoint of every still-loaded project's data.db
         await anyio.to_thread.run_sync(self._checkpoint_all_projects)
 
     def _checkpoint_all_projects(self) -> None:
-        from panoptic.core.databases.layout3.schema import open_data_db
         for project in self._panoptic._loaded_projects.values():
             try:
-                conn = open_data_db(project.data_db_path, create=False)
-                try:
-                    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-                finally:
-                    conn.close()
+                project.conns.checkpoint_data()
             except Exception:
                 logging.exception("WAL checkpoint failed for %s", project.data_db_path)
 
@@ -341,8 +334,8 @@ class PanopticServer:
                 progress.step('watchers')
                 # a project opened outside the server (legacy migration) is wired here
                 self._wire_project(id_, project)
-                if WATCH_PANOPTIC_DB and id_ not in self._watchers:
-                    self._attach_watcher(id_, project.data_db_path)
+                if id_ not in self._follower_unsubs:
+                    self._follow(id_, project)
                 if get_config().watch_plugins and id_ not in self._plugin_watchers:
                     self._attach_plugin_watcher(id_, project)
             progress.done()
@@ -356,11 +349,9 @@ class PanopticServer:
             self._open_progress.pop(id_, None)
 
     def _wire_project(self, id_: str, project) -> None:
-        """Bridge the project's task, commit and plugin events to the clients (once)."""
+        """Bridge the project's task, notification and plugin events to the clients (once)."""
         if project.task_manager._on_update is None:
             project.task_manager._on_update = self._make_task_callback(id_, project)
-        if project._on_commit is None:
-            project._on_commit = self._make_commit_callback(id_, project)
         if project._on_plugins_changed is None:
             project._on_plugins_changed = self._make_plugins_callback(id_)
         if project._on_notifs is None:
@@ -397,7 +388,7 @@ class PanopticServer:
                     progress.done()
                     return
                 progress.step('watchers')
-                await self._detach_watcher(id_)
+                self._unfollow(id_)
                 await self._detach_plugin_watcher(id_)
                 await anyio.to_thread.run_sync(
                     lambda: self._panoptic.close_project(id_, progress))
@@ -411,34 +402,29 @@ class PanopticServer:
     # Watcher management
     # ------------------------------------------------------------------
 
-    def _attach_watcher(self, id_: str, data_db_path) -> None:
-        watcher = DbWatcher(
-            data_db_path=data_db_path,
-            project_id=id_,
-            broadcast_fn=self._broadcast_update,
-        )
-        self._watchers[id_] = watcher
-        task = asyncio.ensure_future(watcher.run())
-        self._watcher_tasks[id_] = task
+    def _follow(self, id_: str, project) -> None:
+        """Send db_update to the project's clients on each change its follower sees."""
+        unsub_data = project.follower.subscribe(self._make_data_change_callback(id_))
+        unsub_vectors = project.vectors_follower.subscribe(self._make_vectors_change_callback(id_, project))
 
-    async def _detach_watcher(self, id_: str) -> None:
-        self._watchers.pop(id_, None)
-        task = self._watcher_tasks.pop(id_, None)
-        if task and not task.done():
-            task.cancel()
-            try:
-                await task
-            except (asyncio.CancelledError, Exception):
-                pass
+        def unsubscribe() -> None:
+            unsub_data()
+            unsub_vectors()
+        self._follower_unsubs[id_] = unsubscribe
+
+    def _unfollow(self, id_: str) -> None:
+        unsubscribe = self._follower_unsubs.pop(id_, None)
+        if unsubscribe is not None:
+            unsubscribe()
 
     def _attach_plugin_watcher(self, id_: str, project) -> None:
-        print(f'[PluginWatcher] _attach_plugin_watcher: project={id_!r}, plugin_keys={[k.id for k in project._plugin_keys]}')
         watcher = PluginWatcher(project)
         for key in project._plugin_keys:
             watcher.watch(key)
         if not watcher._watching:
-            print('[PluginWatcher] no watchable paths found — skipping')
+            logging.info(f"plugin watcher: nothing to watch in project {id_!r}")
             return
+        logging.info(f"plugin watcher: project {id_!r}, plugins {[k.id for k in project._plugin_keys]}")
         self._plugin_watchers[id_] = watcher
         task = asyncio.ensure_future(watcher.run())
         self._plugin_watcher_tasks[id_] = task
@@ -457,11 +443,13 @@ class PanopticServer:
     # Async broadcast helpers
     # ------------------------------------------------------------------
 
-    async def _broadcast_update(self, id_: str, sequence: int) -> None:
+    async def _broadcast_update(self, id_: str, change) -> None:
         sids = self._get_project_sids(id_)
         if not sids:
             return
-        await self._sio.emit('db_update', {'project_id': id_, 'sequence': sequence}, to=sids)
+        await self._sio.emit('db_update', {'project_id': id_, 'sequence': change.sequence,
+                                           'reset': change.reset, 'rewritten': change.rewritten},
+                             to=sids)
 
     async def _emit_update_projects(self, sids: list[str] = None) -> None:
         await self._sio.emit('update_projects', to=sids)
@@ -531,11 +519,16 @@ class PanopticServer:
                 'project_id': id_,
                 'tasks': [s.model_dump(mode='json') for s in states],
             }
+            jobs = {
+                'project_id': id_,
+                'jobs': [job_view(t) for t in project.task_manager.get_tasks() if t.job.listed],
+            }
 
             async def _emit() -> None:
                 sids = server._get_project_sids(id_)
                 if sids:
                     await sio.emit('tasks', payload, to=sids)
+                    await sio.emit('jobs', jobs, to=sids)
                     if plugin_task_finished:
                         await sio.emit('plugins_info', {'project_id': id_}, to=sids)
                     if atlas_task_finished:
@@ -592,23 +585,32 @@ class PanopticServer:
 
         return on_plugins_changed
 
-    def _make_commit_callback(self, id_: str, project):
-        """Return a sync callable that bridges commit events into the event loop.
-
-        Reads the current sequence synchronously (one SELECT) in the write thread,
-        then schedules _broadcast_update on the event loop.
-        """
+    def _make_vectors_change_callback(self, id_: str, project):
+        """Return a callable (run from any thread) that sends the project's vector types
+        (`vector_types`, the shape of GET /vector_types) on each `VectorsChange`."""
         loop = self._loop
 
-        def on_commit() -> None:
-            sequence = project.get_next_sequence()
-            loop.call_soon_threadsafe(
-                lambda seq=sequence: asyncio.ensure_future(
-                    self._broadcast_update(id_, seq)
-                )
-            )
+        def on_change(_change) -> None:
+            types = msgspec.to_builtins(project.get_vector_types())
 
-        return on_commit
+            async def _emit() -> None:
+                sids = self._get_project_sids(id_)
+                if sids:
+                    await self._sio.emit('vector_types', types, to=sids)
+            loop.call_soon_threadsafe(lambda: asyncio.ensure_future(_emit()))
+
+        return on_change
+
+    def _make_data_change_callback(self, id_: str):
+        """Return a callable (run from any thread) that schedules the db_update broadcast of a
+        `DataChange` on the event loop."""
+        loop = self._loop
+
+        def on_change(change) -> None:
+            loop.call_soon_threadsafe(
+                lambda: asyncio.ensure_future(self._broadcast_update(id_, change)))
+
+        return on_change
 
     # ------------------------------------------------------------------
     # Helpers

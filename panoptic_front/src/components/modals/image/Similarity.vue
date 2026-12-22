@@ -27,7 +27,7 @@ const data = useDataStore()
 const project = useProjectStore()
 const tabStore = useTabStore()
 // Instance or file rows (the modal provides the level): the query names the shown row at
-// that level and the sha1 results land on that level's rows.
+// that level and the results (by content) land on that level's rows.
 const rowKind = useRowKind()
 const col = useRowColumnStore()
 
@@ -69,7 +69,7 @@ const slotScore = markRaw(new Map<number, number>())
 let scoreMeta: ScoreMeta | null = null
 const hasResult = ref(false)
 
-// What the scroller renders: one cell per sha1 (the results are sha1-based, so several
+// What the scroller renders: one cell per content (the results are by content, so several
 // instances of the same image collapse into one cell, as the tree scroller's piles did).
 const instances = shallowRef<Instance[]>([])
 const scores = shallowRef<Record<number, number>>({})
@@ -86,10 +86,9 @@ const scoreInterval: Reactive<ScoreInterval> = reactive({
 
 const properties = computed(() => Object.keys(props.visibleProperties).map(k => data.properties[k]))
 
-// Build the slot list + per-slot scores from a raw search result. The sha1
+// Build the slot list + per-slot scores from a raw search result. The content
 // path does a single pass over the column-store arrays (O(slotCount)) instead
-// of one full scan per sha1 (getInstancesBySha1), so it scales to far larger
-// result sets.
+// of one lookup per content, so it scales to far larger result sets.
 function processResult(res: ActionResult) {
     if (!res || !res.groups || !res.groups.length) return
     const group = res.groups[0]
@@ -107,19 +106,19 @@ function processResult(res: ActionResult) {
             if (hasScores) slotScore.set(s, group.scores.values[i])
         }
     } else {
-        const resultSha1s = group.sha1s ?? []
-        const sha1ToScore = new Map<string, number>()
-        for (let i = 0; i < resultSha1s.length; i++) {
-            sha1ToScore.set(resultSha1s[i], hasScores ? group.scores.values[i] : 0)
+        const resultContents = group.contentIds ?? []
+        const contentToScore = new Map<number, number>()
+        for (let i = 0; i < resultContents.length; i++) {
+            contentToScore.set(resultContents[i], hasScores ? group.scores.values[i] : 0)
         }
-        const allSha1 = col.sha1s()
+        const contents = col.contentIds()
         const deleted = col.deletedMask()
         const n = col.slotCount()
         for (let s = 0; s < n; s++) {
             if (deleted[s]) continue
-            const sha1 = allSha1[s]
-            if (sha1 === null) continue
-            const score = sha1ToScore.get(sha1)
+            const c = contents[s]
+            if (c <= 0) continue
+            const score = contentToScore.get(c)
             if (score === undefined) continue
             slots.push(s)
             if (hasScores) slotScore.set(s, score)
@@ -178,30 +177,30 @@ function updateResults() {
         })
     }
 
-    // Collapse to one cell per sha1, keeping the (score-ordered) first slot as the
+    // Collapse to one cell per content, keeping the (score-ordered) first slot as the
     // representative. `piles` carries the instances each cell stands for, so selecting a
     // cell selects them all and the count badge shows how many.
     const ids = col.instanceIds()
-    const sha1s = col.sha1s()
+    const contents = col.contentIds()
     const list: Instance[] = []
     const nextScores: Record<number, number> = {}
     const nextPiles: Record<number, number[]> = {}
     const every: number[] = []
-    const repBySha1 = new Map<string, number>()
+    const repByContent = new Map<number, number>()
 
     for (const slot of slots) {
         const id = ids[slot]
         if (id === undefined) continue
         every.push(id)
-        const sha1 = sha1s[slot]
-        const rep = sha1 != null ? repBySha1.get(sha1) : undefined
+        const c = contents[slot]
+        const rep = c > 0 ? repByContent.get(c) : undefined
         if (rep !== undefined) {
             nextPiles[rep].push(id)
             continue
         }
-        if (sha1 != null) repBySha1.set(sha1, id)
+        if (c > 0) repByContent.set(c, id)
         nextPiles[id] = [id]
-        list.push({ id, imageUrl: data.baseImgUrl + 'by_size/' + sha1 })
+        list.push({ id, imageUrl: data.baseImgUrl + 'by_size/' + c })
         const score = slotScore.get(slot)
         if (score !== undefined) nextScores[id] = formatScore(score)
     }

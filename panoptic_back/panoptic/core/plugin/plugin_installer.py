@@ -8,6 +8,7 @@ import tempfile
 import zipfile
 from importlib import metadata, util
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import requests
 
@@ -21,6 +22,14 @@ SOURCE_PATH = 'path'
 # Minimum versions for known pip plugins that work with this panoptic.
 # A pre-release bound also lets pip pick pre-releases, which it skips otherwise.
 PIP_MIN_VERSIONS = {'panopticml': '1.0.0rc2'}
+
+# Address of the default branch's zip, after the repository's own. Every host reads HEAD as it.
+GIT_ARCHIVES = {
+    'github.com': '/archive/HEAD.zip',
+    'gitlab.com': '/-/archive/HEAD/archive.zip',
+    'bitbucket.org': '/get/HEAD.zip',
+}
+DOWNLOAD_TIMEOUT = 30   # seconds without an answer or a new byte
 
 
 class CudaTorchUpgradeError(ValueError):
@@ -74,36 +83,66 @@ class PluginInstaller:
         return str(Path(str(dist.locate_file(''))) / name)
 
     def install_from_git(self, url: str, name: str = None) -> str:
-        """Download zip from GitHub/GitLab/Bitbucket, extract, install requirements.txt."""
-        plugin_name = name or url.rstrip('/').split('/')[-1].removesuffix('.git')
+        """Install the default branch of a GitHub/GitLab/Bitbucket repository, with its
+        requirements.txt. The files already installed are replaced only once the new ones are
+        there, and put back when the requirements do not install."""
+        plugin_name = name or url.strip().rstrip('/').split('/')[-1].removesuffix('.git')
+        if plugin_name in ('', '.', '..') or '/' in plugin_name or '\\' in plugin_name:
+            raise ValueError(f"Invalid plugin name {plugin_name!r}: it is used as a folder name")
         install_path = self.plugins_dir / plugin_name
-
         zip_url = self._zip_url(url)
 
-        if install_path.exists():
-            shutil.rmtree(install_path)
-        install_path.mkdir(parents=True)
+        # next to the plugins, so the folders are moved and not copied
+        with tempfile.TemporaryDirectory(dir=self.plugins_dir, prefix='.install-',
+                                         ignore_cleanup_errors=True) as tmp:
+            zip_path = Path(tmp) / 'repo.zip'
+            self._download(zip_url, zip_path, url)
+            root = self._extract(zip_path, Path(tmp) / 'repo', url)
 
-        with tempfile.TemporaryDirectory() as tmp:
-            zip_path = os.path.join(tmp, 'repo.zip')
-            response = requests.get(zip_url, stream=True)
-            response.raise_for_status()
-            with open(zip_path, 'wb') as f:
-                shutil.copyfileobj(response.raw, f)
-
-            with zipfile.ZipFile(zip_path, 'r') as zf:
-                root = zf.namelist()[0]
-                zf.extractall(str(install_path))
-
-            # flatten the top-level subfolder that zip archives include
-            root_dir = install_path / root
-            if root_dir.is_dir():
-                for item in root_dir.iterdir():
-                    shutil.move(str(item), str(install_path / item.name))
-                root_dir.rmdir()
-
-        self._install_requirements(install_path)
+            old = Path(tmp) / 'old'
+            replaced = install_path.exists()
+            if replaced:
+                shutil.move(str(install_path), str(old))
+            try:
+                shutil.move(str(root), str(install_path))
+                self._install_requirements(install_path)
+            except BaseException:
+                shutil.rmtree(install_path, ignore_errors=True)
+                if replaced:
+                    shutil.move(str(old), str(install_path))
+                raise
         return str(install_path)
+
+    @staticmethod
+    def _download(zip_url: str, dest: Path, repo_url: str) -> None:
+        """Save the archive of `repo_url`. Raises ValueError with the reason when it cannot."""
+        try:
+            with requests.get(zip_url, stream=True, timeout=DOWNLOAD_TIMEOUT) as response:
+                if response.status_code in (401, 403, 404):
+                    raise ValueError(f"Repository {repo_url} not found, or private "
+                                     f"(HTTP {response.status_code})")
+                response.raise_for_status()
+                with open(dest, 'wb') as f:
+                    for chunk in response.iter_content(1 << 16):
+                        f.write(chunk)
+        except requests.RequestException as e:
+            raise ValueError(f"Could not download {repo_url}: {e}") from e
+
+    @staticmethod
+    def _extract(zip_path: Path, dest: Path, repo_url: str) -> Path:
+        """Extract the archive into `dest` and return the one folder it holds, the repository.
+        `extractall` keeps every entry inside `dest`, whatever its name."""
+        try:
+            with zipfile.ZipFile(zip_path) as zf:
+                zf.extractall(dest)
+        except zipfile.BadZipFile as e:
+            raise ValueError(f"The answer of {repo_url} is not a zip archive: is it a public "
+                             f"repository?") from e
+        items = list(dest.iterdir())
+        root = items[0] if len(items) == 1 and items[0].is_dir() else dest
+        if not (root / '__init__.py').is_file():
+            raise ValueError(f"{repo_url} is not a plugin: no __init__.py at its root")
+        return root
 
     def install_from_path(self, path: str) -> str:
         """Install requirements.txt for a local plugin directory."""
@@ -193,11 +232,20 @@ class PluginInstaller:
 
     @staticmethod
     def _zip_url(git_url: str) -> str:
-        base = git_url.split('.git')[0].rstrip('/')
-        if 'github.com' in git_url:
-            return base + '/archive/refs/heads/main.zip'
-        if 'gitlab.com' in git_url:
-            return base + '/-/archive/main/main.zip'
-        if 'bitbucket.org' in git_url:
-            return base + '/get/main.zip'
-        raise ValueError(f"Unsupported git host in URL: {git_url!r}")
+        """The archive of the default branch (`HEAD`) of a repository, from its web, clone or
+        ssh (`git@host:owner/repo.git`) address."""
+        url = git_url.strip()
+        ssh = re.fullmatch(r'(?:ssh://)?git@([^:/]+)[:/](.+)', url)
+        if ssh:
+            url = f'https://{ssh.group(1)}/{ssh.group(2)}'
+        elif '://' not in url:
+            url = f'https://{url}'
+        parts = urlsplit(url)
+        host = (parts.hostname or '').removeprefix('www.')
+        path = parts.path.strip('/').removesuffix('.git')
+        archive = GIT_ARCHIVES.get(host)
+        if archive is None:
+            raise ValueError(f"Unsupported git host in URL: {git_url!r}")
+        if path.count('/') < 1:
+            raise ValueError(f"Not a repository URL: {git_url!r}")
+        return f'https://{host}/{path}{archive}'

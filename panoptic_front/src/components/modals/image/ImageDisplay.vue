@@ -93,23 +93,23 @@ function onPointerUp() {
 
 // An instance with several images: which one is shown (0 = its cover).
 const rows = computed(() => rowStore(props.instance.rowKind ?? 'instance'))
-const hashes = computed(() => {
+const images = computed(() => {
     rows.value.imagesVersion
     const slot = rows.value.slotMap.get(props.instance.id)
     return slot === undefined ? [] : rows.value.imagesOf(slot)
 })
 const imageIndex = ref(0)
-const shownSha1 = computed(() => hashes.value.length > 1 ? hashes.value[imageIndex.value] : undefined)
+const shownContent = computed(() => images.value.length > 1 ? images.value[imageIndex.value] : undefined)
 
 function showImage(i: number) {
-    const n = hashes.value.length
+    const n = images.value.length
     if (n < 2) return
     imageIndex.value = (i + n) % n
     resetZoom()
 }
 
 watch(() => props.instance.id, () => { imageIndex.value = 0; resetZoom() })
-watch(() => hashes.value.length, n => { if (imageIndex.value >= n) imageIndex.value = 0 })
+watch(() => images.value.length, n => { if (imageIndex.value >= n) imageIndex.value = 0 })
 </script>
 
 <template>
@@ -119,21 +119,21 @@ watch(() => hashes.value.length, n => { if (imageIndex.value >= n) imageIndex.va
             @pointerdown="onPointerDown" @pointermove="onPointerMove" @pointerup="onPointerUp"
             @pointercancel="onPointerUp" @dragstart.prevent>
             <Zoomable :image="props.instance">
-                <CenteredImage :instance-id="props.instance.id" :sha1="shownSha1" :width="boxWidth" :height="boxHeight" no-click />
+                <CenteredImage :instance-id="props.instance.id" :content-id="shownContent" :width="boxWidth" :height="boxHeight" no-click />
             </Zoomable>
         </div>
         <template v-if="props.canNavigate">
             <div class="arrow left" @click="prevImage"><i class="bi bi-arrow-left"></i></div>
             <div class="arrow right" @click="nextImage"><i class="bi bi-arrow-right"></i></div>
         </template>
-        <div v-if="hashes.length > 1" class="instance-images d-flex align-items-center">
+        <div v-if="images.length > 1" class="instance-images d-flex align-items-center">
             <wTT message="modals.image.prev_instance_image">
                 <div class="zoom-btn" @click="showImage(imageIndex - 1)"><i class="bi bi-chevron-left"></i></div>
             </wTT>
-            <div v-for="(h, i) in hashes" :key="i" class="thumb" :class="{ active: i === imageIndex }" @click="showImage(i)">
-                <CenteredImage :instance-id="props.instance.id" :sha1="h" :width="36" :height="36" :cover="true" no-click />
+            <div v-for="(h, i) in images" :key="i" class="thumb" :class="{ active: i === imageIndex }" @click="showImage(i)">
+                <CenteredImage :instance-id="props.instance.id" :content-id="h" :width="36" :height="36" :cover="true" no-click />
             </div>
-            <span class="num count">{{ imageIndex + 1 }}/{{ hashes.length }}</span>
+            <span class="num count">{{ imageIndex + 1 }}/{{ images.length }}</span>
             <wTT message="modals.image.next_instance_image">
                 <div class="zoom-btn" @click="showImage(imageIndex + 1)"><i class="bi bi-chevron-right"></i></div>
             </wTT>

@@ -8,6 +8,8 @@ import msgspec.toml
 DEFAULT_DB = os.path.join('~', '.panoptic', 'panoptic.db')
 DEFAULT_CONFIG = os.path.join('~', '.panoptic', 'panoptic_config.toml')
 DEFAULT_PORT = 8000
+#: only this machine: the server has no login
+DEFAULT_HOST = '127.0.0.1'
 
 
 class ConfigError(Exception):
@@ -22,7 +24,8 @@ class DataPath(msgspec.Struct, forbid_unknown_fields=True):
 class PanopticConfig(msgspec.Struct, forbid_unknown_fields=True, kw_only=True):
     db: str = DEFAULT_DB
     port: int = DEFAULT_PORT
-    host: str | None = None
+    host: str = DEFAULT_HOST
+    allowed_origins: list[str] = []
     gzip: bool | None = None
     watch_plugins: bool = False
     data_paths: list[DataPath] = []
@@ -35,6 +38,18 @@ def resolve_db(path: str, base: str | None = None) -> str:
     if os.path.isdir(path):
         path = os.path.join(path, 'panoptic.db')
     return path
+
+
+def _check_origins(origins: list[str]) -> list[str]:
+    """Origins as browsers send them: scheme://host[:port], lower case, without a final slash."""
+    checked = []
+    for origin in origins:
+        origin = origin.strip().rstrip('/').lower()
+        scheme, _, netloc = origin.partition('://')
+        if not scheme or not netloc or '/' in netloc or '*' in netloc:
+            raise ConfigError(f"allowed_origins: {origin!r} must look like https://example.org:8000")
+        checked.append(origin)
+    return checked
 
 
 def _read_file(path: str) -> PanopticConfig:
@@ -56,6 +71,8 @@ def _read_file(path: str) -> PanopticConfig:
 def _apply_env(config: PanopticConfig, env) -> None:
     if env.get('PANOPTIC_DB'):
         config.db = resolve_db(env['PANOPTIC_DB'])
+    elif env.get('PANOPTIC_DATA_DIR'):
+        config.db = os.path.join(os.path.abspath(os.path.expanduser(env['PANOPTIC_DATA_DIR'])), 'panoptic.db')
     if env.get('PANOPTIC_PORT'):
         try:
             config.port = int(env['PANOPTIC_PORT'])
@@ -63,13 +80,15 @@ def _apply_env(config: PanopticConfig, env) -> None:
             raise ConfigError(f"PANOPTIC_PORT must be an integer, got {env['PANOPTIC_PORT']!r}")
     if env.get('PANOPTIC_HOST'):
         config.host = env['PANOPTIC_HOST']
+    if env.get('PANOPTIC_ALLOWED_ORIGINS'):
+        config.allowed_origins = [o for o in env['PANOPTIC_ALLOWED_ORIGINS'].split(',') if o.strip()]
     if env.get('PANOPTIC_WATCH_PLUGINS'):
         config.watch_plugins = env['PANOPTIC_WATCH_PLUGINS'] == '1'
     if config.gzip is None:
         config.gzip = bool(env.get('PANOPTIC_REMOTE'))
 
 
-def load_config(path: str | None = None, db: str | None = None, env=None) -> PanopticConfig:
+def load_config(path: str | None = None, db: str | None = None, env=None, host: str | None = None) -> PanopticConfig:
     env = os.environ if env is None else env
     path = path or env.get('PANOPTIC_CONFIG')
     if not path and os.path.isfile(os.path.expanduser(DEFAULT_CONFIG)):
@@ -80,6 +99,9 @@ def load_config(path: str | None = None, db: str | None = None, env=None) -> Pan
     _apply_env(config, env)
     if db:
         config.db = resolve_db(db)
+    if host:
+        config.host = host
+    config.allowed_origins = _check_origins(config.allowed_origins)
     return config
 
 

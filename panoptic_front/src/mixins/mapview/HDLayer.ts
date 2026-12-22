@@ -123,13 +123,13 @@ export class HDLayer {
         })
     }
 
-    private getResolutionUrl(sha1: string): string {
+    private getResolutionUrl(contentId: number): string {
         const resolution = this.zoomRef.value > 7 ? 'large' : 'medium'
-        return `${this.baseImgUrl}${resolution}/${sha1}`
+        return `${this.baseImgUrl}${resolution}/${contentId}`
     }
 
     private createImage(p: PointData) {
-        const url = this.getResolutionUrl(p.sha1)
+        const url = this.getResolutionUrl(p.contentId)
         if (this.textureCache.has(url)) {
             this.setupMesh(p, this.textureCache.get(url)!)
         } else {

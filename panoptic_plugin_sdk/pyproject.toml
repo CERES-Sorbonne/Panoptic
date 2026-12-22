@@ -11,6 +11,7 @@ license = { text = "MPL-2.0" }
 dependencies = [
     "websockets>=13",
     "pydantic>=2",
+    "panoptic-datadb>=1.0.0,<2",
 ]
 
 [project.optional-dependencies]
@@ -27,6 +28,10 @@ dev = [
     "pytest>=8",
     "numpy>=1.24",
 ]
+
+[tool.uv.sources]
+# the data.db engine, shared with the backend
+panoptic-datadb = { path = "../panoptic_datadb", editable = true }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -29,7 +29,6 @@ export interface DbCommit {
     emptyTags?: number[]
     emptyInstanceValues?: InstancePropertyValue[]
     emptyImageValues?: ImagePropertyValue[]
-    emptyFileValues?: FilePropertyValue[]
 
     instances?: RawInstance[]
     propertyGroups?: PropertyGroup[]

@@ -71,6 +71,10 @@ function onShow() {
     if (scope.value === 'all') loadAll()
 }
 
+watch(() => data.historyRewritten, () => {
+    if (scope.value === 'all') loadAll()
+})
+
 function formatTime(ts: string) {
     return new Date(ts).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
 }

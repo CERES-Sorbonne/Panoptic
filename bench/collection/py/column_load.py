@@ -6,10 +6,10 @@ code is imported as is, only `Project` is stubbed (the routes use `get_propertie
   (/instances/base), their whole response body iterated as Starlette does it (sync generator
   in the threadpool), so SQLite read + per-row Python lists + msgspec/orjson encode. Not HTTP.
 - `sqlite`: the route's query alone through the same reader, rows fetched in 10k batches.
-- `reader/open`: opening + closing a reader (layout 3 connection and `Adapter`, as
+- `reader/open`: opening + closing a reader (data.db connection and `Adapter`, as
   `Project._data_reader`), which every route call and every `sqlite` timing pays once.
 
-    panoptic_back/.venv/bin/python py/column_load.py --create=<data.db>   empty layout 3 data.db
+    panoptic_back/.venv/bin/python py/column_load.py --create=<data.db>   empty data.db
     panoptic_back/.venv/bin/python py/column_load.py --db=<data.db> [--dump=<dir>] [--reps=5]
 
 `--dump` writes each route's body to <dir>/stream-<name>.ndjson with a manifest, so
@@ -29,13 +29,13 @@ def arg(name, default=None):
     return next((a[len(p):] for a in sys.argv[1:] if a.startswith(p)), default)
 
 
-from panoptic.core.databases.layout3.schema import open_data_db  # noqa: E402
+from panoptic_datadb.schema import open_data_db  # noqa: E402
 
 if arg('create'):
     open_data_db(arg('create')).close()
     sys.exit(0)
 
-from panoptic.core.databases.layout3.adapter import Adapter  # noqa: E402
+from panoptic.core.databases.datadb.api import Adapter  # noqa: E402
 from panoptic.routes.project_routes import get_property_column, stream_instances_base  # noqa: E402
 
 DB = arg('db')
@@ -128,7 +128,7 @@ def main():
     for p in props:
         if ONLY and ONLY not in p.name:
             continue
-        side = 'image' if p.mode == 'sha1' else 'instance'   # API mode 'sha1' = layout 3 'image'
+        side = 'image' if p.mode == 'sha1' else 'instance'   # API mode 'sha1' = stored mode 'file'
         sql = (f'SELECT {side}_id, tag_id FROM {side}_tag_values WHERE property_id = ?' if p.dtype == 'multi_tags'
                else f'SELECT {side}_id, value FROM {side}_values WHERE property_id = ?')
         rows, t = timed(reps, lambda: scan(sql, (p.id,)))

@@ -40,11 +40,11 @@ Platform requirements:
 - **SQLite 3.37 or later**, for `STRICT` tables (`RETURNING`, used in §7, needs 3.35). The
   backend and the plugin API must check `sqlite_version()` when they open `data.db` and refuse
   an older library with a clear error.
-- **Layout version.** `PRAGMA user_version` holds the layout version, 8. The backend upgrades an
-  older layout in place when it opens it (`upgrade.py`, `schema.upgrade_*`; never on a read-only
-  connection), and migrates the data DB of an older Panoptic (`migrate.py`), keeping every
-  instance and id. Otherwise the backend and the plugin API must refuse a `data.db` with another
-  version. A `data.db` with version 0 and no tables is new and gets created.
+- **Layout version.** `PRAGMA user_version` holds the layout version, 8. The backend migrates the
+  v2 data DB of an older Panoptic (`migrate.py`), keeping every instance and id. Otherwise the
+  backend and the plugin API must refuse a `data.db` with another version. Objects added to
+  layout 8 after its first files (`schema.ADDED_TO_LAYOUT_8`) are added at open, never on a
+  read-only connection. A `data.db` with version 0 and no tables is new and gets created.
 
 ## 2. Performance points
 
@@ -132,10 +132,15 @@ Set by every connection, the backend's and the plugin API's, since SQLite does n
 PRAGMA busy_timeout = 30000;  -- ms, set first; a writer waits for the lock instead of failing
                               -- (§7 rule 6): an undo of a large import holds it for seconds
 PRAGMA synchronous = NORMAL;
-PRAGMA mmap_size = 1073741824;
 PRAGMA temp_store = MEMORY;
+PRAGMA checkpoint_fullfsync = ON;        -- macOS: a checkpoint survives a power cut
+PRAGMA journal_size_limit = 67108864;    -- the -wal file shrinks back to 64 MiB after a peak
+PRAGMA mmap_size = 1073741824;
 PRAGMA cache_size = -65536;   -- 64 MiB: large writes re-read evicted index pages
 ```
+
+The first five are what the backend sets on every connection of every project file (media.db,
+vectors.db, project.db too); the last two are data.db's own.
 
 `foreign_keys` stays off: the schema declares no foreign keys. The `→ table.id` comments name
 the references, and the writers keep them true by the rules of §7 (owned rows, deletes).
@@ -184,7 +189,7 @@ CREATE TABLE files (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   folder_id INTEGER NOT NULL,         -- → folders.id
   content_id INTEGER NOT NULL,        -- → contents.id
-  name  TEXT,                        -- NULL only in a dead row backfilled from a pre-8 history
+  name  TEXT,                        -- NULL only in a dead row backfilled from a migrated history
                                       -- whose key a later row took (ensure_dead_rows)
   size  INTEGER NOT NULL,             -- size and mtime as of the last hash
   mtime INTEGER NOT NULL,             -- unix ms
@@ -351,6 +356,14 @@ INSERT INTO baseline (horizon, pending) VALUES (0, NULL);
 CREATE TRIGGER baseline_one_row BEFORE INSERT ON baseline WHEN (SELECT count(*) FROM baseline) > 0
 BEGIN SELECT RAISE(ABORT, 'baseline holds one row'); END;
 
+CREATE TABLE erasure (               -- one row: what erases did (layout §7)
+  horizon INTEGER NOT NULL,          -- a client whose last sequence is below it must reload
+  count   INTEGER NOT NULL           -- moves on every erase that removes or rewrites log or commit rows
+) STRICT;
+INSERT INTO erasure (horizon, count) VALUES (0, 0);
+CREATE TRIGGER erasure_one_row BEFORE INSERT ON erasure WHEN (SELECT count(*) FROM erasure) > 0
+BEGIN SELECT RAISE(ABORT, 'erasure holds one row'); END;
+
 -- User values on contents (subcontents included) and instances; files take no user values.
 -- Property first in the key: one column = one contiguous range of one B-tree.
 CREATE TABLE content_values (
@@ -463,7 +476,7 @@ CREATE INDEX instance_tag_values_dead ON instance_tag_values(sequence) WHERE del
     cells are in `content_values` / `content_tag_values`, one definition per property (name,
     type, tag list, group). A value set on a subcontent is not a value of its parent, and the
     reverse. Content ids are one id space: a subcontent's id comes from `reserve_ids` on
-    `contents` (a root content's from the register, by hash), so the engine, `media.db` vectors
+    `contents` (a root content's from the register, by hash), so the engine, `vectors.db`
     and the plugin API name both the same way. File system properties (width, height, format,
     EXIF) take cells on root contents only.
   - **Parent.** A subcontent hangs off one parent: a root content or another subcontent (a face
@@ -494,7 +507,7 @@ CREATE INDEX instance_tag_values_dead ON instance_tag_values(sequence) WHERE del
   - **Detections** are written as values: a detector creates subcontents with a label and sets
     a `weighted_multi_tags` property on them (class and confidence, below).
   - No thumbnails are stored for subcontents. The front crops the root's thumbnail, and a large
-    preview crops the original on demand. Vectors live in `media.db`, keyed by content id
+    preview crops the original on demand. Vectors live in `vectors.db`, keyed by content id
     (note 02 §2).
   - Totals of a content over its subcontents (count, union of their tags per property) are
     derived columns in the engine, never copied into the content's values: a tag set on the
@@ -580,8 +593,8 @@ CREATE INDEX instance_tag_values_dead ON instance_tag_values(sequence) WHERE del
   Everything else is written through commits.
 - **Deletes and erases.** A **delete** is an `op` 3 in a commit: undoable, and the object keeps
   its row (dead), its id, its keys and its history. Removing anything from the project, by any
-  action, is a delete. An **erase** removes the row, its log rows, the rows that hang on it and
-  its media for good, outside commits, and leaves no record: an erased object is forgotten
+  action, is a delete. An **erase** removes the row, its log rows and the rows that hang on it
+  for good, outside commits, and leaves no record: an erased object is forgotten
   (below, dead rows). Only compaction, *erase deleted* and *erase commit* erase (§7 rule 11).
   A deleted row takes the rows it owns with it (§3, table ids). Every delete is undoable:
   values, properties, property groups, tags, tag lists, subcontents, instances, files, folders,
@@ -611,7 +624,7 @@ CREATE INDEX instance_tag_values_dead ON instance_tag_values(sequence) WHERE del
     (an import undone) does not delete instances: it leaves the content out of their lists
     (replay order, below), and an instance may stay alive with an empty list until the
     content comes back. The content's thumbnails
-    and vectors in `media.db` stay until it is erased, so an undone delete finds them. A scan
+    in `media.db` and vectors in `vectors.db` stay until it is erased, so an undone delete finds them. A scan
     that finds a deleted content again (same hash, any place) leaves it out and reports it:
     only undo or redo brings it back. Once erased, its hash is free, and a scan creates the
     picture under a new id.
@@ -707,21 +720,22 @@ CREATE INDEX instance_tag_values_dead ON instance_tag_values(sequence) WHERE del
   - **Ids stay taken.** Every id that has a log row has a base row, alive or dead, so the
     primary key alone refuses its reuse (§7 rule 4); an erased id has neither: the AUTOINCREMENT counter keeps
     it from being handed out again, and a create that names it takes it (§7 rule 4). A create whose commit hides it from the
-    start (its folder, parent or list dead) writes its dead row. Upgrading a layout 7 file, and a
-    migration, backfill a dead row for each logged id without one (`ensure_dead_rows`), from its
-    last alive state, with `sequence` 0. Ids freed before layout 8 left no trace and stay
-    creatable.
+    start (its folder, parent or list dead) writes its dead row. A migration backfills a dead row for each logged id without one
+    (`ensure_dead_rows`), from its last alive state, with `sequence` 0.
   - **Owned cells.** A cell that dies on its own (a clear, a tag removed from a list) is a dead
     row. A cell whose owner dies is removed: the owner's dead row stands for it (§3, table ids).
     Dead cells are erased at project open and below the fronts' sequence (§7 readers rule 4);
     dead entity rows never are.
-  - **Erase forgets.** The row is removed with its log rows, the rows that hang on it (values,
+  - **Erase forgets.** Every erase returns the ids of the contents it erased (`Compacted`,
+    `Erased`): data.db touches no other file, and the project drops their images and vectors
+    (`Project._drop_contents`; project.db's `erase_pending` flag covers a stop in between).
+    The row is removed with its log rows, the rows that hang on it (values,
     tag cells, a content's `content_zones` row, an instance's `instance_files`, its own
-    `hidden_links`) and its media. Its keys (file and folder location, instance key, hash) are free: the same picture
+    `hidden_links`). Its keys (file and folder location, instance key, hash) are free: the same picture
     found again gets a new id. Its id is not handed out again only because the AUTOINCREMENT
     counter (`sqlite_sequence`) never goes back; nothing lowers it (the erase raises it to the
     id if it lay below). A compaction fold of an entity never created at H (its creation undone)
-    is an erase too. NULL keys remain only in dead rows backfilled from a layout 7 history whose
+    is an erase too. NULL keys remain only in dead rows backfilled from a migrated history whose
     key a later row already took (`ensure_dead_rows`, the resolver's `_dead_rows`).
   - **Erase cascades by reference** (every erase path: the fold of a never-created entity,
     `erase_deleted`, `erase_commit`). What refers to an erased object goes with it or forgets
@@ -769,8 +783,7 @@ pass for a real table.
 Not listed: `instance_files`
 (part of its instance: logged in the instance's row, synced through `instances.sequence`, gone
 with the instance's death), `commits`, `entity_log` and `sequence` (not delta-synced). `contents` (14) is logged like any
-object (§3, history). 6, 7, 8 and 15 are retired (tables of older layouts, whose log rows the
-upgrades rewrite): never reuse them. `content_zones` has no table id: it is a register, never logged
+object (§3, history). 6, 7, 8 and 15 are retired (tables of older layouts): never reuse them. `content_zones` has no table id: it is a register, never logged
 nor in the delta (§3 notes, subcontents).
 
 **One rule for owned rows: a row's dead row stands for every row it owns.** The writer removes
@@ -802,7 +815,7 @@ SQLite has to update the indexes). The resolver keeps hidden rows resolved like 
 - **The delta.** A front drops a dead tag's cells (the tag's dead row). `tags.born` is the sequence
   a tag was created or last came back at (a rename keeps it): `changes_since` also returns the
   cells of the tags born in the window. A `tag` cell that holds a dead tag reads as NULL (emptied).
-- **Vacuum.** Hidden rows take disk space until `vacuum` (layout3/vacuum.py) removes the rows of
+- **Vacuum.** Hidden rows take disk space until `vacuum` (datadb/vacuum.py) removes the rows of
   every dead tag, with no sequence, and puts each such tag in
   `vacuumed_tags`. If a vacuumed tag comes back, the resolver rebuilds its rows from the log,
   as above. Compaction ends with a vacuum, and a fold that erases the log rows of a hidden
@@ -916,6 +929,63 @@ keys through `entity_log_commit`, then resolves each entity.
 - Listing every row of one huge commit is slower without a rowid: 300 ms for 1M rows,
   against 92 ms. The undo path does not pay it, since it needs only the keys, which
   `entity_log_commit` covers.
+
+### Large operations
+
+Python `sqlite3` through the engine (`Writer`, `compaction.compact`) on the bench's 1M db
+(1M contents, files and instances, seven values each: 1.36 GB, 12.5M log rows). Apple M4 Pro,
+64 GB, SQLite 3.50.4. Median of 3 runs. To reproduce:
+
+    panoptic_back/.venv/bin/python bench/collection/py/datadb_bench.py --n=1000000 \
+        --only=subcontents,history,contention --work=<dir>
+
+**Delete of a 1M-subcontent detector run** (B13): one subcontent per content, then one commit
+deleting all of them (one dead row each), then undo and redo of that commit.
+
+| step | time | peak WAL | `entity_log` rows added | data.db after (before: 1.52 GB) |
+|---|---:|---:|---:|---:|
+| delete, one commit | 9.8 s | 149 MB | 1,000,000 | 1.56 GB |
+| undo | 8.0 s | 39 MB | 0 | 1.56 GB |
+| redo | 5.5 s | 38 MB | 0 | 1.56 GB |
+
+- Each delete adds 1M log rows and about 46 MB to the file; undo and redo add no log row.
+- Creating subcontents in one commit is linear in their number: 1000 take 0.02 s, 4000
+  0.06 s, 16,000 0.25 s, 64,000 1.04 s (a fresh file, one root per subcontent). The bench
+  creates the 1M run as a group of 1000-row commits (82 s for 1M).
+
+**Compaction at 90% of the commits** (B14): the 1M import (20 commits of one group), then
+10k UI commits (value edits of 1–5 cells on a hot set of 2% of the instances, tag changes,
+instance deletes, 5% undone); compaction up to the commit at 90% of the commits.
+
+| | `entity_log` rows | data.db | commits |
+|---|---:|---:|---:|
+| before | 11,535,455 | 1.363 GB | 10,005 |
+| after compaction (15.4 s) | 11,502,609 | 1.363 GB (0.6 MB free pages) | 3,458 |
+| after compaction and `VACUUM` (2.5 s, on a copy) | 11,502,609 | 1.217 GB | 3,458 |
+
+- The log loses 0.3% of its rows and the file does not shrink. A folded entity keeps one log
+  row, and an import already has one row per entity, so a history made of one large import
+  and small edits keeps almost all its rows. Of the folded commits, 2,458 stay in `commits`
+  as frozen (`undoable = 0`) because they still hold such rows.
+- `VACUUM` gives back 11% (146 MB), from denser pages, not from free pages.
+
+**One-cell UI write during a 1M-row plugin commit** (B15): a plugin process commits 1M values
+of a new number property through `Writer.commit` on its own connection; the UI side writes one
+cell every 10 ms through `Writer.commit` on another connection. The plugin API does the first
+row today (rule 10: one commit, one transaction); the second is a `CommitGroup` of 50k-row
+commits.
+
+| plugin write | plugin commit time | UI writes during it | p50 | p95 | max | waited the whole commit |
+|---|---:|---:|---:|---:|---:|---:|
+| one commit (today) | 5.9 s | 2 | 4.9 s | 5.8 s | 5.8 s | 1 of 2 |
+| 20 commits of 50k, one group | 7.1 s | 5 | 1.1 s | 3.1 s | 3.1 s | 0 |
+
+- With one commit, a UI write waits for the whole plugin transaction: 5–6 s, not the 1.4 s
+  rule 10 assumes. The transaction holds the lock while the writer builds and resolves the
+  1M changes in Python.
+- In batches, a UI write still waits 1–3 s: the plugin starts its next batch at once and
+  usually takes the lock before the waiting writer's busy handler retries, so one UI write
+  spans several batches. The whole plugin write takes 20% longer.
 
 ## 6. Rejected options
 
@@ -1034,9 +1104,9 @@ since its sequence.
     `Writer.commit`.
     - The commit id is taken at the end of the call, so the plugin's value wins over a user
       edit made to the same cell during the call (the newer commit wins).
-    - At 1M rows the transaction holds the lock for about 1.4 s (§5: 0.82 s for the log of a
-      full import from Python, 0.57 s for re-resolving 1M entities). A UI write waits at most
-      that, and the front's optimistic overlay (note 08 §2) hides the wait.
+    - At 1M values the transaction holds the lock for 5–6 s through `Writer.commit` from
+      Python, and a UI write waits for all of it (§5, large operations). The front's
+      optimistic overlay (note 08 §2) hides the wait.
 11. **Compaction folds the history up to a horizon into the baseline.** `commits` row 0 is
     the baseline: always active, never undone, hidden from `/commits` and `/history`. Folding
     up to a horizon H forgets the history at or below H and keeps only its result: the state
@@ -1068,7 +1138,7 @@ since its sequence.
         folds like any row, and the resolver hides it while its owner is dead;
       - a value cleared, or a tag removed from a cell: no row;
       - **never created** at H (its creating commit undone): no row, and its dead row is
-        removed as by an erase (with what hangs on it; a content's media reported).
+        removed as by an erase (with what hangs on it; a content's id reported).
       Rows above H are not touched.
     - **Owners never created at H** can never come back. The entities they own join the
       fold even when they have no row in the window (an earlier compaction may have folded
@@ -1078,11 +1148,11 @@ since its sequence.
       rows would resolve onto a new row that later takes the same id. The rows an owner owns
       are folded before the owner, so the owner keeps its log rows until they are folded.
     - **Contents** fold like any object: alive at H, one `op` 1 row; deleted at H, a marker
-      with its hash and size, and its `media.db` rows stay (a scan of the same picture leaves
+      with its hash and size, and its images and vectors stay (a scan of the same picture leaves
       it out). One whose creation was undone is never created at H: erased (its row
       removed), what it owns erased with it; the same picture scanned later gets a new id.
     - **Unused contents.** After the end, the alive contents nothing uses or remembers are
-      erased: their row, log rows and media go, and the hash is free. Unused means no file, no
+      erased: their row and log rows go, and the hash is free. Unused means no file, no
       instance, no log row above commit 0, no subcontent, no value, and no file or instance log
       row naming it. Subcontents are never swept as unused (a zone is kept for itself); they are
       erased with their root content, `content_zones` row included. The caller names the
@@ -1101,14 +1171,22 @@ since its sequence.
       content, an alive file of an erased folder, a reference cleared in an alive row, an
       unused content) has no dead row for `changes_since`. Every erase path (fold, *erase
       deleted*, *erase commit*, the unused sweep) then takes a sequence S in its transaction
-      and, before it commits, calls `on_reset(S)`: the Project raises its delta floor to S,
-      so `/delta?since<S` answers `reset` and the client reloads. Erases are rare and explicit,
-      and a reload is cheap enough. A kept dead row would hold the keys an erase frees.
+      and sets `erasure.horizon = MAX(horizon, S)` in the same transaction. A client whose
+      last sequence is below the horizon must reload (`Reader.stale`): `/delta?since<S`
+      answers `reset`. The horizon is in the file, so an erase run by any process resets the
+      fronts. Erases are rare and explicit, and a reload is cheap enough. A kept dead row would
+      hold the keys an erase frees.
+    - **Erase count.** Every fold, *erase deleted*, *erase commit* and unused sweep that removes
+      or rewrites `entity_log` or `commits` rows adds 1 to `erasure.count` in its transaction.
+      It takes no sequence for it. A call that erases nothing leaves it. A follower that sees
+      the count move knows the history was rewritten. A new or migrated file starts at
+      `(0, 0)`; a file without the table gets it, with its row, at the first open that
+      writes, and reads as `(0, 0)` until then.
     - The log cannot shrink below one row per live entity: a folded 1M import is still 1M
       rows. Compaction saves on entities edited several times and on dead ones.
     - **Erase deleted** (`compaction.erase_deleted`, `Project.erase_deleted`): deletes
       permanently the objects kept as markers (all, or the ones named), with what they own,
-      their log rows in every commit, and the media of their contents. It is no commit and cannot
+      their log rows in every commit. It is no commit and cannot
       be undone; readers see no change, since the objects were already dead (but for an
       instance left with no content, erased by reference). What refers to them is erased with
       them or forgets them (§3 notes, dead rows: erase cascades by reference). A `tag` cell that
@@ -1139,10 +1217,15 @@ since its sequence.
    `instance_files` list is re-read, in `position` order, and replaces the old one.
 4. **Dead-cell erase** (`erase_dead_cells`) belongs to the Project: the dead value and tag
    cells are erased at project open, and below the lowest sequence every connected front has
-   caught up to while the backend runs (`DeltaFloor`). A reader behind it reloads (`/delta`
-   answers `reset`). Dead entity rows are never erased this way.
+   caught up to while the backend runs (`DeltaFloor`). In the same transaction it sets
+   `erasure.horizon` to at least the highest sequence of the cells it removed (no count: dead
+   cells are not log rows). A reader below the horizon reloads (`/delta` answers `reset`).
+   Dead entity rows are never erased this way.
 
-After a write, the engine catches up: at once for the backend's own writes, on the plugin's
-`db.changed` for a plugin commit (rule 10, note 05 §6.1), and through the one-second poll of
-`sequence.id` for anything else. The Project's change follower decides when (note 00 §5.2).
+The backend follows changes with one `DataFollower` per open project. It reads
+`(sequence.id, erasure.horizon, erasure.count)` in one snapshot after every backend write, and
+on a one-second poll for writes from other processes (plugins, tools). It announces a
+sequence only when it is above the last one it announced. A sequence that goes down, or a
+file replaced by another (another inode), is a reset: every client reloads. A horizon above a
+client's sequence resets that client. A count that moved means the history was rewritten.
 

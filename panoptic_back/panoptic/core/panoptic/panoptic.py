@@ -1,14 +1,14 @@
 import hashlib
 import logging
-import shutil
 import threading
 import uuid
 from pathlib import Path
 from typing import Callable, Optional
 
 from panoptic.core.databases.panoptic.models import PluginKey, ProjectKey, User
-from panoptic.core.databases.panoptic.panoptic_db import PanopticDB
-from panoptic.core.databases.project.project_db import ProjectDB
+from panoptic.core.databases.panoptic.panoptic_db import PanopticDB, open_panoptic_db
+from panoptic.core.databases.project.project_db import project_db
+from panoptic_datadb.sqlite_file import close_conn
 from panoptic.core.panoptic.models import ProjectState
 from panoptic.core.plugin.plugin_installer import (
     SOURCE_GIT, SOURCE_PATH, SOURCE_PIP, PluginInstaller, torch_version,
@@ -19,6 +19,9 @@ from panoptic.core.project.conversion import (
 )
 from panoptic.core.project.load_progress import LoadProgress
 from panoptic.core.project.project import Project
+from panoptic.core.project.project_files import (
+    delete_databases, delete_project_files, held_databases,
+)
 
 
 class Panoptic:
@@ -43,7 +46,7 @@ class Panoptic:
 
     def start(self):
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self.db         = PanopticDB(str(self.db_path))
+        self.db         = PanopticDB(open_panoptic_db(self.db_path))
         self._installer = PluginInstaller(self.plugins_dir)
         self.legacy     = LegacyMigrationService(self)
 
@@ -56,7 +59,7 @@ class Panoptic:
                     pass
             self._loaded_projects.clear()
         if self.db:
-            self.db.close()
+            close_conn(self.db.conn)   # the app owns panoptic.db's connection
             self.db = None
 
     def __enter__(self):
@@ -99,14 +102,30 @@ class Panoptic:
         return self.db.get_projects()
 
     def create_project(self, name: str, path: str | Path) -> ProjectKey:
-        """Create a new empty project folder and register it."""
+        """Create a new project in the folder (made when missing) and register it. Other files of
+        the folder are left alone; a folder that already holds a project is refused."""
         p = Path(path)
         if any(k.path == str(p) for k in self.db.get_projects()):
             raise ValueError(f"Path {str(p)!r} is already registered")
+        if p.exists() and not p.is_dir():
+            raise ValueError(f"{str(p)!r} is not a folder")
+        found = held_databases(p)
+        if found:
+            raise ValueError(f"{str(p)!r} already holds a project ({', '.join(found)}): "
+                             f"import it, or choose another folder")
         # Project.start() creates the folder and seeds the DBs
         project = Project(p)
-        project.start()
-        id_ = project.config.id
+        try:
+            project.start()
+            project.set_name(name)   # project.db owns the name; panoptic.db keeps a copy for the list
+            id_ = project.config.id
+        except BaseException:
+            try:
+                project.close()
+            except Exception:
+                logging.exception("closing %s after a failed creation", p)
+            delete_databases(p)   # a half-made project would refuse the next try
+            raise
         project.close()
         return self.db.add_project(id_=id_, path=str(p), name=name)
 
@@ -117,9 +136,10 @@ class Panoptic:
             raise ValueError(f"{str(p)!r} has no project.db — not a Panoptic project folder")
         if any(k.path == str(p) for k in self.db.get_projects()):
             raise ValueError(f"Path {str(p)!r} is already registered")
-        with ProjectDB(p / 'project.db') as db:
+        with project_db(p / 'project.db') as db:
             id_ = db.config.id
-        return self.db.add_project(id_=id_, path=str(p), name=p.name)
+            name = db.config.name or p.name   # the name the project carries
+        return self.db.add_project(id_=id_, path=str(p), name=name)
 
     def project_lock(self, id_: str) -> threading.Lock:
         """The lock held while project `id_` opens, closes or converts."""
@@ -161,7 +181,7 @@ class Panoptic:
             raise ValueError(f"Project {key.name!r} cannot be opened ({compat.status}): {compat.reason}")
 
         # Integrity check — detect copied/moved project folders
-        with ProjectDB(Path(key.path) / 'project.db') as db:
+        with project_db(Path(key.path) / 'project.db') as db:
             actual_id = db.config.id
         if actual_id != id_:
             raise ValueError(
@@ -194,7 +214,7 @@ class Panoptic:
         return project
 
     def convert_project(self, id_: str) -> Path:
-        """Migrate a project's data DB to layout 3 in place. Returns the backup path."""
+        """Migrate a project's data DB to the current layout in place. Returns the backup path."""
         key = next((k for k in self.db.get_projects() if k.id == id_), None)
         if not key:
             raise ValueError(f"Project {id_!r} is not registered")
@@ -230,13 +250,13 @@ class Panoptic:
             return self._loaded_projects.get(id_)
 
     def delete_project(self, id_: str, delete_files: bool = False):
+        """Unregister a project. `delete_files` also deletes what Panoptic wrote in its folder;
+        other files stay, and the folder with them (see `delete_project_files`)."""
         self.close_project(id_)
         key = next((k for k in self.db.get_projects() if k.id == id_), None)
         self.db.delete_project(id_)
         if delete_files and key:
-            p = Path(key.path)
-            if p.exists():
-                shutil.rmtree(p)
+            delete_project_files(key.path)
 
     def update_project(self, id_: str, name: str = None, excluded_plugins: list[str] = None) -> ProjectKey:
         key = next((k for k in self.db.get_projects() if k.id == id_), None)
@@ -248,8 +268,15 @@ class Panoptic:
             name=name if name is not None else key.name,
             excluded_plugins=excluded_plugins if excluded_plugins is not None else key.excluded_plugins,
         )
-        result = self.db.update_project(updated)
         project = self.get_project(id_)
+        if name is not None:
+            # project.db owns the name (it travels with the folder); panoptic.db keeps a copy
+            if project is not None:
+                project.set_name(name)
+            elif (Path(key.path) / 'project.db').is_file():   # never create a missing folder
+                with project_db(Path(key.path) / 'project.db') as db:
+                    db.set_name(name)
+        result = self.db.update_project(updated)
         if project is not None and excluded_plugins is not None:
             # Apply to the open project too: stop newly excluded plugins, load re-included ones
             project.set_plugin_keys([p for p in self.db.get_plugins() if p.id not in excluded_plugins])

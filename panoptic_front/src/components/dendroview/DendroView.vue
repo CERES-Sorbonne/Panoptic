@@ -215,15 +215,15 @@ onBeforeUnmount(() => zoomModal.hide(zoomOwner))
 // the modal reads the image from the row entries: load the zoomed one
 const zoomedId = computed(() => zoomModal.open && zoomModal.owner === zoomOwner ? zoomModal.image?.id : null)
 
-// the image hash of request group k: the one of its first slot (all its slots share the content)
-function sha1OfGroup(r: DendroRequest, k: number): string | null {
-    return props.collection.col.sha1s()[r.slots[r.offsets[k]]] ?? null
+// the content of request group k: the one of its first slot (all its slots share the content)
+function contentOfGroup(r: DendroRequest, k: number): number | null {
+    return props.collection.col.contentOf(r.slots[r.offsets[k]])
 }
 
 function thumbUrl(leaf: number, px: number): string {
     const t = tree.value, r = request.value
     if (!t || !r) return ''
-    return data.baseImgUrl + 'by_size/' + sha1OfGroup(r, t.leafSrc[leaf]) + '?size=' + px
+    return data.baseImgUrl + 'by_size/' + contentOfGroup(r, t.leafSrc[leaf]) + '?size=' + px
 }
 
 // ── Selection ────────────────────────────────────────────────────────────────
@@ -355,20 +355,20 @@ watch(similarCount, n => {
     else drawSimilar()
 })
 
-// leaf of each sha1 of the tree (built on demand)
-let leafIndex: { t: DendroTree; map: Map<string, number> } | null = null
-function leafOfSha1(sha1: string): number | undefined {
+// leaf of each content of the tree (built on demand)
+let leafIndex: { t: DendroTree; map: Map<number, number> } | null = null
+function leafOfContent(contentId: number): number | undefined {
     const t = tree.value, r = request.value
     if (!t || !r) return undefined
     if (leafIndex?.t !== t) {
-        const map = new Map<string, number>()
+        const map = new Map<number, number>()
         for (let leaf = 0; leaf < t.n; leaf++) {
-            const h = sha1OfGroup(r, t.leafSrc[leaf])
-            if (h) map.set(h, leaf)
+            const c = contentOfGroup(r, t.leafSrc[leaf])
+            if (c !== null) map.set(c, leaf)
         }
         leafIndex = { t, map }
     }
-    return leafIndex.map.get(sha1)
+    return leafIndex.map.get(contentId)
 }
 
 // the image to search from: the one selected image, else the highlighted one
@@ -403,19 +403,20 @@ async function showSimilar(leaf = similarSource()) {
         const g = res?.groups?.[0]
         if (!g) throw new Error('dendro: no similar result')
         // rank by score when there are scores, else keep the order given
-        let sha1s: string[]
+        let contents: (number | null)[]
         if (g.ids) {
-            const col = props.collection.col, all = col.sha1s()
-            sha1s = g.ids.map(i => { const s = col.slotMap.get(i); return s === undefined ? null : all[s] }) as string[]
-        } else sha1s = g.sha1s ?? []
-        const order = sha1s.map((_, i) => i)
+            const col = props.collection.col
+            contents = g.ids.map(i => { const s = col.slotMap.get(i); return s === undefined ? null : col.contentOf(s) })
+        } else contents = g.contentIds ?? []
+        const order = contents.map((_, i) => i)
         if (g.scores) {
             const v = g.scores.values, dir = g.scores.maxIsBest ? -1 : 1
             order.sort((a, b) => (v[a] - v[b]) * dir)
         }
         const seen = new Set<number>([leaf]), ranked = [leaf]
         for (const i of order) {
-            const l = sha1s[i] ? leafOfSha1(sha1s[i]) : undefined
+            const c = contents[i]
+            const l = c != null ? leafOfContent(c) : undefined
             if (l === undefined || seen.has(l)) continue
             seen.add(l); ranked.push(l)
         }

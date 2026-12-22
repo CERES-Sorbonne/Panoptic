@@ -11,9 +11,8 @@ from pathlib import Path
 from panoptic.core.databases.data.models import (
     DataCommit, File, Folder, Instance, InstanceValue, Property, PropertyGroup, Sha1Value, Tag, UpsertCommit,
 )
-from panoptic.core.databases.layout3.adapter import Adapter
-from panoptic.core.databases.layout3.adapter_writes import ApiWriter
-from panoptic.core.databases.layout3.schema import open_data_db
+from panoptic.core.databases.datadb.api import Adapter, ApiWriter
+from panoptic_datadb.schema import open_data_db
 from panoptic.core.project.project import Project
 
 

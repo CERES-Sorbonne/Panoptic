@@ -40,12 +40,11 @@ onUnmounted(() => instanceStore.unregister(uid))
 
 // The flat list the scroller renders, built like the ImageModal's Similarity panel does.
 const instances = computed<Instance[]>(() => {
-    const sha1s = columnStore.sha1s()
     const list: Instance[] = []
     for (const id of instanceIds.value) {
         const slot = columnStore.slotMap.get(id)
         if (slot === undefined) continue
-        list.push({ id, imageUrl: data.baseImgUrl + 'by_size/' + sha1s[slot] })
+        list.push({ id, imageUrl: data.baseImgUrl + 'by_size/' + columnStore.contentOf(slot) })
     }
     return list
 })

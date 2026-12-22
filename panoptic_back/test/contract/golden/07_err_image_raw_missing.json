@@ -1,6 +1,6 @@
 {
   "body": {
-    "message": "Image 0000000000000000000000000000000000000000 not found",
+    "message": "Image 999999 not found",
     "name": "HTTPException"
   },
   "content_type": "application/json",

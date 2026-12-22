@@ -63,7 +63,6 @@ def test_instance_mode_and_no_file_mode(data):
     # the API's old file mode holds no data
     with pytest.raises(ValueError):
         data.add_property('fname', 'text', 'file')
-    assert data.get_file_values() == []
 
 
 def test_placeholders_and_tags(data):
@@ -142,8 +141,9 @@ def test_readonly_connections(data):
 
 
 def test_ids_allocation(data):
-    a = data.allocate_ids('maps', 3)
-    b = data.allocate_ids('maps', 1)
+    a = data.allocate_ids('tags', 3)
+    b = data.allocate_ids('tags', 1)
     assert b == a + 3
-    with pytest.raises(ValueError):
-        data.allocate_ids('instances')
+    for kind in ('instances', 'maps', 'vector_types'):   # vectors.db allocates maps and types
+        with pytest.raises(ValueError):
+            data.allocate_ids(kind)

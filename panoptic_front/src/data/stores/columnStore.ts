@@ -14,8 +14,8 @@ import { RowKind, SlotChains, buildChains, buildCoverIndex, chainSlots, moveSele
  */
 export type { RowKind }
 
-// A file row: `instanceIds()` holds file ids, `sha1s()` the file hashes and `fileIds()` the
-// file ids again. Only file properties have values there: an instance property is a loaded
+// A file row: `instanceIds()` holds file ids (content ids), `sha1s()` the file hashes and
+// `fileIds()` the file ids again. Only file properties have values there: an instance property is a loaded
 // column of nulls (a file view does not read instance columns).
 function createRowStore(rowKind: RowKind) {
 
@@ -49,17 +49,13 @@ function createRowStore(rowKind: RowKind) {
     // Instance rows: how many images each instance has (`/rows/instance/base` `file_counts`),
     // 0 not known yet. Read by the front-only `file_count` property (dataStore). Other rows: empty.
     let fileCounts = new Int32Array(0)
-    // Instance rows with several images: slot -> the hashes of all of them, cover first
-    // (`image_hashes`). An instance with one image has no entry.
-    const imageHashes = markRaw(new Map<number, string[]>())
+    // Instance rows with several images: slot -> the content ids of all of them, cover first
+    // (`image_ids`). An instance with one image has no entry.
+    const imageIds = markRaw(new Map<number, number[]>())
+    // content id (`parents`) -> slots: the first slot of each content, then for every slot the
+    // next slot of the same content (-1 ends the chain). Built on first lookup and dropped when
+    // parents change, so a lookup costs the size of the pile, not a scan of every slot.
     let parentChains: SlotChains<number> | null = null
-
-    // sha1 -> slots index behind getInstancesBySha1: the first slot holding each sha1, then for
-    // every slot the next slot with the same sha1 (-1 ends the chain). Built on first lookup and
-    // dropped whenever a sha1 is written, so a lookup costs the size of the pile, not a scan of
-    // every slot (a 500-point lasso on 500k images took seconds).
-    let sha1Head: Map<string, number> | null = null
-    let sha1Next = new Int32Array(0)
     // fileIds value -> slots, same chain layout. On instance rows `fileIds` are path ids (the
     // instance routes' file_id), on file rows storage file ids. Dropped when slots are added or
     // a file id is written.
@@ -68,8 +64,7 @@ function createRowStore(rowKind: RowKind) {
     // Instance rows: a file property (mode sha1) has no column of its own here. It is read in
     // the file rows through the cover index (instance slot -> file slot):
     // a view, not a copy, so one write to a file shows on all its instances. The cover
-    // file is the parent index (`parents`, storage file ids); a row whose parent is not known
-    // yet (an instance added by the old delta before its level delta) falls back to its hash.
+    // file is the parent index (`parents`, content ids).
     // The three system columns are never views: every level has its own (on instance rows
     // `sha1s` is the cover's hash), filled with the base rows. Read through the cover, an
     // instance's sha1 was null until the file rows were in, and an entry built then kept it.
@@ -81,9 +76,6 @@ function createRowStore(rowKind: RowKind) {
         const files = useFileColumnStore()
         if (coverRows !== slotCount || coverFiles !== files.slotCount()) {
             cover = buildCoverIndex(parents, slotCount, (f: number) => f > 0 ? files.slotMap.get(f) : undefined)
-            for (let s = 0; s < slotCount; s++) {
-                if (cover[s] === -1 && parents[s] <= 0 && sha1s[s]) cover[s] = files.firstSlotOfSha1(sha1s[s] as string) ?? -1
-            }
             coverRows = slotCount
             coverFiles = files.slotCount()
         }
@@ -134,7 +126,7 @@ function createRowStore(rowKind: RowKind) {
     // Append the rows of the base stream (`init`): every slot array grown once.
     function appendBaseRows(batches: { ids: number[], sha1s: (string | null)[], fileIds: (number | null)[],
                                        parents: (number | null)[] | null, crops: any, fileCounts: number[] | null,
-                                       imageHashes: (string[] | null)[] | null }[]) {
+                                       imageIds: (number[] | null)[] | null }[]) {
         let added = 0
         for (const b of batches) added += b.ids.length
         const oldSize = slotCount
@@ -193,13 +185,12 @@ function createRowStore(rowKind: RowKind) {
                 fileIds[s] = batch.fileIds[i] ?? 0
                 parents[s] = batch.parents?.[i] ?? -1
                 fileCounts[s] = batch.fileCounts?.[i] ?? 0
-                const hashes = batch.imageHashes?.[i]
-                if (hashes && hashes.length > 1) imageHashes.set(s, hashes)
+                const images = batch.imageIds?.[i]
+                if (images && images.length > 1) imageIds.set(s, images)
                 if (batch.crops) writeCrop(s, batch.crops, i)
             }
         }
         slotCount = newSize
-        sha1Head = null
         fileChains = null
         parentChains = null
     }
@@ -235,7 +226,7 @@ function createRowStore(rowKind: RowKind) {
             parents: rowKind === 'file' ? null : (b.parents ?? []),
             crops: rowKind === 'subimage' ? b : null,
             fileCounts: rowKind === 'instance' ? (b.fileCounts ?? null) : null,
-            imageHashes: rowKind === 'instance' ? (b.imageHashes ?? null) : null,
+            imageIds: rowKind === 'instance' ? (b.imageIds ?? null) : null,
             total: b.total,
         })
         // `after`: another level's rows first (the levels would share the server and the page)
@@ -346,7 +337,7 @@ function createRowStore(rowKind: RowKind) {
 
     function writeSlot(propId: number, slot: number, value: any) {
         if (propId === _instanceIdPropId) { instanceIds[slot] = value == null ? NaN : Number(value); return }
-        if (propId === _sha1PropId) { sha1s[slot] = value ?? null; sha1Head = null; coverRows = -1; return }
+        if (propId === _sha1PropId) { sha1s[slot] = value ?? null; return }
         if (propId === _fileIdPropId) { fileIds[slot] = value == null ? NaN : Number(value); fileChains = null; return }
         // A view has no cells here: its value is written to the file rows.
         if (isView(propId)) return
@@ -506,9 +497,9 @@ function createRowStore(rowKind: RowKind) {
             if (rowKind === 'subimage') writeCrop(s, newCrops ?? {}, i)
         }
         slotCount = newSize
-        sha1Head = null
         fileChains = null
         parentChains = null
+        coverRows = -1
         instanceCount.value = newSize
     }
 
@@ -531,18 +522,18 @@ function createRowStore(rowKind: RowKind) {
         return n > 0 ? n : null
     }
 
-    /** Instance rows: the hashes of all the images of a slot, cover first. An instance with one
-     *  image (or not known yet) gives its own hash alone, or an empty list. */
-    function imagesOf(slot: number): string[] {
-        const many = imageHashes.get(slot)
+    /** Instance rows: the content ids of all the images of a slot, cover first. An instance with
+     *  one image (or not known yet) gives its cover alone, or an empty list. */
+    function imagesOf(slot: number): number[] {
+        const many = imageIds.get(slot)
         if (many) return many
-        const h = sha1s[slot]
-        return h ? [h] : []
+        const c = contentOf(slot)
+        return c !== null ? [c] : []
     }
 
-    /** Instance rows: set the image count and image hashes of rows already there (a level
+    /** Instance rows: set the image count and image content ids of rows already there (a level
      *  delta). The slots whose count or images changed. */
-    function setFileCounts(ids: number[], counts: number[], hashes?: (string[] | null)[]): number[] {
+    function setFileCounts(ids: number[], counts: number[], images?: (number[] | null)[]): number[] {
         const changed: number[] = []
         for (let i = 0; i < ids.length; i++) {
             const s = slotMap.get(ids[i])
@@ -550,12 +541,12 @@ function createRowStore(rowKind: RowKind) {
             const n = counts[i] ?? 0
             let moved = fileCounts[s] !== n
             fileCounts[s] = n
-            if (hashes) {
-                const next = hashes[i] && hashes[i]!.length > 1 ? hashes[i]! : null
-                const prev = imageHashes.get(s) ?? null
+            if (images) {
+                const next = images[i] && images[i]!.length > 1 ? images[i]! : null
+                const prev = imageIds.get(s) ?? null
                 if ((next ?? []).join() !== (prev ?? []).join()) moved = true
-                if (next) imageHashes.set(s, next)
-                else imageHashes.delete(s)
+                if (next) imageIds.set(s, next)
+                else imageIds.delete(s)
             }
             if (moved) changed.push(s)
         }
@@ -766,28 +757,31 @@ function createRowStore(rowKind: RowKind) {
         return Object.keys(fullColumnStatus).map(Number).filter(id => fullColumnStatus[id] === 'loaded')
     }
 
-    function sha1Index(): Map<string, number> {
-        if (sha1Head) return sha1Head
-        const head = new Map<string, number>()
-        const next = new Int32Array(slotCount)
-        // Walk backwards so each chain runs in slot order.
-        for (let s = slotCount - 1; s >= 0; s--) {
-            const sha1 = sha1s[s]
-            if (sha1 == null) { next[s] = -1; continue }
-            next[s] = head.get(sha1) ?? -1
-            head.set(sha1, s)
-        }
-        sha1Head = head
-        sha1Next = next
-        return head
+    /** The content id of each slot (instance rows: the cover; subimage rows: their file; file
+     *  rows: the row's own id). -1 or 0: none. */
+    function contentIds(): Int32Array {
+        return rowKind === 'file' ? instanceIds : parents
     }
 
-    function getInstancesBySha1(sha1: string): number[] {
-        const ids: number[] = []
-        for (let s = sha1Index().get(sha1) ?? -1; s !== -1; s = sha1Next[s]) {
-            if (!deletedMask[s]) ids.push(instanceIds[s])
+    /** The content id of a slot, null when it has none. */
+    function contentOf(slot: number): number | null {
+        const c = contentIds()[slot]
+        return c > 0 ? c : null
+    }
+
+    /** The live slots of a content: the rows whose image it is. */
+    function slotsOfContent(contentId: number): number[] {
+        if (rowKind === 'file') {
+            const s = slotMap.get(contentId)
+            return s === undefined || deletedMask[s] ? [] : [s]
         }
-        return ids
+        if (!parentChains) parentChains = buildChains<number>(parents, slotCount)
+        return chainSlots(parentChains, contentId, deletedMask)
+    }
+
+    /** Ids of the live rows whose image is this content. */
+    function getInstancesByContent(contentId: number): number[] {
+        return slotsOfContent(contentId).map(s => instanceIds[s])
     }
 
     // Ids of the live rows whose `fileIds` value is `fileId` (instance rows: a path id).
@@ -796,22 +790,14 @@ function createRowStore(rowKind: RowKind) {
         return chainSlots(fileChains, fileId, deletedMask).map(s => instanceIds[s])
     }
 
-    function firstSlotOfSha1(sha1: string): number | undefined {
-        return sha1Index().get(sha1)
+    /** The first live slot of a content, undefined when none. */
+    function firstSlotOfContent(contentId: number): number | undefined {
+        return slotsOfContent(contentId)[0]
     }
 
     /** Instance rows: the live slots covered by a storage file (file rows' id). */
     function slotsOfFile(fileId: number): number[] {
-        if (!parentChains) parentChains = buildChains<number>(parents, slotCount)
-        const slots = chainSlots(parentChains, fileId, deletedMask)
-        // rows whose parent is not known yet: by hash
-        const files = useFileColumnStore()
-        const fslot = files.slotMap.get(fileId)
-        const sha1 = fslot === undefined ? null : files.sha1s()[fslot]
-        if (sha1) for (let s = sha1Index().get(sha1) ?? -1; s !== -1; s = sha1Next[s]) {
-            if (!deletedMask[s] && parents[s] <= 0) slots.push(s)
-        }
-        return slots
+        return slotsOfContent(fileId)
     }
 
     /** Instance rows: ids of the instances covered by storage files. */
@@ -837,7 +823,6 @@ function createRowStore(rowKind: RowKind) {
         const targetPropIds = new Set<number>()
         result.instanceValues?.forEach(v => targetPropIds.add(v.propertyId))
         result.imageValues?.forEach(v => targetPropIds.add(v.propertyId))
-        result.fileValues?.forEach(v => targetPropIds.add(v.propertyId))
 
         console.log('[delta] updateFromLoadResult (upserts)', {
             targetPropIds: [...targetPropIds],
@@ -876,27 +861,12 @@ function createRowStore(rowKind: RowKind) {
                     }
                 }
 
-                // Process Image SHA1 Values
+                // Process content values
                 if (result.imageValues) {
                     const chunks = result.imageValues.filter(v => v.propertyId === propId)
                     for (const chunk of chunks) {
-                        for (let i = 0; i < chunk.sha1s.length; i++) {
-                            const matchingIds = getInstancesBySha1(chunk.sha1s[i])
-                            const parsed = parseValue(chunk.values[i])
-                            for (const id of matchingIds) {
-                                const slot = slotMap.get(id)
-                                if (slot !== undefined) writeSlot(propId, slot, parsed)
-                            }
-                        }
-                    }
-                }
-
-                // Process File ID Values
-                if (result.fileValues) {
-                    const chunks = result.fileValues.filter(v => v.propertyId === propId)
-                    for (const chunk of chunks) {
-                        for (let i = 0; i < chunk.fileIds.length; i++) {
-                            const matchingIds = getInstancesByFileId(chunk.fileIds[i])
+                        for (let i = 0; i < chunk.contentIds.length; i++) {
+                            const matchingIds = getInstancesByContent(chunk.contentIds[i])
                             const parsed = parseValue(chunk.values[i])
                             for (const id of matchingIds) {
                                 const slot = slotMap.get(id)
@@ -1019,8 +989,6 @@ function createRowStore(rowKind: RowKind) {
         selectionVersions.global = 0
         instanceIds = new Int32Array(0)
         sha1s = []
-        sha1Head = null
-        sha1Next = new Int32Array(0)
         fileIds = new Int32Array(0)
         fileChains = null
         parents = new Int32Array(0)
@@ -1028,7 +996,7 @@ function createRowStore(rowKind: RowKind) {
         parentChains = null
         cover = new Int32Array(0)
         fileCounts = new Int32Array(0)
-        imageHashes.clear()
+        imageIds.clear()
         imagesVersion.value++
         coverRows = -1
         coverFiles = -1
@@ -1062,6 +1030,8 @@ function createRowStore(rowKind: RowKind) {
         selectionMask(ns = 'global') { return selectionMasks.get(ns) },
         instanceIds() { return instanceIds },
         sha1s() { return sha1s },
+        contentIds,
+        contentOf,
         fileIds() { return fileIds },
         parents() { return parents },
 
@@ -1073,14 +1043,14 @@ function createRowStore(rowKind: RowKind) {
         selectionVersion,
         systemProps,
 
-        init, getRawBuffer, rawColumn, coverIndex, slotsOfFile, instancesOfFiles, firstSlotOfSha1, readSlot, writeSlot, isFetched, ensureColumn,
+        init, getRawBuffer, rawColumn, coverIndex, slotsOfFile, instancesOfFiles, firstSlotOfContent, slotsOfContent, readSlot, writeSlot, isFetched, ensureColumn,
         addInstances, setParents, setCrops, fileCountOf, setFileCounts, imagesOf, imagesVersion, cropOf, markSlotDeleted, clearCell, registerProperty,
         registerDerived, refreshDerived,
         requireFullColumn, requireTagInverted, getFullyLoadedPropIds, removeTagIds, instancesWithTagIds,
         isSelected, isSelectedId, select, deselect, selectIds, deselectIds,
         clearSelection, getSelectedIds, selectedCount,
         ensureNamespace, disposeNamespace, selectionTick,
-        getInstancesBySha1, getInstancesByFileId, updateFromLoadResult, applyRowValues,
+        getInstancesByContent, getInstancesByFileId, updateFromLoadResult, applyRowValues,
         clear,
         rowKind,
         propertyHasRows,
@@ -1116,10 +1086,10 @@ export interface RowSource {
     /** The ids of the rows, slot order, once the base (`/rows/{level}/base`) is loaded. */
     load(): Promise<{ ids: Int32Array }>
     /**
-     * What a slot shows: the hash of its image (an instance: its cover file's; a subimage: its
-     * file's, with `crop` the rectangle, fractions of the EXIF-rotated frame).
+     * What a slot shows: the content id of its image (an instance: its cover file's; a subimage:
+     * its file's, with `crop` the rectangle, fractions of the EXIF-rotated frame).
      */
-    media(slot: number): { sha1: string | null, crop?: { x0: number, y0: number, x1: number, y1: number } }
+    media(slot: number): { contentId: number | null, crop?: { x0: number, y0: number, x1: number, y1: number } }
     /** Called with the row ids a delta touched on this level (rows or values). */
     onDelta(cb: (ids: number[]) => void): () => void
 }
@@ -1148,7 +1118,8 @@ function makeSource(kind: RowKind): RowSource {
         media(slot: number) {
             const rows = rowStore(kind)
             const crop = rows.cropOf(slot)
-            return crop ? { sha1: rows.sha1s()[slot] ?? null, crop } : { sha1: rows.sha1s()[slot] ?? null }
+            const contentId = rows.contentOf(slot)
+            return crop ? { contentId, crop } : { contentId }
         },
         onDelta(cb) {
             deltaListeners[kind].add(cb)

@@ -5,11 +5,18 @@
 
 # Main database (projects and plugins registry): a .db file or a folder (then <folder>/panoptic.db).
 # Plugins are installed next to it, in <folder>/plugins. Env: PANOPTIC_DB, CLI: --db
+# (or PANOPTIC_DATA_DIR: the folder that holds panoptic.db)
 db = "~/.panoptic/panoptic.db"
 
-# Env: PANOPTIC_PORT / PANOPTIC_HOST (host "0.0.0.0" to accept remote connections)
+# Env: PANOPTIC_PORT / PANOPTIC_HOST, CLI: --host. Only this machine can connect by default.
+# host "0.0.0.0" accepts remote connections: there is no login, anyone who reaches the port has
+# full access to the projects and files.
 port = 8000
 # host = "0.0.0.0"
+
+# Other web addresses allowed to use this server: a front served from elsewhere, or the public
+# address of a proxy that does not pass its own. Env: PANOPTIC_ALLOWED_ORIGINS (comma separated)
+# allowed_origins = ["https://panoptic.example.org"]
 
 # Gzip large responses (project properties). Default: on when PANOPTIC_REMOTE is set.
 # gzip = true

@@ -690,7 +690,15 @@
                         "erase": "Erasing rows and history",
                         "vacuum": "Freeing dead tag rows",
                         "media": "Deleting thumbnails and vectors",
-                        "integrity": "Checking every table"
+                        "integrity": "Checking every table",
+                        "exportMedia": "Writing the sha1 of each content"
+                    },
+                    "exportMedia": {
+                        "label": "Make thumbnails and vectors exportable",
+                        "info": "Writes the sha1 of each content into media.db and vectors.db. Another project given these files keeps the thumbnails and vectors of the images it has (matched by sha1) instead of computing them again. Run it again before copying: later additions are not covered.",
+                        "button": "Make exportable",
+                        "confirm": "",
+                        "done": "{count} contents keyed in {time}"
                     },
                     "integrity": {
                         "label": "Check the data file",

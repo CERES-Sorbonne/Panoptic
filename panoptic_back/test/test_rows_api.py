@@ -82,7 +82,7 @@ def _subimages(project, n=2) -> tuple[int, list[int]]:
 
 
 def file_reads_rows(project) -> dict:
-    from panoptic.core.databases.layout3 import file_reads
+    from panoptic.core.databases.datadb import file_reads
     with project._data_reader() as reader:
         return file_reads.file_rows(reader)
 
@@ -186,7 +186,7 @@ def test_delta_levels(project, client):
     fp = _prop(client, 'fnote', 'sha1')
     ip = _prop(client, 'inote', 'id')
     iid = sorted(i.id for i in project.get_instances())[0]
-    since = project.get_next_sequence() - 1
+    since = project.get_sequence()
     _write(client, 'subimage', [{'property_id': fp, 'id': subs[0], 'value': 's'}])
     _write(client, 'instance', [{'property_id': ip, 'id': iid, 'value': 'i'}])
     _write(client, 'file', [{'property_id': fp, 'id': fid, 'value': 'f'}])
@@ -284,7 +284,7 @@ def test_instance_rows_file_counts(project, client):
     from panoptic.core.databases.data.models import Instance, UpsertCommit
     base = _base(client, 'instance')
     assert base['file_counts'] == [1] * len(base['ids'])
-    assert base['image_hashes'] == [None] * len(base['ids'])
+    assert base['image_ids'] == [None] * len(base['ids'])
     since = client.get('/projects/p/delta', params={'since': 0}).json()['state']['max_sequence']
     a, b = project.get_instances()[:2]
     ids = project.allocate_instances(1)
@@ -296,6 +296,6 @@ def test_instance_rows_file_counts(project, client):
     ld = client.get('/projects/p/delta', params={'since': since, 'levels': 'instance'}).json()['level_deltas']
     assert ld['instance']['ids'] == [new_id]
     assert ld['instance']['file_counts'] == [2]
-    assert ld['instance']['image_hashes'] == [[a.sha1, b.sha1]]
+    assert ld['instance']['image_ids'] == [[a.content_id, b.content_id]]
     base = _base(client, 'instance')
     assert dict(zip(base['ids'], base['file_counts']))[new_id] == 2

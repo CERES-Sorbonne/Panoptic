@@ -25,23 +25,23 @@ for s in ALL_SCHEMAS:
 
 
 
-def _migrate_1_to_2(db):
+def _migrate_1_to_2(conn, owner):
     """v1 -> v2: add `legacy_migrations` (old-project migration bookkeeping).
 
-    `SQLiteWriter.start()` also creates any table missing from `tables`, so this
-    is belt-and-braces; it is written explicitly so the version bump has a real
-    migration entry and the upgrade is not an accident of table creation order.
+    The open also creates any table missing from `tables`; this step makes the table
+    explicitly, so the version bump does not depend on that.
     """
-    db.conn.executescript(LEGACY_MIGRATIONS_SCHEMA.create_table_sql())
+    conn.executescript(LEGACY_MIGRATIONS_SCHEMA.create_table_sql())
 
 
-def _migrate_2_to_3(db):
+def _migrate_2_to_3(conn, owner):
     """v2 -> v3: add `user_data` (per-user key/value store, outside any project)."""
-    db.conn.executescript(USER_DATA_SCHEMA.create_table_sql())
+    conn.executescript(USER_DATA_SCHEMA.create_table_sql())
 
 
 panoptic_db_desc = DbDescription(
     version=3,
     tables=tables_config,
-    migrations={1: _migrate_1_to_2, 2: _migrate_2_to_3}
+    migrations={1: _migrate_1_to_2, 2: _migrate_2_to_3},
+    name='panoptic.db',
 )

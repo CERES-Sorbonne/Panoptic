@@ -163,21 +163,56 @@ jobs:
             hatch version "$VERSION"
           fi
 
-      - name: Build package
+      - name: Build packages
         run: |
-          cd panoptic_back
-          hatch build
+          (cd panoptic_datadb && hatch build)
+          (cd panoptic_back && hatch build)
 
-      - name: Move dist files
+      # panoptic épingle une version exacte de panoptic-datadb. Si cette version est déjà sur PyPI,
+      # son code doit être celui du dépôt : sinon la release utiliserait un ancien moteur.
+      - name: Check panoptic-datadb version
         run: |
-          mkdir -p dist
-          mv panoptic_back/dist/* dist/
+          VERSION=$(cd panoptic_datadb && hatch version)
+          STATUS=$(curl -s -o /dev/null -w '%{http_code}' "https://pypi.org/pypi/panoptic-datadb/$VERSION/json")
+          if [ "$STATUS" = "404" ]; then
+            echo "panoptic-datadb $VERSION sera publié."
+          elif [ "$STATUS" = "200" ]; then
+            pip download --no-deps --only-binary :all: -d "$RUNNER_TEMP/published" "panoptic-datadb==$VERSION"
+            unzip -q "$RUNNER_TEMP"/published/*.whl -d "$RUNNER_TEMP/engine_published"
+            unzip -q panoptic_datadb/dist/*.whl -d "$RUNNER_TEMP/engine_built"
+            if ! diff -r "$RUNNER_TEMP/engine_published/panoptic_datadb" "$RUNNER_TEMP/engine_built/panoptic_datadb"; then
+              echo "::error::panoptic_datadb a changé sans changer de version : augmenter la version dans panoptic_datadb/pyproject.toml et panoptic_back/pyproject.toml."
+              exit 1
+            fi
+          else
+            echo "::error::Réponse inattendue de PyPI ($STATUS)."
+            exit 1
+          fi
 
-      - name: Publish package
+      # Installation depuis les wheels, sans le dépôt : détecte une dépendance oubliée avant la publication
+      - name: Check built packages
+        run: |
+          python -m venv "$RUNNER_TEMP/check"
+          "$RUNNER_TEMP/check/bin/pip" install panoptic_datadb/dist/*.whl panoptic_back/dist/*.whl
+          cd "$RUNNER_TEMP"
+          check/bin/python -c "import panoptic.main, panoptic.core.file_source.iiif_reader"
+          PANOPTIC_DB="$RUNNER_TEMP/check.db" check/bin/panoptic --dry
+
+      # Avant panoptic, qui en dépend. Une version déjà publiée est laissée telle quelle.
+      - name: Publish panoptic-datadb
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          user: __token__
+          password: ${{ secrets.PYPI_API_TOKEN }}
+          packages-dir: panoptic_datadb/dist
+          skip-existing: true
+
+      - name: Publish panoptic
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
           user: __token__
           password: ${{ secrets.PYPI_API_TOKEN }} # PYPI_API_TOKEN
+          packages-dir: panoptic_back/dist
 #          repository-url: https://test.pypi.org/legacy/ # uncomment for test.pypi.org
 
       - name: Commit version and front build

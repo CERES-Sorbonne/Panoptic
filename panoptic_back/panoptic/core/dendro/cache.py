@@ -5,6 +5,8 @@ Each .npz also holds `coords`: the images' reduced vectors in tree order (see
 ordered_coords), so scores never read the vectors from the database again."""
 import hashlib
 import io
+import threading
+from weakref import WeakKeyDictionary
 
 import numpy as np
 from fastapi import HTTPException
@@ -15,10 +17,6 @@ from panoptic.core.dendro.tree import (ALGO_VERSION, STATUS_NO_SCIPY, STATUS_NO_
 
 MAX_TREES = 8   # trees kept, the newest
 KEY_HEADER = 'X-Dendro-Key'
-
-# the coords of the last scored tree: {'key': str, 'coords': ndarray}
-_coords_mem: dict = {}
-
 
 #: vectors read per query while loading (one progress tick each)
 LOAD_BATCH = 50_000
@@ -31,19 +29,42 @@ def cache_key(vector_type_id, content_ids) -> str:
     return h.hexdigest()[:32]
 
 
-# per vector type: (signature, sorted int64 content ids that have a vector)
-_vector_ids_mem: dict[int, tuple] = {}
+class _ProjectMem:
+    """What is kept in memory for one open project. Vector type ids and change counters start at
+    the same values in every project, so nothing here is shared between projects."""
+
+    def __init__(self):
+        # per vector type: (signature, sorted int64 content ids that have a vector)
+        self.vector_ids: dict[int, tuple] = {}
+        # the last scored tree: (key, coords)
+        self.coords: tuple[str, np.ndarray] | None = None
+
+
+_mem: WeakKeyDictionary = WeakKeyDictionary()   # Project -> _ProjectMem
+_mem_lock = threading.Lock()
+
+
+def _memory(project) -> _ProjectMem:
+    with _mem_lock:
+        return _mem.setdefault(project, _ProjectMem())
+
+
+def forget(project) -> None:
+    """Drop what is kept in memory for `project` (it closes)."""
+    with _mem_lock:
+        _mem.pop(project, None)
 
 
 def vector_content_ids(project, vector_type_id) -> np.ndarray:
-    """Sorted content ids with a vector of this type, kept in memory while the vectors table
-    does not change (plugins write it directly, so its count and last rowid are checked)."""
+    """Sorted content ids with a vector of this type, kept in memory while the change
+    counter of vectors.db does not move (`Project.get_vector_signature`)."""
     sig = project.get_vector_signature(vector_type_id)
-    got = _vector_ids_mem.get(vector_type_id)
+    mem = _memory(project).vector_ids
+    got = mem.get(vector_type_id)
     if got is not None and got[0] == sig:
         return got[1]
     ids = project.get_vector_content_ids(vector_type_id)
-    _vector_ids_mem[vector_type_id] = (sig, ids)
+    mem[vector_type_id] = (sig, ids)
     return ids
 
 
@@ -79,8 +100,10 @@ def has_coords(project, key) -> bool:
 
 
 def load_coords(project, key) -> np.ndarray | None:
-    if _coords_mem.get('key') == key:
-        return _coords_mem['coords']
+    mem = _memory(project)
+    last = mem.coords
+    if last is not None and last[0] == key:
+        return last[1]
     z = _npz(project, key)
     if z is None:
         return None
@@ -90,8 +113,7 @@ def load_coords(project, key) -> np.ndarray | None:
     except Exception:
         return None
     if coords is not None:
-        _coords_mem.clear()
-        _coords_mem.update(key=key, coords=coords)
+        mem.coords = (key, coords)
     return coords
 
 
@@ -100,15 +122,16 @@ def save(project, key, vector_type_id, tree, coords=None) -> None:
     buf = io.BytesIO()
     extra = {} if coords is None else {'coords': coords}
     np.savez(buf, **tree._asdict(), **extra)
-    if _coords_mem.get('key') == key:
-        _coords_mem.clear()
     project.put_tree(key, vector_type_id, buf.getvalue(), keep=MAX_TREES)
+    mem = _memory(project)
+    if mem.coords is not None and mem.coords[0] == key:
+        mem.coords = None
 
 
 def tree_response(project, vector_type_id, content_ids, force=False, report=None) -> tuple[bytes, str | None]:
     """The binary response and the tree's cache key (None when there is no tree).
     `content_ids`: int array, one per requested slot group (duplicates allowed); `leaf_src` of
-    the response indexes it. `report(key, fraction=, detail=)` (dendro.jobs.Job.report) is told
+    the response indexes it. `report(key, fraction=, detail=)` (`CoreActions.dendro_tree`) is told
     each step; it raises to cancel."""
     report = report or (lambda key=None, fraction=None, detail=None: None)
     if not project.get_vector_types(id=vector_type_id):

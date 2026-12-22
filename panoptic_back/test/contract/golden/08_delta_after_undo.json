@@ -3,12 +3,12 @@
     "chunk": {
       "empty_image_values": [
         {
-          "property_id": 1002,
-          "sha1": "<sha1:a/img_a00.png>"
+          "content_id": "<content:a/img_a00.png>",
+          "property_id": 1002
         },
         {
-          "property_id": 1002,
-          "sha1": "<sha1:a/img_a01.jpg>"
+          "content_id": "<content:a/img_a01.jpg>",
+          "property_id": 1002
         }
       ],
       "empty_instance_values": [
@@ -24,15 +24,15 @@
     },
     "image_values": [
       {
-        "key": "sha1s",
+        "key": "content_ids",
         "property_id": 1003,
         "rows": [
           [
-            "<sha1:a/img_a00.png>",
+            "<content:a/img_a00.png>",
             "null"
           ],
           [
-            "<sha1:b/deep/img_d00.png>",
+            "<content:b/deep/img_d00.png>",
             "null"
           ]
         ]
@@ -59,7 +59,6 @@
       "counter_image_value": 0,
       "counter_instance": 0,
       "counter_instance_value": 0,
-      "finished_file_values": true,
       "finished_image_values": true,
       "finished_instance": true,
       "finished_instance_values": true,

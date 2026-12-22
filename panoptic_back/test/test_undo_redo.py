@@ -1,7 +1,7 @@
 """Undo / redo through the routes the frontend calls.
 
 The stack semantics themselves (LIFO per author, a new edit ends an undone branch, no-op
-writes make no commit, groups) are tested on the layout 3 writer in `test/layout3/`.
+writes make no commit, groups) are tested on the data.db writer in `test/datadb/`.
 """
 import json
 
@@ -18,7 +18,7 @@ def project(tmp_path):
 
 
 def _one_instance(project):
-    """Instance 1 under one imported file: layout 3 writes values of alive instances only.
+    """Instance 1 under one imported file: data.db writes values of alive instances only.
     Written by the system (no author), so it is on nobody's undo stack."""
     from panoptic.core.databases.data.models import File, Folder, Instance, UpsertCommit
     sid = project.ensure_local_file_source()

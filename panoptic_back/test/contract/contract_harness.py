@@ -351,9 +351,10 @@ class Normalizer:
     - remaining UUIDs -> <uuid>
     - fixture sha1s -> <sha1:first/relative/path.png>  (also as dict keys)
     - VOLATILE_KEYS values -> <volatile>
-    Instance / file ids are NOT deterministic in the python backend (parallel import, ids
-    allocated in completion order), so tests map them with ``inst()`` / ``file()`` to
-    <inst:relpath> / <file:relpath> using the maps built after import.
+    Instance / file / content ids are NOT deterministic in the python backend (parallel import,
+    ids allocated in completion order), so tests map them with ``inst()`` / ``file()`` /
+    ``content()`` to <inst:relpath> / <file:relpath> / <content:relpath> using the maps built
+    after import.
     """
 
     def __init__(self):
@@ -362,6 +363,7 @@ class Normalizer:
         self.sha1: dict[str, str] = {}
         self.inst_map: dict[int, str] = {}
         self.file_map: dict[int, str] = {}
+        self.content_map: dict[int, str] = {}
 
     def add_path(self, path: Path | str, placeholder: str):
         for p in {str(path), os.path.realpath(str(path))}:
@@ -381,6 +383,9 @@ class Normalizer:
 
     def file(self, i):
         return self.file_map.get(i, f'<file:?{i}>') if isinstance(i, int) else i
+
+    def content(self, i):
+        return self.content_map.get(i, f'<content:?{i}>') if isinstance(i, int) else i
 
     def _str(self, s: str) -> str:
         if s in self.values:

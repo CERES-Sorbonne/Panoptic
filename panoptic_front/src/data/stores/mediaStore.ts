@@ -79,16 +79,16 @@ export const useMediaStore = defineStore('mediaStore', () => {
     const atlasCoverage = computed(() => {
         const columnStore = useColumnStore()
         void columnStore.instanceCount
-        const mapping = atlas.value?.sha1Mapping
-        const allSha1s = columnStore.sha1s()
+        const mapping = atlas.value?.mapping
+        const contents = columnStore.contentIds()
         const deleted = columnStore.deletedMask()
-        const seen = new Set<string>()
+        const seen = new Set<number>()
         let inAtlas = 0
         for (let s = 0; s < columnStore.slotCount(); s++) {
-            const sha1 = allSha1s[s]
-            if (!sha1 || deleted[s] || seen.has(sha1)) continue
-            seen.add(sha1)
-            if (mapping?.[sha1]) inAtlas++
+            const c = contents[s]
+            if (c <= 0 || deleted[s] || seen.has(c)) continue
+            seen.add(c)
+            if (mapping?.[c]) inAtlas++
         }
         return { inAtlas, total: seen.size, missing: seen.size - inAtlas }
     })
@@ -168,7 +168,7 @@ export const useMediaStore = defineStore('mediaStore', () => {
 
     async function init() {
         importVectorTypes(await apiGetVectorTypes())
-        // The atlas after the image rows, not with the open: on a large project its sha1 map
+        // The atlas after the image rows, not with the open: on a large project its content map
         // (one entry per image) takes the server's time the folders, properties and rows need.
         // Only the map view reads it, and it waits for `atlasFetched`.
         const rows = useColumnStore()

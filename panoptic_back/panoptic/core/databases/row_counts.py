@@ -7,14 +7,14 @@ writes the file (plugins write vectors.db directly)."""
 
 def count_table_sql(counts: str, table: str) -> str:
     """Script that creates `counts` (type_id, count) for `table`, fills it from the rows already
-    there (one scan, on the first open of an existing file) and adds its triggers.
+    there (one scan, on the first open of an existing file) and adds its triggers. It holds no
+    transaction control: the opener runs it in one write transaction.
 
     INSERT OR REPLACE runs no delete trigger for the row it replaces, so the replaced row is
     taken off before the insert. The trigger bodies have no conflict clause: SQLite would use the
     one of the statement that fires them. Writers must not use INSERT OR IGNORE on `table`: an
     ignored row that exists would be taken off."""
     return f"""
-BEGIN IMMEDIATE;
 CREATE TABLE IF NOT EXISTS {counts} (
     type_id INTEGER PRIMARY KEY NOT NULL,
     count INTEGER NOT NULL
@@ -35,7 +35,6 @@ CREATE TRIGGER IF NOT EXISTS {counts}_delete AFTER DELETE ON {table}
 BEGIN
     UPDATE {counts} SET count = count - 1 WHERE type_id = OLD.type_id;
 END;
-COMMIT;
 """
 
 

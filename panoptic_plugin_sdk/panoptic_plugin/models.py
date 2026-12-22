@@ -102,6 +102,7 @@ class Score:
 class Group:
     ids: list[int] | None = None
     sha1s: list[str] | None = None
+    content_ids: list[int] | None = None   # contents (`contents.id`), as an alternative to sha1s
     scores: ScoreList | None = None
     score: Score | None = None
     name: str | None = None
@@ -193,6 +194,7 @@ class Instance:
     id: int
     file_id: int | None
     sha1: str | None
+    content_id: int | None = None   # the cover content (`contents.id`), set on reads
 
 
 @dataclass
@@ -244,6 +246,7 @@ class Sha1Value:
     value: Any = None
     commit_id: int | None = None
     operation: int | None = None
+    content_id: int | None = None   # the content of `sha1` (`contents.id`), set on reads
 
 
 @dataclass

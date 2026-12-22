@@ -1,6 +1,6 @@
 import { DbCommit } from "./commit"
 import { PluginDescription } from "./plugin"
-import { FileValuesArray, ImageValuesArray, InstanceValuesArray } from "./property"
+import { ImageValuesArray, InstanceValuesArray } from "./property"
 import { ScoreInterval } from "./tab"
 
 // Migration des projets d'une ancienne version de Panoptic (0.x)
@@ -116,7 +116,6 @@ export interface LoadResult {
     state: LoadState
     instanceValues?: InstanceValuesArray[]
     imageValues?: ImageValuesArray[]
-    fileValues?: FileValuesArray[]
 }
 
 export interface LoadState {
@@ -125,18 +124,15 @@ export interface LoadState {
     finishedTags?: boolean
     finishedInstanceValues?: boolean
     finishedImageValues?: boolean
-    finishedFileValues?: boolean
     finishedPropertyGroups?: boolean
 
     counterInstance: number
     counterInstanceValue: number
     counterImageValue: number
-    counterFileValue: number
 
     maxInstance: number
     maxInstanceValue: number
     maxImageValue: number
-    maxFileValue: number
 
     maxSequence: number
 }

@@ -13,7 +13,7 @@ import { SortManager } from '@/core/SortManager'
 import { PropertyMode, PropertyType } from '@/data/models'
 import { isSkippedFilter, propertyApplies, selectionPath } from '@/data/lib/rowIndex'
 import { reset, PROP } from '../harness/world'
-import { columnStub, convertSelection, fileRows, rowSource, selectedSlots, setCover, setSlots, subimageRows } from '../harness/stubs/columnStore'
+import { columnStub, contentIdOf, convertSelection, fileRows, rowSource, selectedSlots, setCover, setSlots, subimageRows } from '../harness/stubs/columnStore'
 import { dataStub, setProperty } from '../harness/stubs/dataStore'
 
 const INST = 2
@@ -51,10 +51,10 @@ test('R3: subimage rows take the user file properties only', () => {
     assert.equal(isSkippedFilter('subimage', { propertyId: PROP }, dataStub.properties), false)
 })
 
-test('R3: media is the file hash and the rectangle; the parent index points at file slots', () => {
+test('R3: media is the file content and the rectangle; the parent index points at file slots', () => {
     fixture()
     const src = rowSource('subimage')
-    assert.deepEqual(src.media(2), { sha1: 'h2', crop: { x0: 0.1, y0: 0.2, x1: 0.3, y1: 0.4 } })
+    assert.deepEqual(src.media(2), { contentId: contentIdOf('h2'), crop: { x0: 0.1, y0: 0.2, x1: 0.3, y1: 0.4 } })
     assert.equal(rowSource('file').media(0).crop, undefined, 'files have no crop')
     assert.deepEqual([...src.parent.index()], [0, 0, 1, 2])
     assert.equal(src.parent.source.kind, 'file')

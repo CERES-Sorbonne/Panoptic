@@ -166,7 +166,7 @@ writing a new commit clears the author's redo stack. See `opti/datadb/layout.md`
 | POST | `/import/parse` | Map CSV rows to instance ids |
 | POST | `/import/confirm` | Write the imported CSV |
 | POST | `/import/tags` | Import a tag hierarchy CSV (`name; color; parents`) |
-| POST | `/export` | Export properties, optionally with images |
+| POST | `/export` | Export properties, optionally with images (`images.csv` lists the copied names and the missing files), always in a new folder |
 | GET | `/settings` | Project settings |
 | POST | `/settings` | Update them |
 

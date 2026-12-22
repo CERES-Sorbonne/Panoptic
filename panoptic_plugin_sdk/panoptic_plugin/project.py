@@ -1,6 +1,6 @@
 """ProjectData: what a plugin sees of the project it runs for (``plugin.project``).
 
-* reads go straight to the SQLite files (read-only connections; data.db layout 3 only),
+* reads go straight to the SQLite files (read-only connections; the current data.db layout only),
 * data.db writes follow 09 §5.3 / layout §7 rule 10: the writes of a *write unit* (an action call,
   a hook, a task run, or one ``commit()`` made outside any unit) are buffered and written as
   one commit (``Writer.commit``) when the unit ends, then announced with ``db.changed`` when
@@ -8,9 +8,9 @@
   rule 4),
 * vectors.db vectors and maps are written directly, followed by a coalesced ``db.changed``,
 * vector types go through ``vector_type.upsert`` (the backend allocates, writes, refreshes UIs),
-* vector type and map ids come from ``ids.allocate`` (project.db).
+* new vector type and map ids come from vectors.db, in the insert's transaction.
 
-The SDK writes the commits itself, with the backend's writer (copied in ``db/layout3``).
+The SDK writes the commits itself, with the data.db writer of ``panoptic_datadb``, the backend's own.
 """
 from __future__ import annotations
 
@@ -24,13 +24,15 @@ from typing import Any
 from . import models as m
 from .db import schema as s
 from .db.connection import ConnectionPool, ProjectVersionError  # noqa: F401 (re-exported)
-from .db.layout3 import placeholders, plugin_api as l5
-from .db.layout3.adapter import L3_MODE, Adapter
-from .db.layout3.adapter_writes import ApiWriter, _Translation
-from .db.layout3.errors import ContentHashTaken
-from .db.layout3.writer import TagRow, Value, Writer
+from panoptic_datadb import placeholders, plugin_api
+from panoptic_datadb.adapter import STORED_MODE
+from panoptic_datadb.adapter_writes import _Translation
+from panoptic_datadb.errors import ContentHashTaken
+from panoptic_datadb.writer import TagRow, Value, Writer
+
+from .db.api import Adapter, ApiWriter
 from .db.reader import ProjectReader
-from .db.writer import VectorWriter, allocate_ids, assign_placeholder_ids
+from .db.writer import VectorWriter, assign_placeholder_ids
 
 
 log = logging.getLogger('panoptic_plugin.project')
@@ -52,7 +54,7 @@ class ProjectData(ProjectReader):
             'project': self.base_path / 'project.db',
         })
         super().__init__(self.pool)
-        self._adapter().get_max_commit_id()   # refuses a data.db that is not layout 3, now
+        self._adapter().get_max_commit_id()   # refuses a data.db of another layout, now
         self._bridge = bridge
         self._units = threading.local()
         self._vector_writer = VectorWriter(lambda: self.pool.write('vectors'))
@@ -70,20 +72,15 @@ class ProjectData(ProjectReader):
     # ------------------------------------------------------------------
 
     def allocate_ids(self, kind: str, count: int = 1) -> int:
-        """Reserve ``count`` consecutive ids of ``kind`` (properties, tags, property_groups,
-        vector_types, maps); returns the first one. data.db ids are reserved in data.db (layout §7
-        rule 4), vector type and map ids in project.db (by the backend when connected)."""
+        """Reserve ``count`` consecutive ids of ``kind`` (properties, tags, property_groups) in
+        data.db (layout §7 rule 4); returns the first one. New vector types and maps get theirs
+        from vectors.db when written (``upsert_vector_type``, ``upsert_map`` with ``id < 0``)."""
         if kind not in s.PLUGIN_ID_KINDS:
             raise ValueError(f"plugins cannot allocate {kind!r} ids")
         if count < 1:
             raise ValueError("count must be >= 1")
-        if kind in DATA_ID_KINDS:
-            with self.pool.data_writer() as conn:
-                return ApiWriter(conn, show_hidden=True).allocate_range(kind, count).start
-        if self._bridge is not None:
-            return int(self._bridge.call('ids.allocate', {'kind': kind, 'count': count})['start'])
-        with self.pool.write('project') as cur:
-            return allocate_ids(cur, kind, count)
+        with self.pool.data_writer() as conn:
+            return ApiWriter(conn, show_hidden=True).allocate_range(kind, count).start
 
     # ------------------------------------------------------------------
     # data.db writes
@@ -145,7 +142,7 @@ class ProjectData(ProjectReader):
         """Create a property owned by this plugin; returns it with its real id.
         ``readonly=True`` stores access='read': the UI cannot edit it, the plugin still can."""
         if mode == 'file':
-            raise ValueError("file-mode properties no longer exist (layout 3): use mode 'id'")
+            raise ValueError("file-mode properties do not exist: use mode 'id'")
         prop = m.Property(id=-1, dtype=dtype, mode=mode, name=name, access='read' if readonly else 'write',
                           tag_list_id=None, property_group_id=property_group_id)
         res = self.commit(m.DataCommit(properties=[prop]))
@@ -185,7 +182,7 @@ class ProjectData(ProjectReader):
         of that level."""
         if level is not None:
             return self._layout_write(lambda unit, r: unit.add_values(
-                l5.value_changes(r, property_id, values, level, pending=unit.pending_properties())),
+                plugin_api.value_changes(r, property_id, values, level, pending=unit.pending_properties())),
                 group_id)
         prop = self.property(property_id)
         if prop is None:
@@ -215,7 +212,7 @@ class ProjectData(ProjectReader):
         return self.set_values(property_id, {sha1s[f]: v for f, v in values.items()}, group_id=group_id)
 
     # ------------------------------------------------------------------
-    # data.db writes — layout 7 (09 §5.2, `layout3.plugin_api`): subcontents, tags by row id,
+    # data.db writes (09 §5.2, `panoptic_datadb.plugin_api`): subcontents, tags by row id,
     # weighted tags. Same names and arguments as the backend's plugin interface.
     # ------------------------------------------------------------------
 
@@ -245,35 +242,35 @@ class ProjectData(ProjectReader):
         labels = None if labels is None else list(labels)
         polygons = None if polygons is None else list(polygons)
         # refuse bad zones before reserving ids
-        l5.subcontent_rows(list(range(-1, -len(parents) - 1, -1)), parents, boxes, labels, polygons)
+        plugin_api.subcontent_rows(list(range(-1, -len(parents) - 1, -1)), parents, boxes, labels, polygons)
         ids = self._reserve('contents', len(parents))
         self._layout_write(lambda unit, r: unit.add_rows(
-            l5.subcontent_rows(ids, parents, boxes, labels, polygons)))
+            plugin_api.subcontent_rows(ids, parents, boxes, labels, polygons)))
         return ids
 
     def delete_subcontents(self, ids) -> m.CommitResult:
         """Delete subcontents with their values, memberships and own subcontents (undoable)."""
-        ids = l5.check_row_ids(ids)
-        return self._layout_write(lambda unit, r: unit.add_rows(l5.subcontent_deletes(ids)))
+        ids = plugin_api.check_row_ids(ids)
+        return self._layout_write(lambda unit, r: unit.add_rows(plugin_api.subcontent_deletes(ids)))
 
     def create_subimages(self, rects, labels=None) -> list[int]:
-        """`create_subcontents` from (file_id, x0, y0, x1, y1) tuples (the layout 6 shape)."""
+        """`create_subcontents` from (file_id, x0, y0, x1, y1) tuples (the older shape)."""
         rects = [tuple(r) for r in rects]
         return self.create_subcontents([r[0] for r in rects], [r[1:] for r in rects], labels)
 
     def delete_subimages(self, ids) -> m.CommitResult:
-        """`delete_subcontents` (the layout 6 name)."""
+        """`delete_subcontents` (the older name)."""
         return self.delete_subcontents(ids)
 
     def set_tags(self, property_id: int, tags: dict, level: str | None = None) -> m.CommitResult:
         """Write {row id: [tag ids]} for a tag / multi_tags property (the whole cell)."""
         return self._layout_write(lambda unit, r: unit.add_values(
-            l5.value_changes(r, property_id, tags, level, l5.TAG_ROW_DTYPES, unit.pending_properties())))
+            plugin_api.value_changes(r, property_id, tags, level, plugin_api.TAG_ROW_DTYPES, unit.pending_properties())))
 
     def set_weighted_tags(self, property_id: int, tags: dict, level: str | None = None) -> m.CommitResult:
         """Write {row id: [(tag id, weight)]} for a weighted_multi_tags property (whole cell)."""
         return self._layout_write(lambda unit, r: unit.add_values(
-            l5.value_changes(r, property_id, tags, level, {'weighted_multi_tags'},
+            plugin_api.value_changes(r, property_id, tags, level, {'weighted_multi_tags'},
                              unit.pending_properties())))
 
     # ------------------------------------------------------------------
@@ -299,9 +296,8 @@ class ProjectData(ProjectReader):
             res = self._bridge.call('vector_type.upsert', {'vector_type': vt})
             return m.from_dict(m.VectorType, res['vector_type'])
         if vt.id < 0:
-            vt = m.VectorType(id=self.allocate_ids('vector_types'), source=vt.source, params=vt.params)
-        else:
-            self._own_vector_type(vt.id)
+            return self._vector_writer.add_vector_type(vt)
+        self._own_vector_type(vt.id)
         self._vector_writer.upsert_vector_type(vt)
         return vt
 
@@ -316,15 +312,16 @@ class ProjectData(ProjectReader):
         """Create (``id < 0``) or update one of this plugin's maps. Written directly (map data
         can be far larger than an RPC message), then announced with ``db.changed``."""
         if map_.id < 0:
-            map_ = m.Map(id=self.allocate_ids('maps'), source=self.plugin_name, name=map_.name,
-                         key=map_.key, count=map_.count, data=map_.data)
+            map_ = self._vector_writer.add_map(m.Map(
+                id=-1, source=self.plugin_name, name=map_.name, key=map_.key, count=map_.count,
+                data=map_.data))
         else:
             existing = self.get_maps(id=map_.id)
             if existing and existing[0].source != self.plugin_name:
                 raise PermissionError(f"map {map_.id} belongs to {existing[0].source!r}")
             map_ = m.Map(id=map_.id, source=self.plugin_name, name=map_.name, key=map_.key,
                          count=map_.count, data=map_.data)
-        self._vector_writer.upsert_map(map_)
+            self._vector_writer.upsert_map(map_)
         self._media_changed('maps', {map_.id}, flush=True)
         return map_
 
@@ -393,7 +390,6 @@ def _validate_commit(commit: m.DataCommit) -> None:
             raise ValueError("tag id is required (use a negative placeholder for a new one)")
 
 
-DATA_ID_KINDS = ('properties', 'tags', 'property_groups')
 
 
 class WriteUnit:
@@ -413,7 +409,7 @@ class WriteUnit:
         self.translation: _Translation | None = None
         self.properties: dict[int, m.Property | None] = {}
         self.tags: dict[int, m.Tag | None] = {}
-        self.rows: list = []           # layout 5 writer rows / deletes (subcontents)
+        self.rows: list = []           # writer rows / deletes (subcontents)
         self.cells: dict = {}          # (property id, level, row id) -> writer Value
         self.tag_rows: dict = {}       # (property id, level, row id, tag id) -> writer TagRow
         self.result_commit: m.Commit | None = None
@@ -429,7 +425,7 @@ class WriteUnit:
         return m.CommitResult(commit=None, ids=ids, pending=True)
 
     def add_rows(self, rows: list) -> None:
-        """Writer `Create` / `Update` / `Delete` changes (the layout 5 API)."""
+        """Writer `Create` / `Update` / `Delete` changes (the writer API)."""
         self.started = True
         self.rows.extend(rows)
 
@@ -455,7 +451,7 @@ class WriteUnit:
 
     def pending_properties(self) -> dict:
         """Properties written in this unit, as `{id: {id, dtype, mode}}` (layout modes)."""
-        return {pid: {'id': pid, 'dtype': p.dtype, 'mode': L3_MODE.get(p.mode, p.mode)}
+        return {pid: {'id': pid, 'dtype': p.dtype, 'mode': STORED_MODE.get(p.mode, p.mode)}
                 for pid, p in self.properties.items() if p is not None}
 
     def pending_cells(self) -> dict:
@@ -507,7 +503,7 @@ class WriteUnit:
                     if attempt:
                         raise
             adapter = Adapter(conn, show_hidden=True)
-            self.result_sequence = adapter.get_next_sequence()
+            self.result_sequence = adapter.get_sequence()
             if applied is not None:
                 self.result_commit = adapter.get_commit_by_id(applied.id)
         if applied is not None and self.data._bridge is not None:

@@ -70,11 +70,11 @@ export class DetailLayer {
     private frame = 0
 
     private tiles = new Map<PointData, Tile>()
-    // Keyed by textureKey(sha1, size).
+    // Keyed by textureKey(content id, size).
     private textures = new Map<string, CachedTexture>()
     private loads = new Map<string, AbortController>()
     private failed = new Set<string>()
-    private queue: string[] = []
+    private queue: number[] = []
     private textureBytes = 0
     private disposed = false
 
@@ -146,13 +146,13 @@ export class DetailLayer {
         this.dirty = false
         const now = ++this.frame
         const shown = new Set<PointData>()
-        const missing: string[] = []
+        const missing: number[] = []
         let created = 0
 
         for (const p of this.view) {
-            const key = textureKey(p.sha1, this.size)
-            if (!this.textures.has(key)) missing.push(p.sha1)
-            const best = this.bestTexture(p.sha1)
+            const key = textureKey(p.contentId, this.size)
+            if (!this.textures.has(key)) missing.push(p.contentId)
+            const best = this.bestTexture(p.contentId)
             if (!best) continue
             const cached = this.textures.get(best)!
             cached.lastUsed = now
@@ -180,15 +180,15 @@ export class DetailLayer {
     }
 
     // The cached image closest to the wanted size, preferring bigger ones.
-    private bestTexture(sha1: string): string | null {
+    private bestTexture(contentId: number): string | null {
         const sizes = this.sizes
         const wanted = sizes.indexOf(this.size)
         for (let i = wanted; i < sizes.length; i++) {
-            const key = textureKey(sha1, sizes[i])
+            const key = textureKey(contentId, sizes[i])
             if (this.textures.has(key)) return key
         }
         for (let i = wanted - 1; i >= 0; i--) {
-            const key = textureKey(sha1, sizes[i])
+            const key = textureKey(contentId, sizes[i])
             if (this.textures.has(key)) return key
         }
         return null
@@ -252,10 +252,10 @@ export class DetailLayer {
     }
 
     // Loads the missing images in view order and cancels the ones no longer wanted.
-    private requestLoads(sha1s: string[]) {
-        const wanted = new Set(sha1s.map(sha1 => textureKey(sha1, this.size)))
+    private requestLoads(contentIds: number[]) {
+        const wanted = new Set(contentIds.map(c => textureKey(c, this.size)))
         this.loads.forEach((controller, key) => { if (!wanted.has(key)) controller.abort() })
-        this.queue = sha1s
+        this.queue = contentIds
         this.pump()
     }
 
@@ -270,11 +270,11 @@ export class DetailLayer {
     private async load(key: string) {
         const controller = new AbortController()
         this.loads.set(key, controller)
-        const [sha1, size] = parseKey(key)
+        const [contentId, size] = parseKey(key)
         try {
             // No size for a full-size type: the server then sends its largest stored image.
             const query = Number.isFinite(size) ? `?size=${size}` : ''
-            const res = await fetch(`${this.baseImgUrl}by_size/${sha1}${query}`, { signal: controller.signal })
+            const res = await fetch(`${this.baseImgUrl}by_size/${contentId}${query}`, { signal: controller.signal })
             if (!res.ok) throw new Error(`${res.status}`)
             const bitmap = await downscale(await createImageBitmap(await res.blob()), size)
             if (this.disposed) {
@@ -326,13 +326,13 @@ export class DetailLayer {
     }
 }
 
-function textureKey(sha1: string, size: number) {
-    return `${size}:${sha1}`
+function textureKey(contentId: number, size: number) {
+    return `${size}:${contentId}`
 }
 
-function parseKey(key: string): [string, number] {
+function parseKey(key: string): [number, number] {
     const i = key.indexOf(':')
-    return [key.slice(i + 1), Number(key.slice(0, i))]
+    return [Number(key.slice(i + 1)), Number(key.slice(0, i))]
 }
 
 // The server sends the original file when no stored thumbnail is big enough, which can be far

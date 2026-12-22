@@ -1,16 +1,19 @@
 """APlugin — abstract base class for all Panoptic plugins."""
 from __future__ import annotations
 
+import logging
 from abc import ABC
 from pathlib import Path
 from typing import Any, Callable
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from panoptic.core.plugin.plugin_interface import PluginProjectInterface
 from panoptic.models.action_models import (
     FunctionDescription, PluginBaseParamsDescription, PluginDescription,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class APlugin(ABC):
@@ -57,17 +60,30 @@ class APlugin(ABC):
         if self.params is None:
             return
         stored = self.project.load_params()
-        if stored:
+        if not stored:
+            return
+        try:
+            self.params = self._with_params(stored)
+        except ValidationError as e:
+            # a value this version of the plugin refuses gets its default, the others stay
+            refused = {err['loc'][0] for err in e.errors() if err['loc']}
+            logger.warning('plugin %r: stored params %s refused, set to their default',
+                           self.name, sorted(map(str, refused)))
             try:
-                self.params = self.params.__class__(**{**self.params.dict(), **stored})
+                self.params = self._with_params({k: v for k, v in stored.items() if k not in refused})
             except Exception:
-                pass
+                logger.exception('plugin %r: stored params ignored', self.name)
+        except Exception:
+            logger.exception('plugin %r: stored params ignored', self.name)
+
+    def _with_params(self, values: dict) -> Any:
+        return self.params.__class__(**{**self.params.dict(), **values})
 
     def update_params(self, params: Any) -> Any:
         if isinstance(self.params, BaseModel):
             update = params if isinstance(params, dict) else params.dict()
             # Validated so the raw UI values get their declared types back (Enum, numbers)
-            self.params = self.params.__class__(**{**self.params.dict(), **update})
+            self.params = self._with_params(update)
             self.project.save_params(self.params.model_dump(mode='json'))
         else:
             self.project.save_params(self.params.dict() if self.params else {})
@@ -78,13 +94,23 @@ class APlugin(ABC):
     # ------------------------------------------------------------------
 
     def add_action_easy(self, fn: Callable, hooks: list[str] = None,
-                        visible_if: dict[str, dict[str, list]] = None) -> FunctionDescription:
-        """visible_if: {param: {other_param: [values]}}, the UI shows `param` only when
-        `other_param` has one of these values; otherwise the action gets its default."""
+                        visible_if: dict[str, dict[str, list]] = None,
+                        **options) -> FunctionDescription:
+        """Add `fn(ctx, ...)` as an action. Its return annotation (`Clusters`, `Ranking`...)
+        declares its result.
+
+        visible_if: {param: {other_param: [values]}}, the UI shows `param` only when
+        `other_param` has one of these values; otherwise the action gets its default.
+
+        options, how the action runs:
+        - run: 'now' (default), or 'queued' to wait behind the imports and other queued work
+        - unique: started again with the same inputs while it runs, the same run is shared
+        - exclusive: a name; one running action of this plugin at a time with this name
+        - makes_task: fn returns the Task that does the work (None: nothing to do)
+        """
         if visible_if:
-            desc = self.project.register_action(fn, hooks, visible_if)
-        else:
-            desc = self.project.register_action(fn, hooks)
+            options['visible_if'] = visible_if
+        desc = self.project.register_action(fn, hooks, **options)
         self.registered_functions.append(desc)
         return desc
 

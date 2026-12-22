@@ -63,9 +63,9 @@ const slotCount = computed(() => (version.value, props.item.data.slots?.length ?
 
 function getImages() {
     const ids = columnStore.instanceIds()
-    const sha1s = columnStore.sha1s()
+    const contents = columnStore.contentIds()
     const slots = props.item.data.slots ?? []
-    return slots.map(slot => ({ id: ids[slot], imageUrl: data.baseImgUrl + 'by_size/' + sha1s[slot], sha1: sha1s[slot] }))
+    return slots.map(slot => ({ id: ids[slot], imageUrl: data.baseImgUrl + 'by_size/' + contents[slot], contentId: contents[slot] }))
 }
 
 const subgroupCount = computed(() => (version.value, props.item.data.children?.length ?? 0))
@@ -184,8 +184,8 @@ async function saveClusters(saveMode: SaveMode) {
             instanceValues.push({ propertyId: realPropId, instanceId: img.id, value: img.tags })
         } else {
             const slot = columnStore.slotMap.get(img.id)
-            const sha1 = slot === undefined ? null : columnStore.sha1s()[slot]
-            if (sha1) imageValues.push({ propertyId: realPropId, sha1, value: img.tags })
+            const contentId = slot === undefined ? null : columnStore.contentOf(slot)
+            if (contentId !== null) imageValues.push({ propertyId: realPropId, contentId, value: img.tags })
         }
     }
 

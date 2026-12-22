@@ -189,7 +189,7 @@ export interface MapTimeline extends MapGrid {
     axis: TimelineAxis
 }
 
-// Timeline over every point of a map ([sha1, x, y, ...]); `times` is index-aligned with the
+// Timeline over every point of a map ([key, x, y, ...]); `times` is index-aligned with the
 // points, NaN for an image without a value.
 export function mapTimeline(data: any[], times: ArrayLike<number>, density = 1.5): MapTimeline {
     const n = Math.floor(data.length / 3)
@@ -199,7 +199,7 @@ export function mapTimeline(data: any[], times: ArrayLike<number>, density = 1.5
         ys[i] = data[i * 3 + 2]
     }
     const a = computeTimeline(times, xs, ys, density)
-    const cells = new Map<string, number>()
+    const cells = new Map<number, number>()
     for (let i = 0; i < n; i++) cells.set(data[i * 3], a.row[i] * a.cols + a.col[i])
     return { cols: a.cols, rows: a.rows, cells, axis: a.axis }
 }

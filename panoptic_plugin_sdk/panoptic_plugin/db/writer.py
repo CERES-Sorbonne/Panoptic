@@ -1,16 +1,14 @@
 """Direct writers besides data.db (data.db is written by `project.WriteUnit` through the
-layout 3 writer, `db/layout3`).
+data.db writer, `panoptic_datadb.writer`).
 
 * :class:`VectorWriter` — vectors, vector types and maps in vectors.db.
-* :func:`allocate_ids` — the project.db id registry, for vector type and map ids (offline use;
-  connected plugins call the ``ids.allocate`` RPC). data.db ids (properties, tags, groups) are
-  reserved in data.db (layout §7 rule 4).
+  New vector types and maps get their id from vectors.db, in the insert's transaction.
+  data.db ids (properties, tags, groups) are reserved in data.db (layout §7 rule 4).
 * :func:`assign_placeholder_ids` — negative placeholders of a DataCommit to reserved ids.
 """
 from __future__ import annotations
 
 import copy
-import json
 from typing import Callable
 
 from .. import models as m
@@ -18,25 +16,6 @@ from . import schema as s
 from .reader import select_rows
 
 Allocator = Callable[[str, int], int]   # (kind, count) -> first id of a contiguous range
-
-
-# ---------------------------------------------------------------------------
-# id registry (project.db)
-# ---------------------------------------------------------------------------
-
-def allocate_ids(cur, kind: str, count: int = 1) -> int:
-    """Reserve ``count`` consecutive ids of ``kind``; returns the first (ProjectDB.allocate).
-
-    ``cur`` must be inside a write transaction on project.db.
-    """
-    if kind not in s.ID_REGISTRY_KEYS:
-        raise ValueError(f"{kind!r} is not an id registry key")
-    row = cur.execute("SELECT value FROM id_registry WHERE key = ?", (kind,)).fetchone()
-    current = s.json_load(row[0]) if row and row[0] is not None else 1
-    cur.execute("INSERT INTO id_registry (key, value) VALUES (?, ?)"
-                " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                (kind, json.dumps(current + count)))
-    return current
 
 
 # ---------------------------------------------------------------------------
@@ -99,6 +78,11 @@ def assign_placeholder_ids(commit: m.DataCommit, allocate: Allocator) -> tuple[m
 # VectorWriter
 # ---------------------------------------------------------------------------
 
+# Every write of vector types or vectors adds 1 to vectors.db's `changes` counter in its own
+# transaction: the backend follows it to see writes of any process.
+BUMP_CHANGES_SQL = "UPDATE changes SET count = count + 1"
+
+
 class VectorWriter:
     """Direct writes to vectors.db (vectors, vector types, maps)."""
 
@@ -115,6 +99,7 @@ class VectorWriter:
             with self._write_tx() as tx:
                 for sub in s.chunks(batch, per_stmt):
                     tx.execute(table.upsert_sql(len(sub)), [v for r in sub for v in table.encode(r)])
+                tx.execute(BUMP_CHANGES_SQL)
 
     def delete_vectors(self, type_id: int, content_ids: list[int] | None = None) -> None:
         with self._write_tx() as tx:
@@ -124,16 +109,35 @@ class VectorWriter:
                 for chunk in s.chunks(list(content_ids), s.MAX_VARS - 1):
                     tx.execute(f"DELETE FROM vectors WHERE type_id = ? AND {s.where_in('content_id', len(chunk))}",
                                [type_id, *chunk])
+            tx.execute(BUMP_CHANGES_SQL)
 
     def upsert_vector_type(self, vt: m.VectorType) -> None:
         with self._write_tx() as tx:
             tx.execute(s.VECTOR_TYPES.upsert_sql(1), s.VECTOR_TYPES.encode(vt))
+            tx.execute(BUMP_CHANGES_SQL)
 
     def delete_vector_type(self, type_id: int) -> None:
         with self._write_tx() as tx:
             tx.execute("DELETE FROM vector_types WHERE id = ?", (type_id,))
             tx.execute("DELETE FROM vectors WHERE type_id = ?", (type_id,))
             tx.execute("DELETE FROM trees WHERE vector_type_id = ?", (type_id,))
+            tx.execute(BUMP_CHANGES_SQL)
+
+    def add_vector_type(self, vt: m.VectorType) -> m.VectorType:
+        """Insert a new vector type with an id vectors.db allocates; returns it with that id."""
+        with self._write_tx() as tx:
+            vt = m.VectorType(id=_next_id(tx, 'vector_types'), source=vt.source, params=vt.params)
+            tx.execute(s.VECTOR_TYPES.upsert_sql(1), s.VECTOR_TYPES.encode(vt))
+            tx.execute(BUMP_CHANGES_SQL)
+        return vt
+
+    def add_map(self, map_: m.Map) -> m.Map:
+        """Insert a new map with an id vectors.db allocates; returns it with that id."""
+        with self._write_tx() as tx:
+            map_ = m.Map(id=_next_id(tx, 'maps'), source=map_.source, name=map_.name,
+                         key=map_.key, count=map_.count, data=map_.data)
+            tx.execute(s.MAPS.upsert_sql(1), s.MAPS.encode(map_))
+        return map_
 
     def upsert_map(self, map_: m.Map) -> None:
         with self._write_tx() as tx:
@@ -142,6 +146,11 @@ class VectorWriter:
     def delete_map(self, map_id: int) -> None:
         with self._write_tx() as tx:
             tx.execute("DELETE FROM maps WHERE id = ?", (map_id,))
+
+
+def _next_id(tx, table: str) -> int:
+    """One past the highest id held in `table` (the backend's `sqlite_db.next_id`)."""
+    return tx.execute(f"SELECT COALESCE(MAX(id), 0) + 1 FROM {table}").fetchone()[0]
 
 
 def read_vector_type(conn, type_id: int) -> m.VectorType | None:

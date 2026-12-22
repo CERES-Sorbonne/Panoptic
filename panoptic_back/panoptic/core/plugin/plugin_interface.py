@@ -1,7 +1,7 @@
 """PluginProjectInterface — self-contained project API for plugin authors.
 
-Holds DB paths directly and opens its own connections per call.
-No reference to Project is kept — plugins cannot reach internal project
+Uses the project's connections (`ProjectConns`), or opens its own per call from the DB paths
+when built without them. No reference to Project is kept — plugins cannot reach internal project
 state through this interface. Only the public methods are plugin API: the DB
 connections are private (name-mangled). `_media_db` / `_project_db` remain as
 deprecated aliases until the plugins that still call them are ported.
@@ -10,38 +10,41 @@ Plugins import everything they need from `panoptic.plugin`.
 """
 from __future__ import annotations
 
+import logging
 import threading
 from contextlib import contextmanager
 from pathlib import Path
 from random import randint
 from typing import TYPE_CHECKING, Any, Callable, Iterable, List, Mapping
 
-from panoptic.core.databases.layout3.adapter import Adapter
-from panoptic.core.databases.layout3.adapter_writes import ApiWriter
-from panoptic.core.databases.layout3 import plugin_api as l5
-from panoptic.core.databases.layout3.errors import WriteError
-from panoptic.core.databases.layout3.reader import Reader
-from panoptic.core.databases.layout3.schema import open_data_db
+from panoptic.core.databases.datadb.api import Adapter
+from panoptic_datadb import plugin_api
+from panoptic_datadb.reader import Reader
+from panoptic_datadb.schema import open_data_db
 from panoptic.core.databases.media.create import datastore_desc
 from panoptic.core.databases.media.media_db import MediaDB
 from panoptic.core.databases.vectors.create import vectors_desc
 from panoptic.core.databases.vectors.vector_db import VectorDB
 from panoptic.core.databases.media.models import ImageType, Map, Vector, VectorType
 from panoptic.core.databases.project.models import UserDefaults
-from panoptic.core.databases.project.project_db import ProjectDB
+from panoptic.core.databases.project.project_db import ProjectDB, open_project_db, project_db
+from panoptic.core.databases.sqlite_db import open_helper
+from panoptic_datadb.sqlite_file import close_conn
 from panoptic.core.databases.data.models import (
     Commit, DataCommit, DeleteCommit, File, FileSource, Folder, Instance, InstanceValue,
-    Property, PropertyGroup, Sha1Value, Tag, UpsertCommit, FileValue,
+    Property, PropertyGroup, Sha1Value, Tag, UpsertCommit,
 )
 from panoptic.core.databases.entity_schema import OP_CREATE
 from panoptic.core.plugin.action_registry import ActionRegistry, build_function_description
-from panoptic.core.project.write_group import current_group, is_group_error, joined, write_group
+from panoptic.core.project.data_writer import DataWriter
+from panoptic.core.project.write_group import current_group, joined, write_group
 from panoptic.core.task.task import Task
 from panoptic.models.action_models import ActionContext, FunctionDescription
 from panoptic.models.models import PropertyMode, PropertyType
 
 if TYPE_CHECKING:
     from panoptic.core.task.task_manager import TaskManager
+    from panoptic.core.project.project_conns import ProjectConns
 
 _TAG_DTYPES = {PropertyType.tag.value, PropertyType.multi_tags.value}
 _TAG_LIST_DTYPES = _TAG_DTYPES | {'weighted_multi_tags'}   # properties with a tag list
@@ -60,17 +63,26 @@ def _plugin_lock(project_db_path: Path, name: str) -> threading.RLock:
         return _locks.setdefault((str(project_db_path), name), threading.RLock())
 
 
-def _first_id(allocated) -> int:
-    # ProjectDB.allocate_* returns an int for one id, else a range
-    return allocated if isinstance(allocated, int) else list(allocated)[0]
+class _LegacyProjectDB(ProjectDB):
+    """project.db as deepfaune-panoptic-plugin opens it (`_project_db`), with the data id
+    allocations it still calls answered by data.db, which reserves them (project.db holds no ids)."""
 
+    def __init__(self, conn, allocate):
+        super().__init__(conn)
+        self._allocate = allocate   # (table, n) -> first id
 
-def _commit_id(result) -> int | None:
-    if result is None:
-        return None
-    if isinstance(result, dict):
-        return result.get('commit_id')
-    return getattr(result, 'id', None)
+    def _ids(self, table: str, n: int):
+        first = self._allocate(table, n)
+        return first if n == 1 else range(first, first + n)
+
+    def allocate_tags(self, n: int = 1):
+        return self._ids('tags', n)
+
+    def allocate_property_groups(self, n: int = 1):
+        return self._ids('property_groups', n)
+
+    def allocate_properties(self, n: int = 1):
+        return self._ids('properties', n)
 
 
 class PluginProjectInterface:
@@ -85,10 +97,11 @@ class PluginProjectInterface:
         action_registry: ActionRegistry,
         register_import_complete: Callable,
         register_folder_delete: Callable,
-        on_commit: Callable[[], None] | None = None,
+        on_write: Callable[[], None] | None = None,
         register_vector_type_delete: Callable | None = None,
         register_new_files: Callable | None = None,
         vector_db_path: Path | None = None,
+        conns: ProjectConns | None = None,
     ):
         self._name         = plugin_name
         self._source       = f'plugin:{plugin_name}'   # commits.source of its writes
@@ -101,73 +114,93 @@ class PluginProjectInterface:
         self._actions      = action_registry
         self._reg_import_complete = register_import_complete
         self._reg_delete   = register_folder_delete
-        self._on_commit    = on_commit
+        self._on_write     = on_write   # after each data.db write, done or failed
         self._reg_vector_type_delete = register_vector_type_delete
         self._reg_new_files = register_new_files
+        # the project's kept connections; without them each call opens the file for itself
+        self._conns = conns
+        self.__writer = DataWriter(conns.data_write if conns is not None else self.__data_write_once)
+        self._dbs = ({'media': conns.plugin_media, 'vectors': conns.plugin_vectors,
+                      'project': conns.project} if conns is not None else {})
         # Serializes this plugin's ensure_* and tag-creating writes across its threads
         self.__lock = _plugin_lock(self._project_path, plugin_name)
 
     # ------------------------------------------------------------------
-    # Private DB helpers — same open/close-per-call pattern as Project
+    # Private DB helpers: `with self.__x_db() as db`
     # ------------------------------------------------------------------
 
     @contextmanager
-    def __data_reader(self):
-        """The layout 3 read adapter on a connection of its own (v2 `DataReader` API)."""
+    def __data_conn(self):
+        """A data.db connection: the project's for this thread, else one for the call only."""
+        if self._conns is not None:
+            with self._conns.data() as conn:
+                yield conn
+            return
         conn = open_data_db(self._data_path, create=False)
         try:
-            yield Adapter(conn, show_hidden=True)   # plugins see weighted, subcontents
+            yield conn
         finally:
             conn.close()
 
     @contextmanager
-    def __data_writer(self):
-        conn = open_data_db(self._data_path, create=False)
+    def __data_reader(self):
+        """The data.db read adapter (v2 `DataReader` API)."""
+        with self.__data_conn() as conn:
+            yield Adapter(conn, show_hidden=True)   # plugins see weighted, subcontents
+
+    @contextmanager
+    def __data_write_once(self):
+        """A data.db connection for one write, without the project's connections: `on_write`
+        is told once it is over (the project's `data_write` tells its follower itself)."""
         try:
-            yield ApiWriter(conn, show_hidden=True)
+            with self.__data_conn() as conn:
+                yield conn
         finally:
-            conn.close()
+            self._fire_on_write()
 
     def __allocate(self, table: str, n: int) -> int:
         """First of `n` new ids of a data.db table (data.db hands them out)."""
-        with self.__data_writer() as w:
+        with self.__writer.writer(show_hidden=True) as w:
             return w.allocate(table, n)[0]
 
     def __write(self, fn, group_id: int | None):
         """`fn(writer, group_id)`, joining the unit of the current action call when no
-        `group_id` is given; a unit whose first commit was undone starts a new group."""
-        group = None if group_id is not None else current_group()
-        with self.__data_writer() as w:
-            if group is None:
-                result = fn(w, group_id)
-            else:
-                try:
-                    result = fn(w, group.id)
-                except WriteError as e:
-                    if group.id is None or not is_group_error(e):
-                        raise
-                    group.id = None
-                    result = fn(w, None)
-                group.take(_commit_id(result))
-        self._fire_on_commit()
-        return result
+        `group_id` is given (`DataWriter.write`)."""
+        return self.__writer.write(fn, group_id, show_hidden=True)
 
-    def __media_db(self) -> MediaDB:
-        return MediaDB(str(self._media_path), datastore_desc)
+    def __use(self, key: str, make, desc, path):
+        dbs = self._dbs.get(key)
+        return dbs.use() if dbs is not None else open_helper(make, desc, path)
 
-    def __vector_db(self) -> VectorDB:
-        return VectorDB(str(self._vector_path), vectors_desc)
+    def __media_db(self):
+        return self.__use('media', MediaDB, datastore_desc, self._media_path)
 
-    def __project_db(self) -> ProjectDB:
-        return ProjectDB(self._project_path)
+    def __vector_db(self):
+        return self.__use('vectors', VectorDB, vectors_desc, self._vector_path)
+
+    @contextmanager
+    def __project_db(self):
+        dbs = self._dbs.get('project')
+        if dbs is not None:
+            with dbs.use() as db:
+                yield db
+            return
+        with project_db(self._project_path) as db:
+            yield db
 
     # Deprecated, not plugin API. Kept only because deepfaune-panoptic-plugin still opens
-    # the databases directly; remove once it uses the public methods.
-    def _media_db(self) -> MediaDB:
-        return self.__media_db()
+    # the databases directly (`with iface._media_db() as db`); remove once it uses the public
+    # methods.
+    def _media_db(self):
+        return open_helper(MediaDB, datastore_desc, self._media_path)
 
-    def _project_db(self) -> ProjectDB:
-        return self.__project_db()
+    @contextmanager
+    def _project_db(self):
+        conn = open_project_db(self._project_path)
+        try:
+            yield _LegacyProjectDB(conn, self.__allocate)
+        finally:
+            close_conn(conn)
 
     # ------------------------------------------------------------------
     # Read — data.db
@@ -208,10 +241,6 @@ class PluginProjectInterface:
     def get_sha1_values(self, **filters) -> List[Sha1Value]:
         with self.__data_reader() as r:
             return r.get_sha1_values(**filters)
-
-    def get_file_values(self, **filters) -> List[FileValue]:
-        with self.__data_reader() as r:
-            return r.get_file_values(**filters)
 
     def instances_of(self, ctx: ActionContext) -> List[Instance]:
         """Instances an action was called on, in selection order. No selection means all."""
@@ -254,7 +283,7 @@ class PluginProjectInterface:
         paths, present ones first). `ids`: only these files; `folder_id`: files with a path
         in that folder or under it. Files with no instance are listed."""
         with self.__reader() as r:
-            return l5.read_contents(r, None if ids is None else list(ids), folder_id)
+            return plugin_api.read_contents(r, None if ids is None else list(ids), folder_id)
 
     def file_sha1s(self, file_ids: Iterable[int] | None = None) -> dict[int, str]:
         """{file id: hex sha1} (all files when None)."""
@@ -273,7 +302,7 @@ class PluginProjectInterface:
             return list(dict.fromkeys(ctx.file_ids))
         with self.__reader() as r:
             if ctx.instance_ids:
-                return l5.cover_contents(r, list(dict.fromkeys(ctx.instance_ids)))
+                return plugin_api.cover_contents(r, list(dict.fromkeys(ctx.instance_ids)))
             return [fid for (fid,) in r.conn.execute("SELECT id FROM contents WHERE deleted = 0 ORDER BY id")]
 
     def file_values(self, property_id: int, file_ids: Iterable[int] | None = None) -> dict:
@@ -476,7 +505,8 @@ class PluginProjectInterface:
         Values: None clears a cell (as the UI does). A tag / multi_tags property takes a tag
         id, a label, or a list mixing both; unknown labels become new tags (colored by
         tag_color, see ensure_tags) in the same commit; None or [] removes every tag.
-        Cells already holding the value are skipped. Returns None when nothing changed.
+        A cell already holding the value is written too: the commit is one undo step. Returns
+        None when there is no cell to write.
         """
         return self.__set_values(PropertyMode.sha1.value, values, tag_color)
 
@@ -520,8 +550,8 @@ class PluginProjectInterface:
     def apply_commit(self, commit: DataCommit, group_id: int = None) -> Commit | None:
         """Unified create/update/delete for the logged (revertable) entities.
 
-        Returns None when the payload asserts the state the DB already holds: nothing changed,
-        so nothing is committed.
+        Returns None when the payload logs nothing. A write that sets what is already stored
+        still makes a commit.
         """
         return self.__write(lambda w, gid: w.apply_commit(self._source, commit, group_id=gid),
                             group_id)
@@ -535,7 +565,7 @@ class PluginProjectInterface:
                             group_id)
 
     # ------------------------------------------------------------------
-    # Layout 7: subcontents, cells by row id, weighted tags (09 §5, `plugin_api`)
+    # Subcontents, cells by row id, weighted tags (09 §5, `plugin_api`)
     # Rows are named by id; `level` is 'instance' | 'file' | 'subcontent' (a read with None:
     # the property's first level; a write with None: any row of its mode; 'image' is accepted
     # for 'file', 'subimage' for 'subcontent'); zone coordinates are fractions 0..1 of the root
@@ -545,11 +575,8 @@ class PluginProjectInterface:
 
     @contextmanager
     def __reader(self):
-        conn = open_data_db(self._data_path, create=False)
-        try:
+        with self.__data_conn() as conn:
             yield Reader(conn)
-        finally:
-            conn.close()
 
     def __commit_changes(self, build) -> Commit | None:
         """One commit of `build(reader, writer)`'s writer changes (None: nothing to write)."""
@@ -565,7 +592,7 @@ class PluginProjectInterface:
         """Subcontent rows {id, parent_id, root_id, label, x0, y0, x1, y1, polygon}
         (fractions 0..1 of the root's frame), by id."""
         with self.__reader() as r:
-            return l5.read_subcontents(r, None if parent_ids is None else list(parent_ids),
+            return plugin_api.read_subcontents(r, None if parent_ids is None else list(parent_ids),
                                        None if ids is None else list(ids),
                                        None if root_ids is None else list(root_ids))
 
@@ -584,32 +611,32 @@ class PluginProjectInterface:
 
         def build(r, writer):
             made[:] = list(writer.reserve_ids('contents', len(parents)))
-            return l5.subcontent_rows(made, parents, boxes, labels, polygons)
+            return plugin_api.subcontent_rows(made, parents, boxes, labels, polygons)
         self.__commit_changes(build)
         return list(made)
 
     def delete_subcontents(self, ids: Iterable[int]) -> Commit | None:
         """Delete subcontents, with their values and their own subcontents (undoable)."""
-        ids = l5.check_row_ids(ids)
-        return self.__commit_changes(lambda r, w: l5.subcontent_deletes(ids))
+        ids = plugin_api.check_row_ids(ids)
+        return self.__commit_changes(lambda r, w: plugin_api.subcontent_deletes(ids))
 
     def subimages(self, file_ids: Iterable[int] | None = None,
                   ids: Iterable[int] | None = None, *, image_ids: Iterable[int] | None = None) -> list[dict]:
-        """`subcontents` under the root contents `file_ids` (the layout 6 name; `image_ids=`
+        """`subcontents` under the root contents `file_ids` (the older name; `image_ids=`
         is accepted for `file_ids=`)."""
         if file_ids is None:
             file_ids = image_ids
         with self.__reader() as r:
-            return l5.read_subimages(r, None if file_ids is None else list(file_ids),
+            return plugin_api.read_subimages(r, None if file_ids is None else list(file_ids),
                                      None if ids is None else list(ids))
 
     def create_subimages(self, rects: Iterable[tuple], labels: Iterable[str | None] | None = None) -> list[int]:
-        """`create_subcontents` from (file_id, x0, y0, x1, y1) tuples (the layout 6 shape)."""
+        """`create_subcontents` from (file_id, x0, y0, x1, y1) tuples (the older shape)."""
         rects = [tuple(r) for r in rects]
         return self.create_subcontents([r[0] for r in rects], [r[1:] for r in rects], labels)
 
     def delete_subimages(self, ids: Iterable[int]) -> Commit | None:
-        """`delete_subcontents` (the layout 6 name)."""
+        """`delete_subcontents` (the older name)."""
         return self.delete_subcontents(ids)
 
     def cell_values(self, property_id: int, level: str | None = None,
@@ -617,7 +644,7 @@ class PluginProjectInterface:
         """{row id: value} of one property at one level. Weighted cells are lists of
         (tag id, weight), multi_tags cells lists of tag ids."""
         with self.__reader() as r:
-            return l5.read_values(r, property_id, level, ids)
+            return plugin_api.read_values(r, property_id, level, ids)
 
     def set_values(self, property_id: int, values: Mapping, *, level: str | None = None) -> Commit | None:
         """Write {row: value} for one property in one commit; None clears a cell.
@@ -632,24 +659,27 @@ class PluginProjectInterface:
             if prop[0].mode == PropertyMode.sha1.value:
                 return self.set_sha1_values(property_id, values)
             return self.set_instance_values(property_id, values)
-        return self.__commit_changes(lambda r, w: l5.value_changes(r, property_id, values, level))
+        return self.__commit_changes(lambda r, w: plugin_api.value_changes(r, property_id, values, level))
 
     def set_tags(self, property_id: int, tags: Mapping[int, Iterable[int]], *,
                  level: str | None = None) -> Commit | None:
         """Write {row id: [tag ids]} for a tag / multi_tags property (the whole cell)."""
         return self.__commit_changes(
-            lambda r, w: l5.value_changes(r, property_id, tags, level, l5.TAG_ROW_DTYPES))
+            lambda r, w: plugin_api.value_changes(r, property_id, tags, level, plugin_api.TAG_ROW_DTYPES))
 
     def set_weighted_tags(self, property_id: int, tags: Mapping[int, Iterable[tuple]], *,
                           level: str | None = None) -> Commit | None:
         """Write {row id: [(tag id, weight)]} for a weighted_multi_tags property (whole cell)."""
         return self.__commit_changes(
-            lambda r, w: l5.value_changes(r, property_id, tags, level, {'weighted_multi_tags'}))
+            lambda r, w: plugin_api.value_changes(r, property_id, tags, level, {'weighted_multi_tags'}))
 
-    def _fire_on_commit(self) -> None:
-        # Writes bypass Project, so clients are told here to fetch the new delta.
-        if self._on_commit:
-            self._on_commit()
+    def _fire_on_write(self) -> None:
+        # Without the project's connections, the project is told here to check data.db.
+        if self._on_write:
+            try:
+                self._on_write()
+            except Exception:
+                logging.exception('plugin interface: on_write failed')
 
     # ------------------------------------------------------------------
     # Vectors — vectors.db
@@ -660,12 +690,10 @@ class PluginProjectInterface:
             return mdb.get_vector_types(source=source) if source else mdb.get_vector_types()
 
     def upsert_vector_type(self, vt: VectorType) -> VectorType:
-        """Insert or update a vector type. If vt.id < 0 a new ID is allocated."""
-        if vt.id < 0:
-            with self.__project_db() as pdb:
-                new_id = pdb.allocate_vector_types(1)
-            vt = VectorType(id=new_id, source=vt.source, params=vt.params)
+        """Insert or update a vector type. If vt.id < 0 vectors.db allocates a new id."""
         with self.__vector_db() as mdb:
+            if vt.id < 0:
+                return mdb.add_vector_type(VectorType(id=-1, source=vt.source, params=vt.params))
             mdb.upsert_vector_type(vt)
         return vt
 
@@ -745,15 +773,10 @@ class PluginProjectInterface:
             return mdb.get_maps(**filters)
 
     def upsert_map(self, map_: Map) -> Map:
-        """Insert or update a map. If map_.id < 0 a new ID is allocated."""
-        if map_.id < 0:
-            with self.__project_db() as pdb:
-                new_id = pdb.allocate_maps(1)
-            map_ = Map(
-                id=new_id, source=map_.source, name=map_.name,
-                key=map_.key, count=map_.count, data=map_.data,
-            )
+        """Insert or update a map. If map_.id < 0 vectors.db allocates a new id."""
         with self.__vector_db() as mdb:
+            if map_.id < 0:
+                return mdb.add_map(map_)
             mdb.upsert_map(map_)
         return map_
 
@@ -783,10 +806,13 @@ class PluginProjectInterface:
     # ------------------------------------------------------------------
 
     def register_action(self, fn: Callable, hooks: list[str] = None,
-                        visible_if: dict[str, dict[str, list]] = None) -> FunctionDescription:
-        """Build a FunctionDescription and register fn in the project's ActionRegistry."""
-        desc = build_function_description(self._name, fn, hooks, visible_if)
-        self._actions.add(fn, desc, owner=self._name)
+                        visible_if: dict[str, dict[str, list]] = None, run: str = 'now',
+                        unique: bool = False, exclusive: str | None = None,
+                        makes_task: bool = False) -> FunctionDescription:
+        """Build a FunctionDescription and add fn to the project's actions. See
+        `APlugin.add_action_easy` for the options."""
+        desc = build_function_description(self._name, fn, hooks, visible_if, run, unique, exclusive)
+        self._actions.add(fn, desc, owner=self._name, makes_task=makes_task)
         return desc
 
     def register_action_with_desc(self, fn: Callable, description: FunctionDescription) -> None:
@@ -845,6 +871,10 @@ class PluginProjectInterface:
             self._reg_new_files(callback)
 
     def on_folder_delete(self, callback: Callable[[List[Folder]], None]) -> None:
+        """callback(folders) after folders are deleted through the project (the UI), alone or
+        with their source: the deleted folders, subfolders included. Called in a queued task,
+        after the commit; the vectors of the deleted images stay until they are erased. Not
+        called for the plugin's own apply_delete_commit(), nor for an undo or a redo."""
         self._reg_delete(callback)
 
     def on_vector_type_delete(self, callback: Callable[[int], None]) -> None:

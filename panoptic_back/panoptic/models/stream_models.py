@@ -15,7 +15,8 @@ import msgspec
 class FullInstance(msgspec.Struct):
     """Instance enriched with File data (folder_id, file_id, name, extension, url)."""
     id: int
-    sha1: Optional[str]
+    content_id: Optional[int]   # the cover content (`contents.id`): the instance's image
+    sha1: Optional[str]         # its hex sha1, shown as data
     name: str
     ahash: str
     width: int
@@ -39,8 +40,7 @@ class StreamChunk(msgspec.Struct, omit_defaults=True):
     empty_tags:             Optional[list[int]] = None
     empty_property_groups:  Optional[list[int]] = None
     empty_instance_values: Optional[list[Any]] = None  # [{property_id, instance_id}]
-    empty_image_values:    Optional[list[Any]] = None  # [{property_id, sha1}]
-    empty_file_values:     Optional[list[Any]] = None  # [{property_id, file_id}]
+    empty_image_values:    Optional[list[Any]] = None  # [{property_id, content_id}]
 
 
 class InstanceValuesColumn(msgspec.Struct):
@@ -55,16 +55,9 @@ class InstanceValuesColumn(msgspec.Struct):
 
 
 class ImageValuesColumn(msgspec.Struct):
-    """Columnar sha1-value batch for a single property."""
+    """Columnar batch of content values (file properties) for a single property."""
     property_id: int
-    sha1s: list[str]
-    values: list[str]
-
-
-class FileValuesColumn(msgspec.Struct):
-    """Columnar file-value batch for a single property."""
-    property_id: int
-    file_ids: list[int]
+    content_ids: list[int]
     values: list[str]
 
 
@@ -74,12 +67,12 @@ class LoadState(msgspec.Struct):
     finished_tags: bool = False
     finished_instance_values: bool = False
     finished_image_values: bool = False
-    finished_file_values: bool = False
     finished_property_groups: bool = False
 
     counter_instance: int = 0
     counter_instance_value: int = 0
     counter_image_value: int = 0
+    # the progress of a `GET /files/column` stream (`file_reads.file_column_lines`)
     counter_file_value: int = 0
 
     max_instance: int = 0
@@ -122,7 +115,6 @@ class StreamResult(msgspec.Struct, omit_defaults=True):
     chunk: Optional[StreamChunk] = None
     instance_values: Optional[list[InstanceValuesColumn]] = None
     image_values: Optional[list[ImageValuesColumn]] = None
-    file_values: Optional[list[FileValuesColumn]] = None
     # file level: columns keyed by storage file id
     # (`GET /files/column`), and the file part of `GET /delta?files=true`
     file_columns: Optional[list[InstanceValuesColumn]] = None

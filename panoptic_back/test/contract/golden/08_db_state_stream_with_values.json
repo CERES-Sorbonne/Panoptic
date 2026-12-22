@@ -157,7 +157,6 @@
         "counter_image_value": 0,
         "counter_instance": 0,
         "counter_instance_value": 0,
-        "finished_file_values": false,
         "finished_image_values": false,
         "finished_instance": false,
         "finished_instance_values": false,
@@ -204,7 +203,6 @@
         "counter_image_value": 0,
         "counter_instance": 0,
         "counter_instance_value": 0,
-        "finished_file_values": false,
         "finished_image_values": false,
         "finished_instance": false,
         "finished_instance_values": false,
@@ -223,6 +221,7 @@
         "instances": [
           {
             "ahash": "",
+            "content_id": "<content:a/img_a00.png>",
             "extension": "png",
             "file_id": "<file:a/img_a00.png>",
             "folder_id": 2,
@@ -236,6 +235,7 @@
           },
           {
             "ahash": "",
+            "content_id": "<content:a/img_a01.jpg>",
             "extension": "jpg",
             "file_id": "<file:a/img_a01.jpg>",
             "folder_id": 2,
@@ -249,6 +249,7 @@
           },
           {
             "ahash": "",
+            "content_id": "<content:a/img_a02.png>",
             "extension": "png",
             "file_id": "<file:a/img_a02.png>",
             "folder_id": 2,
@@ -262,6 +263,7 @@
           },
           {
             "ahash": "",
+            "content_id": "<content:a/img_a03.jpg>",
             "extension": "jpg",
             "file_id": "<file:a/img_a03.jpg>",
             "folder_id": 2,
@@ -275,6 +277,7 @@
           },
           {
             "ahash": "",
+            "content_id": "<content:a/img_a04.png>",
             "extension": "png",
             "file_id": "<file:a/img_a04.png>",
             "folder_id": 2,
@@ -288,6 +291,7 @@
           },
           {
             "ahash": "",
+            "content_id": "<content:a/img_a05.jpg>",
             "extension": "jpg",
             "file_id": "<file:a/img_a05.jpg>",
             "folder_id": 2,
@@ -301,6 +305,7 @@
           },
           {
             "ahash": "",
+            "content_id": "<content:a/img_a05.jpg>",
             "extension": "jpg",
             "file_id": "<file:a/img_a05_copy.jpg>",
             "folder_id": 2,
@@ -314,6 +319,7 @@
           },
           {
             "ahash": "",
+            "content_id": "<content:a/img_a06.png>",
             "extension": "png",
             "file_id": "<file:a/img_a06.png>",
             "folder_id": 2,
@@ -327,6 +333,7 @@
           },
           {
             "ahash": "",
+            "content_id": "<content:a/img_a07.jpg>",
             "extension": "jpg",
             "file_id": "<file:a/img_a07.jpg>",
             "folder_id": 2,
@@ -340,6 +347,7 @@
           },
           {
             "ahash": "",
+            "content_id": "<content:a/img_a08.png>",
             "extension": "png",
             "file_id": "<file:a/img_a08.png>",
             "folder_id": 2,
@@ -353,6 +361,7 @@
           },
           {
             "ahash": "",
+            "content_id": "<content:a/img_a09.jpg>",
             "extension": "jpg",
             "file_id": "<file:a/img_a09.jpg>",
             "folder_id": 2,
@@ -366,6 +375,7 @@
           },
           {
             "ahash": "",
+            "content_id": "<content:a/img_a10.png>",
             "extension": "png",
             "file_id": "<file:a/img_a10.png>",
             "folder_id": 2,
@@ -379,6 +389,7 @@
           },
           {
             "ahash": "",
+            "content_id": "<content:a/img_a11.jpg>",
             "extension": "jpg",
             "file_id": "<file:a/img_a11.jpg>",
             "folder_id": 2,
@@ -392,6 +403,7 @@
           },
           {
             "ahash": "",
+            "content_id": "<content:a/img_a00.png>",
             "extension": "png",
             "file_id": "<file:b/copy_of_a00.png>",
             "folder_id": 3,
@@ -405,6 +417,7 @@
           },
           {
             "ahash": "",
+            "content_id": "<content:b/deep/img_b03.jpg>",
             "extension": "jpg",
             "file_id": "<file:b/deep/img_b03.jpg>",
             "folder_id": 4,
@@ -418,6 +431,7 @@
           },
           {
             "ahash": "",
+            "content_id": "<content:b/deep/img_d00.png>",
             "extension": "png",
             "file_id": "<file:b/deep/img_d00.png>",
             "folder_id": 4,
@@ -431,6 +445,7 @@
           },
           {
             "ahash": "",
+            "content_id": "<content:b/deep/img_d01.png>",
             "extension": "png",
             "file_id": "<file:b/deep/img_d01.png>",
             "folder_id": 4,
@@ -444,6 +459,7 @@
           },
           {
             "ahash": "",
+            "content_id": "<content:b/deep/img_d02.png>",
             "extension": "png",
             "file_id": "<file:b/deep/img_d02.png>",
             "folder_id": 4,
@@ -457,6 +473,7 @@
           },
           {
             "ahash": "",
+            "content_id": "<content:b/deep/img_d03.png>",
             "extension": "png",
             "file_id": "<file:b/deep/img_d03.png>",
             "folder_id": 4,
@@ -470,6 +487,7 @@
           },
           {
             "ahash": "",
+            "content_id": "<content:b/img_b00.jpg>",
             "extension": "jpg",
             "file_id": "<file:b/img_b00.jpg>",
             "folder_id": 3,
@@ -483,6 +501,7 @@
           },
           {
             "ahash": "",
+            "content_id": "<content:b/img_b01.png>",
             "extension": "png",
             "file_id": "<file:b/img_b01.png>",
             "folder_id": 3,
@@ -496,6 +515,7 @@
           },
           {
             "ahash": "",
+            "content_id": "<content:b/img_b02.png>",
             "extension": "png",
             "file_id": "<file:b/img_b02.png>",
             "folder_id": 3,
@@ -509,6 +529,7 @@
           },
           {
             "ahash": "",
+            "content_id": "<content:b/deep/img_b03.jpg>",
             "extension": "jpg",
             "file_id": "<file:b/img_b03.jpg>",
             "folder_id": 3,
@@ -522,6 +543,7 @@
           },
           {
             "ahash": "",
+            "content_id": "<content:b/img_b04.png>",
             "extension": "png",
             "file_id": "<file:b/img_b04.png>",
             "folder_id": 3,
@@ -535,6 +557,7 @@
           },
           {
             "ahash": "",
+            "content_id": "<content:b/img_b05.png>",
             "extension": "png",
             "file_id": "<file:b/img_b05.png>",
             "folder_id": 3,
@@ -548,6 +571,7 @@
           },
           {
             "ahash": "",
+            "content_id": "<content:b/img_b06.jpg>",
             "extension": "jpg",
             "file_id": "<file:b/img_b06.jpg>",
             "folder_id": 3,
@@ -561,6 +585,7 @@
           },
           {
             "ahash": "",
+            "content_id": "<content:b/img_b07.png>",
             "extension": "png",
             "file_id": "<file:b/img_b07.png>",
             "folder_id": 3,
@@ -574,6 +599,7 @@
           },
           {
             "ahash": "",
+            "content_id": "<content:b/img_b08.png>",
             "extension": "png",
             "file_id": "<file:b/img_b08.png>",
             "folder_id": 3,
@@ -587,6 +613,7 @@
           },
           {
             "ahash": "",
+            "content_id": "<content:b/img_b09.jpg>",
             "extension": "jpg",
             "file_id": "<file:b/img_b09.jpg>",
             "folder_id": 3,
@@ -600,6 +627,7 @@
           },
           {
             "ahash": "",
+            "content_id": "<content:b/img_b10.png>",
             "extension": "png",
             "file_id": "<file:b/img_b10.png>",
             "folder_id": 3,
@@ -618,7 +646,6 @@
         "counter_image_value": 0,
         "counter_instance": 30,
         "counter_instance_value": 0,
-        "finished_file_values": false,
         "finished_image_values": false,
         "finished_instance": true,
         "finished_instance_values": false,
@@ -650,7 +677,6 @@
         "counter_image_value": 0,
         "counter_instance": 30,
         "counter_instance_value": 1,
-        "finished_file_values": false,
         "finished_image_values": false,
         "finished_instance": true,
         "finished_instance_values": true,
@@ -667,15 +693,15 @@
     {
       "image_values": [
         {
-          "key": "sha1s",
+          "key": "content_ids",
           "property_id": 1002,
           "rows": [
             [
-              "<sha1:a/img_a00.png>",
+              "<content:a/img_a00.png>",
               "4.5"
             ],
             [
-              "<sha1:a/img_a01.jpg>",
+              "<content:a/img_a01.jpg>",
               "2"
             ]
           ]
@@ -686,7 +712,6 @@
         "counter_image_value": 2,
         "counter_instance": 30,
         "counter_instance_value": 1,
-        "finished_file_values": false,
         "finished_image_values": true,
         "finished_instance": true,
         "finished_instance_values": true,
@@ -706,7 +731,6 @@
         "counter_image_value": 2,
         "counter_instance": 30,
         "counter_instance_value": 1,
-        "finished_file_values": true,
         "finished_image_values": true,
         "finished_instance": true,
         "finished_instance_values": true,

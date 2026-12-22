@@ -8,7 +8,10 @@ from __future__ import annotations
 import csv
 import io
 import json
+import logging
 import os
+import re
+import threading
 import uuid
 from array import array
 from contextlib import closing
@@ -29,9 +32,16 @@ from panoptic.core.databases.data.models import (
 )
 from panoptic.core.databases.data.models import Instance
 from panoptic.core.databases.entity_schema import OP_CREATE, OP_UPDATE
-from panoptic.core.databases.layout3 import codec
-from panoptic.core.databases.layout3.table_ids import INSTANCES, RESERVED_MAX_ID
+from panoptic_datadb import codec
+from panoptic_datadb.table_ids import INSTANCES, RESERVED_MAX_ID
+from panoptic.core.importer.tag_cells import single_tag, split_tags
 from panoptic.core.project.write_group import WriteGroup, held_open
+
+logger = logging.getLogger(__name__)
+
+
+class CsvImportError(ValueError):
+    """An import step that cannot run: nothing uploaded, not a valid CSV, not checked yet."""
 
 
 # ---------------------------------------------------------------------------
@@ -83,11 +93,31 @@ _FILE_ID_COLUMN = 'file_id'
 # Long text cells must not abort the import (the csv module refuses cells over 128 KB)
 csv.field_size_limit(2**31 - 1)
 
+# A number as spreadsheets write it: 12, -1.5, 1e5, 12,5
+_NUMBER = re.compile(r'[+-]?(\d+([.,]\d*)?|[.,]\d+)([eE][+-]?\d+)?')
+# 1,234 is one thousand in some languages, one and a bit in others
+_THOUSANDS = re.compile(r'[+-]?[1-9]\d{0,2},\d{3}')
+
+
+def _parse_number(v: str) -> int | float | None:
+    """The number of a cell, None when it is empty. A decimal comma is read when it can be
+    nothing else; `1,234` and `1.234,5` are refused rather than guessed."""
+    v = v.strip()
+    if not v:
+        return None
+    if not _NUMBER.fullmatch(v) or _THOUSANDS.fullmatch(v):
+        raise ValueError(f'not a number: {v!r}')
+    try:
+        return int(v)
+    except ValueError:
+        return float(v.replace(',', '.'))
+
+
 _PARSERS: dict[str, Any] = {
     'text':       lambda v: str(v) if v else None,
-    'number':     lambda v: (float(v) if '.' in v else int(v)) if v else None,
-    'tag':        lambda v: [v.strip()] if v and v.strip() else None,
-    'multi_tags': lambda v: [x.strip() for x in v.split(',') if x.strip()] if v else None,
+    'number':     lambda v: _parse_number(v) if v else None,
+    'tag':        lambda v: [name] if v and (name := single_tag(v)) else None,
+    'multi_tags': lambda v: split_tags(v) if v else None,
     'date':       lambda v: str(v) if v else None,
     'color':      lambda v: int(v) if v else None,
     'url':        lambda v: str(v) if v else None,
@@ -199,7 +229,7 @@ def _path_index(reader, relative: bool) -> tuple[_PathIndex, list[tuple[str, int
         fpath = folders.get(f.folder_id) if f.folder_id is not None else None
         idx.insert(os.path.join(fpath, f.name) if fpath else f.name, len(files))
         files.append((f.sha1, f.id))
-    print(f"[import] path index built  files={len(files):,}")
+    logger.info('path index built: %d files', len(files))
     return idx, files
 
 
@@ -214,7 +244,7 @@ class Importer:
 
     Usage::
 
-        importer = project.importer
+        importer = project.importer   # or project.import_sessions.of(user_id)
         confirm  = importer.parse_headers('/path/to/file.csv')
         verify   = importer.verify_mapping(relative=False)
         task     = importer.start_import()   # or importer.import_data_and_commit()
@@ -236,6 +266,8 @@ class Importer:
         self._sha1s:   list[str] = []
         # key id: row → instance to create
         self._creates: dict[int, Instance] = {}
+        # verify_mapping filled the rows above
+        self._verified = False
         # CSV saved by upload() that no import has taken over yet
         self._upload_path: str | None = None
 
@@ -344,9 +376,7 @@ class Importer:
         leave, as start_import takes them.
         """
         if not self.file_key or not self.columns:
-            raise ValueError("Call parse_headers first")
-
-        print(f"[import] verify_mapping  file={self.file_path}  key={self.file_key}  relative={relative}")
+            raise CsvImportError('No CSV to check: upload one with a valid key column first')
 
         key_col = self.path_col if self.file_key == 'id' else 0
         fid_col = self.file_id_col if self.file_key == 'id' else None
@@ -359,7 +389,6 @@ class Importer:
                 path_data.append(row[key_col] if key_col < len(row) else '')
             if fid_col is not None:
                 file_id_data.append(row[fid_col] if fid_col < len(row) else '')
-        print(f"[import] CSV rows: {len(key_data):,}")
 
         row_ids = array('q', [_NO_INSTANCE]) * len(key_data)
         reasons: dict[int, str] = {}
@@ -408,10 +437,12 @@ class Importer:
         self._row_sha1 = row_sha1
         self._sha1s    = sha1s
         self._creates  = creates
+        self._verified = True
 
         missing = [[i, key_data[i], reasons.get(i, _MISSING_PATH_NOT_FOUND)]
                    for i, v in enumerate(row_ids) if v == _NO_INSTANCE]
-        print(f"[import] verify_mapping done  mapped={len(row_ids)-len(missing):,}  missing={len(missing):,}")
+        logger.info('checked %s (key %s, relative %s): %d rows, %d without a target', self.file_path,
+                    self.file_key, relative, len(row_ids), len(missing))
         result: dict[str, Any] = {'missing_rows': missing}
         if self.file_key in ('id', 'file_id'):
             props = self._working_props(exclude, properties)
@@ -440,7 +471,7 @@ class Importer:
           file and the path).
 
         Several rows with the same new id give that instance several images, one per row in
-        CSV order (layout 5): the first row's file is its cover. Each of these rows is in
+        CSV order: the first row's file is its cover. Each of these rows is in
         ``creates``, with the instance id and its own file, and its image values go to its
         own file. A repeated row with no file of its own (``duplicate``), or naming a file the
         instance already has (``file_twice``), maps to nothing.
@@ -454,7 +485,7 @@ class Importer:
             return i
 
         inst_sha1: dict[int, str | None] = {}
-        for ids, hashes, _f in reader.iter_instance_base(1 << 30):
+        for ids, _c, hashes, _f in reader.iter_instance_base(1 << 30):
             inst_sha1.update(zip(ids, hashes))
 
         idx = files = None
@@ -537,8 +568,14 @@ class Importer:
                      properties: dict[str, dict] | None = None,
                      ignore_empty: bool = False) -> 'Task':
         """Queue the import of the verified CSV as a background task and return the task."""
+        return self.project.add_task(self.import_task(exclude, properties, ignore_empty))
+
+    def import_task(self, exclude: list[int] | None = None,
+                    properties: dict[str, dict] | None = None,
+                    ignore_empty: bool = False) -> 'Task':
+        """The task that imports the verified CSV, not queued yet."""
         from panoptic.core.task.import_csv_task import ImportCsvTask
-        return self.project.add_task(ImportCsvTask(self._take_import(exclude, properties, ignore_empty)))
+        return ImportCsvTask(self._take_import(exclude, properties, ignore_empty))
 
     def import_data_and_commit(self, exclude: list[int] | None = None,
                                 properties: dict[str, dict] | None = None,
@@ -581,7 +618,9 @@ class Importer:
         """Hand the session over to a CsvImport, and clear it so another import can start."""
         # key id with only `path` / `file_id` columns: an import that only creates instances
         if not self.columns or not (self.col_to_prop or self._creates):
-            raise ValueError("Call parse_headers and verify_mapping first")
+            raise CsvImportError('No CSV to import: upload one with columns to import first')
+        if not self._verified:
+            raise CsvImportError('The CSV was not checked against the project yet')
 
         working = self._working_props(exclude, properties)
         owns_file = self.file_path == self._upload_path
@@ -610,7 +649,7 @@ class Importer:
                 infer_schema=False,
             )
         except Exception as e:
-            raise ValueError(f"Failed to parse tags CSV: {e}")
+            raise CsvImportError(f"Failed to parse tags CSV: {e}")
 
         existing   = {t.value: t for t in self.project.get_tags() if t.list_id == property_id}
         name_to_id: dict[str, int] = {v: t.id for v, t in existing.items()}
@@ -626,7 +665,7 @@ class Importer:
             try:
                 color = max(0, min(11, int(raw_color)))
             except (ValueError, TypeError):
-                color = randint(1, 12)
+                color = randint(0, 11)
             new_id = self.project.allocate_tags(1)
             if isinstance(new_id, range):
                 new_id = new_id.start
@@ -644,8 +683,7 @@ class Importer:
             if tag_id is None:
                 continue
             raw_parents = (row['parents'] or '').strip()
-            parent_ids  = [name_to_id[p.strip()] for p in raw_parents.split(',')
-                           if p.strip() and p.strip() in name_to_id] if raw_parents else []
+            parent_ids  = [name_to_id[p] for p in split_tags(raw_parents) if p in name_to_id]
 
             if name in existing:
                 orig = existing[name]
@@ -683,12 +721,30 @@ class Importer:
         self._row_sha1    = array('q')
         self._sha1s       = []
         self._creates     = {}
+        self._verified    = False
 
     def _discard_upload(self):
         """Delete the uploaded CSV no import has taken over."""
         if self._upload_path:
             _delete_upload(self._upload_path)
             self._upload_path = None
+
+
+class ImportSessions:
+    """One `Importer` per user: the steps of an import (upload, check, confirm) of one user do not
+    touch those of another. `None` is the session of the callers with no user."""
+
+    def __init__(self, project: 'Project'):
+        self._project = project
+        self._sessions: dict[str | None, Importer] = {}
+        self._lock = threading.Lock()
+
+    def of(self, user_id: str | None) -> Importer:
+        with self._lock:
+            session = self._sessions.get(user_id)
+            if session is None:
+                session = self._sessions[user_id] = Importer(self._project)
+            return session
 
 
 def _delete_upload(path: str):
@@ -946,12 +1002,12 @@ class CsvImport:
         project = self.project
         props   = self.props
         if not props and not self.creates:
-            print("[import] no columns to import — aborting")
+            logger.info('no columns to import')
             return
         self._skip_stale_rows()
 
-        print(f"[import] importing {self.n_rows:,} rows, columns: "
-              f"{[f'{p.name}[{p.dtype}]/{p.mode}' for p in props.values()]}")
+        logger.info('importing %d rows, columns: %s', self.n_rows,
+                    [f'{p.name}[{p.dtype}]/{p.mode}' for p in props.values()])
 
         new_props = [p for p in props.values() if p.id < 0]
         if new_props:
@@ -964,7 +1020,7 @@ class CsvImport:
                     commit_id=0, operation=OP_CREATE,
                 )
             project.apply_upsert_commit('import', prop_commit, group=group)
-            print(f"[import] properties created: {[p.name for p in new_props]}")
+            logger.info('properties created: %s', [p.name for p in new_props])
 
         if self.key in ('id', 'file_id'):
             # new properties have no values: compared as empty
@@ -982,8 +1038,8 @@ class CsvImport:
                         instances={i.id: i for i in chunk},
                         instance_images={i.id: images[i.id] for i in chunk if i.id in images},
                     ), group=group)
-                print(f"[import] instances created: {len(instances):,} "
-                      f"({len(self.creates) - len(instances):,} more images)")
+                logger.info('instances created: %d (%d more images)', len(instances),
+                            len(self.creates) - len(instances))
 
         with project._data_reader() as reader:
             # list id -> tag value -> tag id
@@ -1016,7 +1072,7 @@ class CsvImport:
                 written += n_values
                 yield done, failed
 
-        print(f"[import] done — {written:,} values written, {failed:,} cells failed to parse")
+        logger.info('import done: %d values written, %d cells failed to parse', written, failed)
 
     def _skip_stale_rows(self) -> None:
         """Skip the rows the project changed under since verify_mapping, which the writer
@@ -1072,7 +1128,7 @@ class CsvImport:
             elif self.row_sha1[row] in gone:
                 self.row_sha1[row] = -1
         if self.skipped:
-            print(f"[import] {len(self.skipped):,} rows skipped: changed since verify_mapping")
+            logger.warning('%d rows skipped: changed since verify_mapping', len(self.skipped))
 
     def _skip(self, row: int, reason: str) -> None:
         self.row_ids[row] = _NO_INSTANCE

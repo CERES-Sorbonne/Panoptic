@@ -30,16 +30,16 @@ const properties = computed(() => {
 })
 
 const allInstanceIds = computed(() => {
-    const sha1 = props.image.sha1
-    return sha1 ? col.getInstancesBySha1(sha1) : []
+    const c = props.image.contentId
+    return c != null ? col.getInstancesByContent(c) : []
 })
 
 const propIds = computed(() => properties.value.map(p => p.id))
 
 function update() {
     manager.clear()
-    const sha1 = props.image.sha1
-    const ids = sha1 ? col.getInstancesBySha1(sha1) : []
+    const c = props.image.contentId
+    const ids = c != null ? col.getInstancesByContent(c) : []
     const slots = ids.map(id => col.slotMap.get(id)).filter(s => s !== undefined) as number[]
     manager.group(new Int32Array(slots), true)
 }
