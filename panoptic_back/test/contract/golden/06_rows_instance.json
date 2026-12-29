@@ -1,0 +1,220 @@
+{
+  "content_type": "application/x-ndjson",
+  "line": {
+    "level": "instance",
+    "rows": {
+      "<inst:a/img_a00.png>": {
+        "file_counts": 1,
+        "hashes": "<sha1:a/img_a00.png>",
+        "image_ids": null,
+        "parents": "<content:a/img_a00.png>",
+        "path_ids": "<file:a/img_a00.png>"
+      },
+      "<inst:a/img_a01.jpg>": {
+        "file_counts": 1,
+        "hashes": "<sha1:a/img_a01.jpg>",
+        "image_ids": null,
+        "parents": "<content:a/img_a01.jpg>",
+        "path_ids": "<file:a/img_a01.jpg>"
+      },
+      "<inst:a/img_a02.png>": {
+        "file_counts": 1,
+        "hashes": "<sha1:a/img_a02.png>",
+        "image_ids": null,
+        "parents": "<content:a/img_a02.png>",
+        "path_ids": "<file:a/img_a02.png>"
+      },
+      "<inst:a/img_a03.jpg>": {
+        "file_counts": 1,
+        "hashes": "<sha1:a/img_a03.jpg>",
+        "image_ids": null,
+        "parents": "<content:a/img_a03.jpg>",
+        "path_ids": "<file:a/img_a03.jpg>"
+      },
+      "<inst:a/img_a04.png>": {
+        "file_counts": 1,
+        "hashes": "<sha1:a/img_a04.png>",
+        "image_ids": null,
+        "parents": "<content:a/img_a04.png>",
+        "path_ids": "<file:a/img_a04.png>"
+      },
+      "<inst:a/img_a05.jpg>": {
+        "file_counts": 1,
+        "hashes": "<sha1:a/img_a05.jpg>",
+        "image_ids": null,
+        "parents": "<content:a/img_a05.jpg>",
+        "path_ids": "<file:a/img_a05.jpg>"
+      },
+      "<inst:a/img_a05_copy.jpg>": {
+        "file_counts": 1,
+        "hashes": "<sha1:a/img_a05.jpg>",
+        "image_ids": null,
+        "parents": "<content:a/img_a05.jpg>",
+        "path_ids": "<file:a/img_a05_copy.jpg>"
+      },
+      "<inst:a/img_a06.png>": {
+        "file_counts": 1,
+        "hashes": "<sha1:a/img_a06.png>",
+        "image_ids": null,
+        "parents": "<content:a/img_a06.png>",
+        "path_ids": "<file:a/img_a06.png>"
+      },
+      "<inst:a/img_a07.jpg>": {
+        "file_counts": 1,
+        "hashes": "<sha1:a/img_a07.jpg>",
+        "image_ids": null,
+        "parents": "<content:a/img_a07.jpg>",
+        "path_ids": "<file:a/img_a07.jpg>"
+      },
+      "<inst:a/img_a08.png>": {
+        "file_counts": 1,
+        "hashes": "<sha1:a/img_a08.png>",
+        "image_ids": null,
+        "parents": "<content:a/img_a08.png>",
+        "path_ids": "<file:a/img_a08.png>"
+      },
+      "<inst:a/img_a09.jpg>": {
+        "file_counts": 1,
+        "hashes": "<sha1:a/img_a09.jpg>",
+        "image_ids": null,
+        "parents": "<content:a/img_a09.jpg>",
+        "path_ids": "<file:a/img_a09.jpg>"
+      },
+      "<inst:a/img_a10.png>": {
+        "file_counts": 1,
+        "hashes": "<sha1:a/img_a10.png>",
+        "image_ids": null,
+        "parents": "<content:a/img_a10.png>",
+        "path_ids": "<file:a/img_a10.png>"
+      },
+      "<inst:a/img_a11.jpg>": {
+        "file_counts": 1,
+        "hashes": "<sha1:a/img_a11.jpg>",
+        "image_ids": null,
+        "parents": "<content:a/img_a11.jpg>",
+        "path_ids": "<file:a/img_a11.jpg>"
+      },
+      "<inst:b/copy_of_a00.png>": {
+        "file_counts": 1,
+        "hashes": "<sha1:a/img_a00.png>",
+        "image_ids": null,
+        "parents": "<content:a/img_a00.png>",
+        "path_ids": "<file:b/copy_of_a00.png>"
+      },
+      "<inst:b/deep/img_b03.jpg>": {
+        "file_counts": 1,
+        "hashes": "<sha1:b/deep/img_b03.jpg>",
+        "image_ids": null,
+        "parents": "<content:b/deep/img_b03.jpg>",
+        "path_ids": "<file:b/deep/img_b03.jpg>"
+      },
+      "<inst:b/deep/img_d00.png>": {
+        "file_counts": 1,
+        "hashes": "<sha1:b/deep/img_d00.png>",
+        "image_ids": null,
+        "parents": "<content:b/deep/img_d00.png>",
+        "path_ids": "<file:b/deep/img_d00.png>"
+      },
+      "<inst:b/deep/img_d01.png>": {
+        "file_counts": 1,
+        "hashes": "<sha1:b/deep/img_d01.png>",
+        "image_ids": null,
+        "parents": "<content:b/deep/img_d01.png>",
+        "path_ids": "<file:b/deep/img_d01.png>"
+      },
+      "<inst:b/deep/img_d02.png>": {
+        "file_counts": 1,
+        "hashes": "<sha1:b/deep/img_d02.png>",
+        "image_ids": null,
+        "parents": "<content:b/deep/img_d02.png>",
+        "path_ids": "<file:b/deep/img_d02.png>"
+      },
+      "<inst:b/deep/img_d03.png>": {
+        "file_counts": 1,
+        "hashes": "<sha1:b/deep/img_d03.png>",
+        "image_ids": null,
+        "parents": "<content:b/deep/img_d03.png>",
+        "path_ids": "<file:b/deep/img_d03.png>"
+      },
+      "<inst:b/img_b00.jpg>": {
+        "file_counts": 1,
+        "hashes": "<sha1:b/img_b00.jpg>",
+        "image_ids": null,
+        "parents": "<content:b/img_b00.jpg>",
+        "path_ids": "<file:b/img_b00.jpg>"
+      },
+      "<inst:b/img_b01.png>": {
+        "file_counts": 1,
+        "hashes": "<sha1:b/img_b01.png>",
+        "image_ids": null,
+        "parents": "<content:b/img_b01.png>",
+        "path_ids": "<file:b/img_b01.png>"
+      },
+      "<inst:b/img_b02.png>": {
+        "file_counts": 1,
+        "hashes": "<sha1:b/img_b02.png>",
+        "image_ids": null,
+        "parents": "<content:b/img_b02.png>",
+        "path_ids": "<file:b/img_b02.png>"
+      },
+      "<inst:b/img_b03.jpg>": {
+        "file_counts": 1,
+        "hashes": "<sha1:b/deep/img_b03.jpg>",
+        "image_ids": null,
+        "parents": "<content:b/deep/img_b03.jpg>",
+        "path_ids": "<file:b/img_b03.jpg>"
+      },
+      "<inst:b/img_b04.png>": {
+        "file_counts": 1,
+        "hashes": "<sha1:b/img_b04.png>",
+        "image_ids": null,
+        "parents": "<content:b/img_b04.png>",
+        "path_ids": "<file:b/img_b04.png>"
+      },
+      "<inst:b/img_b05.png>": {
+        "file_counts": 1,
+        "hashes": "<sha1:b/img_b05.png>",
+        "image_ids": null,
+        "parents": "<content:b/img_b05.png>",
+        "path_ids": "<file:b/img_b05.png>"
+      },
+      "<inst:b/img_b06.jpg>": {
+        "file_counts": 1,
+        "hashes": "<sha1:b/img_b06.jpg>",
+        "image_ids": null,
+        "parents": "<content:b/img_b06.jpg>",
+        "path_ids": "<file:b/img_b06.jpg>"
+      },
+      "<inst:b/img_b07.png>": {
+        "file_counts": 1,
+        "hashes": "<sha1:b/img_b07.png>",
+        "image_ids": null,
+        "parents": "<content:b/img_b07.png>",
+        "path_ids": "<file:b/img_b07.png>"
+      },
+      "<inst:b/img_b08.png>": {
+        "file_counts": 1,
+        "hashes": "<sha1:b/img_b08.png>",
+        "image_ids": null,
+        "parents": "<content:b/img_b08.png>",
+        "path_ids": "<file:b/img_b08.png>"
+      },
+      "<inst:b/img_b09.jpg>": {
+        "file_counts": 1,
+        "hashes": "<sha1:b/img_b09.jpg>",
+        "image_ids": null,
+        "parents": "<content:b/img_b09.jpg>",
+        "path_ids": "<file:b/img_b09.jpg>"
+      },
+      "<inst:b/img_b10.png>": {
+        "file_counts": 1,
+        "hashes": "<sha1:b/img_b10.png>",
+        "image_ids": null,
+        "parents": "<content:b/img_b10.png>",
+        "path_ids": "<file:b/img_b10.png>"
+      }
+    },
+    "total": 30
+  },
+  "status": 200
+}

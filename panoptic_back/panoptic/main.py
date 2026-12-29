@@ -41,7 +41,8 @@ from panoptic.core.server.security import APP_ORIGINS, OriginGuard, is_loopback
 from panoptic.routes import errors
 from panoptic.routes.deps import set_dependencies
 from panoptic.routes.panoptic_routes import panoptic_router
-from panoptic.routes.action_routes import action_router
+from panoptic.routes.data_routes import data_router
+from panoptic.routes.job_routes import job_router
 from panoptic.routes.project_routes import project_router
 
 logger = logging.getLogger(__name__)
@@ -117,7 +118,8 @@ def create_app(panoptic: Panoptic, config: PanopticConfig) -> FastAPI:
     set_dependencies(panoptic, server)
     app.include_router(panoptic_router)
     app.include_router(project_router)
-    app.include_router(action_router)
+    app.include_router(data_router)
+    app.include_router(job_router)
 
     errors.install(app)
 

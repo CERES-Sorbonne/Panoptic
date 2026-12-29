@@ -1,0 +1,35 @@
+{
+  "body": {
+    "job": {
+      "action": "count.images",
+      "done": 0,
+      "error": null,
+      "failed": 0,
+      "id": "count.images#2",
+      "key": "count.images",
+      "listed": false,
+      "name": "Count images",
+      "notifs": [],
+      "origin": null,
+      "owner": null,
+      "result_kind": "counts",
+      "status": "done",
+      "stoppable": true,
+      "total": 0,
+      "user_id": "default",
+      "vector_type_id": null
+    },
+    "result": {
+      "kind": "counts",
+      "values": {
+        "content_count": 27,
+        "counts": {
+          "1": 27,
+          "2": 27
+        }
+      }
+    }
+  },
+  "content_type": "application/json",
+  "status": 200
+}

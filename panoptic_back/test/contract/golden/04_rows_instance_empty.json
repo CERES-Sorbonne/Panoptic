@@ -1,0 +1,14 @@
+{
+  "content_type": "application/x-ndjson",
+  "line": {
+    "file_counts": [],
+    "hashes": [],
+    "ids": [],
+    "image_ids": [],
+    "level": "instance",
+    "parents": [],
+    "path_ids": [],
+    "total": 0
+  },
+  "status": 200
+}

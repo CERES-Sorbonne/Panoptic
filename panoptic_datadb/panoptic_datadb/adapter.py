@@ -13,10 +13,6 @@
 - commit timestamps are naive local datetimes (structs) or `YYYY-MM-DDTHH:MM:SS.ffffff`
   strings (route dicts).
 
-Routes that read with raw SQL or build subtle shapes get a payload builder here: `init_state`,
-`delta_result` / `get_delta`, `instances_base_lines`, `column_lines`, `instance_values`,
-`history`, `commits`, `commit_info`.
-
 Undone values and tags that name a dead tag are never served. The API's old file mode has no
 data: a read that names it raises `FileModeError`; "all file values" reads answer that there
 are none.
@@ -38,8 +34,7 @@ from datetime import datetime, timezone
 from panoptic_datadb import codec
 from panoptic_datadb.reader import Reader
 from panoptic_datadb.table_ids import (
-    CONTENT_TAG_VALUES, CONTENT_VALUES, INSTANCES, KIND_IMAGE, INSTANCE_TAG_VALUES, INSTANCE_VALUES, MODE_FILE,
-    MODE_INSTANCE, PROPERTIES, PROPERTY_GROUPS, TAGS, TAG_LISTS,
+    CONTENT_TAG_VALUES, CONTENT_VALUES, KIND_IMAGE, INSTANCE_TAG_VALUES, INSTANCE_VALUES, MODE_FILE, MODE_INSTANCE, PROPERTIES, PROPERTY_GROUPS, TAGS,
 )
 from panoptic_datadb.writer import SYSTEM_DTYPES
 
@@ -152,11 +147,10 @@ def front_hidden(properties: dict) -> tuple[set, set]:
     return hidden, lists
 
 
-def _first_content(row: dict) -> tuple:
-    """(content_id, file_id) of an instance at the API: position 0 of its list, (None, None)
-    for an empty list. The API shows the content by its sha1 and keeps `file_id` (`files.id`)
-    as the file."""
-    return row['contents'][0] if row['contents'] else (None, None)
+def covers(reader: Reader, rows: list[dict]) -> list[tuple]:
+    """The `(content_id, file_id)` each instance row shows: position 0 of its list with the file
+    its name, folder and path come from (`Reader.shown_files`); (None, None) for an empty list."""
+    return reader.shown_files(r['contents'][0] if r['contents'] else (None, None) for r in rows)
 
 
 class _Schema:
@@ -209,10 +203,8 @@ class Adapter:
     The API structs come from `models`, set by a subclass: the backend and the plugin SDK each
     have their own structs. It is a namespace (a module) giving `Commit`, `File`, `FileSource`,
     `Folder`, `Instance`, `InstanceTagValue`, `InstanceValue`, `Property`, `PropertyGroup`,
-    `Sha1TagValue`, `Sha1Value`, `Tag`, `DataCommit`, `DeleteCommit`, the stream models
-    `FullInstance`, `ImageValuesColumn`, `InstanceValuesColumn`, `LoadState`, `StreamChunk`,
-    `StreamResult`, the map `SYSTEM_PROPERTY_MAP` (system key -> an object with `mode`) and
-    `dumps(value) -> str` (one value as a JSON string, for the column payloads)."""
+    `Sha1TagValue`, `Sha1Value`, `Tag`, `DataCommit`, `DeleteCommit` and the map
+    `SYSTEM_PROPERTY_MAP` (system key -> an object with `mode`)."""
 
     models = None
 
@@ -342,7 +334,7 @@ class Adapter:
         return row[0] if row else None
 
     def commit_info(self, c: Commit) -> dict:
-        """The dict `/undo`, `/redo` and `/commits` send for a commit."""
+        """A commit as `/undo`, `/redo` and `/commits` send it."""
         return {'id': c.id, 'group_id': c.group_id, 'source': c.source,
                 'timestamp': c.timestamp.strftime('%Y-%m-%dT%H:%M:%S.%f'),
                 'active': c.active, 'author': c.author}
@@ -351,10 +343,10 @@ class Adapter:
         """`GET /commits`: newest first."""
         return [self.commit_info(c) for c in self.get_commits(limit=limit)]
 
-    def history(self, user_id: str = None, scope: str = 'own') -> dict:
-        """`GET /history`: `{undo: [E], redo: [E]}` ascending."""
+    def history(self, user_id: str = None, scope: str = 'own', counts=None) -> dict:
+        """`GET /history`: `{undo: [E], redo: [E]}` ascending. `counts`: see `get_commit_stats`."""
         undo, redo = self.get_undo_redo(author=user_id, all_authors=(scope == 'all'))
-        stats = self.get_commit_stats([c.id for c in undo + redo])
+        stats = self.get_commit_stats([c.id for c in undo + redo], counts)
 
         def entry(c):
             s = stats[c.id]
@@ -448,11 +440,12 @@ class Adapter:
         with self.snapshot():
             sources = self.reader.file_sources()
             folders = self.reader.folders(sources)
-        out = [self.models.Folder(id=f['id'], source_id=f['source_id'], path=f['path'],
-                      name=self._root_name(sources.get(f['source_id'])) if f['parent'] is None else f['name'],
-                      parent=f['parent'])
-               for f in folders.values()]
-        return _filtered(out, filters)
+        return _filtered([self._api_folder(f, sources) for f in folders.values()], filters)
+
+    def _api_folder(self, f: dict, sources: dict) -> Folder:
+        return self.models.Folder(
+            id=f['id'], source_id=f['source_id'], path=f['path'], parent=f['parent'],
+            name=self._root_name(sources.get(f['source_id'])) if f['parent'] is None else f['name'])
 
     def _content_system_values(self, schema: _Schema, content_ids) -> dict[str, dict]:
         """`{width|height|format: {content_id: value}}`, read from the image system values."""
@@ -488,16 +481,19 @@ class Adapter:
         return _filtered(files, filters)
 
     def _instances(self, rows: list[dict]) -> list[Instance]:
-        firsts = [_first_content(r) for r in rows]
+        firsts = covers(self.reader, rows)
         hashes = self.reader.content_hashes({cid for cid, _f in firsts if cid is not None})
         return [self.models.Instance(id=r['id'], file_id=f, sha1=hashes.get(cid), content_id=cid)
                 for r, (cid, f) in zip(rows, firsts)]
 
     def get_instances(self, **filters) -> list[Instance]:
         with self.snapshot():
-            # the reader narrows on any entry's file; `_filtered` keeps the API file (position 0)
-            rows = self.reader.instances(ids=_as_list(filters.pop('id', None)),
-                                         file_ids=_as_list(filters.get('file_id')))
+            # narrowed to the instances holding the content of these files; `_filtered` keeps
+            # those that show the file asked for
+            files = _as_list(filters.get('file_id'))
+            contents = None if files is None or None in files else \
+                {f['content_id'] for f in self.reader.files(ids=files)}
+            rows = self.reader.instances(ids=_as_list(filters.pop('id', None)), content_ids=contents)
             instances = self._instances(rows)
         return _filtered(instances, filters)
 
@@ -587,43 +583,16 @@ class Adapter:
                    for p, r, t in found]
         return _filtered(out, filters)
 
-    def count_instance_values(self) -> int:
-        return len(self.get_instance_values())
-
-    def count_sha1_values(self) -> int:
-        return len(self.get_sha1_values())
-
-    def iter_instance_values(self, batch_size: int):
-        rows = self.get_instance_values()
-        for start in range(0, len(rows), batch_size):
-            yield rows[start:start + batch_size]
-
-    def iter_sha1_values(self, batch_size: int):
-        rows = self.get_sha1_values()
-        for start in range(0, len(rows), batch_size):
-            yield rows[start:start + batch_size]
-
     def iter_instance_base(self, batch_size: int):
         """Batches of (ids, content_ids, sha1s, file_ids) of every instance, in id order."""
         with self.snapshot():
             rows = self.reader.instances()
+            firsts = covers(self.reader, rows)
             hashes = self.reader.content_hashes()
         for start in range(0, len(rows), batch_size):
-            batch = rows[start:start + batch_size]
-            firsts = [_first_content(r) for r in batch]
-            yield ([r['id'] for r in batch], [cid for cid, _f in firsts],
-                   [hashes.get(cid) for cid, _f in firsts], [f for _img, f in firsts])
-
-    def instances_base_lines(self, batch_size: int = _STREAM_BATCH):
-        """`GET /instances/base` lines: `{ids, content_ids, sha1s, file_ids}`, `total` on the first."""
-        total = self.conn.execute("SELECT COUNT(*) FROM instances WHERE deleted = 0").fetchone()[0]
-        first = True
-        for ids, content_ids, sha1s, file_ids in self.iter_instance_base(batch_size):
-            line = {'ids': ids, 'content_ids': content_ids, 'sha1s': sha1s, 'file_ids': file_ids}
-            if first:
-                line['total'] = total
-                first = False
-            yield line
+            shown = firsts[start:start + batch_size]
+            yield ([r['id'] for r in rows[start:start + batch_size]], [cid for cid, _f in shown],
+                   [hashes.get(cid) for cid, _f in shown], [f for _cid, f in shown])
 
     # --- system values -------------------------------------------------------------------------
 
@@ -664,8 +633,9 @@ class Adapter:
     def _system_values(self, system_key: str, instance_ids=None, with_missing_files=False) -> dict:
         """`{instance_id: value}` of a computed system property. File-sourced ones only list
         instances with a file, unless `with_missing_files` (then None for the others)."""
+        rows = self.reader.instances(ids=instance_ids)
         rows = [{'id': r['id'], 'content_id': cid, 'file_id': f}
-                for r in self.reader.instances(ids=instance_ids) for cid, f in (_first_content(r),)]
+                for r, (cid, f) in zip(rows, covers(self.reader, rows))]
         if system_key == 'id':
             return {r['id']: r['id'] for r in rows}
         if system_key == 'file_id':
@@ -735,31 +705,8 @@ class Adapter:
                 return [], []
             return self._expanded(prop)
 
-    def column_lines(self, prop_id: int, batch_size: int = _STREAM_BATCH):
-        """`GET /instances/column/{prop_id}`: StreamResult lines with
-        `instance_values: [{property_id, ids, values}]` (values as JSON strings) and
-        `state: {counter_instance_value, max_instance_value}`. Nothing for an empty column.
-        Raises `KeyError` for an unknown property."""
-        with self.snapshot():
-            prop = self._property(prop_id)
-            if prop is None:
-                raise KeyError(prop_id)
-            key = self._system_key(prop, None)
-            if key:
-                found = self._system_values(key)
-                ids, values = list(found), list(found.values())
-            else:
-                ids, values = self._expanded(prop)
-        n = len(ids)
-        for start in range(0, n, batch_size):
-            chunk_ids = ids[start:start + batch_size]
-            yield self.models.StreamResult(
-                instance_values=[self.models.InstanceValuesColumn(prop_id, chunk_ids,
-                                                      [self.models.dumps(v) for v in values[start:start + batch_size]])],
-                state=self.models.LoadState(counter_instance_value=start + len(chunk_ids), max_instance_value=n))
-
     def instance_values(self, instance_ids, prop_ids) -> dict:
-        """`POST /instances/values`: `{instance_id: {prop_id: value}}`."""
+        """`{instance_id: {prop_id: value}}` of some instances and properties."""
         if not instance_ids or not prop_ids:
             return {}
         out: dict = {}
@@ -777,44 +724,57 @@ class Adapter:
     # --- contents and paths --------------------------------------------------------------------
 
     def resolve_image_ref(self, content_id: int) -> dict | None:
-        """`{'kind': 'local', 'path'}` or `{'kind': 'iiif', 'url', 'source_id'}` of the first
-        file of a content (present files first), None when it has none."""
+        """`{'kind': 'local', 'path'}` or `{'kind': 'iiif', 'url', 'source_id'}` of a file of the
+        content: the first one that can be read (`_first_readable`), None when it has none."""
         with self.snapshot():
-            row = self.conn.execute(
-                "SELECT f.id, f.folder_id, f.name FROM files f "
-                "WHERE f.content_id = ? AND f.deleted = 0 ORDER BY f.status, f.id LIMIT 1",
-                (content_id,)).fetchone()
-            if row is None:
+            file_ids = [r[0] for r in self.conn.execute(
+                "SELECT id FROM files WHERE deleted = 0 AND content_id = ? ORDER BY id", (content_id,))]
+            if not file_ids:
                 return None
-            file_id = row[0]
-            files, paths, dtypes = self._file_info([file_id])
-            source_id = self.conn.execute(
-                "SELECT source_id FROM folders WHERE id = ? AND deleted = 0", (row[1],)).fetchone()
-        path = self._file_path(files[file_id], paths, dtypes)
-        if dtypes.get(row[1]) == 'iiif':
-            return {'kind': 'iiif', 'url': path, 'source_id': source_id[0] if source_id else None}
-        return None if path is None else {'kind': 'local', 'path': path}
+            files, paths, dtypes = self._file_info(file_ids)
+            source_ids = dict(self.conn.execute(
+                "SELECT id, source_id FROM folders WHERE deleted = 0 AND id IN "
+                "(SELECT value FROM json_each(?))", (json.dumps([f['folder_id'] for f in files.values()]),)))
+        refs = []
+        for file_id in file_ids:
+            folder_id = files[file_id]['folder_id']
+            path = self._file_path(files[file_id], paths, dtypes)
+            if dtypes.get(folder_id) == 'iiif':
+                refs.append({'kind': 'iiif', 'url': path, 'source_id': source_ids.get(folder_id)})
+            elif path is not None:
+                refs.append({'kind': 'local', 'path': path})
+        return self._first_readable(refs)
+
+    @staticmethod
+    def _first_readable(refs: list[dict]) -> dict | None:
+        """The first of the files of a content that is on this computer (a remote one counts),
+        else the first one: data.db does not know what is on the disk. A single file is not
+        checked."""
+        if len(refs) < 2:
+            return refs[0] if refs else None
+        return next((r for r in refs if r['kind'] != 'local' or os.path.isfile(r['path'])), refs[0])
 
     def get_file_path(self, content_id: int) -> str | None:
         ref = self.resolve_image_ref(content_id)
         return ref['path'] if ref and ref['kind'] == 'local' else None
 
     def get_local_paths(self) -> dict[int, str]:
-        """`{content id: local path}` for every content with a local file (first file wins)."""
+        """`{content id: local path}` for every content with a local file: the first one that
+        can be read (`_first_readable`)."""
         with self.snapshot():
             files = self.reader.files()
             sources = self.reader.file_sources()
             folders = self.reader.folders(sources)
         paths = {fid: f['path'] for fid, f in folders.items()}
         dtypes = {fid: (sources.get(f['source_id']) or {}).get('dtype') for fid, f in folders.items()}
-        out = {}
-        for f in sorted(files, key=lambda f: (f['status'], f['id'])):
+        refs: dict[int, list[dict]] = {}
+        for f in files:   # by id
             if dtypes.get(f['folder_id']) == 'iiif':
                 continue
             path = self._file_path(f, paths, dtypes)
             if path is not None:
-                out.setdefault(f['content_id'], path)
-        return out
+                refs.setdefault(f['content_id'], []).append({'kind': 'local', 'path': path})
+        return {cid: self._first_readable(held)['path'] for cid, held in refs.items()}
 
     # --- counts --------------------------------------------------------------------------------
 
@@ -843,6 +803,16 @@ class Adapter:
                 "WHERE position = 0 AND file_id IS NOT NULL GROUP BY file_id) "
                 "SELECT f.folder_id, SUM(c.n) FROM c JOIN files f ON f.id = c.file_id "
                 "WHERE f.deleted = 0 GROUP BY f.folder_id").fetchall())
+            # the instances whose own file is gone show their content's (`Reader.shown_files`)
+            lost = dict(self.conn.execute(
+                "SELECT content_id, COUNT(*) FROM instance_files WHERE position = 0 AND (file_id IS NULL "
+                "OR file_id IN (SELECT id FROM files WHERE deleted = 1)) GROUP BY content_id").fetchall())
+            if lost:
+                first = self.reader.first_files(lost)
+                folder_of = {f['id']: f['folder_id'] for f in self.reader.files(ids=set(first.values()))}
+                for content_id, file_id in first.items():
+                    folder_id = folder_of[file_id]
+                    direct[folder_id] = direct.get(folder_id, 0) + lost[content_id]
             parents = dict(self.conn.execute("SELECT id, parent FROM folders WHERE deleted = 0").fetchall())
         totals = dict(direct)
         for folder_id, n in direct.items():
@@ -853,239 +823,3 @@ class Adapter:
                 totals[ancestor] = totals.get(ancestor, 0) + n
                 ancestor = parents.get(ancestor)
         return totals
-
-    # --- init state ----------------------------------------------------------------------------
-
-    @staticmethod
-    def _to_dict(obj) -> dict:
-        """An API struct as the routes send it (`_db_to_dict`: no `commit_id`, `operation`)."""
-        # `__struct_fields__`, not `msgspec.structs.fields`: that one evaluates the class's
-        # annotations on every call (1 s for the 37k tags of a large project)
-        return {name: getattr(obj, name) for name in type(obj).__struct_fields__
-                if name not in ('commit_id', 'operation')}
-
-    def init_state(self) -> dict:
-        """`GET /init_state`, in one snapshot."""
-        with self.snapshot() as seq:
-            return {
-                'file_sources': [self._to_dict(x) for x in self.get_file_sources()],
-                'folders': [self._to_dict(x) for x in self.get_folders()],
-                'properties': [self._to_dict(x) for x in self.get_properties()],
-                'property_groups': [self._to_dict(x) for x in self.get_property_groups()],
-                'tags': [self._to_dict(x) for x in self.get_tags()],
-                'sequence': seq,
-            }
-
-    # --- delta ---------------------------------------------------------------------------------
-
-    def get_delta(self, since: int, full_prop_ids=None, point_prop_ids=None, instance_ids=None) -> dict:
-        """Rows changed after `since`, deletes as structs with `operation = -1`,
-        in one snapshot (readers rules 1 and 2). Keys: instances, empty_instances, files, folders, properties,
-        property_groups, tags, instance_values, image_values, sequence.
-
-        Rules: a scalar cell deleted is an `operation = -1` row, sent whatever the
-        property filters, unless set again since; a `tag` / `multi_tags` cell touched is sent
-        whole, `None` when empty, unfiltered; values of a property that is not alive are left
-        out; the tags of a deleted tag list are deletes (dead rows, also found from the log).
-        `files` holds the files changed since and those of the changed instances.
-        """
-        filtering = full_prop_ids is not None or point_prop_ids is not None
-        full = set(full_prop_ids or [])
-        point = set(point_prop_ids or [])
-        point_rows = set(instance_ids or [])
-        with self.snapshot():
-            ch = self.reader.changes_since(since)
-            schema = self.schema()
-            props = schema.properties
-
-            def kept(pid, row_id, table_id):
-                if not filtering:
-                    return True
-                if table_id == CONTENT_VALUES:
-                    return pid in full or pid in point
-                return pid in full or (pid in point and row_id in point_rows)
-
-            # schema rows: upserts newer than `since`, deletes from dead rows (deletes before
-            # sets: an entity alive again is an upsert)
-            dead = {t: [] for t in (PROPERTIES, PROPERTY_GROUPS, TAGS, TAG_LISTS)}
-            for table_id, k1, _k2, _k3, _seq in ch.dead_rows:
-                if table_id in dead and k1 not in dead[table_id]:
-                    dead[table_id].append(k1)
-            last_p, last_g, last_t = (self._last_commits(t) for t in (PROPERTIES, PROPERTY_GROUPS, TAGS))
-            # a group or a parent tag back (or renamed) re-sends the rows naming it: readers
-            # hide a reference to a dead row, so the front lost it (layout §3 notes, references)
-            groups_back = {gid for gid, g in schema.groups.items() if g['sequence'] > since}
-            properties = [self.api_property(p, last_p.get(pid)) for pid, p in props.items()
-                          if p['sequence'] > since or p['property_group_id'] in groups_back]
-            # a dead property leaves as a delete, unless the front never saw it (hidden)
-            gone = [pid for pid in dead[PROPERTIES] if pid not in schema.hidden_properties]
-            if not self.show_hidden:
-                gone = [pid for pid in gone if self._logged_dtypes([pid])[pid] != codec.WEIGHTED_MULTI_TAGS]
-            properties += [self.models.Property(id=pid, operation=OP_DELETED) for pid in gone if pid not in props]
-            groups = [self.models.PropertyGroup(id=gid, name=g['name'], commit_id=last_g.get(gid), operation=OP_ALIVE)
-                      for gid, g in schema.groups.items() if g['sequence'] > since]
-            groups += [self.models.PropertyGroup(id=gid, operation=OP_DELETED) for gid in dead[PROPERTY_GROUPS]
-                       if gid not in schema.groups]
-            # no tag written since `since` (an import): the tag table is not read (`schema.tags`)
-            tags = []
-            if self.reader.conn.execute("SELECT 1 FROM tags WHERE sequence > ? LIMIT 1  -- any row",
-                                        (since,)).fetchone():
-                tags_back = {tid for tid, t in schema.tags.items() if t['sequence'] > since}
-                tags = [self.api_tag(t, schema, last_t.get(tid)) for tid, t in schema.tags.items()
-                        if t['sequence'] > since or tags_back.intersection(t['parents'] or ())]
-            dead_tags = list(dead[TAGS])
-            dead_lists = [lid for lid in dead[TAG_LISTS] if lid not in schema.lists]
-            dead_tags += sorted(self.reader.tags_of_lists(dead_lists) - set(dead_tags))
-            if not self.show_hidden:
-                dead_tags = [tid for tid in dead_tags if self._last_list(tid) not in schema.hidden_lists]
-            tags += [self.models.Tag(id=tid, operation=OP_DELETED) for tid in dead_tags if tid not in schema.tags]
-
-            # values: (table_id, pid, row_id) -> API value, or _GONE for a scalar delete. The
-            # content system values (width, height, format) are not sent: the API has them as
-            # file columns, and the files of changed instances carry them
-            system_pids = set(schema.system.values())
-            cells: dict[tuple, object] = {}
-            for table_id, k1, k2, _k3, _seq in ch.dead_rows:
-                if table_id in (INSTANCE_VALUES, CONTENT_VALUES) and k1 not in system_pids:
-                    dtype = schema.dtype(k1)
-                    if dtype == codec.TAG:
-                        cells[(table_id, k1, k2)] = None    # a tag cell emptied: an upsert of null
-                    elif dtype is not None and dtype not in TAG_DTYPES and dtype not in codec.ROW_DTYPES:
-                        cells[(table_id, k1, k2)] = _GONE
-            for table_id, rows in ch.values.items():
-                if table_id not in (INSTANCE_VALUES, CONTENT_VALUES):
-                    continue
-                for pid, row_id, value, _seq in rows:
-                    dtype = schema.dtype(pid)
-                    if dtype is None or dtype in codec.ROW_DTYPES or pid in system_pids:
-                        continue
-                    if dtype == codec.TAG or kept(pid, row_id, table_id):
-                        cells[(table_id, pid, row_id)] = api_value(dtype, value)
-                    elif cells.get((table_id, pid, row_id)) is _GONE:
-                        del cells[(table_id, pid, row_id)]   # set again: no longer a delete
-            for (table_id, pid, row_id), tag_ids in ch.tag_cells.items():
-                if table_id not in (INSTANCE_TAG_VALUES, CONTENT_TAG_VALUES):
-                    continue
-                value_table = INSTANCE_VALUES if table_id == INSTANCE_TAG_VALUES else CONTENT_VALUES
-                if schema.dtype(pid) == codec.MULTI_TAGS:
-                    cells[(value_table, pid, row_id)] = sorted(tag_ids) or None
-                elif schema.dtype(pid) == codec.WEIGHTED_MULTI_TAGS:   # plugin path only
-                    cells[(value_table, pid, row_id)] = api_value(codec.WEIGHTED_MULTI_TAGS, sorted(tag_ids))
-
-            content_ids = {row for (t, _p, row) in cells if t == CONTENT_VALUES}
-            changed_instances = [{'id': r['id'], 'content_id': cid, 'file_id': f}
-                                 for r in ch.instances for cid, f in (_first_content(r),)]
-            # instances deleted in the window and not alive again (deletes before sets)
-            alive_again = {r['id'] for r in changed_instances}
-            dead_instances = sorted({k1 for table_id, k1, _k2, _k3, _seq in ch.dead_rows
-                                     if table_id == INSTANCES and k1 not in alive_again})
-            hashes = self.reader.content_hashes(content_ids | {r['content_id'] for r in changed_instances
-                                                           if r['content_id'] is not None})
-            file_ids = {f['id'] for f in ch.files} | {r['file_id'] for r in changed_instances
-                                                     if r['file_id'] is not None}
-            files = self._files(self.reader.files(ids=file_ids), schema) if file_ids else []
-            folders_now = self.reader.folders()
-            seq = ch.sequence
-
-        instance_values, image_values = [], []
-        for (table_id, pid, row_id), value in cells.items():
-            if table_id == INSTANCE_VALUES:
-                instance_values.append(
-                    self.models.InstanceValue(property_id=pid, instance_id=row_id, operation=OP_DELETED)
-                    if value is _GONE else
-                    self.models.InstanceValue(property_id=pid, instance_id=row_id, value=value, operation=OP_ALIVE))
-            else:
-                sha1 = hashes.get(row_id)
-                if sha1 is None:
-                    continue   # a subcontent's cell: not in the API delta
-                image_values.append(
-                    self.models.Sha1Value(property_id=pid, sha1=sha1, operation=OP_DELETED, content_id=row_id)
-                    if value is _GONE else
-                    self.models.Sha1Value(property_id=pid, sha1=sha1, value=value, operation=OP_ALIVE,
-                                          content_id=row_id))
-        folders = [self.models.Folder(id=f['id'], source_id=f['source_id'], path=folders_now.get(f['id'], {}).get('path'),
-                          name=f['name'], parent=f['parent']) for f in ch.folders]
-        return {
-            'instances': [self.models.Instance(id=r['id'], file_id=r['file_id'], sha1=hashes.get(r['content_id']),
-                                               content_id=r['content_id'])
-                          for r in changed_instances],
-            'empty_instances': dead_instances,
-            'files': files,
-            'folders': folders,
-            'properties': properties,
-            'property_groups': groups,
-            'tags': tags,
-            'instance_values': instance_values,
-            'image_values': image_values,
-            'sequence': seq,
-        }
-
-    def delta_result(self, since: int, full_prop_ids=None, point_prop_ids=None,
-                     instance_ids=None) -> StreamResult:
-        """`GET /delta`: the StreamResult the route sends, built from `get_delta`."""
-        raw = self.get_delta(since, full_prop_ids, point_prop_ids, instance_ids)
-        file_map = {f.id: f for f in raw['files']}
-
-        def upserts(rows):
-            return [x for x in rows if x.operation != OP_DELETED]
-
-        def deletes(rows):
-            return [x.id for x in rows if x.operation == OP_DELETED]
-
-        full_instances = []
-        for inst in raw['instances']:
-            f = file_map.get(inst.file_id)
-            full_name = (f.name or '') if f else ''
-            basename = os.path.basename(full_name)
-            full_instances.append(self.models.FullInstance(
-                id=inst.id, content_id=inst.content_id, sha1=inst.sha1, name=basename, ahash='',
-                width=(f.width or 0) if f else 0, height=(f.height or 0) if f else 0,
-                url=full_name, folder_id=f.folder_id if f else None, file_id=inst.file_id,
-                extension=os.path.splitext(basename)[1].lstrip('.'), properties={}))
-
-        iv_cols: dict[int, InstanceValuesColumn] = {}
-        delete_iv = []
-        for iv in raw['instance_values']:
-            if iv.operation == OP_DELETED:
-                delete_iv.append({'property_id': iv.property_id, 'instance_id': iv.instance_id})
-                continue
-            col = iv_cols.setdefault(iv.property_id, self.models.InstanceValuesColumn(iv.property_id, [], []))
-            col.ids.append(iv.instance_id)
-            col.values.append(self.models.dumps(iv.value))
-        sv_cols: dict[int, ImageValuesColumn] = {}
-        delete_sv = []
-        for sv in raw['image_values']:
-            if sv.operation == OP_DELETED:
-                delete_sv.append({'property_id': sv.property_id, 'content_id': sv.content_id})
-                continue
-            col = sv_cols.setdefault(sv.property_id, self.models.ImageValuesColumn(sv.property_id, [], []))
-            col.content_ids.append(sv.content_id)
-            col.values.append(self.models.dumps(sv.value))
-
-        up_props, up_tags, up_groups = (upserts(raw[k]) for k in ('properties', 'tags', 'property_groups'))
-        del_props, del_tags, del_groups = (deletes(raw[k]) for k in ('properties', 'tags', 'property_groups'))
-        any_chunk = (full_instances or raw['empty_instances'] or up_props or up_tags or up_groups or del_props or del_tags
-                     or del_groups or delete_iv or delete_sv)
-        return self.models.StreamResult(
-            state=self.models.LoadState(finished_property=True, finished_instance=True, finished_tags=True,
-                            finished_instance_values=True, finished_image_values=True,
-                            finished_property_groups=True,
-                            max_sequence=raw['sequence']),
-            chunk=self.models.StreamChunk(
-                instances=full_instances or None,
-                empty_instances=raw['empty_instances'] or None,
-                properties=[self._to_dict(p) for p in up_props] or None,
-                tags=[self._to_dict(t) for t in up_tags] or None,
-                property_groups=[self._to_dict(g) for g in up_groups] or None,
-                empty_properties=del_props or None,
-                empty_tags=del_tags or None,
-                empty_property_groups=del_groups or None,
-                empty_instance_values=delete_iv or None,
-                empty_image_values=delete_sv or None,
-            ) if any_chunk else None,
-            instance_values=list(iv_cols.values()) or None,
-            image_values=list(sv_cols.values()) or None,
-        )
-
-
-_GONE = object()   # a scalar cell deleted in the delta window

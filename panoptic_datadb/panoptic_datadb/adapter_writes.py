@@ -1,19 +1,20 @@
 """API adapter, write side: turns the payloads of the routes and plugins into writer commits
 (`writer.Create` / `Update` / `Value` / `Delete`).
 
-Inputs:
+Two inputs:
 
-- the `/commit/upsert` and `/commit/delete` request bodies, as plain dicts (`upsert`,
-  `delete`), with the front's negative ids for new properties and tags;
+- a user's write, `POST /commit`: `ApiWriter.commit(payload)`, whose rules are in `user_commit`;
 - the API structs `DataCommit`, `UpsertCommit`, `DeleteCommit` (the backend's or the plugin
-  SDK's, `Adapter.models`) (`apply_commit`, `apply_upsert_commit`, `apply_delete_commit`), used by plugins, the importer
-  and the tag merge route.
+  SDK's, `Adapter.models`) (`apply_commit`, `apply_upsert_commit`, `apply_delete_commit`), used
+  by plugins and the imports. They may write read-only properties, their owners do.
+
+Both are translated inside the transaction that writes them. What follows is about the structs.
 
 Translation rules:
 
 - a struct row with `operation` 0 is an update (refused when the row is not alive); any other
-  row (`operation` 1 also marks the alive rows the reads return, and structural rows and the
-  front's body have none) is created when its id is a placeholder or not alive, else updated.
+  row (`operation` 1 also marks the alive rows the reads return, and structural rows have none)
+  is created when its id is a placeholder or not alive, else updated.
   The writer refuses a create of an id ever used, deleted ones included;
 - negative ids are placeholders, valid across the commit (a tag's parents and a value may name
   a tag or a property created by the same commit): `placeholders.resolve` gives them real ids
@@ -30,10 +31,11 @@ Translation rules:
 - a `tag` cell given several tags keeps the highest id; new tags of the commit count as
   above every existing id, the last created highest (they take ids in payload order);
 - `None` deletes a cell; `''` and `false` are stored as values (05 §3.2: they are not "no
-  value"; the front sends null to clear);
+  value"; null clears);
 - deleting a `tag` / `multi_tags` property also deletes its tag list (a property does not own
   its list, so the adapter deletes it explicitly);
-- `/allocate/*` reserves ids in data.db (`allocate`, layout §7 rule 4).
+- `allocate` reserves ids in data.db (layout §7 rule 4), for the callers that name their rows
+  before they write them (plugins, file sources).
 
 Structure: file sources, folders, files and instances are logged rows of the same commit as
 the rest of the payload (an import is one commit, or one group with `group_id`). From the
@@ -45,7 +47,7 @@ structs:
 - a root folder (`parent` None) is stored with `name = ''`; other folders keep their name, made
   unique among siblings with ` (2)`, ` (3)` … (IIIF labels may repeat);
 - a file names its content by sha1 (size 0 when unknown); its `created_at` (the file's mtime,
-  naive local time) is stored as unix ms in `created_at` (logged) and `mtime` (observed);
+  naive local time) is stored as unix ms in `created_at`;
   width, height and format become content system values in the same commit;
 - an instance gets `key = str(id)` unless one is given; a struct's `file_id = 0` is None.
 
@@ -57,9 +59,8 @@ contents. All of it is one commit, so one undo brings everything back. Each retu
 `{'deleted_content_ids', 'commit_id'}`: the ids of the contents deleted, and the commit. Their media stays until `erase_deleted` erases the delete.
 
 Refused, before anything is written: file values of the API's old file mode
-(`FileModeError`), values of the computed system properties, values sent in the wrong mode,
-instances in a `/commit/upsert` body (the front never sends them). Without `show_hidden` (the
-front), any write that names what `adapter.front_hidden` hides, or creates a
+(`FileModeError`), values of the computed system properties, values sent in the wrong mode.
+Without `show_hidden`, any write that names what `adapter.front_hidden` hides, or creates a
 `weighted_multi_tags` property, is refused (`HiddenPropertyError`).
 """
 from __future__ import annotations
@@ -69,17 +70,17 @@ import numbers
 from datetime import date, datetime
 
 from panoptic_datadb import codec, placeholders
-from panoptic_datadb.errors import ContentHashTaken
 from panoptic_datadb.adapter import (
     COMPUTED_SYSTEM_KEYS, IMAGE_SYSTEM_KEYS, STORED_MODE, OP_DELETED, TAG_DTYPES, Adapter,
     FileModeError, _Schema,
 )
 from panoptic_datadb.table_ids import (
-    FILES, FILE_SOURCES, FOLDERS, CONTENTS, INSTANCES, MODE_FILE, MODE_INSTANCE, PROPERTIES,
+    CONTENTS, FILES, FILE_SOURCES, FOLDERS, INSTANCES, MODE_FILE, MODE_INSTANCE, PROPERTIES,
     PROPERTY_GROUPS, TABLES, TAGS, TAG_LISTS,
 )
+from panoptic_datadb.user_commit import ROW_PARTS, UserCommit
 from panoptic_datadb.writer import (
-    Create, Delete, Update, Value, WriteError, Writer,
+    Create, Delete, Update, Value, WriteError, Writer, take_content_ids, take_ids,
 )
 
 OP_UPDATED = 0   # the struct `operation` of an update row
@@ -91,10 +92,6 @@ LIST_DTYPES = TAG_DTYPES | {codec.WEIGHTED_MULTI_TAGS}
 # API name -> data.db table. The API's `files` are `files` rows (contents have no reservable ids).
 ALLOCATABLE = {t: t for t in ('tags', 'property_groups', 'properties', 'tag_lists',
                               'file_sources', 'folders', 'instances', 'files')}
-
-
-class StructuralWriteError(WriteError):
-    """A structural payload this adapter does not take (instances in `/commit/upsert`)."""
 
 
 class HiddenPropertyError(WriteError):
@@ -347,13 +344,10 @@ class _Translation:
     def file(self, f: File) -> None:
         if not f.sha1:
             raise WriteError(f"file {f.id}: a file needs its content (sha1)")
-        size = self.sizes.get(f.id)
-        content = self._content(f.sha1, size or 0)
+        content = self._content(f.sha1, self.sizes.get(f.id) or 0)
         ms = _ms_from_local(f.created_at)
         fields = {'folder_id': f.folder_id, 'content_id': content, 'name': f.name,
-                  'created_at': ms, 'mtime': ms}
-        if size is not None:
-            fields['size'] = size   # observed state (layout §3 notes), from the file on disk
+                  'created_at': ms}
         self.rows.append((FILES, f.id, fields, None))
         for key in IMAGE_SYSTEM_KEYS:
             value = getattr(f, key, None)
@@ -540,7 +534,7 @@ class ApiWriter:
     # --- ids -------------------------------------------------------------------------------
 
     def allocate(self, table: str, n: int = 1) -> list[int]:
-        """`/allocate/tags`, `/allocate/property_groups`: reserved in data.db."""
+        """`n` new ids of `table`, reserved in data.db."""
         return list(self.allocate_range(table, n))
 
     def allocate_range(self, table: str, n: int = 1) -> range:
@@ -554,104 +548,43 @@ class ApiWriter:
 
     # --- commits ---------------------------------------------------------------------------
 
-    def _resolved(self, t: _Translation) -> tuple[list, dict]:
-        """The translation's writer changes, placeholders resolved (`placeholders.resolve`),
-        and the map `{(table_id, placeholder): id}`."""
-        return placeholders.resolve(self.conn, self.writer.reserve_ids, t.changes(),
-                                    register=self.writer.register_contents)
+    def commit(self, payload: dict, author: str = None, source: str = 'ui', group_id: int = None) -> dict:
+        """`POST /commit`: the write of a user, one undoable commit, all of it or nothing (the
+        payload and its rules: `user_commit`). Returns `{commit_id, sequence, ids}`: `ids` maps
+        the negative ids of the payload to the new ones, for each part; `sequence` is where the
+        commit is seen by `/delta`. Nothing to write: `commit_id` is None."""
+        made: dict = {}
 
-    def _commit(self, t: _Translation, source: str, author, group_id=None):
-        return self._commit_ids(t, source, author, group_id)[0]
+        def build():
+            changes, ids = self._resolve(UserCommit(self.adapter, payload).build())
+            made.update(ids)
+            return changes
+        commit = self.writer.commit(source, author, build, group_id=group_id)
+        return {
+            'commit_id': None if commit is None else commit.id,
+            'sequence': self.adapter.get_sequence() if commit is None else self.writer.last_sequence,
+            'ids': {part: {row_id: new for (t, row_id), new in made.items() if t == table_id}
+                    for part, table_id in ROW_PARTS.items()},
+        }
 
-    def _commit_ids(self, t: _Translation, source: str, author, group_id=None):
-        """(the writer's `Commit` or None, the placeholder map). A lost race on a new content
-        hash (`ContentHashTaken`: another caller created it first) resolves the payload again,
-        once: the hash then names the holder."""
-        for attempt in (0, 1):
-            changes, ids = self._resolved(t)
-            if not changes:
-                return None, ids
-            try:
-                return self.writer.commit(source, author, changes, group_id=group_id), ids
-            except ContentHashTaken:
-                if attempt:
-                    raise
+    def _resolve(self, changes) -> tuple[list, dict]:
+        """`placeholders.resolve` inside the open write transaction: the ids it takes go back with
+        a commit that is refused."""
+        cur = self.conn.cursor()
+        return placeholders.resolve(self.conn, lambda table, n: take_ids(cur, table, n), changes,
+                                    register=lambda hashes: take_content_ids(cur, hashes))
+
+    def _commit(self, fill, source: str, author, group_id=None):
+        """One commit of what `fill(translation)` puts in a `_Translation`, called inside the
+        write transaction: the rows it reads are those the commit applies to."""
+        def build():
+            t = _Translation(self.adapter)
+            fill(t)
+            return self._resolve(t.changes())[0]
+        return self.writer.commit(source, author, build, group_id=group_id)
 
     def _api_commit(self, commit) -> ApiCommit | None:
         return None if commit is None else self.adapter.get_commit_by_id(commit.id)
-
-    def upsert(self, payload: dict, author: str = None, source: str = 'ui') -> dict:
-        """`POST /commit/upsert`. Returns `{properties: [{id, dtype, mode,
-        name}], tags: [{id, list_id, value, parents, color}], property_groups: [{id, name}]}`
-        with the real ids."""
-        t = _Translation(self.adapter)
-        props = payload.get('properties') or []
-        for p in props:
-            pid = p.get('id', -1)
-            dtype = p.get('type') or p.get('dtype')
-            if pid < 0:
-                t.property(pid, {'dtype': dtype or codec.TEXT, 'mode': p.get('mode') or 'sha1',
-                                 'name': p.get('name') or '', 'access': 'write',
-                                 'property_group_id': p.get('property_group_id')})
-            else:
-                fields = {}
-                if dtype:
-                    fields['dtype'] = dtype
-                if p.get('mode'):
-                    fields['mode'] = p['mode']
-                if p.get('name') is not None:
-                    fields['name'] = p['name']
-                if p.get('property_group_id') is not None:
-                    fields['property_group_id'] = p['property_group_id']
-                t.property(pid, fields)
-        for g in payload.get('property_groups') or []:
-            t.group(g['id'], g.get('name') or '')
-        tags = payload.get('tags') or []
-        for tag in tags:
-            t.tag(tag.get('id', -1), tag.get('property_id'),
-                  {'parents': list(tag.get('parents') or []), 'value': tag.get('value') or '',
-                   'color': tag.get('color', -1)})
-        for v in payload.get('instance_values') or []:
-            t.value('instance', v['property_id'], v['instance_id'], v.get('value'))
-        for v in payload.get('image_values') or []:
-            t.value('image', v['property_id'], v['sha1'], v.get('value'))
-        for v in payload.get('file_values') or []:
-            t.value('file', v['property_id'], v['file_id'], v.get('value'))
-        if payload.get('instances'):
-            raise StructuralWriteError("instances in /commit/upsert are not supported")
-
-        _commit, new_ids = self._commit_ids(t, source, author)
-
-        def real(table_id, i):
-            return new_ids.get((table_id, i), i)
-
-        prop_ids = [real(PROPERTIES, p.get('id', -1)) for p in props]
-        tag_ids = [real(TAGS, x.get('id', -1)) for x in tags]
-        group_ids = [g['id'] for g in payload.get('property_groups') or []]
-        with self.adapter.snapshot():
-            got_p = {p.id: p for p in self.adapter.get_properties(id=prop_ids)} if prop_ids else {}
-            got_t = {x.id: x for x in self.adapter.get_tags(id=tag_ids)} if tag_ids else {}
-            got_g = {g.id: g for g in self.adapter.get_property_groups(id=group_ids)} if group_ids else {}
-        return {
-            'properties': [{'id': p.id, 'dtype': p.dtype, 'mode': p.mode, 'name': p.name}
-                           for p in (got_p.get(i) for i in prop_ids) if p is not None],
-            'tags': [{'id': x.id, 'list_id': x.list_id, 'value': x.value, 'parents': x.parents,
-                      'color': x.color} for x in (got_t.get(i) for i in tag_ids) if x is not None],
-            'property_groups': [{'id': g.id, 'name': g.name}
-                                for g in (got_g.get(i) for i in group_ids) if g is not None],
-        }
-
-    def delete(self, payload: dict, author: str = None, source: str = 'ui') -> dict:
-        """`POST /commit/delete`: one undoable commit (`apply_delete_commit`). `empty_*_values`
-        are ignored (the front clears a cell by upserting null). The answer asks the
-        front to reload after an instance delete: it cannot drop instances from a delta."""
-        instances = list(payload.get('empty_instances') or [])
-        self.apply_delete_commit(source, self.adapter.models.DeleteCommit(
-            instances=set(instances),
-            properties=set(payload.get('empty_properties') or []),
-            tags=set(payload.get('empty_tags') or []),
-            property_groups=set(payload.get('empty_property_groups') or [])), author=author)
-        return {'ok': True, 'reload': bool(instances)}
 
     def apply_commit(self, source: str, data: DataCommit, group_id: int = None,
                      author: str = None, structure: dict | None = None,
@@ -659,12 +592,12 @@ class ApiWriter:
         """A `DataCommit`: each row carries its `operation` (1 create, 0 update, -1 delete).
         `structure` holds the structural rows written in the same commit; `sizes` maps a new
         file's id to its size in bytes (the file's and, when new, its content's)."""
-        t = _Translation(self.adapter)
-        t.sizes = dict(sizes or {})
-        if structure:
-            t.structure(**structure)
-        t.data_commit(data)
-        return self._api_commit(self._commit(t, source, author, group_id))
+        def fill(t: _Translation) -> None:
+            t.sizes = dict(sizes or {})
+            if structure:
+                t.structure(**structure)
+            t.data_commit(data)
+        return self._api_commit(self._commit(fill, source, author, group_id))
 
     def apply_upsert_commit(self, source: str, data: UpsertCommit, group_id: int = None,
                             author: str = None, sizes: dict | None = None) -> ApiCommit | None:
@@ -684,21 +617,19 @@ class ApiWriter:
 
     def apply_delete_commit(self, source: str, data: DeleteCommit, group_id: int = None,
                             author: str = None) -> ApiCommit | None:
-        """Every delete of `data` in one undoable commit (`Writer.remove`): the structural
-        rows with their cascades and the schema rows. None when nothing was deleted."""
-        t = _Translation(self.adapter)
-        for pid in data.properties:
-            t.delete_property(pid)
-        for tid in data.tags:
-            t.delete_tag(tid)
-        for gid in data.property_groups:
-            t.delete_group(gid)
-        result = self.writer.remove(
-            instances=sorted(data.instances), files=sorted(data.files),
-            folders=sorted(data.folders), sources=sorted(data.file_sources),
-            changes=self._resolved(t)[0],
-            source=source, author=author, group_id=group_id)
-        return self._api_commit(result.commit)
+        """Every delete of `data` in one undoable commit: the structural rows with their
+        cascades (`Writer.remove`) and the schema rows. None when nothing was deleted."""
+        def fill(t: _Translation) -> None:
+            t.deletes += [Delete(table_id, i) for table_id, ids in (
+                (FILE_SOURCES, data.file_sources), (FOLDERS, data.folders), (FILES, data.files),
+                (INSTANCES, data.instances)) for i in sorted(ids)]
+            for pid in data.properties:
+                t.delete_property(pid)
+            for tid in data.tags:
+                t.delete_tag(tid)
+            for gid in data.property_groups:
+                t.delete_group(gid)
+        return self._api_commit(self._commit(fill, source, author, group_id))
 
     # --- structure ---------------------------------------------------------------------------
 
@@ -707,12 +638,11 @@ class ApiWriter:
         """The structural rows as one commit (`group_id` chains the commits of one import).
         `keys` maps an instance id to its key (`str(id)` otherwise). New rows
         take ids reserved with `allocate`. Returns the writer's `Commit` (None: no change)."""
-        t = _Translation(self.adapter)
-        t.structure(file_sources, folders, files, ())
-        keys = keys or {}
-        for i in instances:
-            t.instance(i, keys.get(i.id))
-        return self._commit(t, source, author, group_id)
+        def fill(t: _Translation) -> None:
+            t.structure(file_sources, folders, files, ())
+            for i in instances:
+                t.instance(i, (keys or {}).get(i.id))
+        return self._commit(fill, source, author, group_id)
 
     def _removed(self, result) -> dict:
         """The delete answer from a `RemoveResult`: the ids of the contents deleted, and the

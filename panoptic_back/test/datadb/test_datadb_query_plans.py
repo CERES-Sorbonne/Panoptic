@@ -65,7 +65,7 @@ HOT = [
     ('writer._content_used_after: files by content',
      "SELECT id FROM files WHERE content_id = ? AND deleted = 0", (1,),
      'SEARCH files USING INDEX files_content (content_id=?)'),
-    ('plugin_api / file_reads / importer: files by contents',
+    ('plugin_api / levels / importer: files by contents',
      "SELECT id FROM files WHERE content_id IN (SELECT value FROM json_each(?)) AND deleted = 0", (IDS,),
      'SEARCH files USING INDEX files_content (content_id=?)'),
     ('resolver._tag_lists_changed: tags of a list',
@@ -209,7 +209,7 @@ def test_live_count_reads_the_dead_index(db):
 
 
 def test_level_counts_subcontents_read_the_dead_contents(db):
-    """`file_reads.level_counts`: the dead subcontents through `contents_dead`, no scan of
+    """`levels.level_counts`: the dead subcontents through `contents_dead`, no scan of
     `contents` (the bare zone count is a b-tree count)."""
     plan = _plan(db.conn, "SELECT COUNT(*) FROM contents c INDEXED BY contents_dead CROSS JOIN "
                           "content_zones z ON z.content_id = c.id WHERE c.deleted = 1")

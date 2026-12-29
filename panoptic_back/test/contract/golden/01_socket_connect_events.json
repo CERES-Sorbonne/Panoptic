@@ -1,17 +1,5 @@
 [
   [
-    "update_projects",
-    null
-  ],
-  [
-    "update_plugins",
-    null
-  ],
-  [
-    "update_users",
-    null
-  ],
-  [
     "connection_state",
     {
       "connected_project": null,

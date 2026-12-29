@@ -1,15 +1,16 @@
-"""POST /projects/{id}/dendro/tree: binary response, disk cache, statuses."""
+"""The `dendro.tree` action and `POST /dendro/score`: binary answers, disk cache, statuses."""
+
+from urllib.parse import quote
 
 import numpy as np
 import pytest
-from fastapi import FastAPI
-from fastapi.testclient import TestClient
 
-from panoptic.core.databases.media.models import Vector, VectorType
+from panoptic.core.databases.vectors.models import Vector, VectorType
+from panoptic.core.actions.core_actions import DENDRO_KEY_HEADER
 from panoptic.core.dendro import cache
 from panoptic.core.dendro.tree import MAGIC, STATUS_NO_SCIPY, STATUS_NO_VECTORS, STATUS_OK, ScipyMissing
 from panoptic.core.project.project import Project
-from panoptic.routes import project_routes
+from route_client import ProjectClient
 
 IDS = list(range(1, 31))   # content ids with a vector
 
@@ -28,16 +29,22 @@ def project(tmp_path):
 
 @pytest.fixture
 def client(project):
-    app = FastAPI()
-    app.include_router(project_routes.project_router)
-    app.dependency_overrides[project_routes._dep] = lambda: project
-    return TestClient(app)
+    return ProjectClient(project)
+
+
+def _job(client, ids, type_id=1, force=False):
+    r = client.ok('POST', '/jobs', json={'action': 'dendro.tree', 'wait_ms': 20_000, 'context': {
+        'ui_inputs': {'vector_type_id': type_id, 'content_ids': [int(i) for i in ids], 'force': force}}})
+    assert r['result'] is None          # bytes: read by the job
+    return r['job']
 
 
 def _post(client, ids, type_id=1, force=False):
-    return client.post('/projects/p/dendro/tree', params={'vector_type_id': type_id, 'force': force},
-                       content=np.asarray(ids, '<i4').tobytes(),
-                       headers={'Content-Type': 'application/octet-stream'})
+    job = _job(client, ids, type_id, force)
+    assert job['status'] == 'done' and job['result_kind'] == 'binary', job
+    r = client.get(f"/jobs/{quote(job['id'], safe='')}/result")
+    assert r.status_code == 200, r.text
+    return r
 
 
 def _parse(body):
@@ -73,7 +80,8 @@ def test_cache_hit_and_force(client, monkeypatch):
 
 
 def test_unknown_type(client):
-    assert _post(client, IDS, type_id=99).status_code == 404
+    job = _job(client, IDS, type_id=99)
+    assert (job['status'], job['error']['name']) == ('failed', 'NotFoundError')
 
 
 def test_no_vectors(client):
@@ -110,12 +118,12 @@ def test_trees_dropped_with_vector_type(client, project):
 
 
 def _score(client, key, pos, neg=()):
-    return client.post('/projects/p/dendro/score', json={'key': key, 'pos': list(pos), 'neg': list(neg)})
+    return client.post('/dendro/score', json={'key': key, 'pos': list(pos), 'neg': list(neg)})
 
 
 def test_score_route(client):
     r = _post(client, IDS[:20])
-    key = r.headers[cache.KEY_HEADER]
+    key = r.headers[DENDRO_KEY_HEADER]
     h, body = _parse(r.content)
     s = _score(client, key, [[0, 4]])
     assert s.status_code == 200
@@ -127,13 +135,7 @@ def test_score_route(client):
     assert np.allclose(ab, -ba, atol=1e-4) and ab[:4].mean() > 0 > ab[10:].mean()
     assert _score(client, key, []).status_code == 400
     assert _score(client, 'ffff0000ffff0000ffff0000ffff0000', [[0, 1]]).status_code == 404
-    assert _score(client, '../x', [[0, 1]]).status_code == 400
-
-
-def test_bad_body(client):
-    r = client.post('/projects/p/dendro/tree', params={'vector_type_id': 1}, content=b'abc',
-                    headers={'Content-Type': 'application/octet-stream'})
-    assert r.status_code == 400
+    assert _score(client, '../x', [[0, 1]]).status_code == 404
 
 
 def test_new_vectors_seen(client, project):
@@ -146,7 +148,7 @@ def test_new_vectors_seen(client, project):
 
 
 def test_no_key_without_tree(client):
-    assert cache.KEY_HEADER not in _post(client, IDS[:5], type_id=2).headers
+    assert DENDRO_KEY_HEADER not in _post(client, IDS[:5], type_id=2).headers
 
 
 def test_old_cache_gets_coords(client, project):
@@ -187,26 +189,11 @@ def test_two_projects_share_nothing(client, project, tmp_path):
     assert other not in cache._mem and project in cache._mem   # dropped at close
 
 
-def test_builds_of_two_projects_are_separate_jobs(client, project, tmp_path):
-    from panoptic.core.dendro import jobs
-    r = client.post('/projects/p/dendro/tree', params={'vector_type_id': 1, 'job': 'j'},
-                    content=np.asarray(IDS, '<i4').tobytes(),
-                    headers={'Content-Type': 'application/octet-stream'})
-    assert r.status_code == 200
-    other = Project(tmp_path / 'other')
-    other.start()
-    try:
-        assert jobs.find(project, 'j') is not None and jobs.find(other, 'j') is None
-        assert jobs.cancel(other, 'j') is False
-    finally:
-        other.close()
-
-
 def test_a_broken_vector_does_not_fail_the_tree(client, project):
     project.upsert_vectors([Vector(type_id=1, content_id=3, data=np.full(8, np.nan, np.float32))])
     r = _post(client, IDS)
     assert r.status_code == 200 and _parse(r.content)[0][2] == len(IDS)
-    s = np.frombuffer(_score(client, r.headers[cache.KEY_HEADER], [[0, 4]]).content, '<f4')
+    s = np.frombuffer(_score(client, r.headers[DENDRO_KEY_HEADER], [[0, 4]]).content, '<f4')
     assert np.isfinite(s).all()
 
 

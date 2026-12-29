@@ -8,11 +8,12 @@ from panoptic.core.actions.progress import ProgressReporter
 from panoptic.core.actions.results import (
     ActionError, Clusters, Done, Exported, MapCreated, Ranking, Started, Value, VectorTypeCreated,
 )
-from panoptic.core.databases.data.models import (
+from panoptic.core.databases.datadb.models import (
     Commit, DataCommit, DeleteCommit, File, FileSource, FileValue, Folder, Instance,
     InstanceValue, Property, PropertyGroup, Sha1Value, Tag, UpsertCommit,
 )
-from panoptic.core.databases.media.models import Image, ImageType, Map, Vector, VectorType
+from panoptic.core.databases.media.models import Image, ImageType
+from panoptic.core.databases.vectors.models import Map, Vector, VectorType
 from panoptic.core.plugin.plugin import APlugin
 from panoptic.core.plugin.plugin_interface import PluginProjectInterface
 from panoptic.core.task.task import Task, TaskCancelled

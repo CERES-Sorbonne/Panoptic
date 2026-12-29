@@ -1,0 +1,14 @@
+{
+  "body": {
+    "commit_id": null,
+    "ids": {
+      "instances": {},
+      "properties": {},
+      "property_groups": {},
+      "tags": {}
+    },
+    "sequence": "<seq:+6>"
+  },
+  "content_type": "application/json",
+  "status": 200
+}

@@ -1,0 +1,19 @@
+{
+  "action": "import.folder",
+  "done": 30,
+  "error": null,
+  "failed": 0,
+  "id": "ImportSourceTask#1",
+  "key": "ImportSourceTask",
+  "listed": true,
+  "name": "Import local",
+  "notifs": [],
+  "origin": null,
+  "owner": null,
+  "result_kind": null,
+  "status": "done",
+  "stoppable": true,
+  "total": 30,
+  "user_id": "default",
+  "vector_type_id": null
+}

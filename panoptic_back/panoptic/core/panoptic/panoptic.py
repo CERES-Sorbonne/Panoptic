@@ -8,6 +8,7 @@ from typing import Callable, Optional
 from panoptic.core.databases.panoptic.models import PluginKey, ProjectKey, User
 from panoptic.core.databases.panoptic.panoptic_db import PanopticDB, open_panoptic_db
 from panoptic.core.databases.project.project_db import project_db
+from panoptic_datadb.errors import NotFoundError
 from panoptic_datadb.sqlite_file import close_conn
 from panoptic.core.panoptic.models import ProjectState
 from panoptic.core.plugin.plugin_installer import (
@@ -173,7 +174,7 @@ class Panoptic:
             progress.step('check')
         key = next((k for k in self.db.get_projects() if k.id == id_), None)
         if not key:
-            raise ValueError(f"Project {id_!r} is not registered")
+            raise NotFoundError('project', [id_])
 
         # Opening an old-layout data DB would crash or silently drop data on the first edit
         compat = check_project(key.path)
@@ -217,7 +218,7 @@ class Panoptic:
         """Migrate a project's data DB to the current layout in place. Returns the backup path."""
         key = next((k for k in self.db.get_projects() if k.id == id_), None)
         if not key:
-            raise ValueError(f"Project {id_!r} is not registered")
+            raise NotFoundError('project', [id_])
         lock = self.project_lock(id_)
         if not lock.acquire(blocking=False):
             raise ValueError(f"Project {key.name!r} is opening, closing or converting")
@@ -254,7 +255,7 @@ class Panoptic:
         other files stay, and the folder with them (see `delete_project_files`)."""
         key = next((k for k in self.db.get_projects() if k.id == id_), None)
         if not key:
-            raise ValueError(f"Project {id_!r} is not registered")
+            raise NotFoundError('project', [id_])
         self.close_project(id_)
         self.db.delete_project(id_)
         if delete_files:
@@ -263,7 +264,7 @@ class Panoptic:
     def update_project(self, id_: str, name: str = None, excluded_plugins: list[str] = None) -> ProjectKey:
         key = next((k for k in self.db.get_projects() if k.id == id_), None)
         if not key:
-            raise ValueError(f"Project {id_!r} is not registered")
+            raise NotFoundError('project', [id_])
         updated = ProjectKey(
             id=key.id,
             path=key.path,
@@ -370,7 +371,7 @@ class Panoptic:
         """Returns True when torch changed: the running process still uses the old one."""
         plugin = next((p for p in self.db.get_plugins() if p.id == plugin_id), None)
         if not plugin:
-            raise ValueError(f"Plugin {plugin_id!r} is not registered")
+            raise NotFoundError('plugin', [plugin_id])
         torch_before = torch_version()
         install_path = self._installer.reinstall(plugin)
         self.db.update_plugin(PluginKey(
@@ -384,7 +385,7 @@ class Panoptic:
     def delete_plugin(self, plugin_id: str) -> None:
         plugin = next((p for p in self.db.get_plugins() if p.id == plugin_id), None)
         if not plugin:
-            return
+            raise NotFoundError('plugin', [plugin_id])
         # Remove DB record first — a crash during filesystem cleanup leaves an
         # orphaned directory, not a broken DB reference.
         self.db.delete_plugin(plugin_id)

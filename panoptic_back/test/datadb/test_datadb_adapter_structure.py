@@ -4,10 +4,11 @@ from datetime import datetime
 import pytest
 
 from datadb_harness import SHA, make_api, set_values
-from panoptic.core.databases.data.models import (
+from panoptic.core.databases.datadb.state import delta
+from panoptic.core.databases.datadb.models import (
     DeleteCommit, File, FileSource, Folder, Instance, InstanceValue, UpsertCommit,
 )
-from panoptic_datadb.errors import ConflictError, WriteError
+from panoptic_datadb.errors import ConflictError
 from panoptic_datadb.reader import Reader
 from panoptic.core.project.project_erasure import DeltaFloor
 from panoptic.core.databases.datadb.replay import replay, result_rows
@@ -89,7 +90,7 @@ def test_upsert_commit_with_structure_and_values_is_one_commit(api):
     c = api.w.apply_upsert_commit('import', UpsertCommit(
         instances={iid: Instance(id=iid, file_id=0, sha1=SHA[0])},             # a clone, v2 file_id 0
         instance_values={api.P['text']: [InstanceValue(property_id=api.P['text'], instance_id=iid, value='c')]}))
-    assert api.a.get_instances(id=iid)[0].file_id is None
+    assert api.a.get_instances(id=iid)[0].file_id == 1       # none of its own: a file of its image
     assert api.a.instance_values([iid], [api.P['text']]) == {iid: {api.P['text']: 'c'}}
     assert len(api.a.get_commits(limit=1)) == 1 and c is not None
 
@@ -117,8 +118,8 @@ def test_deletes_are_undoable_commits(api):
     assert got == {'deleted_content_ids': [cid[NEW[0]]], 'commit_id': got['commit_id']}
     assert api.a.get_instances(id=insts[0]) == []
     api.w.undo('alice')
-    # delete instances: /commit/delete answers reload; undone by the author's undo
-    assert api.w.delete({'empty_instances': [1]}, author='alice') == {'ok': True, 'reload': True}
+    # delete instances: undone by the author's undo
+    api.w.commit({'delete': {'instances': [1]}}, author='alice')
     assert api.a.get_instances(id=1) == []
     api.w.undo('alice')
     assert [i.id for i in api.a.get_instances(id=1)] == [1]
@@ -136,14 +137,14 @@ def test_deletes_are_undoable_commits(api):
 
 def test_one_delete_action_is_one_undo_step(api):
     """Instances and schema rows deleted by one request are one commit: one undo brings back
-    all of them (`/commit/delete`, `DeleteCommit`)."""
+    all of them (`commit`, `DeleteCommit`)."""
     def alice_commits():
         return [r[0] for r in api.conn.execute("SELECT id FROM commits WHERE author = 'alice'")]
 
     set_values(api, iv=[(api.P['num'], 1, 3)])
     before = alice_commits()
-    assert api.w.delete({'empty_instances': [1], 'empty_properties': [api.P['text']],
-                         'empty_tags': [api.T['m1']]}, author='alice') == {'ok': True, 'reload': True}
+    api.w.commit({'delete': {'instances': [1], 'properties': [api.P['text']], 'tags': [api.T['m1']]}},
+                 author='alice')
     assert len(alice_commits()) == len(before) + 1
     api.w.apply_delete_commit('ui', DeleteCommit(instances={2}, properties={api.P['cb']}), author='alice')
     assert len(alice_commits()) == len(before) + 2
@@ -161,17 +162,12 @@ def test_one_delete_action_is_one_undo_step(api):
 def test_the_delta_names_deleted_instances(api):
     s = api.a.reader.sequence()
     api.w.delete_instances([1], author='alice')
-    assert api.a.delta_result(s).chunk.empty_instances == [1]
+    d = delta(api.a, s, ['instance'])['levels']['instance']
+    assert (d['ids'], d['deleted']) == ([], [1])
     s2 = api.a.reader.sequence()
     api.w.undo('alice')
-    chunk = api.a.delta_result(s2).chunk
-    assert chunk.empty_instances is None and [i.id for i in chunk.instances] == [1]
-
-
-def test_instances_in_an_upsert_body_are_refused(api):
-    from panoptic_datadb.adapter_writes import StructuralWriteError
-    with pytest.raises(StructuralWriteError):
-        api.w.upsert({'instances': [{'id': 9}]})
+    d = delta(api.a, s2, ['instance'])['levels']['instance']
+    assert (d['ids'], d['deleted']) == ([1], [])
 
 
 def test_delta_floor(api):

@@ -41,8 +41,7 @@ SCHEMA_TABLES = {PROPERTIES: 'properties', PROPERTY_GROUPS: 'property_groups', T
 
 _PROPERTY_COLUMNS = ('id', 'dtype', 'mode', 'name', 'access', 'tag_list_id', 'system_key',
                      'property_group_id', 'sequence')
-_FILE_COLUMNS = ('id', 'folder_id', 'content_id', 'name', 'size', 'mtime', 'created_at', 'status',
-                 'sequence')
+_FILE_COLUMNS = ('id', 'folder_id', 'content_id', 'name', 'created_at', 'sequence')
 _INSTANCE_COLUMNS = ('id', 'key', 'sequence')
 # a subcontent: its `contents` row's id and sequence, its zone, and its root content
 _SUBCONTENT_COLUMNS = ('id', 'parent_id', 'root_id', 'label', 'x0', 'y0', 'x1', 'y1', 'polygon',
@@ -57,7 +56,7 @@ _SUBCONTENTS_SQL = (
     "   AND up.at NOT IN (SELECT content_id FROM content_zones)), "
     "  z.label, z.x0, z.y0, z.x1, z.y1, z.polygon, c.sequence "
     "FROM content_zones z JOIN contents c ON c.id = z.content_id AND c.deleted = 0{where} ORDER BY z.content_id")
-_FOLDER_COLUMNS = ('id', 'source_id', 'parent', 'name', 'status', 'sequence')
+_FOLDER_COLUMNS = ('id', 'source_id', 'parent', 'name', 'sequence')
 _SOURCE_COLUMNS = ('id', 'dtype', 'name', 'root_url', 'metadata', 'sequence')
 _CONTENT_COLUMNS = ('id', 'kind', 'hash', 'size', 'sequence')
 
@@ -188,9 +187,10 @@ class Reader:
         return (0, 0) if row is None else (row[0], row[1])
 
     def stale(self, since: int) -> bool:
-        """A client at `since` must reload: an erase removed rows it cannot get from the delta.
-        `since = 0` is a client with nothing yet: it misses nothing."""
-        return 0 < since < self.erasure()[0]
+        """A client at `since` must reload: an erase removed rows it cannot get from the delta, or
+        the file went back (a restored backup) and the client is ahead of it. `since = 0` is a
+        client with nothing yet: it misses nothing."""
+        return 0 < since < self.erasure()[0] or since > self.sequence()
 
     # --- schema --------------------------------------------------------------------------------
 
@@ -526,7 +526,32 @@ class Reader:
         sql = f"SELECT {', '.join(_FILE_COLUMNS)} FROM files WHERE " + " AND ".join(where)
         return _dicts(_FILE_COLUMNS, self.conn.execute(sql + " ORDER BY id", params))
 
-    def instances(self, ids=None, file_ids=None) -> list[dict]:
+    def first_files(self, content_ids) -> dict[int, int]:
+        """The file (path) that stands for each content: its first one. A content without a file is left out. This is the one rule for the path of an image."""
+        out: dict[int, int] = {}
+        for file_id, content_id in self.conn.execute(
+                "SELECT id, content_id FROM files WHERE deleted = 0 AND content_id IN "
+                "(SELECT value FROM json_each(?)) ORDER BY id", (_ids_json(content_ids),)):
+            out.setdefault(content_id, file_id)
+        return out
+
+    def dead_files(self) -> set[int]:
+        return {r[0] for r in self.conn.execute("SELECT id FROM files WHERE deleted = 1")}
+
+    def shown_files(self, pairs, dead: set | None = None) -> list[tuple]:
+        """The `(content_id, file_id)` to show for the pairs an instance list holds: the file it
+        names while that one exists, else the content's (`first_files`). `dead`: `dead_files()`,
+        for a caller with several batches of pairs."""
+        pairs = list(pairs)
+        if dead is None:
+            dead = self.dead_files()
+        lost = {c for c, f in pairs if c is not None and (f is None or f in dead)}
+        if not lost:
+            return pairs
+        first = self.first_files(lost)
+        return [(c, first.get(c)) if c in lost and (f is None or f in dead) else (c, f) for c, f in pairs]
+
+    def instances(self, ids=None, file_ids=None, content_ids=None) -> list[dict]:
         """Instance rows, each with `contents`: [(content_id, file_id), …] in position order."""
         where, params = ["deleted = 0"], []
         if ids is not None:
@@ -537,10 +562,14 @@ class Reader:
             where.append("id IN (SELECT instance_id FROM instance_files "
                          "WHERE file_id IN (SELECT value FROM json_each(?)))")
             params.append(_ids_json(file_ids))
+        if content_ids is not None:
+            where.append("id IN (SELECT instance_id FROM instance_files "
+                         "WHERE content_id IN (SELECT value FROM json_each(?)))")
+            params.append(_ids_json(content_ids))
         sql = f"SELECT {', '.join(_INSTANCE_COLUMNS)} FROM instances WHERE " + " AND ".join(where)
         rows = _dicts(_INSTANCE_COLUMNS, self.conn.execute(sql + " ORDER BY id", params))
         # every instance: one scan of the whole map, no million-id filter
-        return self._attach_lists(rows, every=ids is None and file_ids is None)
+        return self._attach_lists(rows, every=ids is None and file_ids is None and content_ids is None)
 
     # --- changes since a sequence --------------------------------------------------------------
 

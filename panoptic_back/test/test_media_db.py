@@ -8,7 +8,8 @@ import pytest
 from PIL import Image as PilImage
 
 from panoptic.core.databases.media.media_db import MediaDB
-from panoptic.core.databases.media.models import ImageType, Image, VectorType, Vector, ImageAtlas, Map
+from panoptic.core.databases.media.models import ImageType, Image, ImageAtlas
+from panoptic.core.databases.vectors.models import VectorType, Vector, Map
 from panoptic.core.databases.media.create import datastore_desc
 from panoptic.core.databases.vectors.create import PAGE_SIZE, vectors_desc
 from panoptic.core.databases.vectors.vector_db import VectorDB
@@ -358,9 +359,9 @@ def test_full_size_type_covers_any_size(tmp_path):
         project.close()
 
 
-def _by_size(project: Project, key: str, size: int | None):
+def _by_size(project: Project, content_id: int, size: int | None):
     from panoptic.routes.project_routes import get_image_by_size
-    return asyncio.run(get_image_by_size(key, size, project))
+    return asyncio.run(get_image_by_size(content_id, project, size))
 
 
 def test_by_size_serves_the_original_when_no_thumbnail_is_big_enough(tmp_path, monkeypatch):
@@ -370,13 +371,13 @@ def test_by_size_serves_the_original_when_no_thumbnail_is_big_enough(tmp_path, m
     monkeypatch.setattr(project, 'resolve_image_ref',
                         lambda cid: {'kind': 'local', 'path': str(original)})
     try:
-        assert _by_size(project, '1', 200).body == LEGACY_IMAGES[3].data
+        assert _by_size(project, 1, 200).body == LEGACY_IMAGES[3].data
         # up to twice the largest thumbnail (256): the thumbnail, not a full file read
-        assert _by_size(project, '1', 512).body == LEGACY_IMAGES[3].data
-        assert Path(_by_size(project, '1', 513).path) == original
-        assert Path(_by_size(project, '1', 1500).path) == original
+        assert _by_size(project, 1, 512).body == LEGACY_IMAGES[3].data
+        assert Path(_by_size(project, 1, 513).path) == original
+        assert Path(_by_size(project, 1, 1500).path) == original
         # no size = the largest thumbnail, as before
-        assert _by_size(project, '1', None).body == LEGACY_IMAGES[3].data
+        assert _by_size(project, 1, None).body == LEGACY_IMAGES[3].data
     finally:
         project.close()
 
@@ -388,10 +389,10 @@ def test_by_size_keeps_the_thumbnail_when_the_original_cannot_be_shown(tmp_path,
     try:
         monkeypatch.setattr(project, 'resolve_image_ref',
                             lambda cid: {'kind': 'local', 'path': str(original)})
-        assert _by_size(project, '1', 1500).body == LEGACY_IMAGES[3].data
+        assert _by_size(project, 1, 1500).body == LEGACY_IMAGES[3].data
         monkeypatch.setattr(project, 'resolve_image_ref',
                             lambda cid: {'kind': 'local', 'path': str(tmp_path / 'gone.jpg')})
-        assert _by_size(project, '1', 1500).body == LEGACY_IMAGES[3].data
+        assert _by_size(project, 1, 1500).body == LEGACY_IMAGES[3].data
     finally:
         project.close()
 

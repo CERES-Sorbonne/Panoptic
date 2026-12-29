@@ -8,7 +8,7 @@ from enum import Enum
 import pytest
 from pydantic import BaseModel, ValidationError
 
-from panoptic.core.databases.data.models import DataCommit, Sha1Value
+from panoptic.core.databases.datadb.models import DataCommit, Sha1Value
 from panoptic.core.plugin.plugin import APlugin
 from panoptic.core.project.project import Project
 

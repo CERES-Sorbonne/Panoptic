@@ -1,117 +1,102 @@
 {
   "body": {
-    "chunk": {
-      "empty_instance_values": [
-        {
-          "instance_id": "<inst:a/img_a01.jpg>",
-          "property_id": 1001
-        }
-      ],
-      "empty_tags": [
+    "deleted": {
+      "file_sources": [],
+      "folders": [],
+      "properties": [],
+      "property_groups": [],
+      "tags": [
         3
-      ],
-      "properties": [
-        {
-          "access": "write",
-          "dtype": "number",
-          "id": 1002,
-          "mode": "sha1",
-          "name": "Rating",
-          "property_group_id": null,
-          "system_key": null,
-          "tag_list_id": 1002
-        },
-        {
-          "access": "write",
-          "dtype": "text",
-          "id": 1001,
-          "mode": "id",
-          "name": "Note",
-          "property_group_id": 1,
-          "system_key": null,
-          "tag_list_id": 1001
-        }
-      ],
-      "property_groups": [
-        {
-          "id": 1,
-          "name": "My group"
-        }
       ]
     },
-    "image_values": [
-      {
-        "key": "content_ids",
-        "property_id": 1002,
-        "rows": [
-          [
-            "<content:a/img_a00.png>",
-            "4.5"
-          ],
-          [
-            "<content:a/img_a01.jpg>",
-            "2"
-          ]
+    "file_sources": [],
+    "folders": [],
+    "levels": {
+      "file": {
+        "deleted": [],
+        "rows": {},
+        "values": [
+          {
+            "cells": {
+              "<content:a/img_a00.png>": 4.5,
+              "<content:a/img_a01.jpg>": 2
+            },
+            "property_id": 1002
+          },
+          {
+            "cells": {
+              "<content:a/img_a00.png>": [
+                1,
+                2
+              ],
+              "<content:b/deep/img_d00.png>": null
+            },
+            "property_id": 1003
+          }
         ]
       },
-      {
-        "key": "content_ids",
-        "property_id": 1003,
-        "rows": [
-          [
-            "<content:a/img_a00.png>",
-            "[1,2]"
-          ],
-          [
-            "<content:b/deep/img_d00.png>",
-            "null"
-          ]
-        ]
-      }
-    ],
-    "instance_values": [
-      {
-        "key": "ids",
-        "property_id": 1001,
-        "rows": [
-          [
-            "<inst:a/img_a00.png>",
-            "\"first note\""
-          ]
+      "instance": {
+        "deleted": [
+          "<inst:?31>"
+        ],
+        "rows": {},
+        "values": [
+          {
+            "cells": {
+              "<inst:a/img_a00.png>": "first note",
+              "<inst:a/img_a01.jpg>": null
+            },
+            "property_id": 1001
+          },
+          {
+            "cells": {
+              "<inst:a/img_a00.png>": [
+                4
+              ],
+              "<inst:b/deep/img_d00.png>": [
+                5
+              ]
+            },
+            "property_id": 1004
+          }
         ]
       },
+      "subimage": {
+        "deleted": [],
+        "rows": {},
+        "values": []
+      }
+    },
+    "properties": [
       {
-        "key": "ids",
-        "property_id": 1004,
-        "rows": [
-          [
-            "<inst:a/img_a00.png>",
-            "[4]"
-          ],
-          [
-            "<inst:b/deep/img_d00.png>",
-            "[5]"
-          ]
-        ]
+        "access": "write",
+        "dtype": "text",
+        "id": 1001,
+        "mode": "id",
+        "name": "Note",
+        "property_group_id": 1,
+        "system_key": null,
+        "tag_list_id": 1001
+      },
+      {
+        "access": "write",
+        "dtype": "number",
+        "id": 1002,
+        "mode": "sha1",
+        "name": "Rating",
+        "property_group_id": null,
+        "system_key": null,
+        "tag_list_id": 1002
       }
     ],
-    "state": {
-      "counter_file_value": 0,
-      "counter_image_value": 0,
-      "counter_instance": 0,
-      "counter_instance_value": 0,
-      "finished_image_values": true,
-      "finished_instance": true,
-      "finished_instance_values": true,
-      "finished_property": true,
-      "finished_property_groups": true,
-      "finished_tags": true,
-      "max_file_value": 0,
-      "max_image_value": 0,
-      "max_instance": 0,
-      "max_instance_value": 0,
-      "max_sequence": "<seq:+10>"
-    }
+    "property_groups": [
+      {
+        "id": 1,
+        "name": "My group"
+      }
+    ],
+    "sequence": "<seq:+12>",
+    "tags": []
   },
   "content_type": "application/json",
   "status": 200

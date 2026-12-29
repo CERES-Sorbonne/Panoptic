@@ -8,10 +8,11 @@ import threading
 import numpy as np
 import pytest
 
-from panoptic.core.databases.data.models import (
+from panoptic.core.databases.datadb.models import (
     DeleteCommit, File, FileSource, Folder, Instance, UpsertCommit,
 )
-from panoptic.core.databases.media.models import Image, ImageType, Vector
+from panoptic.core.databases.media.models import Image, ImageType
+from panoptic.core.databases.vectors.models import Vector, VectorType
 from panoptic.core.project.project import Project
 from panoptic.core.task.task import Task
 from panoptic.core.task.task_manager import TaskManager
@@ -224,7 +225,7 @@ def test_ensure_property_is_found_again(project, iface):
 
 
 def _rename(prop, name):
-    from panoptic.core.databases.data.models import UpsertCommit
+    from panoptic.core.databases.datadb.models import UpsertCommit
     import msgspec
     commit = UpsertCommit()
     commit.properties[prop.id] = msgspec.structs.replace(prop, name=name)
@@ -461,13 +462,14 @@ def test_set_values_fire_on_commit(project, iface):
 def test_on_vector_type_delete(project, iface):
     seen = []
     iface.on_vector_type_delete(seen.append)
-    project.delete_vector_type(3)
-    assert seen == [3]
+    a, b = (project.add_vector_type(VectorType(id=-1, source='x', params={'n': n})).id for n in (1, 2))
+    project.delete_vector_type(a)
+    assert seen == [a]
 
     # Dropped with the plugin's other callbacks when it is stopped
     project.unload_plugin('plugin')
-    project.delete_vector_type(4)
-    assert seen == [3]
+    project.delete_vector_type(b)
+    assert seen == [a]
 
 
 # ---------------------------------------------------------------------------

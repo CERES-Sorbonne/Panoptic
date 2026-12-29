@@ -1,0 +1,19 @@
+{
+  "action": "import.csv",
+  "done": 0,
+  "error": null,
+  "failed": 0,
+  "id": "ImportCsvTask#1",
+  "key": "ImportCsvTask",
+  "listed": true,
+  "name": "Import instances.csv",
+  "notifs": [],
+  "origin": null,
+  "owner": null,
+  "result_kind": null,
+  "status": "done",
+  "stoppable": true,
+  "total": 30,
+  "user_id": "default",
+  "vector_type_id": null
+}

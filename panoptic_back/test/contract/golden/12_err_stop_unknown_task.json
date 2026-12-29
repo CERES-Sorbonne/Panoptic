@@ -1,8 +1,0 @@
-{
-  "body": {
-    "message": "Task 'Nope#1' is not queued or running",
-    "name": "HTTPException"
-  },
-  "content_type": "application/json",
-  "status": 404
-}

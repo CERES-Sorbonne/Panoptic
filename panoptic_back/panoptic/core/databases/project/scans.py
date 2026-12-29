@@ -1,7 +1,7 @@
 """Scan bookkeeping in project.db (opti/02-storage.md §3).
 
-data.db holds the current facts about files (`files.status`, `size`, `mtime`,
-`folders.status`); the history of the scans that found them is app state and lives here.
+Scans read the disk of one computer: what they find about it is app state and lives here.
+data.db holds the data only, and does not know which files are on the disk.
 Ids of data.db rows (`source_id`, `folder_id`, `path_id`, `old_file_id`) are plain integers:
 there is no foreign key across files.
 

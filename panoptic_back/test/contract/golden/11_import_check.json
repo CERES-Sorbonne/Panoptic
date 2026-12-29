@@ -1,0 +1,37 @@
+{
+  "body": {
+    "job": {
+      "action": "import.check",
+      "done": 0,
+      "error": null,
+      "failed": 0,
+      "id": "import.check#2",
+      "key": "import.check",
+      "listed": false,
+      "name": "Check CSV",
+      "notifs": [],
+      "origin": null,
+      "owner": null,
+      "result_kind": "value",
+      "status": "done",
+      "stoppable": true,
+      "total": 0,
+      "user_id": "default",
+      "vector_type_id": null
+    },
+    "result": {
+      "kind": "value",
+      "value": {
+        "missing_rows": [
+          [
+            2,
+            "/does/not/exist.png",
+            "path_not_found"
+          ]
+        ]
+      }
+    }
+  },
+  "content_type": "application/json",
+  "status": 200
+}

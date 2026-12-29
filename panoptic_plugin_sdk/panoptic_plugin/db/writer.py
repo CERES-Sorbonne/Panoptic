@@ -150,15 +150,18 @@ class VectorWriter:
             map_ = m.Map(id=_next_id(tx, 'maps'), source=map_.source, name=map_.name,
                          key=map_.key, count=map_.count, data=map_.data)
             tx.execute(s.MAPS.upsert_sql(1), s.MAPS.encode(map_))
+            tx.execute(BUMP_CHANGES_SQL)
         return map_
 
     def upsert_map(self, map_: m.Map) -> None:
         with self._write_tx() as tx:
             tx.execute(s.MAPS.upsert_sql(1), s.MAPS.encode(map_))
+            tx.execute(BUMP_CHANGES_SQL)
 
     def delete_map(self, map_id: int) -> None:
         with self._write_tx() as tx:
             tx.execute("DELETE FROM maps WHERE id = ?", (map_id,))
+            tx.execute(BUMP_CHANGES_SQL)
 
 
 def _next_id(tx, table: str) -> int:

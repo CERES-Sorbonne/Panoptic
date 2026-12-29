@@ -1,0 +1,8 @@
+{
+  "body": {
+    "message": "property 17 has no subimage cells",
+    "name": "HTTPException"
+  },
+  "content_type": "application/json",
+  "status": 400
+}

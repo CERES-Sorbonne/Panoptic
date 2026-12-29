@@ -1,6 +1,29 @@
 {
   "body": {
-    "path": "<PROJECT>/exports/contract_export"
+    "job": {
+      "action": "export.data",
+      "done": 0,
+      "error": null,
+      "failed": 0,
+      "id": "export.data#1",
+      "key": "export.data",
+      "listed": false,
+      "name": "Export",
+      "notifs": [],
+      "origin": null,
+      "owner": null,
+      "result_kind": "exported",
+      "status": "done",
+      "stoppable": true,
+      "total": 3,
+      "user_id": "default",
+      "vector_type_id": null
+    },
+    "result": {
+      "kind": "exported",
+      "missing_images": 0,
+      "path": "<PROJECT>/exports/contract_export"
+    }
   },
   "content_type": "application/json",
   "status": 200

@@ -1,0 +1,15 @@
+{
+  "body": {
+    "a/b": [
+      1,
+      2
+    ],
+    "state": {
+      "sidebar": true,
+      "w": 320
+    },
+    "zoom": 4
+  },
+  "content_type": "application/json",
+  "status": 200
+}

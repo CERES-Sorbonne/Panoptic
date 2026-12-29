@@ -1,17 +1,18 @@
 """ProjectData: the reads and writes of a project's data.db.
 
 Reads go through the adapter (`ProjectConns.data_reader`, the API shapes); every write goes
-through one `DataWriter`. Undo, redo, the observed state of files and folders, the structural
+through one `DataWriter`. Undo, redo, the structural
 deletes and the per-commit counts of `/history` are here too. Erasing (compaction, erase of
 deleted rows, dead cells) is `ProjectErasure`.
 """
 import threading
 from typing import Callable, List
 
-from panoptic.core.databases.data.models import (
+from panoptic.core.databases.datadb.models import (
     Commit, DataCommit, DeleteCommit, File, FileSource, Folder, Instance,
     InstanceTagValue, InstanceValue, Property, Sha1TagValue, Sha1Value, Tag, UpsertCommit,
 )
+from panoptic_datadb.errors import ConflictError, NotFoundError, WriteError
 from panoptic.core.project.data_follower import DataChange
 from panoptic.core.project.data_writer import DataWriter
 from panoptic.core.project.project_conns import ProjectConns
@@ -76,9 +77,10 @@ class ProjectData:
         with self.reader() as r:
             return r.get_commits(**filters)
 
-    def get_commit_stats(self, commit_ids: List[int]) -> dict:
+    def history(self, user_id: str = None, scope: str = 'own') -> dict:
+        """The undo and redo stacks (`Adapter.history`)."""
         with self.reader() as r:
-            return r.get_commit_stats(commit_ids, self.commit_counts)
+            return r.history(user_id, scope, counts=self.commit_counts)
 
     def get_undo_redo(self, author: str = None,
                       all_authors: bool = False) -> tuple[List[Commit], List[Commit]]:
@@ -133,14 +135,6 @@ class ProjectData:
         """The last data.db sequence handed out."""
         with self.reader() as r:
             return r.get_sequence()
-
-    def get_tag_counts(self, property_id: int | None = None) -> list[dict]:
-        with self.reader() as r:
-            return r.get_tag_counts(property_id=property_id)
-
-    def count_instances_per_folder(self) -> dict[int, int]:
-        with self.reader() as r:
-            return r.count_instances_per_folder()
 
     def count_image_files(self) -> int:
         with self.reader() as r:
@@ -237,6 +231,16 @@ class ProjectData:
                                                  sizes=sizes),
             group_id, group)
 
+    def commit(self, payload: dict, author: str = None, source: str = 'ui') -> dict:
+        """The write of a user, one undoable commit, all of it or nothing (`user_commit`, for the
+        payload and its rules). Returns `{commit_id, sequence, ids}`."""
+        def write():
+            return self.writer.write(lambda w, gid: w.commit(payload, author=author, source=source, group_id=gid))
+        deleted = payload.get('delete') or {}
+        if deleted.get('folders') or deleted.get('file_sources'):
+            return self._deleting_folders(write)
+        return write()
+
     def apply_delete_commit(self, source: str, commit: DeleteCommit, group_id: int = None,
                             author: str = None, group: WriteGroup | None = None) -> Commit | None:
         """Every delete of `commit` in one undoable commit: the structural rows (with what
@@ -263,19 +267,6 @@ class ProjectData:
             self.on_folders_deleted(gone)
         return result
 
-    def commit_changes(self, build, source: str = 'ui', author: str = None,
-                       group_id: int = None) -> Commit | None:
-        """One commit of the writer changes `build(reader)` returns (`Value`, `Create`, `Update`…),
-        joining the unit as the other writes. None: nothing to write."""
-        from panoptic_datadb.reader import Reader
-
-        def fn(w, gid):
-            changes = build(Reader(w.conn))
-            if not changes:
-                return None
-            return w._api_commit(w.writer.commit(source, author, changes, group_id=gid))
-        return self.writer.write(fn, group_id)
-
     # Structural deletes: each one undoable commit, never refused. Contents left with no file
     # are deleted, they leave every instance list, and an instance left empty is deleted
     # (`Writer.remove`). Their media stays until `erase_deleted` erases them.
@@ -296,23 +287,33 @@ class ProjectData:
         return self._deleting_folders(lambda: self.writer.write(
             lambda w, gid: w.delete_file_sources(source_ids, source=source, author=author, group_id=gid)))
 
-    def observe(self, files=None, folders=None) -> int | None:
-        """Write observed state (`Writer.observe`): `files` / `folders` map a row id to the
-        fields to set (`status`: 0 present, 1 missing on disk; files also `size`, `mtime`). No
-        commit, nothing to undo; a resync marks what it no longer finds instead of deleting it.
-        Returns the sequence, None when nothing changed."""
-        with self.writer.writer() as w:
-            return w.writer.observe(files=files, folders=folders)
+    def require_commit(self, commit_id: int) -> None:
+        """Raises `NotFoundError` for a commit that does not exist (never did, erased or folded
+        in the baseline)."""
+        with self.conns.data() as conn:
+            if conn.execute("SELECT 1 FROM commits WHERE id = ? AND id > (SELECT horizon FROM baseline)",
+                            (commit_id,)).fetchone() is None:
+                raise NotFoundError('commit', [commit_id])
 
     def set_commit_active(self, commit_id: int, active: bool):
-        """Raises `ConflictError` when the flip would break the structure (nothing changes)."""
+        """Raises `NotFoundError` for an unknown commit, `ConflictError` when the flip would break
+        the structure, `WriteError` for one that never flips (compacted): nothing changes."""
+        self.require_commit(commit_id)
         with self.writer.writer() as w:
-            w.set_commit_active(commit_id, active)
+            if w.set_commit_active(commit_id, active) is None and \
+                    bool(w.adapter.get_commit_by_id(commit_id).active) != active:
+                raise WriteError(f'commit {commit_id} can no longer be undone or redone')
 
     def undo(self, author: str = None) -> Commit | None:
         """Undo ``author``'s most recent commit (with its group). Returns it, or None when there
-        is nothing. Raises `ConflictError` when the undo would break the structure."""
+        is nothing. Raises `ConflictError` when the undo would break the structure, or when that
+        commit is of an import or an action that still writes."""
         with self.writer.writer() as w:
+            writing = self.writer.open_group_ids()
+            if writing:
+                undo, _redo = w.adapter.get_undo_redo(author)
+                if undo and undo[-1].group_id in writing:
+                    raise ConflictError('your last change is still being written: wait for its end, or stop it')
             return w.undo(author)
 
     def redo(self, author: str = None) -> Commit | None:

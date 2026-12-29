@@ -10,7 +10,7 @@ the last check.
   the event a `DataChange`. `erasure.horizon` is not followed: it says which clients must reload,
   by their own sequence, and `/delta` answers each one (`Reader.stale`).
 - `VectorsFollower` follows vectors.db: the state is the `changes` counter that every write of
-  vector types or vectors moves (`vectors.create.CHANGES_TABLE_SQL`); the event a
+  vector types, vectors or maps moves (`vectors.create.CHANGES_TABLE_SQL`); the event a
   `VectorsChange`.
 """
 import logging

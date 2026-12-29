@@ -40,9 +40,11 @@ import pytest
 
 from panoptic_datadb import codec
 from panoptic.core.databases.datadb.api import Adapter, ApiWriter
+from panoptic.core.databases.datadb.levels import instance_rows
 from panoptic.core.databases.datadb.migrate import migrate_file
 from panoptic.core.databases.datadb.migrate_build import text_form
 from panoptic.core.databases.datadb.replay import replay, result_rows
+from panoptic.core.databases.datadb.state import project_state
 from panoptic_datadb.schema import LAYOUT_VERSION, open_data_db
 from panoptic_datadb.table_ids import SYSTEM_PROPERTY_ROWS
 
@@ -218,9 +220,9 @@ def test_instance_values(m):
     assert_cells(m, our_cells(m), expected_cells(m, m.exp['instance_values']))
 
 
-def test_init_state(m):
+def test_project_state(m):
     exp = m.exp['init_state']
-    state = wire(m.adapter.init_state())
+    state = wire(project_state(m.adapter))
     assert state['tags'] == exp['tags']
     assert state['property_groups'] == exp['property_groups']
     want = []
@@ -307,10 +309,11 @@ def test_history_and_stacks(m):
 
 def test_instances_base_folder_and_tag_counts(m):
     if not m.no_files:
-        # the reference lines predate `content_ids` (contents.id): compared without them
-        ours = [{k: v for k, v in line.items() if k != 'content_ids'}
-                for line in wire(list(m.adapter.instances_base_lines()))]
-        assert ours == m.exp['instances_base']
+        rows = instance_rows(m.adapter)
+        v2 = m.exp['instances_base']                    # one line by its own names, none when empty
+        assert [{'ids': rows['ids'], 'sha1s': rows['hashes'], 'file_ids': rows['path_ids'],
+                 'total': len(rows['ids'])}][:len(v2)] == v2
+        assert v2 or not rows['ids']
     counts = {str(k): v for k, v in m.adapter.count_instances_per_folder().items()}
     if m.no_files:
         assert not any(counts.values())          # converted: no file in any folder

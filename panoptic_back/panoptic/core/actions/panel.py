@@ -17,6 +17,7 @@ The project owns the panel (`project.actions`) and its `TaskManager` runs the jo
 from __future__ import annotations
 
 import hashlib
+import inspect
 import logging
 import threading
 import time
@@ -24,10 +25,11 @@ from collections import defaultdict
 from typing import TYPE_CHECKING, Any, Callable, NamedTuple
 
 import orjson
+from pydantic import ConfigDict, ValidationError, create_model
 
 from panoptic.core.actions.action_job import ActionJob
 from panoptic.core.actions.job import FAILED, DONE, job_status
-from panoptic.core.actions.results import Done, Result, declared_results, typed_result
+from panoptic.core.actions.results import ActionError, Done, Result, declared_results, typed_result
 from panoptic.core.plugin.action_registry import Action, ActionRegistry
 from panoptic.core.project.write_group import write_group
 from panoptic.core.task.task import Task
@@ -65,16 +67,24 @@ class Outcome(NamedTuple):
 
 
 class CoreAction(Action):
-    """An action of the backend: `fn(ctx, **inputs)`, the inputs passed as they are.
-
-    `public`: a client may start it by its id; the others have a route that checks their inputs
-    first."""
+    """An action of the backend: `fn(ctx, **inputs)`. Its signature says the inputs it takes:
+    `check` refuses others, or of another type, before the action starts."""
 
     def __init__(self, fn: Callable, description: FunctionDescription, *, makes_task: bool,
-                 public: bool, version: Callable[[Project], Any] | None):
+                 version: Callable[[Project], Any] | None):
         super().__init__(fn, description, makes_task=makes_task)
-        self.public = public
         self.version = version
+        params = list(inspect.signature(fn, eval_str=True).parameters.values())[1:]   # after ctx
+        self._inputs = create_model(description.id, __config__=ConfigDict(extra='forbid'), **{
+            p.name: (p.annotation, ... if p.default is p.empty else p.default) for p in params})
+
+    def check(self, ctx: ActionContext) -> None:
+        try:
+            inputs = self._inputs.model_validate(ctx.ui_inputs)
+        except ValidationError as e:
+            first = e.errors()[0]
+            raise ActionError(f"{self.id}: {'.'.join(map(str, first['loc']))}: {first['msg']}") from None
+        ctx.ui_inputs = {name: getattr(inputs, name) for name in inputs.model_fields_set}
 
     def call(self, ctx: ActionContext) -> Any:
         return self._fn(ctx, **ctx.ui_inputs)
@@ -99,26 +109,22 @@ class ActionPanel(ActionRegistry):
 
     def add_core(self, action_id: str, fn: Callable, *, label: str | None = None, run: str = 'now',
                  unique: bool = False, version: Callable[[Project], Any] | None = None,
-                 exclusive: str | None = None, stoppable: bool = True, makes_task: bool = False,
-                 public: bool = True) -> None:
+                 exclusive: str | None = None, stoppable: bool = True, makes_task: bool = False) -> None:
         """Add an action of the backend (see `core_actions.py`)."""
         doc = (fn.__doc__ or '').strip()
         self.actions[action_id] = CoreAction(fn, FunctionDescription(
             id=action_id, name=action_id, label=label, description=doc or None, run=run, unique=unique,
             exclusive=exclusive, stoppable=stoppable, results=declared_results(fn, None),
-        ), makes_task=makes_task, public=public, version=version)
-
-    def get_all(self) -> dict[str, FunctionDescription]:
-        """The actions of the plugins: what the menus of the UI offer."""
-        return {i: a.description for i, a in self.actions.items() if not isinstance(a, CoreAction)}
+        ), makes_task=makes_task, version=version)
 
     def describe(self) -> list[dict]:
-        """Every action a client may start, with the ids of its jobs under way."""
+        """Every action, with the ids of its jobs under way. `owner`: its plugin, null for one of
+        the backend."""
         running = defaultdict(list)
         for task in self._active():
             running[task.job.action].append(task.id)
         return [{**a.description.model_dump(mode='json'), 'owner': a.owner, 'jobs': running[i]}
-                for i, a in list(self.actions.items()) if getattr(a, 'public', True)]
+                for i, a in list(self.actions.items())]
 
     # ------------------------------------------------------------------
     # Jobs
@@ -127,12 +133,15 @@ class ActionPanel(ActionRegistry):
     def start(self, action_id: str, ctx: ActionContext | None = None, *, user_id: str | None = None,
               origin: Any = None) -> Task:
         """Start an action, or return the job already doing the same work. Raises KeyError for an
-        unknown action, `ActionBusy` when its exclusive group is taken."""
+        unknown action, `ActionError` for inputs it does not take, `ActionBusy` when its exclusive
+        group is taken."""
         action = self.actions.get(action_id)
         if action is None:
             raise KeyError(f'Action {action_id!r} not found')
         ctx = ctx or ActionContext()
         ctx.user_id = ctx.user_id or user_id
+        if isinstance(action, CoreAction):
+            action.check(ctx)
         self._prune()
         desc = action.description
         if not desc.unique and not desc.exclusive:
@@ -155,13 +164,11 @@ class ActionPanel(ActionRegistry):
         when it was stopped. The caller has the result: the server does not keep it."""
         return self.wait(self.start(action_id, ctx, user_id=user_id, origin=origin))
 
-    def wait(self, job: Task, caller_left: Callable[[], bool] | None = None) -> Outcome:
-        """Wait for the end of a job and take its result, see `run`. `caller_left()` is asked
-        at the end: when True the result stays on the server, the job in the task list."""
+    def wait(self, job: Task) -> Outcome:
+        """Wait for the end of a job and take its result, see `run`."""
         job.wait()
         outcome = Outcome(job, getattr(job, 'returned', None), job.job.result, job.job.notifs)
-        if caller_left is None or not caller_left():
-            self.taken(job)
+        self.taken(job)
         status = job_status(job)
         if status == FAILED:
             raise job.job.exception
@@ -177,14 +184,14 @@ class ActionPanel(ActionRegistry):
         return self._tasks.get_task(job_id)
 
     def taken(self, job: Task) -> None:
-        """A client has the result of `job`: the job leaves the task list, and the server stops
-        keeping the result. The one of a unique action stays a while, others may want it."""
+        """A client has the result of `job`: the server forgets the job. The result of a unique
+        action stays a while, others may want it."""
         if not job.state.finished:
             return
-        if job.job.unique_key is None:
-            _drop_result(job)
         job.job.dismissed = False
         self._tasks.unlist(job)
+        if job.job.unique_key is None or job.job.result is None:
+            self._tasks.forget(job.id)
 
     # ------------------------------------------------------------------
     # Internals
@@ -199,7 +206,7 @@ class ActionPanel(ActionRegistry):
                 queued = False
                 task = self._action_job(action, ctx, lambda: Done(), queued)
             elif action.owner is not None:
-                _one_unit(task)
+                _one_unit(task, ctx.user_id)
         else:
             task = self._action_job(action, ctx, lambda: action.call(ctx), queued)
         # the project's plugins stop with their tasks: `stop_owner_tasks`
@@ -220,7 +227,7 @@ class ActionPanel(ActionRegistry):
         def fn():
             # every data.db write of one action (and of the tasks it queues, see
             # PluginProjectInterface.add_task) is one undoable group
-            with write_group():
+            with write_group(author=ctx.user_id):
                 return call()
 
         job = ActionJob(desc.id, desc.label or desc.name.replace('_', ' ').capitalize(), fn,
@@ -276,11 +283,11 @@ def _drop_result(job: Task) -> None:
         job.returned = None
 
 
-def _one_unit(task: Task) -> None:
+def _one_unit(task: Task, author: str | None) -> None:
     """The data.db writes of a plugin's task are one undoable group."""
     start = task.start
 
     def start_in_group():
-        with write_group():
+        with write_group(author):
             return start()
     task.start = start_in_group

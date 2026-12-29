@@ -4,7 +4,6 @@ from panoptic.core.databases.row_counts import read_counts
 import msgspec
 
 from panoptic.core.databases.sqlite_db import DbHelper, next_id
-from panoptic_datadb.sqlite_file import write_transaction
 
 
 class MediaDB(DbHelper):
@@ -21,18 +20,18 @@ class MediaDB(DbHelper):
         return IMAGE_TYPE_SHEMA.get(self.conn, **filters)
 
     def upsert_image_type(self, image_type: ImageType) -> None:
-        with write_transaction(self.conn) as tx:
+        with self.write() as tx:
             IMAGE_TYPE_SHEMA.upsert(tx, image_type)
 
     def add_image_type(self, image_type: ImageType) -> ImageType:
         """Insert a new image type with an id this file allocates; returns it with that id."""
-        with write_transaction(self.conn) as tx:
+        with self.write() as tx:
             image_type = msgspec.structs.replace(image_type, id=next_id(tx, 'image_types'))
             IMAGE_TYPE_SHEMA.upsert(tx, image_type)
         return image_type
 
     def delete_image_type(self, image_type_id: int) -> None:
-        with write_transaction(self.conn) as tx:
+        with self.write() as tx:
             IMAGE_TYPE_SHEMA.delete(tx, id=image_type_id)
             tx.execute("DELETE FROM images WHERE type_id = ?", (image_type_id,))
 
@@ -64,11 +63,11 @@ class MediaDB(DbHelper):
         return out
 
     def upsert_images(self, images: list[Image]) -> None:
-        with write_transaction(self.conn) as tx:
+        with self.write() as tx:
             IMAGE_SHEMA.upsert(tx, images)
 
     def delete_image(self, type_id: int, content_id: int) -> None:
-        with write_transaction(self.conn) as tx:
+        with self.write() as tx:
             IMAGE_SHEMA.delete(tx, type_id=type_id, content_id=content_id)
 
     def content_ids(self) -> list[int]:
@@ -86,7 +85,7 @@ class MediaDB(DbHelper):
         if not content_ids:
             return
         content_ids = list(content_ids)
-        with write_transaction(self.conn) as tx:
+        with self.write() as tx:
             type_ids = [r[0] for r in tx.execute("SELECT id FROM image_types")]
             tx.executemany("DELETE FROM images WHERE type_id = ? AND content_id = ?",
                            [(t, c) for t in type_ids for c in content_ids])
@@ -99,5 +98,5 @@ class MediaDB(DbHelper):
         return IMAGE_ATLAS_SHEMA.get(self.conn, **filters)
 
     def upsert_image_atlas(self, atlas: ImageAtlas) -> None:
-        with write_transaction(self.conn) as tx:
+        with self.write() as tx:
             IMAGE_ATLAS_SHEMA.upsert(tx, atlas)

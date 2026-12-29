@@ -5,11 +5,11 @@ import re
 from datetime import datetime
 
 import msgspec
-import orjson
 import pytest
 
 from datadb_harness import SHA, make_api, set_values
-from panoptic.core.databases.data.models import Sha1Value, UpsertCommit
+from panoptic.core.databases.datadb import levels, state
+from panoptic.core.databases.datadb.models import Sha1Value, UpsertCommit
 from panoptic_datadb import codec
 from panoptic_datadb.adapter import FileModeError, commit_timestamp, local_datetime
 from panoptic.core.project.project_data import CommitCounts
@@ -24,11 +24,6 @@ def api(tmp_path):
     x = make_api(tmp_path / 'data.db')
     yield x
     x.conn.close()
-
-
-def js(v):
-    """A value as the route encodes it (orjson: no spaces)."""
-    return json.dumps(v, separators=(',', ':'))
 
 
 def wire(obj):
@@ -58,18 +53,18 @@ def test_tags_list_id_is_the_owning_property(api):
     assert [t.id for t in api.a.get_tags(list_id=api.P['mono'])] == [api.T['m1'], api.T['m2']]
 
 
-def test_init_state_in_one_snapshot(api):
+def test_project_state(api):
     api.conn.execute("UPDATE file_sources SET metadata = ? WHERE id = 1",
                      (json.dumps({'k': 1, 'sync_status': {'status': 'success'}}),))
-    state = wire(api.a.init_state())
-    assert set(state) == {'file_sources', 'folders', 'properties', 'property_groups', 'tags', 'sequence'}
-    assert state['sequence'] == api.a.reader.sequence()
-    assert state['file_sources'] == [{'id': 1, 'dtype': 'local', 'name': 'loc', 'root_url': '/data/photos',
+    got = wire(state.project_state(api.a))
+    assert set(got) == {'file_sources', 'folders', 'properties', 'property_groups', 'tags', 'sequence'}
+    assert got['sequence'] == api.a.reader.sequence()
+    assert got['file_sources'] == [{'id': 1, 'dtype': 'local', 'name': 'loc', 'root_url': '/data/photos',
                                       'metadata': {'k': 1}, 'sync_status': {'status': 'success'}}]
-    assert state['folders'] == [
+    assert got['folders'] == [
         {'id': 1, 'source_id': 1, 'path': '/data/photos', 'name': 'photos', 'parent': None},
         {'id': 2, 'source_id': 1, 'path': '/data/photos/sub', 'name': 'sub', 'parent': 1}]
-    assert 'commit_id' not in state['properties'][0] and 'operation' not in state['tags'][0]
+    assert 'commit_id' not in got['properties'][0] and 'operation' not in got['tags'][0]
 
 
 # ---------------------------------------------------------------------------------------------
@@ -94,10 +89,8 @@ def test_image_values_reach_every_instance_of_the_image(api):
     ids, values = api.a.get_full_column(api.P['date'], 'sha1', None)
     assert ids == [1, 9] and values == ['2024-01-01T00:00:00.000Z'] * 2
     assert api.a.get_values_for_instances([9], api.P['date'], 'sha1', None) == {9: '2024-01-01T00:00:00.000Z'}
-    lines = [wire(x) for x in api.a.column_lines(api.P['date'])]
-    assert lines[0]['instance_values'] == [{'property_id': api.P['date'], 'ids': [1, 9],
-                                            'values': ['"2024-01-01T00:00:00.000Z"'] * 2}]
-    assert lines[0]['state']['max_instance_value'] == 2
+    assert list(levels.rows_column_lines(api.a, 'file', api.P['date'])) == [
+        {'property_id': api.P['date'], 'ids': [1], 'values': ['2024-01-01T00:00:00.000Z'], 'total': 1}]
 
 
 def test_system_values(api):
@@ -111,31 +104,29 @@ def test_system_values(api):
     v = {key: api.a.get_values_for_instances(ids, S[key], 'id', key) for key in S}
     assert v['id'] == {1: 1, 2: 2, 9: 9}
     assert v['sha1'] == {1: SHA[0], 2: SHA[1], 9: SHA[1]}
-    assert v['file_id'] == {1: 1, 2: 2, 9: None}
-    assert v['folder'] == {1: 1, 2: 2} and v['name'] == {1: 'f1.jpg', 2: 'f2.jpg'}
-    assert v['path'] == {1: '/data/photos/f1.jpg', 2: '/data/photos/sub/f2.jpg'}
-    assert v['created_at'] == {1: local_datetime(1714744807250), 2: None}    # 0 is unknown
+    assert v['file_id'] == {1: 1, 2: 2, 9: 2}   # no path of its own: the first of its cover
+    assert v['folder'] == {1: 1, 2: 2, 9: 2} and v['name'] == {1: 'f1.jpg', 2: 'f2.jpg', 9: 'f2.jpg'}
+    assert v['path'] == {1: '/data/photos/f1.jpg', 2: '/data/photos/sub/f2.jpg', 9: '/data/photos/sub/f2.jpg'}
+    assert v['created_at'] == {1: local_datetime(1714744807250), 2: None, 9: None}    # 0 is unknown
     assert v['width'] == {1: 640}
-    created = [wire(x) for x in api.a.column_lines(S['created_at'])][0]['instance_values'][0]
-    assert created['ids'] == [1, 2, 3, 4]                # file-sourced: instances with a file
-    assert re.fullmatch(r'"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.250000"', created['values'][0])
+    created = wire(next(levels.rows_column_lines(api.a, 'instance', S['created_at'])))
+    assert created['ids'][:4] == [1, 2, 3, 4]            # file-sourced: instances with a file
+    assert re.fullmatch(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.250000', created['values'][0])
     files = {f.id: f for f in api.a.get_files()}
     assert (files[1].width, files[1].height, files[1].sha1) == (640, None, SHA[0])
-    assert api.a.get_full_column(S['folder'], 'sha1', 'folder') == ([1, 2, 3, 4, 9], [1, 2, 1, 2, None])
+    assert api.a.get_full_column(S['folder'], 'sha1', 'folder') == ([1, 2, 3, 4, 9], [1, 2, 1, 2, 2])
 
 
-def test_v2_read_bugs_are_not_copied(api):
-    """/instances/column served undone values and dangling tag ids."""
+def test_no_undone_value_and_no_dangling_tag_is_served(api):
     P = api.P
+    column = lambda pid: levels.level_column(api.a, 'instance', pid)
     set_values(api, iv=[(P['num'], 1, 5)])
     api.w.undo('alice')
-    assert list(api.a.column_lines(P['num'])) == []
-    c = api.w.upsert({'tags': [{'id': -1, 'property_id': P['tags'], 'value': 'late'}]}, author='bob')
-    late = c['tags'][0]['id']
-    set_values(api, iv=[(P['tags'], 1, [late])], author='carol')
-    tag_commit = max(x.id for x in api.a.get_commits() if x.author == 'bob')
-    api.w.set_commit_active(tag_commit, False)        # the tag's creation undone
-    assert list(api.a.column_lines(P['tags'])) == []
+    assert column(P['num']) == ([], [])
+    c = api.w.commit({'tags': [{'id': -1, 'property_id': P['tags'], 'value': 'late'}]}, author='bob')
+    set_values(api, iv=[(P['tags'], 1, [c['ids']['tags'][-1]])], author='carol')
+    api.w.set_commit_active(c['commit_id'], False)        # the tag's creation undone
+    assert column(P['tags']) == ([], [])
     assert api.a.instance_values([1], [P['tags']]) == {}
 
 
@@ -148,7 +139,6 @@ def test_value_rows_in_v2_structs(api):
     assert [(v.sha1, v.tag_id) for v in api.a.get_sha1_tag_values(operation=1)] == [(SHA[2], T['m1'])]
     assert api.a.get_sha1_tag_values(operation=-1) == []
     assert api.a.get_sha1_values() == []
-    assert api.a.count_instance_values() == 1
 
 
 def test_filters_push_down(api):
@@ -172,134 +162,148 @@ def test_file_mode_is_refused(api):
 # delta
 
 def delta(api, since, **kw):
-    return wire(api.a.delta_result(since, **kw))
+    return wire(state.delta(api.a, since, levels.LEVELS, **kw))
 
 
-def test_delta_scalar_delete_is_an_empty_entry_whatever_the_filters(api):
+def cells(d, level='instance'):
+    """{property: {row: value}} of a delta's level."""
+    return {c['property_id']: dict(zip(c['ids'], c['values'])) for c in d['levels'][level]['values']}
+
+
+STRUCTURE = ('file_sources', 'folders', 'property_groups', 'properties', 'tags')
+
+
+def structure(d):
+    """The parts of the structure a delta sends or deletes, by their ids."""
+    return ({p: sorted(o['id'] for o in d[p]) for p in STRUCTURE if d[p]},
+            {p: ids for p, ids in d['deleted'].items() if ids})
+
+
+def new_group(api, name='G'):
+    return api.w.commit({'property_groups': [{'id': -1, 'name': name}]},
+                        author='alice')['ids']['property_groups'][-1]
+
+
+def test_delta_cleared_cells_are_null(api):
     P = api.P
     set_values(api, iv=[(P['num'], 1, 1), (P['text'], 1, 'x')], sv=[(P['date'], SHA[0], '2024-01-01')])
     s = api.a.reader.sequence()
     set_values(api, iv=[(P['num'], 1, None)], sv=[(P['date'], SHA[0], None)])
-    d = delta(api, s, full_prop_ids=[P['text']])
-    assert d['chunk']['empty_instance_values'] == [{'property_id': P['num'], 'instance_id': 1}]
-    assert d['chunk']['empty_image_values'] == [{'property_id': P['date'], 'content_id': 1}]
-    assert 'instance_values' not in d and d['state']['max_sequence'] == s + 1
+    d = delta(api, s)
+    assert cells(d) == {P['num']: {1: None}} and cells(d, 'file') == {P['date']: {1: None}}
+    assert structure(d) == ({}, {}) and d['sequence'] == s + 1
 
 
-def test_delta_deleted_then_set_again_is_an_upsert(api):
+def test_delta_deleted_then_set_again_is_the_value(api):
     P = api.P
     set_values(api, iv=[(P['num'], 1, 1)])
     s = api.a.reader.sequence()
     set_values(api, iv=[(P['num'], 1, None)])
     set_values(api, iv=[(P['num'], 1, 3)])
-    d = delta(api, s)
-    assert d.get('chunk') is None
-    assert d['instance_values'] == [{'property_id': P['num'], 'ids': [1], 'values': ['3']}]
+    assert cells(delta(api, s)) == {P['num']: {1: 3}}
 
 
-def test_delta_tag_cells_are_sent_whole_and_unfiltered(api):
+def test_delta_tag_cells_are_sent_whole(api):
     P, T = api.P, api.T
     set_values(api, iv=[(P['tags'], 1, [T['a'], T['b']]), (P['tags'], 2, [T['a']])],
                sv=[(P['mono'], SHA[0], [T['m1']])])
     s = api.a.reader.sequence()
     set_values(api, iv=[(P['tags'], 1, [T['b']]), (P['tags'], 2, [])], sv=[(P['mono'], SHA[0], None)])
-    d = delta(api, s, full_prop_ids=[P['num']])
-    cols = {c['property_id']: dict(zip(c['ids'], c['values'])) for c in d['instance_values']}
-    assert cols == {P['tags']: {1: js([T['b']]), 2: 'null'}}
-    assert d['image_values'] == [{'property_id': P['mono'], 'content_ids': [1], 'values': ['null']}]
-    assert d.get('chunk') is None                 # emptied tag cells are upserts of null
+    d = delta(api, s)
+    assert cells(d) == {P['tags']: {1: [T['b']], 2: None}}
+    assert cells(d, 'file') == {P['mono']: {1: None}}
 
 
-def test_delta_point_filter(api):
+def test_delta_of_some_properties(api):
     P = api.P
     s = api.a.reader.sequence()
     set_values(api, iv=[(P['num'], 1, 1), (P['num'], 2, 2), (P['text'], 1, 'x')])
-    d = delta(api, s, point_prop_ids=[P['num']], instance_ids=[2])
-    assert d['instance_values'] == [{'property_id': P['num'], 'ids': [2], 'values': ['2']}]
+    assert cells(delta(api, s, prop_ids=[P['num']])) == {P['num']: {1: 1, 2: 2}}
+    assert cells(delta(api, s, prop_ids=[])) == {}
 
 
 def test_delta_property_delete_and_undo(api):
     P, T = api.P, api.T
     set_values(api, iv=[(P['tags'], 1, [T['a']]), (P['num'], 1, 1)])
     s = api.a.reader.sequence()
-    api.w.delete({'empty_properties': [P['tags']]}, author='alice')
+    api.w.commit({'delete': {'properties': [P['tags']]}}, author='alice')
     d = delta(api, s)
-    assert d['chunk'] == {'empty_properties': [P['tags']], 'empty_tags': sorted([T['a'], T['b']])}
-    assert 'instance_values' not in d             # the dead property's values are not sent
+    assert structure(d) == ({}, {'properties': [P['tags']], 'tags': sorted([T['a'], T['b']])})
+    assert cells(d) == {}                         # the dead property's values are not sent
     s = api.a.reader.sequence()
     api.w.undo('alice')
     d = delta(api, s)
-    assert [p['id'] for p in d['chunk']['properties']] == [P['tags']]
-    assert sorted(t['id'] for t in d['chunk']['tags']) == sorted([T['a'], T['b']])
-    assert d['instance_values'] == [{'property_id': P['tags'], 'ids': [1], 'values': [js([T['a']])]}]
+    assert structure(d) == ({'properties': [P['tags']], 'tags': sorted([T['a'], T['b']])}, {})
+    assert cells(d) == {P['tags']: {1: [T['a']]}}
 
 
 def test_delta_tag_delete_and_undo(api):
     P, T = api.P, api.T
-    set_values(api, iv=[(P['tags'], 1, [T['a'], T['b']])])
+    set_values(api, iv=[(P['tags'], 1, [T['a'], T['b']]), (P['tags'], 2, [T['a']])],
+               sv=[(P['mono'], SHA[0], [T['m1']])])
     s = api.a.reader.sequence()
-    api.w.delete({'empty_tags': [T['a']]}, author='alice')
+    api.w.commit({'delete': {'tags': [T['a'], T['m1']]}}, author='alice')
     d = delta(api, s)
-    assert d['chunk'] == {'empty_tags': [T['a']]}   # the front scrubs the tag from its cells
+    # its cells are sent again without it; b too, its parent is hidden now
+    assert structure(d) == ({'tags': [T['b']]}, {'tags': sorted([T['a'], T['m1']])})
+    assert d['tags'][0]['parents'] == []
+    assert cells(d) == {P['tags']: {1: [T['b']], 2: None}} and cells(d, 'file') == {P['mono']: {1: None}}
     s = api.a.reader.sequence()
     api.w.undo('alice')
     d = delta(api, s)
-    # a back, and b: its parent link was hidden while a was dead
-    assert [t['id'] for t in d['chunk']['tags']] == [T['a'], T['b']]
-    assert d['instance_values'] == [{'property_id': P['tags'], 'ids': [1],
-                                     'values': [js(sorted([T['a'], T['b']]))]}]
+    assert structure(d) == ({'tags': sorted([T['a'], T['b'], T['m1']])}, {})
+    assert cells(d) == {P['tags']: {1: sorted([T['a'], T['b']]), 2: [T['a']]}}
+    assert cells(d, 'file') == {P['mono']: {1: [T['m1']]}}
 
 
-def test_delta_group_delete_and_schema_upserts(api):
-    g = api.w.allocate('property_groups', 1)[0]
-    api.w.upsert({'property_groups': [{'id': g, 'name': 'G'}]}, author='alice')
+def test_delta_group_delete_and_schema_updates(api):
+    g = new_group(api)
     s = api.a.reader.sequence()
-    api.w.upsert({'properties': [{'id': api.P['num'], 'name': 'renamed'}]}, author='alice')
-    api.w.delete({'empty_property_groups': [g]}, author='alice')
+    api.w.commit({'properties': [{'id': api.P['num'], 'name': 'renamed'}]}, author='alice')
+    api.w.commit({'delete': {'property_groups': [g]}}, author='alice')
     d = delta(api, s)
-    assert d['chunk']['empty_property_groups'] == [g]
-    assert [(p['id'], p['name']) for p in d['chunk']['properties']] == [(api.P['num'], 'renamed')]
+    assert structure(d) == ({'properties': [api.P['num']]}, {'property_groups': [g]})
+    assert d['properties'][0]['name'] == 'renamed'
 
 
 def test_a_deleted_group_is_hidden_from_its_properties_and_back_on_undo(api):
     """A reference to a deleted schema row reads as absent; the row keeps it, so the undo of
     the delete brings the link back, in reads and in the delta (layout §3 notes, references)."""
-    g = api.w.allocate('property_groups', 1)[0]
-    api.w.upsert({'property_groups': [{'id': g, 'name': 'G'}],
-                  'properties': [{'id': api.P['num'], 'property_group_id': g}]}, author='alice')
+    g = new_group(api)
+    api.w.commit({'properties': [{'id': api.P['num'], 'property_group_id': g}]}, author='alice')
     group_of = lambda: {p.id: p.property_group_id for p in api.a.get_properties()}[api.P['num']]
     assert group_of() == g
-    api.w.delete({'empty_property_groups': [g]}, author='alice')
+    s = api.a.reader.sequence()
+    api.w.commit({'delete': {'property_groups': [g]}}, author='alice')
     assert group_of() is None and api.a.reader.property(api.P['num'])['property_group_id'] is None
-    # an update from a caller that saw no group keeps the hidden one
-    api.w.upsert({'properties': [{'id': api.P['num'], 'name': 'renamed'}]}, author='bob')
+    assert [(p['id'], p['property_group_id']) for p in delta(api, s)['properties']] == [(api.P['num'], None)]
+    # an update that does not name the group keeps the hidden one
+    api.w.commit({'properties': [{'id': api.P['num'], 'name': 'renamed'}]}, author='bob')
     # ... but no write points a property at a dead group
     with pytest.raises(WriteError):
-        api.w.upsert({'properties': [{'id': api.P['text'], 'property_group_id': g}]}, author='bob')
+        api.w.commit({'properties': [{'id': api.P['text'], 'property_group_id': g}]}, author='bob')
     s = api.a.reader.sequence()
     api.w.undo('alice')
     assert group_of() == g
-    d = delta(api, s)
-    assert [(p['id'], p['property_group_id']) for p in d['chunk']['properties']] == [(api.P['num'], g)]
+    assert [(p['id'], p['property_group_id']) for p in delta(api, s)['properties']] == [(api.P['num'], g)]
 
 
 def test_a_deleted_parent_tag_is_hidden_from_its_children_and_back_on_undo(api):
     T = api.T
     parents_of_b = lambda: {t.id: t.parents for t in api.a.get_tags()}[T['b']]
     assert parents_of_b() == [T['a']]
-    api.w.delete({'empty_tags': [T['a']]}, author='alice')
+    api.w.commit({'delete': {'tags': [T['a']]}}, author='alice')
     assert parents_of_b() == []
     # an update of the child that names no parent keeps the hidden one
-    api.w.upsert({'tags': [{'id': T['b'], 'value': 'b2', 'parents': []}]}, author='bob')
+    api.w.commit({'tags': [{'id': T['b'], 'value': 'b2', 'parents': []}]}, author='bob')
     # ... but no write gives a tag a dead parent
     with pytest.raises(WriteError):
-        api.w.upsert({'tags': [{'id': -1, 'property_id': api.P['tags'], 'value': 'c',
+        api.w.commit({'tags': [{'id': -1, 'property_id': api.P['tags'], 'value': 'c',
                                 'parents': [T['a']]}]}, author='bob')
     s = api.a.reader.sequence()
     api.w.undo('alice')
     assert parents_of_b() == [T['a']]
-    d = delta(api, s)
-    assert {t['id']: t['parents'] for t in d['chunk']['tags']} == {T['a']: [], T['b']: [T['a']]}
+    assert {t['id']: t['parents'] for t in delta(api, s)['tags']} == {T['a']: [], T['b']: [T['a']]}
 
 
 def test_delta_sequence_moves_past_a_window_with_nothing_to_send(api):
@@ -307,31 +311,27 @@ def test_delta_sequence_moves_past_a_window_with_nothing_to_send(api):
     with write_transaction(api.conn):             # takes a sequence, stamps no row
         pass
     d = delta(api, s)
-    assert d['state']['max_sequence'] == s + 1 and d.get('chunk') is None
+    assert d['sequence'] == s + 1 and structure(d) == ({}, {}) and cells(d) == {}
 
 
-def test_delta_instances(api):
-    api.w.apply_upsert_commit('import', UpsertCommit(sha1_values={api.S['width']: [
-        Sha1Value(property_id=api.S['width'], sha1=SHA[1], value=800)]}))
+def test_delta_rows(api):
     s = api.a.reader.sequence()
-    with write_transaction(api.conn) as (cur, seq):
-        cur.execute("INSERT INTO instances (id, key, sequence) VALUES (9, '9', ?)", (seq,))
-        cur.execute("INSERT INTO instance_files VALUES (9, 0, 2, 2)")
-    d = delta(api, s)
-    assert d['chunk']['instances'] == [{
-        'id': 9, 'content_id': 2, 'sha1': SHA[1], 'name': 'f2.jpg', 'ahash': '', 'width': 800, 'height': 0,
-        'url': 'f2.jpg', 'folder_id': 2, 'file_id': 2, 'extension': 'jpg', 'properties': {}}]
-
-
-def test_get_delta_raw_dict_has_v2_delete_rows(api):
-    set_values(api, iv=[(api.P['num'], 1, 1)])
+    api.w.commit({'instances': [{'id': -1, 'file_ids': [2, 1]}], 'delete': {'instances': [3]}}, author='alice')
+    got = delta(api, s)['levels']
+    rows = got['instance']
+    new, = rows['ids']
+    assert (rows['parents'], rows['hashes'], rows['path_ids'], rows['file_counts'], rows['image_ids']) == \
+        ([2], [SHA[1]], [2], [2], [[2, 1]])
+    assert rows['deleted'] == [3] and got['file']['ids'] == got['file']['deleted'] == []
     s = api.a.reader.sequence()
-    set_values(api, iv=[(api.P['num'], 1, None)])
-    raw = api.a.get_delta(s)
-    assert set(raw) == {'instances', 'empty_instances', 'files', 'folders', 'properties', 'property_groups', 'tags',
-                        'instance_values', 'image_values', 'sequence'}
-    assert [(v.property_id, v.instance_id, v.operation) for v in raw['instance_values']] == \
-        [(api.P['num'], 1, -1)]
+    api.w.undo('alice')
+    rows = delta(api, s)['levels']['instance']
+    assert (rows['ids'], rows['deleted']) == ([3], [new])
+
+
+def test_delta_from_the_future_is_a_reset(api):
+    """A client ahead of the project: the file went back (a restored backup)."""
+    assert state.delta(api.a, api.a.reader.sequence() + 5) == {'reset': True}
 
 
 # ---------------------------------------------------------------------------------------------
@@ -430,30 +430,28 @@ def test_tag_and_folder_counts(api):
     assert api.a.count_instances_per_folder() == {1: 5, 2: 3}
 
 
-def test_route_payloads_encode_like_today(api):
-    """`_dumps`-style values and the NDJSON lines of /instances/base."""
-    set_values(api, iv=[(api.P['text'], 1, 'é "q"')])
-    lines = list(api.a.instances_base_lines(batch_size=3))
-    assert lines[0] == {'ids': [1, 2, 3], 'content_ids': [1, 2, 3], 'sha1s': SHA[:3], 'file_ids': [1, 2, 3],
-                        'total': 4}
-    assert lines[1] == {'ids': [4], 'content_ids': [4], 'sha1s': [SHA[3]], 'file_ids': [4]}
-    col = wire(next(api.a.column_lines(api.P['text'])))
-    assert json.loads(col['instance_values'][0]['values'][0]) == 'é "q"'
-    body = orjson.dumps(api.a.instance_values([1], [api.P['text']]), option=orjson.OPT_NON_STR_KEYS)
-    assert json.loads(body) == {'1': {str(api.P['text']): 'é "q"'}}
+def test_row_lines_come_in_batches(api):
+    lines = list(levels.rows_base_lines(api.a, 'instance', batch_size=3))
+    assert [line['ids'] for line in lines] == [[1, 2, 3], [4]]
+    assert (lines[0]['total'], lines[0]['level'], lines[0]['hashes']) == (4, 'instance', SHA[:3])
+    assert 'total' not in lines[1]
+    set_values(api, iv=[(api.P['text'], i, f'é "{i}"') for i in (1, 2, 3)])
+    lines = list(levels.rows_column_lines(api.a, 'instance', api.P['text'], batch_size=2))
+    assert [(line['ids'], line['values']) for line in lines] == [([1, 2], ['é "1"', 'é "2"']), ([3], ['é "3"'])]
+    empty, = levels.rows_column_lines(api.a, 'instance', api.P['num'])
+    assert (empty['ids'], empty['total']) == ([], 0)
 
 
 def test_all_rows_fast_paths_match_the_filtered_reads(api):
-    """`/rows/{level}/base` reads every row by plain scans: same rows as asking for each id."""
-    from panoptic.core.databases.datadb import file_reads
+    """`GET /rows/{level}` reads every row by plain scans: same rows as asking for each id."""
     api.conn.execute("INSERT INTO instances (id, key, sequence) VALUES (9, 'c', 1)")
     api.conn.execute("INSERT INTO instance_files VALUES (9, 0, 2, 4)")
     api.conn.execute("INSERT INTO instance_files VALUES (9, 1, 1, 1)")   # a multi-image instance
     api.conn.execute("UPDATE instances SET deleted = 1 WHERE id = 3")    # a dead one, list kept
     alive = [r[0] for r in api.conn.execute("SELECT id FROM instances WHERE deleted = 0")]
-    every = file_reads.instance_rows(api.a)
-    assert every == file_reads.instance_rows(api.a, alive)
+    every = levels.instance_rows(api.a)
+    assert every == levels.instance_rows(api.a, alive)
     assert 3 not in every['ids'] and every['file_counts'][every['ids'].index(9)] == 2
     roots = [r[0] for r in api.conn.execute(
         "SELECT id FROM contents WHERE hash IS NOT NULL AND deleted = 0")]
-    assert file_reads.file_rows(api.a) == file_reads.file_rows(api.a, roots)
+    assert levels.file_rows(api.a) == levels.file_rows(api.a, roots)

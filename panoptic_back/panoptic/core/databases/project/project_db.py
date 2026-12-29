@@ -69,7 +69,7 @@ class ProjectDB(DbHelper):
 
     def set_name(self, name: str):
         self.config = ProjectConfig(id=self.config.id, name=name, description=self.config.description)
-        with write_transaction(self.conn) as tx:
+        with self.write() as tx:
             PROJECT_CONFIG_SHEMA.set(tx, self.config)
 
     def drop_id_registry(self) -> None:
@@ -77,7 +77,7 @@ class ProjectDB(DbHelper):
         the rows now; only the migration of an old data.db read it, so call this once data.db is
         current."""
         if self._table_exists('id_registry'):
-            with write_transaction(self.conn) as tx:
+            with self.write() as tx:
                 tx.execute("DROP TABLE id_registry")
 
     # --- Flags ---
@@ -88,19 +88,19 @@ class ProjectDB(DbHelper):
     def get_flag(self, key: str):
         if key not in PROJECT_FLAGS_SCHEMA._field_names:
             raise ValueError(f"Key '{key}' is not a valid project flag.")
-        with write_transaction(self.conn) as tx:
+        with self.write() as tx:
             return PROJECT_FLAGS_SCHEMA.get_key(tx, key)
 
     def set_flag(self, key: str, value) -> None:
         if key not in PROJECT_FLAGS_SCHEMA._field_names:
             raise ValueError(f"Key '{key}' is not a valid project flag.")
-        with write_transaction(self.conn) as tx:
+        with self.write() as tx:
             PROJECT_FLAGS_SCHEMA.set_key(tx, key, value)
 
     # --- Data Access Methods ---
 
     def set_tab_data(self, tab: TabData):
-        with write_transaction(self.conn) as tx:
+        with self.write() as tx:
             TAB_DATA_SCHEMA.upsert(tx, tab)
 
     def get_tab_data(self, tab_id: str) -> Optional[TabData]:
@@ -111,7 +111,7 @@ class ProjectDB(DbHelper):
         return TAB_DATA_SCHEMA.get(self.conn, user_id=user_id)
 
     def delete_tab_data(self, tab_id: str):
-        with write_transaction(self.conn) as tx:
+        with self.write() as tx:
             TAB_DATA_SCHEMA.delete(tx, id=tab_id)
 
     def set_user_defaults(self, defaults: UserDefaults):
@@ -119,7 +119,7 @@ class ProjectDB(DbHelper):
 
     def set_user_defaults_bulk(self, items: list[UserDefaults]):
         """Store each item; one whose data is None is forgotten."""
-        with write_transaction(self.conn) as tx:
+        with self.write() as tx:
             for item in items:
                 if item.data is None:
                     USER_DEFAULTS_SCHEMA.delete(tx, user_id=item.user_id, key=item.key)
@@ -137,29 +137,29 @@ class ProjectDB(DbHelper):
 
     def start_scan(self, source_id: int, mode: int, folder_id: int | None = None,
                    started_at: int | None = None) -> int:
-        with write_transaction(self.conn) as tx:
+        with self.write() as tx:
             return scans.start_scan(tx, source_id, mode, folder_id, started_at)
 
     def finish_scan(self, scan_id: int, finished_at: int | None = None, new_count=None,
                     missing_count=None, changed_count=None, back_count=None) -> None:
-        with write_transaction(self.conn) as tx:
+        with self.write() as tx:
             scans.finish_scan(tx, scan_id, finished_at, new_count, missing_count,
                               changed_count, back_count)
 
     def replace_pending_changes(self, scan_id: int, scope_file_ids, changes) -> None:
-        with write_transaction(self.conn) as tx:
+        with self.write() as tx:
             scans.replace_pending_changes(tx, scan_id, scope_file_ids, changes)
 
     def decide_pending_change(self, change_id: int, decision: int | None) -> None:
-        with write_transaction(self.conn) as tx:
+        with self.write() as tx:
             scans.decide_pending_change(tx, change_id, decision)
 
     def set_path_scans(self, paths: dict) -> None:
-        with write_transaction(self.conn) as tx:
+        with self.write() as tx:
             scans.set_path_scans(tx, paths)
 
     def set_folder_scans(self, folders: dict) -> None:
-        with write_transaction(self.conn) as tx:
+        with self.write() as tx:
             scans.set_folder_scans(tx, folders)
 
     def get_scans(self) -> list[dict]:

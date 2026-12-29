@@ -1,167 +1,155 @@
 {
   "body": {
-    "chunk": {
-      "properties": [
-        {
-          "access": "write",
-          "dtype": "multi_tags",
-          "id": 1003,
-          "mode": "sha1",
-          "name": "Keywords",
-          "property_group_id": null,
-          "system_key": null,
-          "tag_list_id": 1003
-        },
-        {
-          "access": "write",
-          "dtype": "number",
-          "id": 1002,
-          "mode": "sha1",
-          "name": "Score",
-          "property_group_id": null,
-          "system_key": null,
-          "tag_list_id": 1002
-        },
-        {
-          "access": "write",
-          "dtype": "tag",
-          "id": 1004,
-          "mode": "id",
-          "name": "Status",
-          "property_group_id": null,
-          "system_key": null,
-          "tag_list_id": 1004
-        },
-        {
-          "access": "write",
-          "dtype": "text",
-          "id": 1001,
-          "mode": "id",
-          "name": "Note",
-          "property_group_id": null,
-          "system_key": null,
-          "tag_list_id": 1001
-        }
-      ],
-      "tags": [
-        {
-          "color": 1,
-          "id": 1,
-          "list_id": 1003,
-          "parents": [],
-          "value": "animal"
-        },
-        {
-          "color": 2,
-          "id": 2,
-          "list_id": 1003,
-          "parents": [
-            1
-          ],
-          "value": "cat"
-        },
-        {
-          "color": 3,
-          "id": 3,
-          "list_id": 1003,
-          "parents": [
-            1
-          ],
-          "value": "dog"
-        },
-        {
-          "color": 4,
-          "id": 4,
-          "list_id": 1004,
-          "parents": [],
-          "value": "todo"
-        },
-        {
-          "color": 5,
-          "id": 5,
-          "list_id": 1004,
-          "parents": [],
-          "value": "done"
-        }
-      ]
+    "deleted": {
+      "file_sources": [],
+      "folders": [],
+      "properties": [],
+      "property_groups": [],
+      "tags": []
     },
-    "image_values": [
-      {
-        "key": "content_ids",
-        "property_id": 1002,
-        "rows": [
-          [
-            "<content:a/img_a00.png>",
-            "4.5"
-          ],
-          [
-            "<content:a/img_a01.jpg>",
-            "2"
-          ]
+    "file_sources": [],
+    "folders": [],
+    "levels": {
+      "file": {
+        "deleted": [],
+        "rows": {},
+        "values": [
+          {
+            "cells": {
+              "<content:a/img_a00.png>": 4.5,
+              "<content:a/img_a01.jpg>": 2
+            },
+            "property_id": 1002
+          },
+          {
+            "cells": {
+              "<content:a/img_a00.png>": [
+                1,
+                2
+              ],
+              "<content:b/deep/img_d00.png>": [
+                3
+              ]
+            },
+            "property_id": 1003
+          }
         ]
       },
-      {
-        "key": "content_ids",
-        "property_id": 1003,
-        "rows": [
-          [
-            "<content:a/img_a00.png>",
-            "[1,2]"
-          ],
-          [
-            "<content:b/deep/img_d00.png>",
-            "[3]"
-          ]
-        ]
-      }
-    ],
-    "instance_values": [
-      {
-        "key": "ids",
-        "property_id": 1001,
-        "rows": [
-          [
-            "<inst:a/img_a00.png>",
-            "\"first note\""
-          ],
-          [
-            "<inst:a/img_a01.jpg>",
-            "\"second \\\"quoted\\\" note\""
-          ]
+      "instance": {
+        "deleted": [],
+        "rows": {},
+        "values": [
+          {
+            "cells": {
+              "<inst:a/img_a00.png>": "first note",
+              "<inst:a/img_a01.jpg>": "second \"quoted\" note"
+            },
+            "property_id": 1001
+          },
+          {
+            "cells": {
+              "<inst:a/img_a00.png>": [
+                4
+              ],
+              "<inst:b/deep/img_d00.png>": [
+                5
+              ]
+            },
+            "property_id": 1004
+          }
         ]
       },
+      "subimage": {
+        "deleted": [],
+        "rows": {},
+        "values": []
+      }
+    },
+    "properties": [
       {
-        "key": "ids",
-        "property_id": 1004,
-        "rows": [
-          [
-            "<inst:a/img_a00.png>",
-            "[4]"
-          ],
-          [
-            "<inst:b/deep/img_d00.png>",
-            "[5]"
-          ]
-        ]
+        "access": "write",
+        "dtype": "text",
+        "id": 1001,
+        "mode": "id",
+        "name": "Note",
+        "property_group_id": null,
+        "system_key": null,
+        "tag_list_id": 1001
+      },
+      {
+        "access": "write",
+        "dtype": "number",
+        "id": 1002,
+        "mode": "sha1",
+        "name": "Score",
+        "property_group_id": null,
+        "system_key": null,
+        "tag_list_id": 1002
+      },
+      {
+        "access": "write",
+        "dtype": "multi_tags",
+        "id": 1003,
+        "mode": "sha1",
+        "name": "Keywords",
+        "property_group_id": null,
+        "system_key": null,
+        "tag_list_id": 1003
+      },
+      {
+        "access": "write",
+        "dtype": "tag",
+        "id": 1004,
+        "mode": "id",
+        "name": "Status",
+        "property_group_id": null,
+        "system_key": null,
+        "tag_list_id": 1004
       }
     ],
-    "state": {
-      "counter_file_value": 0,
-      "counter_image_value": 0,
-      "counter_instance": 0,
-      "counter_instance_value": 0,
-      "finished_image_values": true,
-      "finished_instance": true,
-      "finished_instance_values": true,
-      "finished_property": true,
-      "finished_property_groups": true,
-      "finished_tags": true,
-      "max_file_value": 0,
-      "max_image_value": 0,
-      "max_instance": 0,
-      "max_instance_value": 0,
-      "max_sequence": "<seq:+2>"
-    }
+    "property_groups": [],
+    "sequence": "<seq:+2>",
+    "tags": [
+      {
+        "color": 1,
+        "id": 1,
+        "list_id": 1003,
+        "parents": [],
+        "value": "animal"
+      },
+      {
+        "color": 2,
+        "id": 2,
+        "list_id": 1003,
+        "parents": [
+          1
+        ],
+        "value": "cat"
+      },
+      {
+        "color": 3,
+        "id": 3,
+        "list_id": 1003,
+        "parents": [
+          1
+        ],
+        "value": "dog"
+      },
+      {
+        "color": 4,
+        "id": 4,
+        "list_id": 1004,
+        "parents": [],
+        "value": "todo"
+      },
+      {
+        "color": 5,
+        "id": 5,
+        "list_id": 1004,
+        "parents": [],
+        "value": "done"
+      }
+    ]
   },
   "content_type": "application/json",
   "status": 200

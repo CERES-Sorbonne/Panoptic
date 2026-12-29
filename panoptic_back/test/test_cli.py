@@ -3,7 +3,7 @@ import os
 import pytest
 from click.testing import CliRunner
 
-from panoptic.cli import cli
+from panoptic.commands import commands as cli
 from panoptic.config import get_config
 
 

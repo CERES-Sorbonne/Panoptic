@@ -85,7 +85,7 @@ class PluginHost:
         """
         plugin = next((p for p in self.plugins if p.name == name), None)
         self._project.task_manager.stop_owner_tasks(name)
-        self._project.action.remove_owner(name)
+        self._project.actions.remove_owner(name)
         self._on_import_complete_callbacks = [c for c in self._on_import_complete_callbacks if c[0] != name]
         self._on_new_files_callbacks = [c for c in self._on_new_files_callbacks if c[0] != name]
         self._on_folder_delete_callbacks = [c for c in self._on_folder_delete_callbacks if c[0] != name]
@@ -138,7 +138,7 @@ class PluginHost:
             vector_db_path=project.vector_db_path,
             project_db_path=project.project_db_path,
             task_manager=project.task_manager,
-            action_registry=project.action,
+            action_registry=project.actions,
             register_import_complete=lambda cb: self.on_import_complete(cb, owner=plugin_name),
             register_folder_delete=lambda cb: self.on_folder_delete(cb, owner=plugin_name),
             register_vector_type_delete=lambda cb: self.on_vector_type_delete(cb, owner=plugin_name),

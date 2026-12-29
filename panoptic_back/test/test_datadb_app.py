@@ -10,15 +10,16 @@ from pathlib import Path
 import pytest
 from instance_helpers import add_instance_per_path
 
-from panoptic.core.databases.data.models import (
+from panoptic.core.databases.datadb.models import (
     DataCommit, FileSource, InstanceValue, UpsertCommit,
 )
 from panoptic.core.databases.datadb import migrate as datadb_migrate
 from panoptic_datadb.errors import ConflictError
 from panoptic.core.databases.datadb.migrate_source import KIND_CURRENT, detect
 from panoptic.core.file_source.base import FolderNode, import_folder_tree
+from panoptic.core.importer.importer import Importer
 from panoptic.core.project.project import Project
-from panoptic.core.project.write_group import write_group
+from route_client import ProjectClient
 
 DATA = Path(__file__).parent / 'data'
 IMAGES = DATA / 'images'
@@ -291,7 +292,7 @@ def test_plugin_action_call_is_one_group(project, tmp_path):
 
     iface.register_action(label)
     from panoptic.models.action_models import ActionContext
-    project.action.call('plugin.label', ActionContext(instance_ids=ids))
+    project.actions.call('plugin.label', ActionContext(instance_ids=ids))
     commits = [c for c in project.get_commits() if c.source == 'plugin:plugin']
     assert len(commits) == 2 and len({c.group_id for c in commits}) == 1
     # outside a call, each write is its own group
@@ -397,7 +398,8 @@ def _media_rows(project, content_id):
 def test_erase_drops_the_images_and_vectors_of_the_erased_contents(project, tmp_path):
     """An erase is a project action: data.db erases, then media.db and vectors.db drop the
     erased contents, and the `erase_pending` flag is clear again."""
-    from panoptic.core.databases.media.models import Image, Vector, VectorType
+    from panoptic.core.databases.media.models import Image
+    from panoptic.core.databases.vectors.models import Vector, VectorType
     import numpy as np
     root = _tree(tmp_path / 'imgs', {'.': ['number_1.png', 'number_2.png']})
     project.import_folder(str(root)).wait()
@@ -420,7 +422,8 @@ def test_erase_drops_the_images_and_vectors_of_the_erased_contents(project, tmp_
 def test_open_after_a_stopped_erase_drops_what_it_left(tmp_path):
     """Stopped after data.db erased but before media.db and vectors.db followed, the flag is
     still set: the next open drops every image and vector of a content data.db does not hold."""
-    from panoptic.core.databases.media.models import Image, Vector, VectorType
+    from panoptic.core.databases.media.models import Image
+    from panoptic.core.databases.vectors.models import Vector, VectorType
     import numpy as np
     folder = tmp_path / 'proj'
     p = _start(folder)
@@ -476,15 +479,10 @@ def test_reimport_after_undone_import_skips_until_redo(project, tmp_path):
 
 def test_undo_conflict_is_refused_with_409(project, monkeypatch):
     """A structure the writer refuses on undo answers 409, nothing changes."""
-    from fastapi import HTTPException
-    from panoptic.routes.project_routes import undo_route
-
     def refuse(**_kw):
         raise ConflictError('the result would break a unique key')
     monkeypatch.setattr(project, 'undo', refuse)
-    with pytest.raises(HTTPException) as e:
-        undo_route(project, user_id='u1')
-    assert e.value.status_code == 409
+    ProjectClient(project).refused(409, 'POST', '/undo')
 
 
 def test_dead_cells_erased_below_every_client(project, tmp_path):
@@ -506,7 +504,7 @@ def test_dead_cells_erased_below_every_client(project, tmp_path):
     project.client_caught_up('c2', 0)        # c2 has not seen it yet
     project.client_caught_up('c1', seq)
     assert project.erase_seen_dead_cells() == 0 and dead_cells() == 1
-    project.forget_client('c2')              # c2 left
+    project.delta_floor.live = lambda: {'c1'}   # c2 left
     assert project.erase_seen_dead_cells() == 1 and dead_cells() == 0
 
 
@@ -539,7 +537,7 @@ def test_dead_cells_erased_at_open(tmp_path):
 
 
 def _prop_commit(project):
-    from panoptic.core.databases.data.models import Property
+    from panoptic.core.databases.datadb.models import Property
     pid = project.allocate_properties(1)
     c = UpsertCommit()
     c.properties[pid] = Property(id=pid, dtype='text', mode='id', name='note', access='write',
@@ -554,9 +552,10 @@ def test_csv_import_counts_bad_date_cells(project, tmp_path):
     csv.write_text('path;When[date]\n'
                    f'{root / "number_1.png"};2024-01-02\n'
                    f'{root / "number_2.png"};02/01/2024\n', encoding='utf-8')
-    project.importer.parse_headers(str(csv))
-    project.importer.verify_mapping(relative=False)
-    job = project.importer._take_import(None, None)
+    importer = Importer(project)
+    importer.parse_headers(str(csv))
+    importer.verify_mapping(relative=False)
+    job = importer._take_import(None, None)
     results = list(job.run())
     assert results[-1] == (2, 1)            # 2 rows, 1 cell refused (rule 9)
     pid = next(p.id for p in project.get_properties() if p.name == 'When')

@@ -6,17 +6,19 @@ from typing import Callable, List, Optional, Union
 
 from panoptic.core.databases.datadb import compaction, migrate
 from panoptic.core.dendro import cache as dendro_cache
+from panoptic_datadb.errors import NotFoundError
 from panoptic_datadb.reader import erase_dead_cells
 from panoptic_datadb.schema import ensure_system_rows, open_data_db
-from panoptic.core.databases.media.models import ImageAtlas, ImageType, Image, Map, Vector, VectorType
+from panoptic.core.databases.media.models import ImageAtlas, ImageType, Image
+from panoptic.core.databases.vectors.models import Map, Vector, VectorType
 from panoptic.core.databases.panoptic.models import PluginKey
 from panoptic.core.databases.project.models import ProjectConfig, TabData, UserDefaults
-from panoptic.core.databases.data.models import (
+from panoptic.core.databases.datadb.models import (
     Commit, DataCommit, DeleteCommit, File, FileSource, Folder, Instance,
     InstanceTagValue, InstanceValue, Property, Sha1TagValue, Sha1Value, Tag, UpsertCommit,
 )
 from panoptic.core.file_source.processing import BROWSER_IMAGE_EXTENSIONS
-from panoptic.core.project.data_actions import DataActionRun, DataActions
+from panoptic.core.project.data_actions import DataActions
 from panoptic.core.project.load_progress import LoadProgress
 from panoptic.core.project.plugin_host import PluginHost
 from panoptic.core.project.project_conns import ProjectConns
@@ -28,7 +30,7 @@ from panoptic.core.actions.core_actions import add_core_actions
 from panoptic.core.actions.panel import ActionPanel
 from panoptic.core.task.task import Task
 from panoptic.core.task.task_manager import TaskManager
-from panoptic.core.importer.importer import Importer, ImportSessions
+from panoptic.core.importer.importer import Uploads
 from panoptic.core.exporter import Exporter
 
 logger = logging.getLogger(__name__)
@@ -58,7 +60,7 @@ class Project:
         # every connection to the project's files, closed together (`ProjectConns`)
         self.conns = ProjectConns(self.folder)
         self.task_manager = TaskManager(on_update=on_update, on_thread_end=self.conns.release_thread)
-        self.import_sessions = ImportSessions(self)
+        self.uploads      = Uploads(self)
         self.exporter     = Exporter(self)
 
         # announces every data.db change (this process or another); started once data.db is open
@@ -210,8 +212,10 @@ class Project:
         owners = [s for s in local if s.root_url and _is_under(root, s.root_url)]
         if owners:
             return max(owners, key=lambda s: len(s.root_url)).id
-        used = {f.source_id for f in self.get_folders()}
-        empty = [s for s in local if not s.root_url and s.id not in used]
+        empty = [s for s in local if not s.root_url]
+        # its root folder may be held by a dead one: that of an undone import
+        held, _ = self.held_locations(folders=[('root', s.id) for s in empty])
+        empty = [s for s in empty if ('root', s.id) not in held]
         if empty:
             return min(s.id for s in empty)
         sid = self.allocate_file_sources(1)
@@ -221,11 +225,6 @@ class Project:
                                               root_url=root, metadata=None)
         self.apply_upsert_commit('import', commit)
         return sid
-
-    @property
-    def importer(self) -> Importer:
-        """The CSV import session of no user in particular (`ImportSessions`)."""
-        return self.import_sessions.of(None)
 
     @property
     def local_fs_id(self) -> int:
@@ -340,15 +339,6 @@ class Project:
     def delta_floor(self):
         return self.erasure.delta_floor
 
-    @property
-    def data_action(self) -> DataActionRun | None:
-        """The last data action (Settings › Data)."""
-        return self.data_actions.last
-
-    @property
-    def action(self) -> ActionPanel:
-        return self.actions
-
     def _project_db(self):
         """`with self._project_db() as db`: this thread's kept project.db."""
         return self.conns.project.use()
@@ -418,9 +408,6 @@ class Project:
     def get_commits(self, **filters) -> List[Commit]:
         return self.data.get_commits(**filters)
 
-    def get_commit_stats(self, commit_ids: List[int]) -> dict:
-        return self.data.get_commit_stats(commit_ids)
-
     def get_undo_redo(self, author: str = None,
                       all_authors: bool = False) -> tuple[List[Commit], List[Commit]]:
         return self.data.get_undo_redo(author=author, all_authors=all_authors)
@@ -461,12 +448,6 @@ class Project:
     def get_sequence(self) -> int:
         return self.data.get_sequence()
 
-    def get_tag_counts(self, property_id: int | None = None) -> list[dict]:
-        return self.data.get_tag_counts(property_id)
-
-    def count_instances_per_folder(self) -> dict[int, int]:
-        return self.data.count_instances_per_folder()
-
     def get_file_path(self, content_id: int) -> str | None:
         return self.data.get_file_path(content_id)
 
@@ -489,9 +470,8 @@ class Project:
                             author: str = None, group: WriteGroup | None = None) -> Commit | None:
         return self.data.apply_delete_commit(source, commit, group_id, author, group)
 
-    def commit_changes(self, build, source: str = 'ui', author: str = None,
-                       group_id: int = None) -> Commit | None:
-        return self.data.commit_changes(build, source, author, group_id)
+    def commit(self, payload: dict, author: str = None) -> dict:
+        return self.data.commit(payload, author)
 
     def delete_instances(self, instance_ids: list[int], source: str = 'ui', author: str = None) -> dict:
         return self.data.delete_instances(instance_ids, source, author)
@@ -504,9 +484,6 @@ class Project:
 
     def delete_file_sources(self, source_ids: list[int], source: str = 'ui', author: str = None) -> dict:
         return self.data.delete_file_sources(source_ids, source, author)
-
-    def observe(self, files=None, folders=None) -> int | None:
-        return self.data.observe(files, folders)
 
     def set_commit_active(self, commit_id: int, active: bool):
         self.data.set_commit_active(commit_id, active)
@@ -536,14 +513,8 @@ class Project:
     def client_caught_up(self, client: str | None, sequence: int) -> None:
         self.erasure.client_caught_up(client, sequence)
 
-    def forget_client(self, client: str | None) -> None:
-        self.erasure.forget_client(client)
-
     def erase_seen_dead_cells(self) -> int:
         return self.erasure.erase_seen_dead_cells()
-
-    def run_data_action(self, kind: str, author: str = None) -> dict:
-        return self.data_actions.run(kind, author)
 
     # ------------------------------------------------------------------
     # media.db and vectors.db (`ProjectMedia`)
@@ -562,8 +533,8 @@ class Project:
     def add_image_type(self, image_type: ImageType) -> ImageType:
         return self.media.add_image_type(image_type)
 
-    def upsert_image_type(self, image_type: ImageType):
-        self.media.upsert_image_type(image_type)
+    def update_image_type(self, image_type: ImageType):
+        self.media.update_image_type(image_type)
 
     def delete_image_type(self, image_type_id: int):
         self.media.delete_image_type(image_type_id)
@@ -601,7 +572,7 @@ class Project:
         return self._media.get_image_atlases(**filters)
 
     def upsert_image_atlas(self, atlas: ImageAtlas):
-        self._media.upsert_image_atlas(atlas)
+        self.media.upsert_image_atlas(atlas)
 
     def get_vector_types(self, **filters) -> List[VectorType]:
         return self._vectors.get_vector_types(**filters)
@@ -614,6 +585,8 @@ class Project:
         self._vectors.upsert_vector_type(vector_type)
 
     def delete_vector_type(self, vector_type_id: int):
+        if not self.get_vector_types(id=vector_type_id):
+            raise NotFoundError('vector type', [vector_type_id])
         self._vectors.delete_vector_type(vector_type_id)
         self._trigger_vector_type_delete(vector_type_id)
 
@@ -651,6 +624,8 @@ class Project:
         self._vectors.upsert_map(map_)
 
     def delete_map(self, map_id: int):
+        if not self.get_maps(id=map_id):
+            raise NotFoundError('map', [map_id])
         self._vectors.delete_map(map_id)
 
     def get_tree(self, key: str) -> bytes | None:
@@ -758,7 +733,7 @@ class Project:
         if source.dtype == 'iiif':
             # no config: the reader uses the one the source has when the task runs
             return self.iiif_import_task(source.root_url)
-        return []
+        return None
 
     def add_task(self, task: Task, high_priority: bool = False) -> Task:
         return self.task_manager.add_task(task, high_priority=high_priority)

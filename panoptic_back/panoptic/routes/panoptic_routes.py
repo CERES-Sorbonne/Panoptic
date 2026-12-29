@@ -1,4 +1,4 @@
-"""Panoptic-level routes — project/plugin registry and filesystem helpers."""
+"""The routes of the application: users and their sessions, projects, plugins, the file explorer."""
 from __future__ import annotations
 
 import os
@@ -8,54 +8,32 @@ from importlib import metadata
 from sys import platform
 
 import anyio
-import msgspec
 import psutil
-from fastapi import APIRouter, BackgroundTasks, HTTPException
+from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
-from starlette.requests import Request
 from starlette.responses import FileResponse, Response
 
 from panoptic import __version__ as panoptic_version
-from panoptic.config import get_config, is_allowed_path
+from panoptic.config import get_config, require_allowed_path
+from panoptic.core.databases.panoptic.models import UserData
+from panoptic.core.databases.panoptic.panoptic_db import DEFAULT_USER_ID
 from panoptic.core.file_source.processing import IMAGE_EXTENSIONS
 from panoptic.core.plugin.plugin_installer import CudaTorchUpgradeError
 from panoptic.core.project.conversion import STATUS_OK, check_project
-from panoptic.routes.deps import get_panoptic, get_server, set_dependencies   # re-export
+from panoptic.routes.deps import (
+    Client, ClientSession, UserId, as_dict, get_panoptic, get_server, json_response,
+)
+from panoptic.routes.errors import bad_request
 
 panoptic_router = APIRouter()
 
 # ---------------------------------------------------------------------------
-# Helpers
+# Users. Who a request comes from is the session of its `connection_id` (`deps.UserId`)
 # ---------------------------------------------------------------------------
-
-def _json(obj) -> Response:
-    return Response(msgspec.json.encode(obj), media_type='application/json')
-
-
-def require_allowed_path(path: str) -> None:
-    if '\0' in path:
-        raise HTTPException(400, 'Not a path')
-    if not is_allowed_path(path):
-        raise HTTPException(403, f'{path} is outside the allowed data paths')
-
-
-# ---------------------------------------------------------------------------
-# Panoptic state — split into focused endpoints
-# ---------------------------------------------------------------------------
-
-@panoptic_router.get('/projects')
-def get_projects_route():
-    return _json(get_panoptic().get_projects_state())
-
-
-@panoptic_router.get('/plugins')
-def get_plugins_state_route():
-    return _json(get_panoptic().get_plugins())
-
 
 @panoptic_router.get('/users')
 def get_users_route():
-    return _json([msgspec.structs.asdict(u) for u in get_panoptic().get_users()])
+    return json_response([as_dict(u) for u in get_panoptic().get_users()])
 
 
 class UserCreateRequest(BaseModel):
@@ -65,57 +43,43 @@ class UserConnectRequest(BaseModel):
     user_id: str
 
 
+def _user(user_id: str):
+    user = next((u for u in get_panoptic().get_users() if u.id == user_id), None)
+    if user is None:
+        raise HTTPException(404, f'User {user_id!r} not found')
+    return user
+
+
 @panoptic_router.post('/users')
 async def create_user_route(req: UserCreateRequest):
-    try:
+    with bad_request():
         user = get_panoptic().create_user(req.name)
-    except ValueError as e:
-        raise HTTPException(400, str(e))
-    await get_server()._emit_update_users()
-    return _json(msgspec.structs.asdict(user))
+    await get_server().changed('users')
+    return json_response(as_dict(user))
 
 
 @panoptic_router.delete('/users/{user_id}')
 async def delete_user_route(user_id: str):
-    from panoptic.core.databases.panoptic.panoptic_db import DEFAULT_USER_ID
     if user_id == DEFAULT_USER_ID:
-        raise HTTPException(400, "Cannot delete the default user")
+        raise HTTPException(400, 'Cannot delete the default user')
+    _user(user_id)
     get_panoptic().delete_user(user_id)
-    await get_server()._emit_update_users()
-    return {}
+    await get_server().user_deleted(user_id)
+    return {'ok': True}
 
 
 @panoptic_router.post('/connect_user')
-async def connect_user_route(req: UserConnectRequest, request: Request):
-    connection_id = request.query_params.get('connection_id')
-    server = get_server()
-    user = next((u for u in get_panoptic().get_users() if u.id == req.user_id), None)
-    if not user:
-        raise HTTPException(404, "User not found")
-    state = server._connection_states.get(connection_id)
-    if state:
-        state.user = user
-    last_project = server._user_last_project.get(user.id)
-    known_ids = {p.id for p in get_panoptic().db.get_projects()}
-    if last_project and last_project in known_ids and (
-            state is None or last_project not in (state.connected_project, state.loading_project)):
-        await server._load_project(last_project, connection_id)
-    else:
-        await server._emit_connection_state(connection_id)
-    return {}
+async def connect_user_route(req: UserConnectRequest, session: Client):
+    """The client is this user from now on, on the project they had open last."""
+    await get_server().set_user(session, _user(req.user_id))
+    return {'ok': True}
 
 
 @panoptic_router.post('/disconnect_user')
-async def disconnect_user_route(request: Request):
-    connection_id = request.query_params.get('connection_id')
-    server = get_server()
-    from panoptic.core.databases.panoptic.panoptic_db import DEFAULT_USER_ID
-    default_user = next((u for u in get_panoptic().get_users() if u.id == DEFAULT_USER_ID), None)
-    state = server._connection_states.get(connection_id)
-    if state and default_user:
-        state.user = default_user
-    await server._emit_connection_state(connection_id)
-    return {}
+async def disconnect_user_route(session: Client):
+    """The client is the default user again, where it is."""
+    await get_server().set_user(session, get_server().default_user(), follow=False)
+    return {'ok': True}
 
 
 # ---------------------------------------------------------------------------
@@ -127,30 +91,27 @@ class UserDataRequest(BaseModel):
     data: object
 
 
-def _request_user_id(request: Request) -> str:
-    """Id of the user behind the request's connection, the default user otherwise."""
-    from panoptic.core.databases.panoptic.panoptic_db import DEFAULT_USER_ID
-    state = get_server()._connection_states.get(request.query_params.get('connection_id'))
-    return state.user.id if state and state.user else DEFAULT_USER_ID
-
-
 @panoptic_router.get('/user_data/{key:path}')
-def get_user_data_route(key: str, request: Request):
-    row = get_panoptic().db.get_user_data(_request_user_id(request), key)
-    return _json(row.data if row else None)
+def get_user_data_route(key: str, user_id: UserId):
+    row = get_panoptic().db.get_user_data(user_id, key)
+    return json_response(row.data if row else None)
 
 
 @panoptic_router.post('/user_data')
-def set_user_data_route(req: UserDataRequest, request: Request):
-    from panoptic.core.databases.panoptic.models import UserData
-    # null forgets the key
-    get_panoptic().db.set_user_data(UserData(user_id=_request_user_id(request), key=req.key, data=req.data))
+def set_user_data_route(req: UserDataRequest, user_id: UserId):
+    """Store a value under a key; null forgets the key."""
+    get_panoptic().db.set_user_data(UserData(user_id=user_id, key=req.key, data=req.data))
     return {'ok': True}
 
 
 # ---------------------------------------------------------------------------
-# Project management
+# Projects. Each write tells everyone: `changed`, store `projects`
 # ---------------------------------------------------------------------------
+
+@panoptic_router.get('/projects')
+def get_projects_route():
+    return json_response(get_panoptic().get_projects_state())
+
 
 class ProjectCreateRequest(BaseModel):
     name: str
@@ -168,90 +129,72 @@ class ProjectDeleteRequest(BaseModel):
     id: str
     delete_files: bool = False
 
-class ProjectLoadRequest(BaseModel):
-    id: str
-
-class ProjectCloseRequest(BaseModel):
+class ProjectIdRequest(BaseModel):
     id: str
 
 
 @panoptic_router.post('/create_project')
-async def create_project_route(req: ProjectCreateRequest, request: Request):
+async def create_project_route(req: ProjectCreateRequest, session: ClientSession):
+    """Create a project and open it for the client. `{id}`."""
     require_allowed_path(req.path)
-    connection_id = request.query_params.get('connection_id')
-    try:
+    with bad_request():
         key = await anyio.to_thread.run_sync(
-            lambda: get_panoptic().create_project(req.name, req.path)
-        )
-    except ValueError as e:
-        raise HTTPException(400, str(e))
-    await get_server()._load_project(key.id, connection_id)
-    return _json(get_panoptic().get_projects_state())
+            lambda: get_panoptic().create_project(req.name, req.path))
+        await get_server().load_project(key.id, session)
+    return {'id': key.id}
 
 
 @panoptic_router.post('/import_project')
-async def import_project_route(req: ProjectImportRequest, request: Request):
+async def import_project_route(req: ProjectImportRequest, session: ClientSession):
+    """Register the project of a folder and open it for the client, unless it is an outdated one:
+    it stays registered, to convert. `{id}`."""
     require_allowed_path(req.path)
-    connection_id = request.query_params.get('connection_id')
-    try:
-        key = await anyio.to_thread.run_sync(
-            lambda: get_panoptic().import_project(req.path)
-        )
-    except ValueError as e:
-        raise HTTPException(400, str(e))
-    # an outdated project stays registered and is offered for conversion on the home page
-    if check_project(key.path).status == STATUS_OK:
-        await get_server()._load_project(key.id, connection_id)
-    else:
-        await get_server()._emit_update_projects()
-    return _json(get_panoptic().get_projects_state())
+    with bad_request():
+        key = await anyio.to_thread.run_sync(lambda: get_panoptic().import_project(req.path))
+        if check_project(key.path).status == STATUS_OK:
+            await get_server().load_project(key.id, session)
+        else:
+            await get_server().changed('projects')
+    return {'id': key.id}
 
 
 @panoptic_router.post('/convert_project')
-async def convert_project_route(req: ProjectLoadRequest):
-    try:
+async def convert_project_route(req: ProjectIdRequest):
+    with bad_request():
         await anyio.to_thread.run_sync(lambda: get_panoptic().convert_project(req.id))
-    except ValueError as e:
-        raise HTTPException(400, str(e))
-    await get_server()._emit_update_projects()
-    return _json(get_panoptic().get_projects_state())
+    await get_server().changed('projects')
+    return {'ok': True}
 
 
 @panoptic_router.post('/load')
-async def load_project_route(req: ProjectLoadRequest, request: Request):
-    connection_id = request.query_params.get('connection_id')
-    try:
-        await get_server()._load_project(req.id, connection_id)
-    except ValueError as e:
-        raise HTTPException(400, str(e))
-    return _json(get_panoptic().get_projects_state())
+async def load_project_route(req: ProjectIdRequest, session: ClientSession):
+    """Open a project for the client, once it is open. Its steps are `project_progress` events."""
+    with bad_request():
+        await get_server().load_project(req.id, session)
+    return {'ok': True}
 
 
 @panoptic_router.post('/close')
-async def close_project_route(req: ProjectCloseRequest, request: Request):
-    connection_id = request.query_params.get('connection_id')
-    await get_server()._close_project(req.id, connection_id)
-    return _json(get_panoptic().get_projects_state())
+async def close_project_route(req: ProjectIdRequest, session: Client):
+    """Take the client off a project. It closes when nobody else is on it."""
+    await get_server().close_project(req.id, session)
+    return {'ok': True}
 
 
 @panoptic_router.post('/update_project')
-def update_project_route(req: ProjectUpdateRequest, background_tasks: BackgroundTasks):
-    try:
-        get_panoptic().update_project(req.id, name=req.name, excluded_plugins=req.excluded_plugins)
-    except ValueError as e:
-        raise HTTPException(400, str(e))
-    background_tasks.add_task(get_server()._emit_update_projects)
-    return _json(get_panoptic().get_projects_state())
+async def update_project_route(req: ProjectUpdateRequest):
+    with bad_request():
+        await anyio.to_thread.run_sync(lambda: get_panoptic().update_project(
+            req.id, name=req.name, excluded_plugins=req.excluded_plugins))
+    await get_server().changed('projects')
+    return {'ok': True}
 
 
 @panoptic_router.post('/delete_project')
-def delete_project_route(req: ProjectDeleteRequest, background_tasks: BackgroundTasks):
-    try:
-        get_panoptic().delete_project(req.id, delete_files=req.delete_files)
-    except ValueError as e:
-        raise HTTPException(404, str(e))
-    background_tasks.add_task(get_server()._emit_update_projects)
-    return _json(get_panoptic().get_projects_state())
+async def delete_project_route(req: ProjectDeleteRequest):
+    with bad_request():
+        await get_server().delete_project(req.id, delete_files=req.delete_files)
+    return {'ok': True}
 
 
 # ---------------------------------------------------------------------------
@@ -263,36 +206,41 @@ class AddPluginRequest(BaseModel):
     source: str
     source_type: str  # 'pip' | 'git' | 'path'
 
-class DeletePluginRequest(BaseModel):
+class PluginIdRequest(BaseModel):
     plugin_id: str
+
+
+@panoptic_router.get('/plugins')
+def get_plugins_route():
+    return json_response([as_dict(p) for p in get_panoptic().get_plugins()])
 
 
 @panoptic_router.post('/plugins')
 def add_plugin_route(req: AddPluginRequest):
-    try:
+    with bad_request():
         key = get_panoptic().add_plugin(req.name, req.source, req.source_type)
-    except ValueError as e:
-        raise HTTPException(400, str(e))
-    return _json(key)
+    get_server().changed_soon('plugins')
+    return json_response(as_dict(key))
 
 
 @panoptic_router.post('/plugin/update')
-def update_plugin_route(req: DeletePluginRequest):
+def update_plugin_route(req: PluginIdRequest):
     restart_required, cuda_torch_blocked = False, None
     try:
-        restart_required = get_panoptic().reinstall_plugin(req.plugin_id)
+        with bad_request():
+            restart_required = get_panoptic().reinstall_plugin(req.plugin_id)
     except CudaTorchUpgradeError as e:
         # an expected outcome the UI explains (translated), not a backend error
         cuda_torch_blocked = e.torch
-    except ValueError as e:
-        raise HTTPException(400, str(e))
-    return _json({'restart_required': restart_required, 'cuda_torch_blocked': cuda_torch_blocked})
+    get_server().changed_soon('plugins')
+    return {'restart_required': restart_required, 'cuda_torch_blocked': cuda_torch_blocked}
 
 
-@panoptic_router.delete('/plugins')
+@panoptic_router.delete('/plugins/{plugin_id}')
 def del_plugin_route(plugin_id: str):
     get_panoptic().delete_plugin(plugin_id)
-    return _json(get_panoptic().get_plugins())
+    get_server().changed_soon('plugins')
+    return {'ok': True}
 
 
 # ---------------------------------------------------------------------------

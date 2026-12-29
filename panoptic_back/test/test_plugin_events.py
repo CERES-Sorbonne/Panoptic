@@ -8,15 +8,13 @@ from enum import Enum
 from pathlib import Path
 
 import pytest
-from fastapi import FastAPI
-from fastapi.testclient import TestClient
 from pydantic import BaseModel
 
-from panoptic.core.databases.data.models import DeleteCommit
+from panoptic.core.databases.datadb.models import DeleteCommit
 from panoptic.core.databases.panoptic.models import PluginKey
 from panoptic.core.plugin.plugin import APlugin
 from panoptic.core.project.project import Project
-from panoptic.routes import project_routes
+from route_client import USER, ProjectClient
 
 IMAGES = Path(__file__).parent / 'data' / 'images'
 
@@ -56,18 +54,14 @@ def test_folder_delete_tells_the_deleted_folders(project, iface):
     root = _root(project)
     child = next(f for f in everything if f.parent == root.id)
 
-    app = FastAPI()
-    app.include_router(project_routes.project_router)
-    app.dependency_overrides[project_routes._dep] = lambda: project
-    r = TestClient(app).delete('/projects/p/folder', params={'folder_id': child.id})
-    assert r.status_code == 200, r.text
+    ProjectClient(project).commit(delete={'folders': [child.id]})
     _wait_events(project)
     assert got == [([child], [f for f in everything if f.id != child.id])]
 
     # its undo and redo tell nothing
-    project.undo()
-    project.redo()
-    project.undo()
+    project.undo(USER)
+    project.redo(USER)
+    project.undo(USER)
     _wait_events(project)
     assert len(got) == 1
 

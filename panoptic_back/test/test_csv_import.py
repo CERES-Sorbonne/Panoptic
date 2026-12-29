@@ -1,16 +1,14 @@
-"""CSV import: cell formats, one session per user, the errors of the routes."""
+"""CSV import: cell formats, `POST /uploads` and the jobs that read an upload, their refusals."""
 import csv
 import shutil
 from pathlib import Path
 
 import pytest
-from fastapi import FastAPI
-from fastapi.testclient import TestClient
 
 from panoptic.core.importer.importer import _PARSERS
 from panoptic.core.importer.tag_cells import join_tags, single_tag, split_tags
 from panoptic.core.project.project import Project
-from panoptic.routes import project_routes
+from route_client import ProjectClient
 
 IMAGE = next((Path(__file__).parent / 'data' / 'images').rglob('number_1.png'))
 
@@ -29,19 +27,26 @@ def project(tmp_path):
 
 @pytest.fixture
 def client(project):
-    app = FastAPI()
-    app.include_router(project_routes.project_router)
-    app.dependency_overrides[project_routes._dep] = lambda: project
-    return TestClient(app)
+    return ProjectClient(project)
 
 
-def upload(client, text, user=None, route='upload', **data):
-    return client.post(f'/projects/p/import/{route}', params={'user_id': user} if user else {},
-                       files={'file': ('x.csv', text.encode(), 'text/csv')}, data=data)
+def upload(client, text) -> dict:
+    return client.ok('POST', '/uploads', files={'file': ('x.csv', text.encode(), 'text/csv')})
 
 
-def step(client, name, user=None, **body):
-    return client.post(f'/projects/p/import/{name}', params={'user_id': user} if user else {}, json=body)
+def load(client, text, **inputs):
+    """Upload, check and import a CSV whose rows are all found."""
+    up = upload(client, text)
+    assert not up['errors']
+    inputs = {'upload_id': up['upload_id'], **inputs}
+    assert client.run('import.check', {**inputs, 'relative': True})['value']['missing_rows'] == []
+    start(client, 'import.csv', inputs)
+
+
+def start(client, action, inputs, status=200) -> dict:
+    r = client.post('/jobs', json={'action': action, 'wait_ms': 30_000, 'context': {'ui_inputs': inputs}})
+    assert r.status_code == status, r.text
+    return r.json().get('job')
 
 
 def value(project, name):
@@ -89,55 +94,57 @@ def test_tag_cells_written_by_hand():
 def test_import_of_the_cell_formats(project, client):
     text = ('path;n[number];one[tag];many[multi_tags]\n'
             'a.png;12,5;Paris, France;"""Paris, France"",Lyon"\n')
-    assert not upload(client, text).json()['errors']
-    assert step(client, 'parse', relative=True).json()['missing_rows'] == []
-    assert step(client, 'confirm').status_code == 200
-    for task in project.actions.jobs():
-        task.wait()
+    load(client, text)
     assert value(project, 'n') == [12.5]
     assert value(project, 'one') == ['Paris, France']
     assert value(project, 'many') == ['Lyon', 'Paris, France']
 
 
-def test_each_user_has_an_import_session(project, client):
-    upload(client, 'path;mine[text]\na.png;A\n', user='ann')
-    upload(client, 'path;yours[text]\na.png;B\n', user='bob')
-    for user in ('ann', 'bob'):
-        assert step(client, 'parse', user=user, relative=True).json()['missing_rows'] == []
-        assert step(client, 'confirm', user=user).status_code == 200
-    for task in project.actions.jobs():
-        task.wait()
-    assert value(project, 'mine') == ['A'] and value(project, 'yours') == ['B']
+def test_uploads_do_not_mix(project):
+    """Two users, and two tabs of one of them: each import reads the file it names."""
+    ann, bob = ProjectClient(project, user='ann'), ProjectClient(project, user='bob')
+    sent = [(client, upload(client, f'path;{name}[text]\na.png;{name}\n')['upload_id'])
+            for client, name in ((ann, 'one'), (ann, 'two'), (bob, 'three'))]
+    assert len({i for _client, i in sent}) == 3
+    for client, upload_id in sent:
+        client.run('import.check', {'upload_id': upload_id, 'relative': True})
+    for client, upload_id in sent:
+        start(client, 'import.csv', {'upload_id': upload_id})
+    assert [value(project, name) for name in ('one', 'two', 'three')] == [['one'], ['two'], ['three']]
     assert not list((project.folder / 'imports').rglob('*.csv'))
+    # each user undoes their own import
+    bob.ok('POST', '/undo')
+    assert 'three' not in {p.name for p in project.get_properties()} and value(project, 'two') == ['two']
 
 
-def test_import_steps_out_of_order_are_400(client):
-    assert step(client, 'parse').status_code == 400
-    assert step(client, 'confirm').status_code == 400
-    upload(client, 'path;t[text]\na.png;A\n', user='ann')
-    assert step(client, 'parse').status_code == 400              # another user's upload
-    assert step(client, 'confirm', user='ann').status_code == 400   # not checked yet
-    upload(client, 'no key;t[text]\na.png;A\n', user='ann')
-    assert step(client, 'parse', user='ann').status_code == 400
-    upload(client, 'path;t[text]\na.png;A\n', user='ann')
-    assert step(client, 'parse', user='ann', relative=True).status_code == 200
-    assert step(client, 'confirm', user='ann').status_code == 200
-    assert step(client, 'confirm', user='ann').status_code == 400   # already taken
+def test_import_steps_out_of_order_are_refused(project):
+    ann, bob = ProjectClient(project, user='ann'), ProjectClient(project, user='bob')
+    start(ann, 'import.csv', {'upload_id': 'none'}, 404)
+    inputs = {'upload_id': upload(ann, 'path;t[text]\na.png;A\n')['upload_id']}
+    start(bob, 'import.csv', inputs, 404)              # another user's upload
+    assert start(bob, 'import.check', inputs)['error']['name'] == 'NotFoundError'
+    start(ann, 'import.csv', inputs, 400)              # not checked yet
+    ann.run('import.check', {**inputs, 'relative': True})
+    start(ann, 'import.csv', inputs)
+    start(ann, 'import.csv', inputs, 404)              # already taken
+    up = upload(ann, 'no key;t[text]\na.png;A\n')
+    assert up['errors'] and start(ann, 'import.check', {'upload_id': up['upload_id']})['status'] == 'failed'
 
 
 def test_import_tags(project, client):
-    upload(client, 'path;place[multi_tags]\na.png;x\n')
-    step(client, 'parse', relative=True)
-    step(client, 'confirm')
-    for task in project.actions.jobs():
-        task.wait()
-    pid = next(p for p in project.get_properties() if p.name == 'place').id
-    text = 'Paris, France;3;\nLyon;;"""Paris, France"""\nNice;;\n'
-    assert upload(client, text, route='tags', property_id=pid).status_code == 200
+    pid = client.new_property('place', 'sha1', 'multi_tags')
+    client.new_tags(pid, 'Nice')
+    text = 'Paris, France;3;\nLyon;;"""Paris, France"""\nNice;;Lyon\n'
+    done = client.run('import.tags', {'upload_id': upload(client, text)['upload_id'], 'property_id': pid})['value']
     tags = {t.value: t for t in project.get_tags() if t.list_id == pid}
+    assert sorted(done['ids']['tags'].values()) == sorted(tags[n].id for n in ('Lyon', 'Paris, France'))
     assert tags['Lyon'].parents == [tags['Paris, France'].id] and tags['Paris, France'].color == 3
-    assert all(0 <= t.color <= 11 for t in tags.values())
-    assert upload(client, text, route='tags', property_id=99999).status_code == 400
+    assert tags['Nice'].parents == [tags['Lyon'].id]
+    assert all(0 <= t.color <= 11 or t.value == 'Nice' for t in tags.values())
+    client.ok('POST', '/undo')
+    assert [t.value for t in project.get_tags()] == ['Nice']
+    job = start(client, 'import.tags', {'upload_id': upload(client, text)['upload_id'], 'property_id': 99999})
+    assert (job['status'], job['error']['name']) == ('failed', 'NotFoundError')
 
 
 def test_exported_tags_with_commas_come_back(project, client):
@@ -145,14 +152,7 @@ def test_exported_tags_with_commas_come_back(project, client):
     names = ['Lyon', 'Paris, France', 'the "old" one']
     cell = '"' + join_tags(names).replace('"', '""') + '"'
 
-    def load(prop):
-        assert upload(client, f'path;{prop}[multi_tags]\na.png;{cell}\n').status_code == 200
-        assert step(client, 'parse', relative=True).json()['missing_rows'] == []
-        assert step(client, 'confirm').status_code == 200
-        for task in project.actions.jobs():
-            task.wait()
-
-    load('place')
+    load(client, f'path;place[multi_tags]\na.png;{cell}\n')
     prop = next(p for p in project.get_properties() if p.name == 'place')
     folder = project.exporter.export_data(str(project.folder), 'tags', properties=[prop.id], level='file')
     with open(Path(folder) / 'data.csv', encoding='utf-8', newline='') as f:
@@ -160,5 +160,5 @@ def test_exported_tags_with_commas_come_back(project, client):
     assert split_tags(rows[1][-1]) == split_tags(join_tags(names)) == names
 
     cell = '"' + rows[1][-1].replace('"', '""') + '"'
-    load('again')
+    load(client, f'path;again[multi_tags]\na.png;{cell}\n')
     assert value(project, 'again') == value(project, 'place') == sorted(names)

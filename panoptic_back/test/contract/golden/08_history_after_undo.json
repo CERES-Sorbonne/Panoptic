@@ -14,6 +14,42 @@
     "undo": [
       {
         "author": "default",
+        "id": 2,
+        "own": true,
+        "source": "import",
+        "tags": 0,
+        "timestamp": "<volatile>",
+        "values": 0
+      },
+      {
+        "author": "default",
+        "id": 3,
+        "own": true,
+        "source": "import",
+        "tags": 0,
+        "timestamp": "<volatile>",
+        "values": 0
+      },
+      {
+        "author": "default",
+        "id": 4,
+        "own": true,
+        "source": "sync_status",
+        "tags": 0,
+        "timestamp": "<volatile>",
+        "values": 0
+      },
+      {
+        "author": "default",
+        "id": 5,
+        "own": true,
+        "source": "import",
+        "tags": 0,
+        "timestamp": "<volatile>",
+        "values": 0
+      },
+      {
+        "author": "default",
         "id": 6,
         "own": true,
         "source": "ui",

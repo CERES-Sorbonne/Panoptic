@@ -123,15 +123,3 @@ class TaskState(BaseModel):
 
     def to_dict(self) -> dict:
         return self.model_dump(mode='json')
-
-
-class ProjectSettings(BaseModel):
-    image_small_size: int = 128
-    image_medium_size: int = 256
-    image_large_size: int = 1024
-
-    save_image_small: bool = True
-    save_image_medium: bool = True
-    save_image_large: bool = False
-
-    save_file_raw: bool = False

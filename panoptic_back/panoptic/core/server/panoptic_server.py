@@ -1,28 +1,27 @@
 """PanopticServer — owns the Socket.IO server and all async wiring.
 
 Responsibilities:
-- Socket.IO event registration (connect, disconnect, load_project, close_project)
-- Connection-state tracking: sid → connection_id → project_id
-- data.db changes of each loaded project (its `DataFollower`) → socket db_update
-- sync→async callback bridge for task updates
-- Broadcasts: update_projects, update_plugins, update_users, connection_state, commits, tasks,
-  project_progress (the steps of a project open or close, sent to every client)
-- Opens and closes of one project run one at a time; clients asking for a project that is
+- sessions: who each client is and its project (`sessions.py`)
+- the events: `changed` (a store has something new, below), `connection_state`, `jobs`, `notifs`,
+  `project_progress` (the steps of a project open or close, sent to every client), and the two of
+  the legacy migration
+- opens and closes of one project run one at a time; clients asking for a project that is
   already opening wait for that same open
+
+`changed` is `{project_id, store}`: the client reads the store again. Stores of a project, told to
+its clients: `data` (data.db; with `sequence`, `reset`, `rewritten`: ask `/delta`), `vectors` (vector
+types, vectors, maps), `media` (image types, atlas), `plugins` (its plugins and their actions),
+`settings` (what every user of the project shares). Of the application, `project_id` null, told to
+everyone: `projects`, `plugins`, `users`.
 """
 
 import asyncio
-import hashlib
 import logging
 import threading
 import time
-from dataclasses import dataclass
-from datetime import datetime
-from typing import Callable, Optional
+from typing import Callable
 
 import anyio
-import msgspec
-
 import socketio
 
 from panoptic.core.databases.panoptic.models import User
@@ -32,50 +31,27 @@ from panoptic.models.models import TaskState
 from panoptic.core.panoptic.panoptic import Panoptic
 from panoptic.core.project.load_progress import LoadProgress
 from panoptic.config import get_config
+from panoptic_datadb.errors import NotFoundError
 from panoptic.core.plugin.plugin_watcher import PluginWatcher
-
-
-# ---------------------------------------------------------------------------
-# Connection state
-# ---------------------------------------------------------------------------
-
-@dataclass
-class ConnectionState:
-    connection_id: str
-    user: User
-    connected_project: Optional[str] = None
-    loading_project: Optional[str] = None     # asked for, still opening
-    connected_at: Optional[datetime] = None
-
-    def __post_init__(self):
-        if self.connected_at is None:
-            self.connected_at = datetime.now()
-
-    def to_dict(self) -> dict:
-        return {
-            'connection_id': self.connection_id,
-            'user': {'id': self.user.id, 'name': self.user.name},
-            'connected_project': self.connected_project,
-            'loading_project': self.loading_project,
-        }
+from panoptic.core.server.sessions import Session, Sessions
 
 
 # ---------------------------------------------------------------------------
 # PanopticServer
 # ---------------------------------------------------------------------------
 
+#: seconds between two looks at the jobs of a project nobody is on
+IDLE_CHECK = 5.0
+
+
 class PanopticServer:
     def __init__(self, panoptic: Panoptic, sio: socketio.AsyncServer):
         self._panoptic = panoptic
         self._sio      = sio
 
-        # Connection state
-        self._sid_to_connection_id:   dict[str, str]             = {}
-        self._connection_id_to_sids:  dict[str, list[str]]       = {}
-        self._connection_states:      dict[str, ConnectionState] = {}
-        self._connect_id_counter = 0
+        self.sessions = Sessions()
 
-        # the unsubscribe call of each loaded project's db_update bridge (id → call)
+        # the unsubscribe call of each loaded project's `changed` bridge (id → call)
         self._follower_unsubs: dict[str, Callable[[], None]] = {}
 
         # PluginWatcher per loaded project (only active with watch_plugins)
@@ -90,6 +66,10 @@ class PanopticServer:
 
         # Last known project per user (user_id → project_id), in-memory only
         self._user_last_project: dict[str, str | None] = {}
+
+        # Ends of sessions left without a socket (session id → task)
+        self._releases: dict[str, asyncio.Task] = {}
+        self._background: set[asyncio.Task] = set()   # kept until they end, stopped at shutdown
 
         # asyncio loop — set in on_startup()
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -152,7 +132,7 @@ class PanopticServer:
             async def _emit() -> None:
                 await self._sio.emit('legacy_migration_state', payload)
                 if payload['status'] == 'done':
-                    await self._emit_update_projects()
+                    await self.changed('projects')
                 if finished:
                     await self._emit_legacy_projects()
 
@@ -164,8 +144,10 @@ class PanopticServer:
         return on_state
 
     async def shutdown(self) -> None:
-        """Tear down all watchers and db_update bridges before the process exits, then
+        """Tear down all watchers and bridges before the process exits, then
         checkpoint each data.db so SQLite leaves no -wal/-shm files behind."""
+        for task in list(self._background):
+            task.cancel()
         for id_ in set(self._follower_unsubs) | set(self._plugin_watchers):
             self._unfollow(id_)
             await self._detach_plugin_watcher(id_)
@@ -188,78 +170,86 @@ class PanopticServer:
 
         @sio.event
         async def connect(sid, environ, auth):
-            client_connection_id = (auth or {}).get('connection_id')
-            connection_id = client_connection_id or self._next_connection_id()
-
-            if connection_id not in self._connection_states:
-                default_user = self._get_default_user()
-                self._connection_states[connection_id] = ConnectionState(
-                    connection_id=connection_id,
-                    user=default_user,
-                )
-
-            self._sid_to_connection_id[sid] = connection_id
-            self._connection_id_to_sids.setdefault(connection_id, []).append(sid)
-
-            logging.info(f"connect sid={sid} connection_id={connection_id}")
-            await self._emit_update_projects(sids=[sid])
-            await self._emit_update_plugins(sids=[sid])
-            await self._emit_update_users(sids=[sid])
-
-            # Restore last project for this user if one is remembered
-            state = self._connection_states[connection_id]
-            last_project = self._user_last_project.get(state.user.id)
-            known_ids = {p.id for p in self._panoptic.db.get_projects()}
-            if (last_project and last_project in known_ids and state.connected_project is None
-                    and state.loading_project is None):
-                try:
-                    await self._load_project(last_project, connection_id)
-                except Exception:
-                    logging.exception(f"auto-restore project {last_project!r} failed")
-                    await self._emit_connection_state(connection_id)
-            else:
-                await self._emit_connection_state(connection_id)
+            session, new = self.sessions.connect(sid, (auth or {}).get('connection_id'), self.default_user())
+            release = self._releases.pop(session.id, None)
+            if release is not None:
+                release.cancel()
+            logging.info(f"connect sid={sid} connection_id={session.id}")
+            # back after its project was released, or a new client of a user who had one open
+            project = session.resume or (self._user_last_project.get(session.user.id) if new else None)
+            await self.resume(session, project)
 
         @sio.event
         async def disconnect(sid):
-            connection_id = self._sid_to_connection_id.pop(sid, None)
-            if connection_id is None:
-                return
+            session = self.sessions.disconnect(sid)
+            logging.info(f"disconnect sid={sid}")
+            if session is not None and session.on_any():
+                self._releases[session.id] = self._spawn(self._release_later(session))
 
-            sids = self._connection_id_to_sids.get(connection_id, [])
+    def _spawn(self, coro) -> asyncio.Task:
+        task = asyncio.ensure_future(coro)
+        self._background.add(task)
+        task.add_done_callback(self._background.discard)
+        return task
+
+    # ------------------------------------------------------------------
+    # Sessions
+    # ------------------------------------------------------------------
+
+    def default_user(self) -> User:
+        users = self._panoptic.get_users()
+        return next((u for u in users if u.id == DEFAULT_USER_ID), users[0])
+
+    async def resume(self, session: Session, project_id: str | None) -> None:
+        """Open `project_id` for a session on no project, when it still exists. The client is
+        told where it is in any case."""
+        session.resume = None
+        if project_id and not session.on_any() and self._project_name(project_id) is not None:
             try:
-                sids.remove(sid)
-            except ValueError:
-                pass
-
-            if not sids:
-                self._connection_id_to_sids.pop(connection_id, None)
-                self._connection_states.pop(connection_id, None)
-                # its floor no longer holds dead cells back (layout §7 readers rule 4)
-                for project in list(self._panoptic._loaded_projects.values()):
-                    project.forget_client(connection_id)
-                logging.info(f"connection {connection_id} fully disconnected")
-            else:
-                logging.info(f"disconnect sid={sid}, {len(sids)} sids remain for {connection_id}")
-
-        @sio.event
-        async def load_project(sid, data: dict):
-            id_ = data.get('id')
-            connection_id = self._sid_to_connection_id.get(sid)
-            if not id_ or not connection_id:
+                await self.load_project(project_id, session)
                 return
-            try:
-                await self._load_project(id_, connection_id)
-            except Exception as e:
-                logging.exception(f"load_project failed for id={id_!r}: {e}")
+            except Exception:
+                logging.exception(f"opening project {project_id!r} again failed")
+        await self._emit_connection_state(session)
 
-        @sio.event
-        async def close_project(sid, data: dict):
-            id_ = data.get('id')
-            connection_id = self._sid_to_connection_id.get(sid)
-            if not id_ or not connection_id:
+    async def set_user(self, session: Session, user: User, follow: bool = True) -> None:
+        """The session is `user`'s from now on. `follow`: on the project they had open last."""
+        session.user = user
+        last = self._user_last_project.get(user.id) if follow else None
+        if last and not session.on(last) and self._project_name(last) is not None:
+            await self.load_project(last, session)
+        else:
+            await self._emit_connection_state(session)
+
+    async def user_deleted(self, user_id: str) -> None:
+        """The sessions of a deleted user are the default user's."""
+        self._user_last_project.pop(user_id, None)
+        for session in self.sessions:
+            if session.user.id == user_id:
+                session.user = self.default_user()
+                await self._emit_connection_state(session)
+        await self.changed('users')
+
+    async def _release_later(self, session: Session) -> None:
+        """Take a session off its project when no socket of it comes back soon enough."""
+        await asyncio.sleep(get_config().idle_close_seconds)
+        self._releases.pop(session.id, None)
+        id_ = session.project or session.loading
+        if id_ is not None:
+            logging.info(f"session {session.id} left project {id_!r}")
+            session.project = session.loading = None
+            session.resume = id_
+            await self._close_when_idle(id_)
+
+    async def _close_when_idle(self, id_: str) -> None:
+        """Close a project nobody asked to close, when no session is on it and once its jobs are
+        over: its users left them working."""
+        while not self.sessions.on(id_):
+            project = self._panoptic.get_project(id_)
+            if project is None or not project.task_manager.busy():
+                await self._close_if_unused(id_)
                 return
-            await self._close_project(id_, connection_id)
+            await asyncio.sleep(IDLE_CHECK)
 
     # ------------------------------------------------------------------
     # Project wiring
@@ -282,14 +272,13 @@ class PanopticServer:
 
         return on_change
 
-    async def _load_project(self, id_: str, connection_id: str) -> None:
-        """Open project `id_` for the connection. The connection is told at once that it is
-        loading (`connection_state.loading_project`), then follows the open's steps
-        (`project_progress`). Raises when the open fails."""
-        state = self._connection_states.get(connection_id)
-        if state:
-            state.loading_project = id_
-            await self._emit_connection_state(connection_id)
+    async def load_project(self, id_: str, session: Session | None) -> None:
+        """Open project `id_` for the session (None: for a script, on no session). The client is
+        told at once that it is loading (`connection_state.loading_project`), then follows the
+        open's steps (`project_progress`). Raises when the open fails."""
+        if session:
+            session.loading = id_
+            await self._emit_connection_state(session)
 
         task = self._opening.get(id_)
         if task is None:
@@ -297,25 +286,26 @@ class PanopticServer:
             self._opening[id_] = task
         elif id_ in self._open_progress:
             # joining an open in flight: catch up with its steps
-            sids = self._connection_id_to_sids.get(connection_id) or []
-            if sids:
-                await self._sio.emit('project_progress', self._open_progress[id_].snapshot(), to=sids)
+            if session and session.sids:
+                await self._sio.emit('project_progress', self._open_progress[id_].snapshot(), to=session.sids)
 
         try:
             await asyncio.shield(task)
         except Exception:
-            if state and state.loading_project == id_:
-                state.loading_project = None
-                await self._emit_connection_state(connection_id)
+            if session and session.loading == id_:
+                session.loading = None
+                await self._emit_connection_state(session)
             raise
 
-        # the connection may have left the loading screen (close_project) meanwhile
-        if state and state.loading_project == id_:
-            state.loading_project = None
-            state.connected_project = id_
-            self._user_last_project[state.user.id] = id_
-            await self._emit_connection_state(connection_id)
-        await self._emit_update_projects()
+        # the client may have left the loading screen (close_project) meanwhile
+        if session and session.loading == id_:
+            left = session.project if session.project != id_ else None
+            session.loading, session.project = None, id_
+            self._user_last_project[session.user.id] = id_
+            await self._emit_connection_state(session)
+            if left is not None:   # it went straight from one project to another
+                self._spawn(self._close_when_idle(left))
+        await self.changed('projects')
 
     async def _open_project(self, id_: str):
         """The one open in flight for `id_`: after any close of it, with its progress."""
@@ -349,31 +339,33 @@ class PanopticServer:
             self._open_progress.pop(id_, None)
 
     def _wire_project(self, id_: str, project) -> None:
-        """Bridge the project's task, notification and plugin events to the clients (once)."""
+        """Bridge the project's task, notification and plugin events to the clients (once), and
+        tell it which clients it has: only these hold its dead cells back (layout §7 readers
+        rule 4)."""
+        project.delta_floor.live = lambda: {s.id for s in self.sessions.on(id_)}
         if project.task_manager._on_update is None:
             project.task_manager._on_update = self._make_task_callback(id_, project)
         if project._on_plugins_changed is None:
-            project._on_plugins_changed = self._make_plugins_callback(id_)
+            project._on_plugins_changed = lambda: self.changed_soon('plugins', id_)
+        if project.media.on_changed is None:
+            project.media.on_changed = lambda: self.changed_soon('media', id_)
         if project._on_notifs is None:
             project._on_notifs = self._make_notifs_callback(id_)
 
-    async def _close_project(self, id_: str, connection_id: str) -> None:
-        """Take the connection off project `id_` at once (also when it is still loading it),
-        then close the project when no other connection uses it, with its progress."""
-        state = self._connection_states.get(connection_id)
-        if state:
-            if state.connected_project == id_:
-                state.connected_project = None
-            if state.loading_project == id_:
-                state.loading_project = None
-            self._user_last_project[state.user.id] = None
-        await self._emit_connection_state(connection_id)
+    async def close_project(self, id_: str, session: Session) -> None:
+        """Take the session off project `id_` at once (also when it is still loading it), then
+        close the project when no other session uses it."""
+        if session.project == id_:
+            session.project = None
+        if session.loading == id_:
+            session.loading = None
+        self._user_last_project[session.user.id] = session.resume = None
+        await self._emit_connection_state(session)
+        await self._close_if_unused(id_)
 
-        def in_use(loading_too: bool) -> bool:
-            return any(s.connected_project == id_ or (loading_too and s.loading_project == id_)
-                       for s in self._connection_states.values())
-
-        if in_use(loading_too=True):
+    async def _close_if_unused(self, id_: str) -> None:
+        """Close project `id_`, with its progress, when no session is on it or opening it."""
+        if self.sessions.on(id_) or self._panoptic.get_project(id_) is None and id_ not in self._opening:
             return
         progress = LoadProgress(id_, self._project_name(id_), on_change=self._progress_emitter(),
                                 kind='close')
@@ -384,7 +376,7 @@ class PanopticServer:
                 progress.step('wait_open')
             async with lock:
                 # an open that held the lock may have connected someone meanwhile
-                if in_use(loading_too=False):
+                if any(s.project == id_ for s in self.sessions):
                     progress.done()
                     return
                 progress.step('watchers')
@@ -396,16 +388,38 @@ class PanopticServer:
         except Exception as e:
             logging.exception(f"closing project {id_!r} failed")
             progress.fail(str(e) or type(e).__name__)
-        await self._emit_update_projects()
+        await self.changed('projects')
+
+    async def delete_project(self, id_: str, delete_files: bool = False) -> None:
+        """Unregister project `id_`: every session on it is taken off and told, then it is
+        closed and deleted. Raises `NotFoundError` for an unknown one."""
+        if self._project_name(id_) is None:
+            raise NotFoundError('project', [id_])
+        async with self._project_lock(id_):   # after an open or a close of it
+            for session in self.sessions:
+                if session.resume == id_:
+                    session.resume = None
+                if session.on(id_):
+                    session.project = session.loading = None
+                    await self._emit_connection_state(session)
+            self._user_last_project = {u: p for u, p in self._user_last_project.items() if p != id_}
+            self._unfollow(id_)
+            await self._detach_plugin_watcher(id_)
+            try:
+                await anyio.to_thread.run_sync(
+                    lambda: self._panoptic.delete_project(id_, delete_files=delete_files))
+            finally:   # it is unregistered even when its files cannot be deleted
+                await self.changed('projects')
 
     # ------------------------------------------------------------------
     # Watcher management
     # ------------------------------------------------------------------
 
     def _follow(self, id_: str, project) -> None:
-        """Send db_update to the project's clients on each change its follower sees."""
-        unsub_data = project.follower.subscribe(self._make_data_change_callback(id_))
-        unsub_vectors = project.vectors_follower.subscribe(self._make_vectors_change_callback(id_, project))
+        """Tell the project's clients each change of data.db and vectors.db, whoever wrote it."""
+        unsub_data = project.follower.subscribe(lambda change: self.changed_soon(
+            'data', id_, sequence=change.sequence, reset=change.reset, rewritten=change.rewritten))
+        unsub_vectors = project.vectors_follower.subscribe(lambda _change: self.changed_soon('vectors', id_))
 
         def unsubscribe() -> None:
             unsub_data()
@@ -440,38 +454,26 @@ class PanopticServer:
                 pass
 
     # ------------------------------------------------------------------
-    # Async broadcast helpers
+    # Events
     # ------------------------------------------------------------------
 
-    async def _broadcast_update(self, id_: str, change) -> None:
-        sids = self._get_project_sids(id_)
-        if not sids:
-            return
-        await self._sio.emit('db_update', {'project_id': id_, 'sequence': change.sequence,
-                                           'reset': change.reset, 'rewritten': change.rewritten},
-                             to=sids)
+    async def changed(self, store: str, project_id: str | None = None, **more) -> None:
+        """Tell the clients that `store` changed: those of the project, else everyone."""
+        sids = None
+        if project_id is not None:
+            sids = self.sessions.sids_on(project_id)
+            if not sids:
+                return
+        await self._sio.emit('changed', {'project_id': project_id, 'store': store, **more}, to=sids)
 
-    async def _emit_update_projects(self, sids: list[str] = None) -> None:
-        await self._sio.emit('update_projects', to=sids)
+    def changed_soon(self, store: str, project_id: str | None = None, **more) -> None:
+        """`changed`, from any thread. Events leave in the order of the calls."""
+        self._loop.call_soon_threadsafe(
+            lambda: asyncio.ensure_future(self.changed(store, project_id, **more)))
 
-    async def _emit_update_plugins(self, sids: list[str] = None) -> None:
-        await self._sio.emit('update_plugins', to=sids)
-
-    async def _emit_update_users(self, sids: list[str] = None) -> None:
-        await self._sio.emit('update_users', to=sids)
-
-    async def _emit_connection_state(self, connection_id: str) -> None:
-        state = self._connection_states.get(connection_id)
-        if state is None:
-            return
-        sids = self._connection_id_to_sids.get(connection_id)
-        if not sids:
-            return
-        await self._sio.emit('connection_state', state.to_dict(), to=sids)
-
-    def _get_default_user(self) -> User:
-        users = self._panoptic.get_users()
-        return next((u for u in users if u.id == DEFAULT_USER_ID), users[0])
+    async def _emit_connection_state(self, session: Session) -> None:
+        if session.sids:
+            await self._sio.emit('connection_state', session.view(), to=session.sids)
 
     # ------------------------------------------------------------------
     # Task callback bridge  (sync thread → async event loop)
@@ -484,8 +486,6 @@ class PanopticServer:
         when the interval ends, so the UI always ends up with the latest states.
         States with no running task bypass the throttle.
         """
-        import time as _time
-
         loop   = self._loop
         sio    = self._sio
         server = self
@@ -493,59 +493,32 @@ class PanopticServer:
         _INTERVAL  = 0.25          # seconds between emissions
         _last: list[float] = [0.0]
         _flush_scheduled: list[bool] = [False]
-        _plugins_info_sent: set[str] = set()  # task IDs that already triggered plugins_info
-        _atlas_sent: set[str] = set()         # task IDs that already triggered atlas event
 
-        def send(states: list[TaskState]) -> None:
-            _last[0] = _time.monotonic()
+        def send() -> None:
+            _last[0] = time.monotonic()
 
-            # Only fire plugins_info once per LoadPluginTask instance (stale finished
-            # tasks stay in get_states(), so we must deduplicate by task ID).
-            new_plugin_done = [
-                s for s in states
-                if s.key == 'LoadPluginTask' and s.finished and s.id not in _plugins_info_sent
-            ]
-            plugin_task_finished = bool(new_plugin_done)
-            _plugins_info_sent.update(s.id for s in new_plugin_done)
-
-            new_atlas_done = [
-                s for s in states
-                if s.key == 'GenerateAtlasTask' and s.finished and s.id not in _atlas_sent
-            ]
-            atlas_task_finished = bool(new_atlas_done)
-            _atlas_sent.update(s.id for s in new_atlas_done)
-
-            payload = {
-                'project_id': id_,
-                'tasks': [s.model_dump(mode='json') for s in states],
-            }
             jobs = {
                 'project_id': id_,
                 'jobs': [job_view(t) for t in project.task_manager.get_tasks() if t.job.listed],
             }
 
             async def _emit() -> None:
-                sids = server._get_project_sids(id_)
+                sids = server.sessions.sids_on(id_)
                 if sids:
-                    await sio.emit('tasks', payload, to=sids)
                     await sio.emit('jobs', jobs, to=sids)
-                    if plugin_task_finished:
-                        await sio.emit('plugins_info', {'project_id': id_}, to=sids)
-                    if atlas_task_finished:
-                        await sio.emit('atlas', {'project_id': id_}, to=sids)
 
             loop.call_soon_threadsafe(lambda: asyncio.ensure_future(_emit()))
 
         def flush() -> None:
             """Runs on the event loop at the end of a throttled interval."""
             _flush_scheduled[0] = False
-            send(project.task_manager.get_states())
+            send()
 
         def on_update(states: list[TaskState]) -> None:
-            elapsed = _time.monotonic() - _last[0]
+            elapsed = time.monotonic() - _last[0]
             terminal = not any(s.running for s in states)
             if terminal or elapsed >= _INTERVAL:
-                send(states)
+                send()
                 return
             if not _flush_scheduled[0]:
                 _flush_scheduled[0] = True
@@ -564,68 +537,9 @@ class PanopticServer:
                        for n in notifs]
 
             async def _emit() -> None:
-                sids = self._get_project_sids(id_)
+                sids = self.sessions.sids_on(id_)
                 if sids:
                     await sio.emit('notifs', payload, to=sids)
             loop.call_soon_threadsafe(lambda: asyncio.ensure_future(_emit()))
 
         return on_notifs
-
-    def _make_plugins_callback(self, id_: str):
-        """Return a sync callable that tells the project's clients to refetch plugins and actions."""
-        loop = self._loop
-        sio  = self._sio
-
-        def on_plugins_changed() -> None:
-            async def _emit() -> None:
-                sids = self._get_project_sids(id_)
-                if sids:
-                    await sio.emit('plugins_info', {'project_id': id_}, to=sids)
-            loop.call_soon_threadsafe(lambda: asyncio.ensure_future(_emit()))
-
-        return on_plugins_changed
-
-    def _make_vectors_change_callback(self, id_: str, project):
-        """Return a callable (run from any thread) that sends the project's vector types
-        (`vector_types`, the shape of GET /vector_types) on each `VectorsChange`."""
-        loop = self._loop
-
-        def on_change(_change) -> None:
-            types = msgspec.to_builtins(project.get_vector_types())
-
-            async def _emit() -> None:
-                sids = self._get_project_sids(id_)
-                if sids:
-                    await self._sio.emit('vector_types', types, to=sids)
-            loop.call_soon_threadsafe(lambda: asyncio.ensure_future(_emit()))
-
-        return on_change
-
-    def _make_data_change_callback(self, id_: str):
-        """Return a callable (run from any thread) that schedules the db_update broadcast of a
-        `DataChange` on the event loop."""
-        loop = self._loop
-
-        def on_change(change) -> None:
-            loop.call_soon_threadsafe(
-                lambda: asyncio.ensure_future(self._broadcast_update(id_, change)))
-
-        return on_change
-
-    # ------------------------------------------------------------------
-    # Helpers
-    # ------------------------------------------------------------------
-
-    def _get_project_sids(self, id_: str) -> list[str]:
-        result = []
-        for conn_id, state in self._connection_states.items():
-            if state.connected_project == id_:
-                result.extend(self._connection_id_to_sids.get(conn_id, []))
-        return result
-
-    def _next_connection_id(self) -> str:
-        self._connect_id_counter += 1
-        raw = f"{time.time()}-{self._connect_id_counter}"
-        return hashlib.sha1(raw.encode()).hexdigest()
-
-

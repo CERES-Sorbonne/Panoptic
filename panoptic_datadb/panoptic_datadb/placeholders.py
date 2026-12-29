@@ -1,7 +1,7 @@
 """Placeholder ids and content hashes, resolved at the API boundary (layout §7 writer rule 4).
 
 The writer takes real ids only: every `Create` names the id it creates. Callers that do not
-have ids yet (the front's `/commit/upsert` body, plugins, tests) name each new row with a
+have ids yet (a user's `POST /commit`, plugins, tests) name each new row with a
 negative id, and refer to it by that id in the other writes of the same payload: a tag's
 parents and list, a property's tag list, a value's property, row or tags. `resolve` reserves
 one real id per placeholder (`reserve_ids`, per table, in payload order: the last created

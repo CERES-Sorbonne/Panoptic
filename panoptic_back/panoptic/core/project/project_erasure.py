@@ -19,6 +19,7 @@ import numpy as np
 
 from panoptic.core.databases.datadb import compaction, vacuum
 from panoptic_datadb.reader import erase_dead_cells, held_content_ids
+from panoptic_datadb.table_ids import CONTENTS, FILES, FILE_SOURCES, FOLDERS, OP_CREATE
 from panoptic.core.databases.media.media_db import MediaDB
 from panoptic.core.databases.vectors.vector_db import VectorDB
 from panoptic.core.project.data_writer import DataWriter
@@ -35,27 +36,37 @@ DEAD_CELL_ERASE_INTERVAL = 60.0
 class DeltaFloor:
     """The lowest sequence every front has caught up to. A front reports each `changes_since`
     answer it applied with `caught_up`; `erase_seen` erases the dead cells every known front has
-    seen. Which clients must reload after it is in the file (`erasure.horizon`,
+    seen. `live()`, when given, says which fronts are on the project now: the others are dropped. Which clients must reload after it is in the file (`erasure.horizon`,
     `Reader.stale`). With no front known nothing is erased: the erase at project open
     (`erase_dead_cells(conn)`) handles that case."""
 
-    def __init__(self):
+    def __init__(self, live: Callable[[], set[str]] | None = None):
         self.seen: dict = {}
+        self.live = live
 
     def caught_up(self, client, sequence: int) -> None:
         self.seen[client] = max(self.seen.get(client, 0), sequence)
 
-    def forget(self, client) -> None:
-        self.seen.pop(client, None)
-
     def floor(self) -> int | None:
-        return min(self.seen.values()) if self.seen else None
+        if self.live is not None:
+            live = self.live()
+            for client in [c for c in list(self.seen) if c not in live]:
+                self.seen.pop(client, None)
+        return min(self.seen.values(), default=None)
 
     def erase_seen(self, conn) -> int:
         floor = self.floor()
         if floor is None:
             return 0
         return erase_dead_cells(conn, below=floor + 1)
+
+
+def undone_imports(conn) -> list[int]:
+    """The undone commits that added a source, a folder, a file or a picture, newest first."""
+    return [r[0] for r in conn.execute(
+        "SELECT id FROM commits WHERE active = 0 AND undoable = 1 AND EXISTS (SELECT 1 FROM entity_log e "
+        "WHERE e.commit_id = commits.id AND e.op = ? AND e.table_id IN (?, ?, ?, ?)) ORDER BY id DESC",
+        (OP_CREATE, FILE_SOURCES, FOLDERS, FILES, CONTENTS))]
 
 
 class ProjectErasure:
@@ -141,12 +152,18 @@ class ProjectErasure:
     def erase_deleted(self, keys=None, progress: LoadProgress | None = None) -> int:
         """Delete permanently every object deleted now (all of them, or those of `keys`), with
         what it owns and the media of its images, whether the delete was compacted or is still
-        undoable. Not undoable. When alive rows go with it (cascade), clients behind it reload
+        undoable, and every undone commit that added files (an import): their places and pictures
+        are free, so they can be imported again. Not undoable. When alive rows go with it (cascade), clients behind it reload
         (`erasure.horizon`). `progress` is told each phase. Returns the number of objects erased."""
         with self._erasing():
             with self.writer.writer() as w:
                 done = compaction.erase_deleted(w.conn, keys,
                                                 on_step=progress.step if progress else None)
+                if keys is None:
+                    for commit_id in undone_imports(w.conn):
+                        undone = compaction.erase_commit(w.conn, commit_id)
+                        done = compaction.Erased(done.count + undone.count,
+                                                 (*done.content_ids, *undone.content_ids))
             sub = None
             if done.content_ids and progress is not None:
                 progress.step('media')
@@ -176,14 +193,18 @@ class ProjectErasure:
     # ------------------------------------------------------------------
 
     def client_caught_up(self, client: str | None, sequence: int) -> None:
-        """A client has applied everything up to `sequence` (it asked `/init_state`, or
+        """A client has applied everything up to `sequence` (it asked `/state`, or
         `/delta?since=sequence`). At most every DEAD_CELL_ERASE_INTERVAL seconds, the
-        dead cells every known client has seen are erased."""
+        dead cells every known client has seen are erased. Only the connections on the project
+        (`DeltaFloor.live`, given by the server) hold the erase back; any other caller that falls
+        behind an erase is told by `/delta` to `reset`."""
+        if not client:
+            return
         with self.conns.reader() as r:
             stale = r.stale(sequence)
         if stale:
             return   # it reloads (`/delta` answers `reset`): its old floor holds nothing back
-        self.delta_floor.caught_up(client or '', sequence)
+        self.delta_floor.caught_up(client, sequence)
         now = time.monotonic()
         if now - self._dead_cells_erased_at < DEAD_CELL_ERASE_INTERVAL:
             return
@@ -192,10 +213,6 @@ class ProjectErasure:
                 return
             self._dead_cells_erased_at = now
             self.erase_seen_dead_cells()
-
-    def forget_client(self, client: str | None) -> None:
-        """A client left: its floor no longer holds dead cells back."""
-        self.delta_floor.forget(client or '')
 
     def erase_seen_dead_cells(self) -> int:
         """Erase the dead cells every known client has caught up to (none with no client)."""

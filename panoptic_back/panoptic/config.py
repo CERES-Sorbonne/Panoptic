@@ -29,6 +29,9 @@ class PanopticConfig(msgspec.Struct, forbid_unknown_fields=True, kw_only=True):
     gzip: bool | None = None
     watch_plugins: bool = False
     data_paths: list[DataPath] = []
+    #: a client gone this long (closed tab, computer asleep) leaves its project, which closes when
+    #: nobody else is on it and its jobs are over
+    idle_close_seconds: float = 300
 
 
 def resolve_db(path: str, base: str | None = None) -> str:
@@ -84,6 +87,11 @@ def _apply_env(config: PanopticConfig, env) -> None:
         config.allowed_origins = [o for o in env['PANOPTIC_ALLOWED_ORIGINS'].split(',') if o.strip()]
     if env.get('PANOPTIC_WATCH_PLUGINS'):
         config.watch_plugins = env['PANOPTIC_WATCH_PLUGINS'] == '1'
+    if env.get('PANOPTIC_IDLE_CLOSE'):
+        try:
+            config.idle_close_seconds = float(env['PANOPTIC_IDLE_CLOSE'])
+        except ValueError:
+            raise ConfigError(f"PANOPTIC_IDLE_CLOSE must be a number of seconds, got {env['PANOPTIC_IDLE_CLOSE']!r}")
     if config.gzip is None:
         config.gzip = bool(env.get('PANOPTIC_REMOTE'))
 
@@ -116,6 +124,23 @@ def is_allowed_path(path: str, config: PanopticConfig | None = None) -> bool:
         if real == root or real.startswith(root.rstrip(os.sep) + os.sep):
             return True
     return False
+
+
+class BadPath(ValueError):
+    """What a client gave is not a path."""
+
+
+class ForbiddenPath(Exception):
+    """A path a client may not use."""
+
+
+def require_allowed_path(path: str) -> None:
+    """Refuse a path a client gave: BadPath when it is not one, ForbiddenPath when it is outside
+    `data_paths`."""
+    if '\0' in path:
+        raise BadPath('Not a path')
+    if not is_allowed_path(path):
+        raise ForbiddenPath(f'{path} is outside the allowed data paths')
 
 
 _config: PanopticConfig | None = None

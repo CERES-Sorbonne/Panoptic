@@ -1,15 +1,7 @@
 {
-  "body": [
-    {
-      "excluded_plugins": [],
-      "id": "<PROJECT_ID>",
-      "loaded": true,
-      "name": "renamed",
-      "path": "<PROJECT>",
-      "problem": null,
-      "status": "ok"
-    }
-  ],
+  "body": {
+    "ok": true
+  },
   "content_type": "application/json",
   "status": 200
 }

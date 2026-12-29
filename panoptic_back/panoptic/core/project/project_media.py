@@ -10,12 +10,13 @@ from __future__ import annotations
 import logging
 from collections import Counter
 from io import BytesIO
-from typing import List
+from typing import Callable, List
 
 from panoptic.core.databases import export_keys
+from panoptic_datadb.errors import NotFoundError, WriteError
 from panoptic_datadb.reader import content_ids_by_hash
 from panoptic.core.databases.media.media_db import MediaDB
-from panoptic.core.databases.media.models import ImageType
+from panoptic.core.databases.media.models import ImageAtlas, ImageType
 from panoptic.core.databases.vectors.vector_db import VectorDB
 from panoptic.core.project.media_upgrade import ProjectMediaUpgrade
 from panoptic.core.project.project_conns import ProjectConns
@@ -37,6 +38,8 @@ class ProjectMedia:
         self.vectors: VectorDB | None = None
         # image types, read at open and after every change of them
         self.image_types: list[ImageType] = []
+        # called after a change of the image types or the atlas, set by the server
+        self.on_changed: Callable[[], None] | None = None
 
     def open(self, project_id: str) -> None:
         """Open vectors.db, then media.db (an old one is upgraded with data.db's content ids, its
@@ -117,7 +120,7 @@ class ProjectMedia:
         out = {}
         for name, db in (('media', self.media), ('vectors', self.vectors)):
             keys = {c: sha1_of[c] for c in db.content_ids() if c in sha1_of}
-            out[name] = export_keys.write_keys(db.conn, project_id, keys)
+            out[name] = export_keys.write_keys(db, project_id, keys)
         return out
 
     def _adopt_foreign_media(self, project_id: str) -> None:
@@ -130,7 +133,7 @@ class ProjectMedia:
                 continue
             if ids is None:
                 ids = self._ids_by_sha1()
-            done = fn(db.conn, project_id, ids)
+            done = fn(db, project_id, ids)
             logger.info(f"{name} from project {owner}: {done['kept']} contents kept, "
                         f"{done['dropped']} dropped")
 
@@ -143,19 +146,41 @@ class ProjectMedia:
             return self.image_types
         return self.media.get_image_types(**filters)
 
+    def _changed(self, types: bool = False) -> None:
+        if types:
+            self.image_types = self.media.get_image_types()
+        if self.on_changed is not None:
+            self.on_changed()
+
+    def _image_type(self, image_type_id: int) -> ImageType:
+        found = next((t for t in self.image_types if t.id == image_type_id), None)
+        if found is None:
+            raise NotFoundError('image type', [image_type_id])
+        return found
+
     def add_image_type(self, image_type: ImageType) -> ImageType:
         """A new image type, its id allocated by media.db."""
         image_type = self.media.add_image_type(image_type)
-        self.image_types = self.media.get_image_types()
+        self._changed(types=True)
         return image_type
 
-    def upsert_image_type(self, image_type: ImageType):
+    def update_image_type(self, image_type: ImageType) -> None:
+        """Change the name of an image type, or whether imports make its images. Its size and
+        format never change: the images it has were made with them. Another size is a new type."""
+        old = self._image_type(image_type.id)
+        if any(getattr(old, f) != getattr(image_type, f) for f in ('format', 'width', 'height')):
+            raise WriteError(f'image type {old.id}: its size and format are set once, at creation')
         self.media.upsert_image_type(image_type)
-        self.image_types = self.media.get_image_types()
+        self._changed(types=True)
 
-    def delete_image_type(self, image_type_id: int):
+    def delete_image_type(self, image_type_id: int) -> None:
+        self._image_type(image_type_id)
         self.media.delete_image_type(image_type_id)
-        self.image_types = self.media.get_image_types()
+        self._changed(types=True)
+
+    def upsert_image_atlas(self, atlas: ImageAtlas) -> None:
+        self.media.upsert_image_atlas(atlas)
+        self._changed()
 
     def get_image_for_size(self, content_id: int, size: int | None) -> tuple[bytes | None, bool]:
         """Thumbnail bytes of a content and whether the chosen type is at least `size` big.

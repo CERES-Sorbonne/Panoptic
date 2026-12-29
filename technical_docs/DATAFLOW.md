@@ -1,5 +1,8 @@
 # Panoptic — Full Data Flow
 
+> The backend parts (routes, events, writes) describe the backend as it is on the branch `rust`.
+> The frontend does not follow these routes yet: its parts name its stores as they are today.
+
 A visualization of how data moves through Panoptic, in every direction: from files on
 disk → backend databases → HTTP/WebSocket → frontend stores → the view pipeline → the UI,
 and back again on every edit. Diagrams are Mermaid (render in GitHub / VS Code / most
@@ -98,9 +101,9 @@ How raw image files on disk become queryable instances + thumbnails.
 
 ```mermaid
 flowchart TD
-    U["User: add folder / IIIF URL"] -->|POST /folders| R["project_routes"]
-    R --> P["Project.import_folder()"]
-    P --> TM["TaskManager.add_task(ImportFolderTask)"]
+    U["User: add folder / IIIF URL"] -->|POST /jobs<br/>import.folder · import.iiif| R["job_routes"]
+    R --> P["ActionPanel → CoreActions"]
+    P --> TM["TaskManager.add_task(ImportSourceTask)"]
 
     subgraph WORKER["TaskManager worker thread"]
         SCAN["_scan: walk filesystem"]
@@ -109,7 +112,7 @@ flowchart TD
     end
 
     TM --> SCAN --> MP --> WB
-    WB -->|files + instances<br/>add_structural| DATA[("data.db<br/>(seq++)")]
+    WB -->|sources, folders, files<br/>one undoable group| DATA[("data.db<br/>(seq++)")]
     WB -->|thumbnail blobs<br/>upsert_images| MEDIA[("media.db")]
     WB -.->|on_instance_import| PLG["Plugins<br/>(e.g. compute vectors)"]
     PLG -->|vectors| MEDIA
@@ -118,8 +121,8 @@ flowchart TD
     ATLAS -->|resize cells → sheet PNGs| FS["atlas/*.png"]
     ATLAS -->|ImageAtlas row| MEDIA
 
-    DATA -. seq++ .-> BROADCAST["PanopticServer<br/>→ socket db_update"]
-    TM -. progress .-> TASKEV["PanopticServer<br/>→ socket tasks / atlas"]
+    DATA -. seq++ .-> BROADCAST["PanopticServer<br/>→ socket changed (data)"]
+    TM -. progress .-> TASKEV["PanopticServer<br/>→ socket jobs / changed (media)"]
 ```
 
 Key points:
@@ -129,7 +132,8 @@ Key points:
   are in `opti/datadb/`.
 - Structural writes (`files`, `folders`, `instances`) are commits like values: undoable, an
   import is one group of commits, and a delete is a dead row that undo brings back.
-- Progress and completion stream to the UI live over the `tasks` / `atlas` socket events.
+- Everything long is a job (`POST /jobs`). Progress and completion reach the clients with the
+  `jobs` event, and `changed` (store `media`) once the atlas is rebuilt.
 
 ---
 
@@ -149,35 +153,34 @@ sequenceDiagram
 
     UI->>SOCK: socket.io connect (connection_id)
     SOCK->>SRV: connect
-    SRV-->>SOCK: update_projects / users / plugins
-    SRV-->>SOCK: connection_state (+ auto-restore last project)
+    SRV-->>SOCK: connection_state {user, connected_project}<br/>(the session: a client that comes back is where it was)
 
     UI->>API: POST /load  (load_project)
     SRV-->>SOCK: connection_state {connectedProject}
 
     Note over DATA: dataStore.init()
-    DATA->>API: GET /init_state
-    API->>DB: properties, tags, folders,<br/>file_sources, sequence
+    DATA->>API: GET /state
+    API->>DB: properties, groups, tags, folders,<br/>file_sources, sequence
     API-->>DATA: lightweight structural payload
     DATA->>COL: init(idProp, sha1Prop, fileIdProp)
 
-    COL->>API: GET /instances/base  (NDJSON stream)
-    API->>DB: iter_instance_base (batched)
-    API-->>COL: {ids, sha1s, fileIds} batches
+    COL->>API: GET /rows/{level}  (NDJSON stream)
+    API->>DB: levels.rows_base_lines (batched)
+    API-->>COL: {ids, parents, hashes, …} batches
     Note over COL: build slotMap + typed arrays<br/>(Int32Array / string[])
 
     Note over COL: property columns are LAZY —
-    COL->>API: GET /instances/column/{propId}  (NDJSON)
+    COL->>API: GET /rows/{level}/column/{propId}  (NDJSON)
     API->>DB: stream values for that property
     API-->>COL: columnar batches → writeSlot()
 ```
 
-- `/init_state` returns only **structure** (properties, tags, folders, sequence) — fast even
-  on huge projects.
-- `/instances/base` streams the **identity columns** (`id`, `sha1`, `file_id`) as NDJSON,
+- `/state` returns only **structure** (sources, folders, properties, groups, tags) and the
+  sequence — fast even on huge projects.
+- `/rows/{level}` streams the **rows** of a level (`instance`, `file`, `subimage`) as NDJSON,
   building `columnStore.slotMap` (instanceId → slot index) and parallel typed arrays.
 - **Value columns are loaded on demand**: `columnStore.requireFullColumn(propId)` streams
-  `/instances/column/{propId}` only when a property is filtered/sorted/grouped/displayed.
+  `/rows/{level}/column/{propId}` only when a property is filtered/sorted/grouped/displayed.
 - `lastSequence` is captured here — it's the cursor for all future delta syncs.
 
 ---
@@ -196,34 +199,39 @@ sequenceDiagram
     participant SRV as PanopticServer
     participant B as Client B (+ A)
 
-    A->>API: POST /commit/upsert  (value/tag/property change)
-    API->>PRJ: apply_upsert_commit('ui', commit)
-    PRJ->>DW: write rows + append commit log
-    DW->>DB: INSERT (sequence = seq++)
+    A->>API: POST /commit  (any change: rows, values, merge, deletes)
+    API->>PRJ: project.commit(payload, author)
+    PRJ->>DW: UserCommit: check every rule + write rows + log
+    DW->>DB: one transaction (sequence = seq++), all or nothing
+    API-->>A: {commit_id, sequence, ids: placeholder → real id}
     PRJ-->>SRV: follower.check() → DataChange
     Note over SRV: last sequence + erasure row (1 snapshot)
-    SRV-->>B: socket "db_update" {project_id, sequence, reset, rewritten}
+    SRV-->>B: socket "changed" {project_id, store: data, sequence, reset, rewritten}
 
     Note over A: optimistic local write<br/>applyValuesToColumnStore()
 
-    B->>API: GET /delta?since=lastSequence<br/>(+ fullPropIds for loaded columns)
-    API->>DB: get_delta(since) — changed rows only
-    API-->>B: StreamResult {chunk, instance/image/file values}
+    B->>API: GET /delta?since=lastSequence&level=…<br/>(+ property_id of the loaded columns)
+    API->>DB: state.delta(since) — changed rows only
+    API-->>B: {structure rows, deleted ids,<br/>levels: rows, deleted, values}
     Note over B: dataStore.applyDelta →<br/>columnStore.updateFromLoadResult +<br/>instanceStore + mark dirty
     Note over B: onChange → CollectionManager.setDirty →<br/>re-filter/sort/group
 ```
 
-One change detector feeds the `db_update` broadcast: the project's `DataFollower`.
+One change detector feeds the `changed` event of the store `data`: the project's `DataFollower`.
 - Every in-process data.db write calls `follower.check()` once its connection closed.
 - A follower thread also checks every second: it catches writes made by other processes.
 - `sequence` is the last sequence handed out; `reset`: an erase or a replaced file means the
   client reloads; `rewritten`: an erase rewrote the history.
 
-Delta merge rules in `dataStore.applyDelta`:
-- Value upserts/deletes → `columnStore.writeSlot` / `markSlotDeleted` for matching slots.
-- Tag/property/group structural changes → `applyCommit` updates `properties`/`tags` indices.
-- **Structural instance deletes are NOT delta-synced** — the route returns `reload:true`
-  and the frontend does a full `location.reload()` (a partial delta would corrupt slots).
+What a client does with a delta, in this order (reference: `Replica.apply` in
+`panoptic_back/test/live/live_client.py`):
+- drop the `deleted` rows; a deleted row takes its values with it, a deleted property its columns;
+- set the rows and the cells sent (null: an empty cell);
+- read the columns of a property it did not have (new, or back after an undo);
+- `{"reset": true}`: load again.
+
+The server sends every row and cell that differs: a client works nothing else out, deletes and
+merges included.
 
 ---
 
@@ -279,10 +287,10 @@ flowchart LR
 
 ```mermaid
 flowchart LR
-    V["View / <img>"] -->|GET /image/by_size/{sha1}?size=N| IR["project_routes"]
-    IR --> GB["Project.get_best_image_bytes(sha1, size)"]
+    V["View / <img>"] -->|GET /image/by_size/{content_id}?size=N| IR["project_routes"]
+    IR --> GB["Project.get_image_for_size(content_id, size)"]
     GB -->|pick smallest thumb ≥ N| MEDIA[("media.db blobs")]
-    GB -. miss .-> RAW["/image/raw/{sha1}"]
+    GB -. miss .-> RAW["/image/raw/{content_id}"]
     RAW --> RES["resolve_image_ref"]
     RES -->|local| FILE["original file on disk"]
     RES -->|iiif| PROXY["httpx proxy → remote IIIF host"]
@@ -299,26 +307,20 @@ largest cached thumbnail. Map/atlas views pull pre-rendered PNG sheets.
 
 ```mermaid
 flowchart TB
-    subgraph HTTP["HTTP REST (axios projectApi)"]
-        H1["/init_state · /db_state · /project_state"]
-        H2["/commit/upsert · /commit/delete · /undo · /redo"]
-        H3["/folders · /tags · /tabs · /ui_data · /action_execute"]
-        H4["/image/* · /atlas/* · /map/*"]
+    subgraph HTTP["HTTP REST"]
+        H1["/state · /delta · /rows/{level}/values"]
+        H2["/commit · /undo · /redo · /history"]
+        H3["/jobs · /panel · /uploads"]
+        H4["/tabs · /ui_data · /image/* · /atlas/* · /maps"]
     end
     subgraph STREAM["HTTP NDJSON streams (fetch + ReadableStream)"]
-        S1["/instances/base"]
-        S2["/instances/column/{propId}"]
-        S3["/db_state_stream · /db_state_slim"]
-        S4["/delta (single JSON, not a stream)"]
+        S1["/rows/{level}"]
+        S2["/rows/{level}/column/{propId}"]
     end
     subgraph WS["Socket.IO (server → client push)"]
-        W1["db_update — sequence advanced"]
-        W2["tasks · plugins_info · atlas · maps"]
-        W3["update_projects/plugins/users · connection_state"]
-        W4["folders · folders_delete · vector_types"]
-    end
-    subgraph WSC["Socket.IO (client → server)"]
-        C1["load_project · close_project"]
+        W1["changed — a store has something new:<br/>data · vectors · media · plugins · settings<br/>projects · users"]
+        W2["jobs · notifs"]
+        W3["connection_state · project_progress"]
     end
 ```
 
@@ -326,9 +328,9 @@ flowchart TB
 |---------|---------|-----------|
 | Bulk initial load | NDJSON streams | back → front |
 | Per-property values (lazy) | NDJSON stream | back → front |
-| Incremental sync | `db_update` (WS) → `/delta` (HTTP) | back → front |
-| Mutations (edits, tags, props) | REST POST commits | front → back |
-| Live progress (tasks, atlas) | Socket.IO push | back → front |
+| Incremental sync | `changed` (WS) → `/delta` (HTTP) | back → front |
+| Every data write | `POST /commit` | front → back |
+| Live progress (jobs) | `jobs` (WS) | back → front |
 | Project/user/plugin registry | REST + Socket.IO push | both |
 | Image bytes | REST | back → front |
 
@@ -338,8 +340,9 @@ flowchart TB
 
 - Backend compose / channels: `panoptic_back/panoptic/main.py`
 - Socket events + broadcasts: `core/server/panoptic_server.py`
-- REST surface: `routes/panoptic_routes.py`, `routes/project_routes.py`
-- Read/write facade: `core/project/project.py`, `core/databases/data/{data_reader,data_writer}.py`
+- REST surface: `routes/{data,job,project,panoptic}_routes.py`; who asks: `routes/deps.py`
+- Read/write facade: `core/project/project.py`, `core/project/project_data.py`, `core/databases/datadb/{state,levels}.py`
+- The write of a user and its rules: `panoptic_datadb/panoptic_datadb/user_commit.py`
 - data.db change follower: `core/project/data_follower.py`
 - Ingestion / atlas: `core/task/{import_source_task,generate_atlas_task,generate_thumbnails_task,task_manager}.py`
 - Plugin sandbox: `core/plugin/plugin_interface.py`

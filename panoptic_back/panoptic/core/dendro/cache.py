@@ -9,14 +9,14 @@ import threading
 from weakref import WeakKeyDictionary
 
 import numpy as np
-from fastapi import HTTPException
 
+from panoptic.core.actions.results import ActionError
+from panoptic_datadb.errors import NotFoundError
 from panoptic.core.dendro.tree import (ALGO_VERSION, STATUS_NO_SCIPY, STATUS_NO_VECTORS, STATUS_OK,
                                        ScipyMissing, Tree, build_tree, concept_scores, encode_response,
                                        ordered_coords, range_index)
 
 MAX_TREES = 8   # trees kept, the newest
-KEY_HEADER = 'X-Dendro-Key'
 
 #: vectors read per query while loading (one progress tick each)
 LOAD_BATCH = 50_000
@@ -135,7 +135,7 @@ def tree_response(project, vector_type_id, content_ids, force=False, report=None
     each step; it raises to cancel."""
     report = report or (lambda key=None, fraction=None, detail=None: None)
     if not project.get_vector_types(id=vector_type_id):
-        raise HTTPException(404, f'Unknown vector type {vector_type_id}')
+        raise NotFoundError('vector type', [vector_type_id])
     report('vectors')
     requested = np.asarray(content_ids, np.int64)
     uniq, first = np.unique(requested, return_index=True)   # sorted; first index of each
@@ -181,13 +181,11 @@ def tree_response(project, vector_type_id, content_ids, force=False, report=None
 def score_response(project, key, pos_runs, neg_runs) -> bytes:
     """float32 little-endian, one score per order position of tree `key` (see concept_scores).
     pos_runs, neg_runs: [start, end) runs of order positions."""
-    if not key.isalnum():
-        raise HTTPException(400, 'Bad tree key')
-    coords = load_coords(project, key)
+    coords = load_coords(project, key) if key.isalnum() else None
     if coords is None:
-        raise HTTPException(404, 'Unknown tree, reload the view')
+        raise NotFoundError('tree', [key])
     n = len(coords)
     s = concept_scores(coords, range_index(pos_runs, n), range_index(neg_runs, n))
     if s is None:
-        raise HTTPException(400, 'No example images')
+        raise ActionError('No example images')
     return s.astype('<f4').tobytes()

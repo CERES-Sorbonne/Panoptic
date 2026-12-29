@@ -91,13 +91,6 @@ TABLES: dict[int, TableInfo] = {t.id: t for t in (
 
 TABLE_IDS: dict[str, int] = {t.table: t.id for t in TABLES.values()}
 
-# Observed state of the structural tables (layout §3 notes): sequenced, never logged, never
-# restored by an undo. A row the resolver (re)inserts gets these "unknown" values.
-OBSERVED_DEFAULTS: dict[int, dict] = {
-    FILES: {'size': 0, 'mtime': 0, 'status': 0},
-    FOLDERS: {'status': 0},
-}
-
 VALUE_TABLE_IDS = frozenset({INSTANCE_VALUES, CONTENT_VALUES})
 TAG_TABLE_IDS = frozenset({INSTANCE_TAG_VALUES, CONTENT_TAG_VALUES})
 LOGGED_TABLE_IDS = frozenset(TABLES)   # every table

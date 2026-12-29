@@ -10,6 +10,7 @@ from panoptic.core.actions.action_job import current_job
 from panoptic.core.actions.job import JobError
 from panoptic.models.models import TaskState
 from panoptic.core.task.task import Task, TaskCancelled
+from panoptic_datadb.errors import NotFoundError
 
 PRIORITY_HIGH   = 0
 PRIORITY_NORMAL = 10
@@ -179,6 +180,11 @@ class TaskManager:
         with self._condition:
             return list(self._tasks.values())
 
+    def busy(self) -> bool:
+        """A task is running or queued."""
+        with self._condition:
+            return any(not t.state.finished for t in self._tasks.values())
+
     def get_task(self, task_id: str) -> Task | None:
         with self._condition:
             return self._tasks.get(task_id)
@@ -261,7 +267,8 @@ class TaskManager:
             task.state.cancelled = True   # also when the task stopped of its own accord
         except Exception as e:
             task.job.exception, task.job.error = e, JobError.of(e)
-            if hasattr(e, 'action_error_name'):   # said on purpose, with a message for the user
+            # said on purpose, with a message for the user, or asked for what does not exist
+            if hasattr(e, 'action_error_name') or isinstance(e, NotFoundError):
                 logging.info(f"Task {task.id} refused: {e}")
             else:
                 logging.exception(f"Task {task.id} failed")

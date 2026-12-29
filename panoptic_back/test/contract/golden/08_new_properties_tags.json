@@ -1,0 +1,25 @@
+{
+  "body": {
+    "commit_id": 6,
+    "ids": {
+      "instances": {},
+      "properties": {
+        "-1": 1001,
+        "-2": 1002,
+        "-3": 1003,
+        "-4": 1004
+      },
+      "property_groups": {},
+      "tags": {
+        "-1": 1,
+        "-2": 2,
+        "-3": 3,
+        "-4": 4,
+        "-5": 5
+      }
+    },
+    "sequence": "<seq:+1>"
+  },
+  "content_type": "application/json",
+  "status": 200
+}

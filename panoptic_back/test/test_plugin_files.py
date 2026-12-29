@@ -4,13 +4,11 @@ file ids in the action context, the new-files hook. A scan makes files and no in
 from pathlib import Path
 
 import pytest
-from fastapi import FastAPI
-from fastapi.testclient import TestClient
 
 from instance_helpers import add_instance_per_path
 from panoptic.core.project.project import Project
 from panoptic.models.action_models import ActionContext, ActionResult
-from panoptic.routes import project_routes
+from route_client import ProjectClient
 
 IMAGES = Path(__file__).parent / 'data' / 'images'
 
@@ -94,37 +92,30 @@ def test_action_context_file_ids(project, iface):
         iface.set_file_values(note.id, {f: 'hit' for f in iface.files_of(context)})
         return ActionResult()
     iface.register_action(act)
-    name = next(n for n in project.action.actions if n.endswith('act'))
+    name = 'plugin.act'
 
-    app = FastAPI()
-    app.include_router(project_routes.project_router)
-    app.dependency_overrides[project_routes._dep] = lambda: project
-    client = TestClient(app)
+    client = ProjectClient(project)
 
     insts = sorted(project.get_instances(), key=lambda i: i.id)
     by_sha1 = {f['sha1']: f['file_id'] for f in files}
-    r = client.post('/projects/p/action_execute', json={
-        'function': name, 'context': {'instance_ids': [insts[2].id, insts[0].id]}})
-    assert r.status_code == 200, r.text
+    client.run(name, instance_ids=[insts[2].id, insts[0].id])
     ctx = seen[-1]
     assert ctx.file_ids == [by_sha1[insts[2].sha1], by_sha1[insts[0].sha1]]
     assert ctx.sha1s == [insts[2].sha1, insts[0].sha1]
     assert iface.files_of(ctx) == ctx.file_ids
 
     # file ids sent by the front win; sha1s follow them
-    r = client.post('/projects/p/action_execute', json={
-        'function': name, 'context': {'file_ids': [files[3]['file_id']]}})
-    assert r.status_code == 200, r.text
+    client.run(name, file_ids=[files[3]['file_id']])
     assert seen[-1].file_ids == [files[3]['file_id']]
     assert seen[-1].sha1s == [files[3]['sha1']]
     note = iface.ensure_property('n', 'N', 'text', mode='sha1')
     assert set(iface.file_values(note.id)) == set(ctx.file_ids) | {files[3]['file_id']}
-    # the action call is one undoable unit
-    project.undo()
+    # the action call is one undoable unit, of the user who called it
+    client.ok('POST', '/undo')
     assert set(iface.file_values(note.id)) == set(ctx.file_ids)
 
     # no selection: nothing filled, files_of gives every file
-    client.post('/projects/p/action_execute', json={'function': name, 'context': {}})
+    client.run(name)
     assert seen[-1].file_ids is None and seen[-1].sha1s is None
 
 

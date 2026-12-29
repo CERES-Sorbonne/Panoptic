@@ -1,0 +1,16 @@
+{
+  "content_type": "application/x-ndjson",
+  "line": {
+    "cells": {
+      "<inst:a/img_a00.png>": [
+        4
+      ],
+      "<inst:b/deep/img_d00.png>": [
+        4
+      ]
+    },
+    "property_id": 1004,
+    "total": 2
+  },
+  "status": 200
+}

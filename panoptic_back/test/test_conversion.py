@@ -14,7 +14,7 @@ import pytest
 
 from panoptic.core.databases.datadb.api import Adapter, ApiWriter
 from panoptic_datadb.schema import open_data_db
-from panoptic.core.databases.data.models import DataCommit, InstanceValue
+from panoptic.core.databases.datadb.models import DataCommit, InstanceValue
 from panoptic.core.project.conversion import (
     MIGRATED_WHEN_OPENED, STATUS_INCOMPATIBLE, STATUS_MISSING, STATUS_OK, check_project,
     convert_project,

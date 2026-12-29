@@ -25,6 +25,13 @@ cd panoptic_back && python -m pytest test panoptic/core/task/tests
 - Le fichier de configuration (`test_config.py`, `test_cli.py`) : priorités CLI > env > fichier, chemins
   relatifs au fichier, erreurs de validation, restriction `data_paths`
   des routes filesystem / images (y compris `..` et liens symboliques).
+- L'environnement live (`test/live`) : un vrai backend, un projet par test, et des clients qui
+  suivent les événements socket. Après chaque écriture, la copie de chaque client doit être égale à
+  un chargement complet. Toute route d'écriture et toute action du backend doit y être appelée.
+  Voir `test/live/README.md`.
+- Le contrat de l'API (`test/contract`) : un scénario complet, chaque réponse comparée à
+  `golden/*.json`. Après un changement voulu : `python -m pytest test/contract --record`, puis relire
+  le diff des fichiers.
 - `test/scripts/` contient des benchmarks, ce ne sont pas des tests.
 
 ### Frontend (`panoptic_front/test/group`, `panoptic_front/test/map`, node)

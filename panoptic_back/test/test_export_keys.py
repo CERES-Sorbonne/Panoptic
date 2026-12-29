@@ -4,8 +4,9 @@ import shutil
 import numpy as np
 
 from panoptic.core.databases import export_keys
-from panoptic.core.databases.data.models import Instance, UpsertCommit
-from panoptic.core.databases.media.models import Image, ImageAtlas, Map, Vector, VectorType
+from panoptic.core.databases.datadb.models import Instance, UpsertCommit
+from panoptic.core.databases.media.models import Image, ImageAtlas
+from panoptic.core.databases.vectors.models import Map, Vector, VectorType
 from panoptic.core.project.project import Project
 
 A, B, C, D = 'a' * 40, 'b' * 40, 'c' * 40, 'd' * 40
@@ -35,7 +36,8 @@ def test_copied_files_are_remapped_by_sha1(tmp_path):
     src._vectors.upsert_map(Map(1, 'x', 'by sha1', 'sha1', 1, [A, 0.0, 1.0]))
     src._vectors.upsert_map(Map(2, 'x', 'by instance', 'instance', 1, [100, 0.0, 1.0]))
     src._vectors.conn.execute("INSERT INTO trees VALUES ('t', 1, 0, x'00')")
-    assert src.run_data_action('exportMedia') == {'count': 4, 'reload': False, 'media': 2, 'vectors': 2}
+    done = src.actions.run('data.exportMedia').result
+    assert (done.count, done.reload, done.details) == (4, False, {'media': 2, 'vectors': 2})
     src.close()
 
     # another project: B (under another id, held by A in the copied files), C and D, no A

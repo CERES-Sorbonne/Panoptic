@@ -91,7 +91,7 @@ class PluginLifecycleTest(unittest.TestCase):
         return next(p for p in self.project.plugins if p.name == PLUGIN_ID)
 
     def _action_ids(self):
-        return [i for i, a in self.project.action.actions.items() if a.owner == PLUGIN_ID]
+        return [i for i, a in self.project.actions.actions.items() if a.owner == PLUGIN_ID]
 
     def test_stop_removes_everything_the_plugin_registered(self):
         task = self._plugin().task

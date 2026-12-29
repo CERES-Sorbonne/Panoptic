@@ -12,7 +12,10 @@
     }
   ],
   [
-    "update_projects",
-    null
+    "changed",
+    {
+      "project_id": null,
+      "store": "projects"
+    }
   ]
 ]

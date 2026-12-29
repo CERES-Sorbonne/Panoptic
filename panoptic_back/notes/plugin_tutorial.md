@@ -244,7 +244,7 @@ class ComputeVectorTask(Task):
             image_data = self._load_image()
             if image_data:
                 vector_data = self.plugin.transformer.to_vector(image_data)
-                from panoptic.core.databases.media.models import Vector
+                from panoptic.core.databases.vectors.models import Vector
                 self.project.upsert_vectors([Vector(
                     type_id=self.vec_type.id,
                     sha1=self.instance.sha1,
@@ -325,7 +325,7 @@ self.project.apply_upsert_commit(commit)
 ## 9. Vector types and vectors
 
 ```python
-from panoptic.core.databases.media.models import VectorType, Vector
+from panoptic.core.databases.vectors.models import VectorType, Vector
 
 # Create a new vector type (id=-1 → auto-allocated)
 vt = self.project.upsert_vector_type(
@@ -355,7 +355,7 @@ all_vectors = self.project.get_vectors(type_id=vt.id)
 ## 10. Maps (2D point clouds for PaCMAP / UMAP / t-SNE)
 
 ```python
-from panoptic.core.databases.media.models import Map
+from panoptic.core.databases.vectors.models import Map
 
 # Create — id=-1 → auto-allocated
 # data is a flat list: [sha1, x, y, sha1, x, y, ...]

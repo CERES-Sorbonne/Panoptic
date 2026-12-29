@@ -1,4 +1,4 @@
-from panoptic.core.databases.data.models import FileSource
+from panoptic.core.databases.datadb.models import FileSource
 from panoptic.core.file_source.base import FileSourceReader
 from panoptic.core.file_source.iiif_config import IIIFSourceConfig
 from panoptic.core.file_source.iiif_reader import IIIFFileSourceReader

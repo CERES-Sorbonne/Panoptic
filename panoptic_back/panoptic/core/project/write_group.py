@@ -14,9 +14,11 @@ from contextlib import contextmanager
 
 
 class WriteGroup:
-    """The group of one unit: `id` is its first commit (None until a write commits)."""
+    """The group of one unit: `id` is its first commit (None until a write commits). `author`: the
+    user who started it, of every commit of the unit that names no other: they can undo it."""
 
-    def __init__(self):
+    def __init__(self, author: str | None = None):
+        self.author = author
         self.id: int | None = None
         # while the first commit is being written: an id at or below it (`open_group_ids`)
         self._pending: int | None = None
@@ -72,6 +74,12 @@ def open_group_ids() -> list[int]:
         return ids
 
 
+def is_open(group: WriteGroup) -> bool:
+    """Something still writes in `group`."""
+    with _open_lock:
+        return group in _open
+
+
 @contextmanager
 def _writing(group: WriteGroup):
     with _open_lock:
@@ -96,13 +104,13 @@ def current_group() -> WriteGroup | None:
 
 
 @contextmanager
-def write_group():
-    """Make the writes of this thread one undoable unit until the block ends."""
+def write_group(author: str | None = None):
+    """Make the writes of this thread one undoable unit, of `author`, until the block ends."""
     outer = current_group()
     if outer is not None:
         yield outer
         return
-    group = WriteGroup()
+    group = WriteGroup(author)
     _local.group = group
     try:
         with _writing(group):

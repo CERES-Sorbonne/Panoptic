@@ -123,7 +123,7 @@ def test_load_project_same_instance_returned_twice(panoptic: Panoptic, project_f
 
 
 def test_load_project_unknown_uid_raises(panoptic: Panoptic):
-    with pytest.raises(ValueError, match='not registered'):
+    with pytest.raises(ValueError, match='not found'):
         panoptic.load_project('nonexistent-id')
 
 

@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Callable
 
 from panoptic.core.actions.results import declared_results
-from panoptic.core.databases.media.models import VectorType
+from panoptic.core.databases.vectors.models import VectorType
 from panoptic.models.action_models import (
     ActionContext, ActionResult, FilePath, FolderPath, FunctionDescription,
     OwnVectorType, ParamCondition, ParamDescription, PropertyId, InputFile,
@@ -186,7 +186,7 @@ class ActionRegistry:
         # every data.db write of one action call (and of the tasks it queues, see
         # PluginProjectInterface.add_task) is one undoable group
         from panoptic.core.project.write_group import write_group
-        with write_group():
+        with write_group(author=ctx.user_id):
             return self.actions[function_id].call(ctx)
 
     def get_all(self) -> dict[str, FunctionDescription]:

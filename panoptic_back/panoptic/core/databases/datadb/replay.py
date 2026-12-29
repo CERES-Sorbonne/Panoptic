@@ -11,8 +11,7 @@ not alive, and tag parent links follow the cycle rule (`refused_links`, the one 
 the resolver).
 
 Covers every logged table. Rows are tuples of the key columns and the logged columns, in the
-order of `TableInfo`, without `sequence` and without the observed columns of files and
-folders (layout §3: never logged). An instance's row is `(id, key, images)`, `images` the JSON text
+order of `TableInfo`, without `sequence`. An instance's row is `(id, key, images)`, `images` the JSON text
 of its `instance_files` list in position order; a tag row is `(..., weight)`. Contents fold like
 any row; their rows are `(id, hash, size)`, `hash` None for a subcontent, which is alive only
 while its parent is (its zone, a register, is read from `content_zones`).

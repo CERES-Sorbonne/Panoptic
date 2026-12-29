@@ -6,7 +6,6 @@ import numpy as np
 
 from panoptic.core.databases.row_counts import read_counts
 from panoptic.core.databases.sqlite_db import DbHelper, next_id
-from panoptic_datadb.sqlite_file import write_transaction
 from panoptic.core.databases.vectors.create import (
     BUMP_CHANGES_SQL, DROP_STALE_TREES_SQL, MAP_SHEMA, TREE_SHEMA, VECTOR_SHEMA, VECTOR_TYPE_SHEMA,
 )
@@ -18,7 +17,7 @@ class VectorDB(DbHelper):
     connection opened with `vectors_desc.file`."""
 
     def change_count(self) -> int:
-        """The `changes` counter: moves on every write of vector types or vectors, from any
+        """The `changes` counter: moves on every write of vector types, vectors or maps, from any
         connection or process (`create.CHANGES_TABLE_SQL`)."""
         return self.conn.execute("SELECT count FROM changes").fetchone()[0]
 
@@ -35,7 +34,7 @@ class VectorDB(DbHelper):
         if not content_ids:
             return
         content_ids = list(content_ids)
-        with write_transaction(self.conn) as tx:
+        with self.write() as tx:
             type_ids = [r[0] for r in tx.execute("SELECT id FROM vector_types")]
             tx.executemany("DELETE FROM vectors WHERE type_id = ? AND content_id = ?",
                            [(t, c) for t in type_ids for c in content_ids])
@@ -49,20 +48,20 @@ class VectorDB(DbHelper):
         return VECTOR_TYPE_SHEMA.get(self.conn, **filters)
 
     def upsert_vector_type(self, vector_type: VectorType) -> None:
-        with write_transaction(self.conn) as tx:
+        with self.write() as tx:
             VECTOR_TYPE_SHEMA.upsert(tx, vector_type)
             tx.execute(BUMP_CHANGES_SQL)
 
     def add_vector_type(self, vector_type: VectorType) -> VectorType:
         """Insert a new vector type with an id this file allocates; returns it with that id."""
-        with write_transaction(self.conn) as tx:
+        with self.write() as tx:
             vector_type = msgspec.structs.replace(vector_type, id=next_id(tx, 'vector_types'))
             VECTOR_TYPE_SHEMA.upsert(tx, vector_type)
             tx.execute(BUMP_CHANGES_SQL)
         return vector_type
 
     def delete_vector_type(self, vector_type_id: int) -> None:
-        with write_transaction(self.conn) as tx:
+        with self.write() as tx:
             VECTOR_TYPE_SHEMA.delete(tx, id=vector_type_id)
             tx.execute("DELETE FROM vectors WHERE type_id = ?", (vector_type_id,))
             tx.execute("DELETE FROM trees WHERE vector_type_id = ?", (vector_type_id,))
@@ -168,7 +167,7 @@ class VectorDB(DbHelper):
         ids: dict[int, list[int]] = {}
         for v in vectors:
             ids.setdefault(int(v.type_id), []).append(int(v.content_id))
-        with write_transaction(self.conn) as tx:
+        with self.write() as tx:
             for type_id, content_ids in ids.items():
                 tx.execute(DROP_STALE_TREES_SQL, (type_id, type_id, json.dumps(content_ids)))
             VECTOR_SHEMA.upsert(tx, vectors)
@@ -182,19 +181,22 @@ class VectorDB(DbHelper):
         return MAP_SHEMA.get(self.conn, **filters)
 
     def upsert_map(self, map_: Map) -> None:
-        with write_transaction(self.conn) as tx:
+        with self.write() as tx:
             MAP_SHEMA.upsert(tx, map_)
+            tx.execute(BUMP_CHANGES_SQL)
 
     def add_map(self, map_: Map) -> Map:
         """Insert a new map with an id this file allocates; returns it with that id."""
-        with write_transaction(self.conn) as tx:
+        with self.write() as tx:
             map_ = msgspec.structs.replace(map_, id=next_id(tx, 'maps'))
             MAP_SHEMA.upsert(tx, map_)
+            tx.execute(BUMP_CHANGES_SQL)
         return map_
 
     def delete_map(self, map_id: int) -> None:
-        with write_transaction(self.conn) as tx:
+        with self.write() as tx:
             MAP_SHEMA.delete(tx, id=map_id)
+            tx.execute(BUMP_CHANGES_SQL)
 
     # ------------------------------------------------------------------
     # Tree
@@ -209,7 +211,7 @@ class VectorDB(DbHelper):
 
     def put_tree(self, key: str, vector_type_id: int, data: bytes, keep: int | None = None) -> None:
         """Store a tree, then keep only the `keep` newest ones (all with None)."""
-        with write_transaction(self.conn) as tx:
+        with self.write() as tx:
             TREE_SHEMA.upsert(tx, Tree(key, vector_type_id, time.time(), data))
             if keep is not None:
                 tx.execute("DELETE FROM trees WHERE key NOT IN "

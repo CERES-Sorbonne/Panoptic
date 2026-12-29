@@ -72,7 +72,7 @@ def test_app_origins(make_client, origin):
     assert r.headers['access-control-allow-origin'] == origin
     assert create_user(client, Origin=origin) == 200
     # errors stay readable by the front
-    for path, status in (('/projects/nope/init_state', 404), ('/legacy/report/nope', 404)):
+    for path, status in (('/projects/nope/state', 404), ('/legacy/report/nope', 404)):
         r = client.get(path, headers={'Origin': origin})
         assert (r.status_code, r.headers['access-control-allow-origin']) == (status, origin)
 

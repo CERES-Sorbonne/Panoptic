@@ -1,0 +1,42 @@
+{
+  "body": {
+    "job": {
+      "action": "count.tags",
+      "done": 0,
+      "error": null,
+      "failed": 0,
+      "id": "count.tags#3",
+      "key": "count.tags",
+      "listed": false,
+      "name": "Count tags",
+      "notifs": [],
+      "origin": null,
+      "owner": null,
+      "result_kind": "counts",
+      "status": "done",
+      "stoppable": true,
+      "total": 0,
+      "user_id": "default",
+      "vector_type_id": null
+    },
+    "result": {
+      "kind": "counts",
+      "values": [
+        {
+          "count": 1,
+          "tag_id": 1
+        },
+        {
+          "count": 1,
+          "tag_id": 2
+        },
+        {
+          "count": 1,
+          "tag_id": 3
+        }
+      ]
+    }
+  },
+  "content_type": "application/json",
+  "status": 200
+}

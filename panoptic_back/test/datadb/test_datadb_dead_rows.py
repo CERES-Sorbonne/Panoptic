@@ -502,12 +502,13 @@ def test_create_of_an_alive_content_is_refused(db):
 SHA_0 = '%040x' % 1
 
 
-def test_hash_race_second_create_retries(db, monkeypatch):
+def test_hash_race_the_first_commit_wins(db):
     """Two registrations of one new hash give i != j; the commit with i wins; the one with j
-    raises `ContentHashTaken`; through `ApiWriter` it resolves again and references i."""
-    from panoptic_datadb import placeholders
+    raises `ContentHashTaken`. `ApiWriter` resolves inside its transaction: it references i."""
     from panoptic.core.databases.datadb.api import ApiWriter
-    h = codec.hash_from_hex('%040x' % 0xa3)
+    from panoptic.core.databases.datadb.models import Instance, UpsertCommit
+    sha1 = '%040x' % 0xa3
+    h = codec.hash_from_hex(sha1)
     i = db.writer.register_contents([h])[h]
     j = db.writer.register_contents([h])[h]
     assert i != j
@@ -516,23 +517,9 @@ def test_hash_race_second_create_retries(db, monkeypatch):
         db.writer.commit('import', 'u2', [Create(CONTENTS, j, {'size': 1, 'hash': h})])
     assert e.value.holder_id == i
     api = ApiWriter(db.conn)
-    real_states, real_register = placeholders.hash_states, api.writer.register_contents
-    calls = {'n': 0}
-
-    def stale_states(cur, hashes):   # the first resolve read before the other commit landed
-        calls['n'] += 1
-        return {} if calls['n'] == 1 else real_states(cur, hashes)
-
-    def stale_register(hashes):
-        return {h: j} if calls['n'] == 1 else real_register(hashes)
-    monkeypatch.setattr(placeholders, 'hash_states', stale_states)
-    monkeypatch.setattr(api.writer, 'register_contents', stale_register)
-
-    class T:
-        def changes(self):
-            return [Content(h, 1), Create(INSTANCES, -1, {'contents': [[h, None]]})]
-    commit, ids = api._commit_ids(T(), 'import', 'u2')
-    assert commit is not None and ids[(CONTENTS, h)] == i
+    (iid,) = api.allocate('instances', 1)
+    api.apply_upsert_commit('import', UpsertCommit(instances={iid: Instance(id=iid, file_id=None, sha1=sha1)}))
+    assert [f for f, _p in api.adapter.reader.instances(ids=[iid])[0]['contents']] == [i]
     assert db.conn.execute("SELECT 1 FROM contents WHERE id = ?", (j,)).fetchone() is None
 
 

@@ -1,27 +1,13 @@
 {
   "body": {
-    "empty_tags": [
-      5
-    ],
-    "image_values": [],
-    "instance_values": [
-      {
-        "instance_id": "<inst:b/deep/img_d00.png>",
-        "property_id": 1004,
-        "value": [
-          4
-        ]
-      }
-    ],
-    "tags": [
-      {
-        "color": 4,
-        "id": 4,
-        "list_id": 1004,
-        "parents": [],
-        "value": "todo"
-      }
-    ]
+    "commit_id": 13,
+    "ids": {
+      "instances": {},
+      "properties": {},
+      "property_groups": {},
+      "tags": {}
+    },
+    "sequence": "<seq:+13>"
   },
   "content_type": "application/json",
   "status": 200

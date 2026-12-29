@@ -16,7 +16,7 @@ Back to [[00 Backend inventory]] · Unused files: [[99 Unused files]]
   - `panoptic.models.action_models`
   - `panoptic.core.task.task`
   - `panoptic.core.databases.entity_schema`
-  - `panoptic.core.databases.data.models`
+  - `panoptic.core.databases.data.models` (now `databases.datadb.models`; the old path is an alias)
 - [ ] `notes/plugin_tutorial.md` still shows `from panoptic2.core.plugin.plugin import APlugin`, the old package name. `/PluginSimpleGuide.md` uses the correct `panoptic.core.plugin.plugin`.
 - [ ] `plugin_installer.py` downloads zips from GitHub, GitLab or Bitbucket and runs pip on the plugin's own `requirements.txt`. Check error reporting when pip fails.
 - [ ] Hot reload (`plugin_watcher.py`) is only active with `PANOPTIC_WATCH_PLUGINS=1`.

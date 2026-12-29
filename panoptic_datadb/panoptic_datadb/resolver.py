@@ -64,8 +64,7 @@ would leave out a row that was shown raises `ConflictError` and the
 caller's transaction writes nothing. Only flips (`strict=False`) apply the rules. The unique
 indexes (`files_location`, `folders_location`, `folders_root`, `instances.key`,
 `contents.hash`) hold in both: a result that breaks one raises `ConflictError` (an
-`IntegrityError` the writer turns into it). The observed columns of files and folders are
-never written here.
+`IntegrityError` the writer turns into it).
 """
 import json
 import sqlite3
@@ -75,7 +74,7 @@ from panoptic_datadb import codec
 from panoptic_datadb.errors import ConflictError, WriteError
 from panoptic_datadb.table_ids import (
     KIND_IMAGE, FILES, FILE_SOURCES, FOLDERS, CONTENTS, CONTENT_TAG_VALUES, CONTENT_VALUES,
-    INSTANCES, INSTANCE_TAG_VALUES, INSTANCE_VALUES, LogKind, MODE_FILE, MODE_INSTANCE, OBSERVED_DEFAULTS, OP_CREATE, OP_DELETE, OP_UPDATE, PROPERTIES,
+    INSTANCES, INSTANCE_TAG_VALUES, INSTANCE_VALUES, LogKind, MODE_FILE, MODE_INSTANCE, OP_CREATE, OP_DELETE, OP_UPDATE, PROPERTIES,
     PROPERTY_GROUPS, TABLES, TAGS, TAG_LISTS, TAG_ROW_DTYPES, TAG_TABLE_IDS, TableInfo,
 )
 
@@ -102,9 +101,8 @@ ROW_OWNER = {INSTANCE_VALUES: INSTANCES, INSTANCE_TAG_VALUES: INSTANCES,
 MODE_TABLES = {MODE_INSTANCE: (INSTANCE_VALUES, INSTANCE_TAG_VALUES),
                MODE_FILE: (CONTENT_VALUES, CONTENT_TAG_VALUES)}
 
-# Tables whose result rows hold observed columns or unique keys besides the id: upserted with
-# `ON CONFLICT (id) DO UPDATE` (never `INSERT OR REPLACE`, which would reset the observed
-# columns and silently delete a row holding the same unique key).
+# Tables whose result rows hold unique keys besides the id: upserted with `ON CONFLICT (id) DO
+# UPDATE` (never `INSERT OR REPLACE`, which would silently delete a row holding the same key).
 STRUCTURE_TABLES = (FILE_SOURCES, FOLDERS, FILES, INSTANCES)
 # The column set NULL to free a dead row's unique key (`schema.UNIQUE_KEYS`); a root folder
 # (no parent) also frees its source (`folders_root`).
@@ -1057,22 +1055,20 @@ class Resolver:
         if upserts:
             values = value_columns(info)
             if info.id in STRUCTURE_TABLES or info.id == TAGS:
-                # a new row, or a dead one back, gets the "unknown" observed values; an alive
-                # one keeps its own. A tag: a new row (created, or back from the dead) is born
-                # now, a rename keeps `born` (layout §3, hidden rows). In the DO UPDATE, the base
-                # table's `deleted` is the old value.
-                observed = {'born': self.seq} if info.id == TAGS else OBSERVED_DEFAULTS.get(info.id, {})
-                cols = (*info.keys, *values, *observed, 'sequence')
+                # a tag: a new row (created, or back from the dead) is born now, a rename keeps
+                # `born` (layout §3, hidden rows). In the DO UPDATE, the base table's `deleted`
+                # is the old value.
+                extra = {'born': self.seq} if info.id == TAGS else {}
+                cols = (*info.keys, *values, *extra, 'sequence')
                 sets = ', '.join([*(f"{c} = excluded.{c}" for c in (*values, 'sequence')),
                                   *(f"{c} = CASE WHEN {info.table}.deleted = 1 THEN excluded.{c} "
-                                    f"ELSE {info.table}.{c} END" for c in observed),
+                                    f"ELSE {info.table}.{c} END" for c in extra),
                                   'deleted = 0'])
                 sql = (f"INSERT INTO {info.table} ({', '.join(cols)}) "
                        f"VALUES ({', '.join('?' * len(cols))}) "
                        f"ON CONFLICT ({', '.join(info.keys)}) DO UPDATE SET {sets}")
-                extra = tuple(observed.values())
                 try:
-                    self.cur.executemany(sql, [(*key[:n], *new, *extra, self.seq) for key, new in upserts])
+                    self.cur.executemany(sql, [(*key[:n], *new, *extra.values(), self.seq) for key, new in upserts])
                 except sqlite3.IntegrityError:
                     self._explain_taken_key(info, upserts)
                     raise
@@ -1123,10 +1119,10 @@ class Resolver:
         rows has a base row. `items`: `(key, logged state)`."""
         if not items:
             return
-        observed = {'born': self.seq} if info.id == TAGS else OBSERVED_DEFAULTS.get(info.id, {})
+        extra = {'born': self.seq} if info.id == TAGS else {}
         values = value_columns(info)
-        cols = ('id', *values, *observed, 'sequence', 'deleted')
-        rows = [(key[0], *to_stored(info, state)[:len(values)], *observed.values(), self.seq, 1)
+        cols = ('id', *values, *extra, 'sequence', 'deleted')
+        rows = [(key[0], *to_stored(info, state)[:len(values)], *extra.values(), self.seq, 1)
                 for key, state in items]
         sql = f"INSERT OR IGNORE INTO {info.table} ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})"
         self.cur.executemany(sql, rows)

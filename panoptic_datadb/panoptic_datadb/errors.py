@@ -11,6 +11,19 @@ class ConflictError(WriteError):
     location, a folder name, an instance key). Nothing is written."""
 
 
+class NotFoundError(WriteError):
+    """A write names rows that do not exist (never did, or were deleted). Nothing is written."""
+
+    def __init__(self, what: str, ids):
+        self.what, self.ids = what, list(ids)
+        shown = ', '.join(str(i) for i in self.ids[:20]) + (', …' if len(self.ids) > 20 else '')
+        super().__init__(f"{what} {shown} not found")
+
+
+class ReadOnlyError(WriteError):
+    """A write on a property that is computed, or declared read-only by its owner."""
+
+
 class DeadContentError(WriteError):
     """A payload names by hash a content that is dead (deleted, its creation undone): only undo
     or redo brings it back, so the payload is refused before anything is written."""

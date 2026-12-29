@@ -2,7 +2,7 @@
 
 A project holds a live and a dead row in every entity table and a dead cell in each cell table.
 Every dead row and cell carries the marker `DEAD` in a text field. Every reader (Reader, the
-Adapter reads of the routes, file_reads, plugin_api, the SDK reader) must return neither the
+Adapter reads, levels, state, plugin_api, the SDK reader) must return neither the
 marker nor a dead id, and every count must equal the live count. Each reader filters `deleted = 0` itself: this test
 catches a forgotten filter."""
 import sys
@@ -13,7 +13,7 @@ import pytest
 
 from datadb_harness import Db, Content, add_structure, commit
 from panoptic_datadb import codec, plugin_api
-from panoptic.core.databases.datadb import file_reads
+from panoptic.core.databases.datadb import levels, state
 from panoptic.core.databases.datadb.api import Adapter
 from panoptic_datadb.reader import Reader, ReaderError
 from panoptic_datadb.table_ids import (
@@ -134,38 +134,40 @@ def test_adapter_shows_no_dead_row(p):
     for getter in ('get_instance_values', 'get_sha1_values',
                    'get_instance_tag_values', 'get_sha1_tag_values'):
         clean(getter, getattr(a, getter)())
-    assert a.count_instance_values() == len(a.get_instance_values())
-    assert a.count_sha1_values() == len(a.get_sha1_values())
     assert not [v for v in a.get_instance_tag_values() if v.instance_id == 1 and v.property_id == db.TAGS]
     assert a.count_image_files() == live_count(conn, 'contents', 'AND hash IS NOT NULL')
-    clean('instances_base_lines', list(a.instances_base_lines()))
-    clean('init_state', a.init_state())
-    raw = a.get_delta(0)
-    clean('get_delta', raw)
-    clean('file_delta', file_reads.file_delta(a, raw, 0))
-    assert a.resolve_image_ref(codec.hex_from_hash(p.h)) is None
+    clean('project_state', state.project_state(a))
+    d = state.delta(a, 0, levels.LEVELS)
+    clean('delta', d)
+    for part, name in (('properties', 'properties'), ('property_groups', 'property_groups'), ('tags', 'tags'),
+                       ('folders', 'folders'), ('file_sources', 'file_sources')):
+        assert dead[name] <= set(d['deleted'][part]), part
+        assert not {o['id'] for o in d[part]} & dead[name], part
+    assert a.resolve_image_ref(p.x) is None
     clean('get_local_paths', a.get_local_paths())
     clean('get_tag_counts', a.get_tag_counts())
     assert not set(a.count_instances_per_folder()) & dead['folders']
     for pid in (db.TEXT, p.ftext):
-        clean(f'column_lines {pid}', list(a.column_lines(pid)))
+        clean(f'get_full_column {pid}', a.get_full_column(pid, 'id', None) if pid == db.TEXT else [])
 
 
-def test_file_reads_show_no_dead_row(p):
+def test_levels_show_no_dead_row(p):
     conn, a, dead = p.conn, Adapter(p.conn), p.dead
-    counts = file_reads.level_counts(a)
+    counts = levels.level_counts(a)
     clean('level_counts', counts)
-    rows = file_reads.file_rows(a)
+    rows = levels.file_rows(a)
     clean('file_rows', rows)
     assert p.x not in rows['ids'] and not {i for ids in rows['path_ids'] for i in ids} & dead['files']
     for pid in (p.ftext, p.db.DATE):
-        clean('file_column', file_reads.file_column(a, pid))
+        clean('file_column', levels.file_column(a, pid))
     for level in ('file', 'subimage'):
-        assert not set(file_reads.folder_counts(a, level)) & dead['folders'], level
-    ch = Reader(conn).changes_since(0)
-    for level in file_reads.LEVELS:
-        clean(f'level_delta {level}', file_reads.level_delta(a, level, ch))
-        clean(f'level_rows {level}', file_reads.level_rows(a, level))
+        assert not set(levels.folder_counts(a, level)) & dead['folders'], level
+    for level in levels.LEVELS:
+        clean(f'level_rows {level}', levels.level_rows(a, level))
+        clean(f'rows_base_lines {level}', list(levels.rows_base_lines(a, level)))
+        for pid in (p.db.TEXT, p.ftext):
+            if levels.property_applies(a._property(pid), level):
+                clean(f'column {level} {pid}', list(levels.rows_column_lines(a, level, pid)))
 
 
 def test_plugin_api_shows_no_dead_row(p):

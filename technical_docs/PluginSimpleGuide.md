@@ -153,7 +153,7 @@ def _on_folder_delete(self, folders: list[Folder]): ...
 
 ## Opérations de Données
 
-Les modèles sont des `msgspec.Struct` dans `panoptic.core.databases.data.models` (données) et `panoptic.core.databases.media.models` (vecteurs, cartes). Pour en modifier un : `msgspec.structs.replace(obj, champ=valeur)`.
+Les modèles sont des `msgspec.Struct` dans `panoptic.core.databases.datadb.models` (données) et `panoptic.core.databases.vectors.models` (vecteurs, cartes). Pour en modifier un : `msgspec.structs.replace(obj, champ=valeur)`.
 
 ### Lecture
 Toutes les méthodes acceptent des filtres par champ, une liste valant `IN` :
@@ -176,7 +176,7 @@ Les valeurs des propriétés `tag` / `multi_tags` ne sont pas dans `get_*_values
 
 ### Écriture
 ```python
-from panoptic.core.databases.data.models import DataCommit, Sha1Value, InstanceValue
+from panoptic.core.databases.datadb.models import DataCommit, Sha1Value, InstanceValue
 
 # Créer une propriété (id alloué immédiatement), mode 'sha1' ou 'id'
 prop = self.project.add_property('score', 'number', 'sha1', readonly=True, property_group_id=None)
@@ -198,7 +198,7 @@ Il n'y a pas d'aide publique pour créer des tags : allouez les ids avec `self.p
 
 ### Vecteurs et cartes (`media.db`, hors commits)
 ```python
-from panoptic.core.databases.media.models import Map, Vector, VectorType
+from panoptic.core.databases.vectors.models import Map, Vector, VectorType
 
 vt = self.project.upsert_vector_type(VectorType(id=-1, source=self.name, params={'model': 'clip'}))
 self.project.upsert_vectors([Vector(type_id=vt.id, sha1=sha1, data=np_array)])
@@ -303,7 +303,7 @@ plugin_class = MonPlugin
 ```
 ```python
 # main.py
-from panoptic.core.databases.data.models import DataCommit, Sha1Value
+from panoptic.core.databases.datadb.models import DataCommit, Sha1Value
 from panoptic.core.plugin.plugin import APlugin
 from panoptic.models.action_models import ActionContext, ActionResult, Notif, NotifType
 

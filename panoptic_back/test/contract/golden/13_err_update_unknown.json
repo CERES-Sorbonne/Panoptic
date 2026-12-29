@@ -1,8 +1,8 @@
 {
   "body": {
-    "message": "Project 'nope' is not registered",
+    "message": "project nope not found",
     "name": "HTTPException"
   },
   "content_type": "application/json",
-  "status": 400
+  "status": 404
 }

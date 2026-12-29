@@ -1,19 +1,12 @@
-"""Read-only property enforcement at the route layer.
-
-System properties (system_key set) and properties whose owner declared access='read'
-must be refused by /commit/upsert and /commit/delete, and a partial property update
-must never clobber the fields the client did not send.
-"""
+"""Read-only properties: a system property (`system_key`) and one its owner declared access='read'
+are refused by `POST /commit` (403), whatever part of them it names; their owner writes them."""
 import pytest
-from fastapi import HTTPException
 
-from panoptic.core.databases.data.models import Property, UpsertCommit
-from panoptic.core.databases.data.system_properties import is_readonly
+from panoptic.core.databases.datadb.models import Property, UpsertCommit
+from panoptic.core.databases.datadb.system_properties import is_readonly
 from panoptic.core.databases.entity_schema import OP_CREATE
 from panoptic.core.project.project import Project
-from panoptic.routes.project_routes import (
-    DeleteRequest, UpsertRequest, delete_commit_route, upsert_commit_route,
-)
+from route_client import ProjectClient, column
 
 
 @pytest.fixture
@@ -22,6 +15,11 @@ def project(tmp_path):
     p.start()
     yield p
     p.close()
+
+
+@pytest.fixture
+def client(project):
+    return ProjectClient(project)
 
 
 def _props(project) -> dict[str, Property]:
@@ -67,90 +65,40 @@ def test_system_properties_are_readonly(project):
     assert all(is_readonly(p) for p in sys_props)
 
 
-def test_upsert_rename_system_property_is_refused(project):
+def test_a_system_property_is_refused_by_every_part_of_a_commit(project, client):
     sp = _system_prop(project)
-    req = UpsertRequest(properties=[{'id': sp.id, 'name': 'hacked'}])
-
-    with pytest.raises(HTTPException) as e:
-        upsert_commit_route(req, project)
-    assert e.value.status_code == 403
-
-    after = next(p for p in project.get_properties() if p.id == sp.id)
-    assert after.name == sp.name
-    assert after.system_key == sp.system_key  # the regression this guards against
-    assert after.access == 'read'
-
-
-def test_upsert_values_on_system_property_is_refused(project):
-    sp = _system_prop(project)
-    req = UpsertRequest(instance_values=[{'property_id': sp.id, 'instance_id': 1, 'value': 42}])
-    with pytest.raises(HTTPException) as e:
-        upsert_commit_route(req, project)
-    assert e.value.status_code == 403
-
-
-def test_upsert_tag_on_system_property_is_refused(project):
-    sp = _system_prop(project)
-    req = UpsertRequest(tags=[{'id': -1, 'property_id': sp.id, 'value': 'nope'}])
-    with pytest.raises(HTTPException) as e:
-        upsert_commit_route(req, project)
-    assert e.value.status_code == 403
-
-
-def test_delete_system_property_is_refused(project):
-    sp = _system_prop(project)
-    with pytest.raises(HTTPException) as e:
-        delete_commit_route(DeleteRequest(empty_properties=[sp.id]), project)
-    assert e.value.status_code == 403
-    assert any(p.id == sp.id for p in project.get_properties())
-
-
-def test_refused_commit_allocates_no_property_id(project):
-    sp = _system_prop(project)
-    before = project.allocate_properties(0)
-    req = UpsertRequest(properties=[
-        {'id': -1, 'name': 'new', 'type': 'text'},
-        {'id': sp.id, 'name': 'hacked'},
-    ])
-    with pytest.raises(HTTPException):
-        upsert_commit_route(req, project)
-    assert project.allocate_properties(0) == before
-    assert 'new' not in _props(project)
+    sequence = project.get_sequence()
+    for payload in ({'properties': [{'id': sp.id, 'name': 'hacked'}]},
+                    {'properties': [{'id': -1, 'name': 'new', 'dtype': 'text', 'mode': 'id'},
+                                    {'id': sp.id, 'name': 'hacked'}]},
+                    {'tags': [{'id': -1, 'property_id': sp.id, 'value': 'nope'}]},
+                    {'values': [column('file', sp.id, {1: 42})]},
+                    {'delete': {'properties': [sp.id]}}):
+        client.commit(403, **payload)
+    assert project.get_sequence() == sequence and 'new' not in _props(project)
+    assert _system_prop(project) == sp
 
 
 # ---------------------------------------------------------------------------
 # Plugin-declared read-only properties
 # ---------------------------------------------------------------------------
 
-def test_plugin_readonly_property_refused_by_routes(project):
+def test_a_plugins_readonly_property_is_refused(project, client):
     prop = _make_prop(project, name='cluster', access='read')
-
-    with pytest.raises(HTTPException) as e:
-        upsert_commit_route(UpsertRequest(properties=[{'id': prop.id, 'name': 'x'}]), project)
-    assert e.value.status_code == 403
-
-    with pytest.raises(HTTPException) as e:
-        upsert_commit_route(
-            UpsertRequest(instance_values=[{'property_id': prop.id, 'instance_id': 1, 'value': 1}]),
-            project)
-    assert e.value.status_code == 403
-
-    # its values can't be cleared piecemeal...
-    with pytest.raises(HTTPException) as e:
-        delete_commit_route(
-            DeleteRequest(empty_image_values=[{'property_id': prop.id, 'content_id': 1}]), project)
-    assert e.value.status_code == 403
+    client.commit(403, properties=[{'id': prop.id, 'name': 'x'}])
+    client.commit(403, values=[column('file', prop.id, {1: 'x'})])
+    client.commit(403, values=[column('file', prop.id, {1: None})])   # nor cleared cell by cell
 
 
-def test_plugin_readonly_property_can_be_deleted(project):
+def test_a_plugins_readonly_property_can_be_deleted(project, client):
     """...but unlike a system property, the whole property can be deleted."""
     prop = _make_prop(project, name='cluster', access='read')
-    delete_commit_route(DeleteRequest(empty_properties=[prop.id]), project)
+    client.commit(delete={'properties': [prop.id]})
     assert 'cluster' not in _props(project)
 
 
 def test_plugin_can_still_write_its_readonly_property(project):
-    """The guard lives at the route layer only — the owner keeps write access."""
+    """The rule is one of `/commit`, the write of a user: the owner keeps write access."""
     prop = _make_prop(project, name='cluster', access='read')
     commit = UpsertCommit()
     commit.properties[prop.id] = Property(
@@ -161,12 +109,12 @@ def test_plugin_can_still_write_its_readonly_property(project):
     assert next(p for p in project.get_properties() if p.id == prop.id).name == 'cluster2'
 
 
-def test_plugin_interface_add_property_readonly(project, tmp_path):
+def test_plugin_interface_add_property_readonly(project, client, tmp_path):
     from panoptic.core.plugin.plugin_interface import PluginProjectInterface
 
     iface = PluginProjectInterface(
         'test_plugin', tmp_path, project.data_db_path, project.media_db_path,
-        project.project_db_path, project.task_manager, project.action,
+        project.project_db_path, project.task_manager, project.actions,
         lambda *_: None, lambda *_: None,
     )
     ro = iface.add_property('score', 'number', readonly=True)
@@ -178,72 +126,41 @@ def test_plugin_interface_add_property_readonly(project, tmp_path):
     assert stored[ro.id].name == 'score'
     assert stored[rw.id].name == 'note'
 
-    with pytest.raises(HTTPException):
-        upsert_commit_route(UpsertRequest(properties=[{'id': ro.id, 'name': 'x'}]), project)
+    client.commit(403, properties=[{'id': ro.id, 'name': 'x'}])
 
 
 # ---------------------------------------------------------------------------
 # Normal properties keep working
 # ---------------------------------------------------------------------------
 
-def test_partial_update_preserves_untouched_fields(project):
+def test_partial_update_preserves_untouched_fields(project, client):
     prop = _make_prop(project, name='mine')
-    upsert_commit_route(UpsertRequest(properties=[{'id': prop.id, 'name': 'renamed'}]), project)
-
+    client.commit(properties=[{'id': prop.id, 'name': 'renamed'}])
     after = next(p for p in project.get_properties() if p.id == prop.id)
-    assert after.name == 'renamed'
-    assert after.dtype == prop.dtype      # not reset to 'text'
-    assert after.mode == prop.mode        # not reset to 'sha1'
-    assert after.tag_list_id == prop.tag_list_id
-    assert after.access == 'write'
-    assert after.system_key is None
+    assert (after.name, after.dtype, after.mode, after.tag_list_id, after.access, after.system_key) == \
+        ('renamed', prop.dtype, prop.mode, prop.tag_list_id, 'write', None)
 
 
-def test_the_fronts_display_groups_read_as_no_group(project):
-    """The front sends an ungrouped property with its display group (DEFAULT -1, METADATA -2):
-    a rename or a move to the default group must not be refused as an unknown placeholder."""
-    gid = project.allocate_property_groups(1)
-    gid = gid if isinstance(gid, int) else list(gid)[0]
-    upsert_commit_route(UpsertRequest(property_groups=[{'id': gid, 'name': 'G'}]), project)
-    res = upsert_commit_route(UpsertRequest(properties=[
-        {'id': -1, 'name': 'note', 'type': 'text', 'mode': 'sha1', 'property_group_id': -1}]), project)
-    pid = res['properties'][0]['id']
-    group = lambda: next(p for p in project.get_properties() if p.id == pid).property_group_id
-    assert group() is None
-    upsert_commit_route(UpsertRequest(properties=[{'id': pid, 'property_group_id': gid}]), project)
-    assert group() == gid
-    upsert_commit_route(UpsertRequest(properties=[{'id': pid, 'name': 'n', 'property_group_id': -1}]), project)
-    assert group() is None
+# ---------------------------------------------------------------------------
+# the tags of a read-only property
+# ---------------------------------------------------------------------------
 
-
-def test_create_update_and_delete_normal_property(project):
-    res = upsert_commit_route(
-        UpsertRequest(properties=[{'id': -1, 'name': 'note', 'type': 'text', 'mode': 'sha1'}]),
-        project)
-    pid = res['properties'][0]['id']
-
-    upsert_commit_route(UpsertRequest(properties=[{'id': pid, 'name': 'note2'}]), project)
-    assert next(p for p in project.get_properties() if p.id == pid).name == 'note2'
-
-    delete_commit_route(DeleteRequest(empty_properties=[pid]), project)
-    assert not any(p.id == pid for p in project.get_properties())
-
-
-def test_new_parent_tag_temp_id_is_remapped(project):
-    res = upsert_commit_route(
-        UpsertRequest(properties=[{'id': -1, 'name': 'tags', 'type': 'multi_tags', 'mode': 'sha1'}]),
-        project)
-    pid = res['properties'][0]['id']
-    child = upsert_commit_route(
-        UpsertRequest(tags=[{'id': -1, 'property_id': pid, 'value': 'child'}]), project)['tags'][0]
-
-    # Same shape as TagModal.createTagParent: the new parent and the child that points to it.
-    res = upsert_commit_route(UpsertRequest(tags=[
-        {'id': -1, 'property_id': pid, 'value': 'parent'},
-        {'id': child['id'], 'property_id': pid, 'value': 'child', 'parents': [-1]},
-    ]), project)
-
-    parent_id = next(t['id'] for t in res['tags'] if t['value'] == 'parent')
-    assert parent_id >= 0
-    stored = {t.id: t for t in project.get_tags()}
-    assert stored[child['id']].parents == [parent_id]
+def test_tags_of_a_readonly_property_are_refused(project, client):
+    from panoptic.core.databases.datadb.models import Tag
+    pid = list(project.allocate_properties(2))[0]
+    commit = UpsertCommit()
+    commit.properties[pid] = Property(id=pid, dtype='multi_tags', mode='id', name='own', access='read',
+                                      tag_list_id=pid, commit_id=0, operation=OP_CREATE)
+    a, b = list(project.allocate_tags(2))
+    for tid, name in ((a, 'a'), (b, 'b')):
+        commit.tags[tid] = Tag(id=tid, list_id=pid, parents=[], value=name, color=1, commit_id=0,
+                               operation=OP_CREATE)
+    project.apply_upsert_commit('plugin', commit)
+    sequence = project.get_sequence()
+    client.commit(403, tags=[{'id': a, 'value': 'renamed'}])
+    client.commit(403, delete={'tags': [a]})
+    client.commit(403, merge_tags=[a, b])
+    assert project.get_sequence() == sequence
+    # deleting the property itself takes its tags, and stays allowed
+    client.commit(delete={'properties': [pid], 'tags': [a, b]})
+    assert pid not in {p.id for p in project.get_properties()}

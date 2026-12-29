@@ -14,7 +14,7 @@ import polars as pl
 
 from panoptic.core.actions.progress import ProgressReporter
 from panoptic.core.actions.results import ActionError
-from panoptic.core.databases.data.system_properties import SYSTEM_PROPERTY_MAP
+from panoptic.core.databases.datadb.system_properties import SYSTEM_PROPERTY_MAP
 from panoptic.core.importer.tag_cells import join_tags
 
 if TYPE_CHECKING:
@@ -344,12 +344,12 @@ class Exporter:
                         content_ids: list[int] | None, property_ids: list[int],
                         progress: ProgressReporter) -> None:
         """One row per file, key ``file_id``, the file properties of ``property_ids``."""
-        from panoptic.core.databases.datadb import file_reads
+        from panoptic.core.databases.datadb import levels
 
         step = progress.step('export_csv', total=len(property_ids))
         prop_map = {p.id: p for p in reader.get_properties()}
         tag_map = {t.id: t.value for t in reader.get_tags()}
-        ids = file_reads.file_rows(reader, content_ids)['ids']
+        ids = levels.file_rows(reader, content_ids)['ids']
         if not ids:
             return
         position = {cid: k for k, cid in enumerate(ids)}
@@ -360,8 +360,8 @@ class Exporter:
             if prop is None:
                 continue
             try:
-                found_ids, values = file_reads.file_column(reader, pid, ids)
-            except (KeyError, file_reads.FileLevelError):
+                found_ids, values = levels.file_column(reader, pid, ids)
+            except (KeyError, levels.LevelError):
                 continue   # an instance property: no value at the file level
             cells: list[str | None] = [None] * len(ids)
             is_tag = prop.dtype in _TAG_DTYPES
@@ -378,9 +378,9 @@ class Exporter:
     def _content_images(self, reader: 'Adapter',
                         content_ids: list[int] | None) -> list[tuple[int, str | None]]:
         """`(file id, path)`: the first path that is on this computer, else the first one."""
-        from panoptic.core.databases.datadb import file_reads
+        from panoptic.core.databases.datadb import levels
 
-        rows = file_reads.file_rows(reader, content_ids)
+        rows = levels.file_rows(reader, content_ids)
         return [(cid, next((p for p in paths if p and os.path.isfile(p)), paths[0] if paths else None))
                 for cid, paths in zip(rows['ids'], rows['paths'])]
 

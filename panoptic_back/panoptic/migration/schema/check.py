@@ -37,8 +37,8 @@ UPSTREAM_FILES = (
     "panoptic/core/databases/project/create.py",
     "panoptic/core/databases/project/models.py",
     "panoptic/core/databases/data/create.py",
-    "panoptic/core/databases/data/models.py",
-    "panoptic/core/databases/data/system_properties.py",
+    "panoptic/core/databases/datadb/models.py",
+    "panoptic/core/databases/datadb/system_properties.py",
     "panoptic/core/databases/media/create.py",
     "panoptic/core/databases/media/models.py",
 )

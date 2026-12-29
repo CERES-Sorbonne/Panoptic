@@ -1,0 +1,18 @@
+{
+  "content_type": "application/x-ndjson",
+  "line": {
+    "hashes": [],
+    "ids": [],
+    "labels": [],
+    "level": "subimage",
+    "parent_ids": [],
+    "parents": [],
+    "polygons": [],
+    "total": 0,
+    "x0": [],
+    "x1": [],
+    "y0": [],
+    "y1": []
+  },
+  "status": 200
+}

@@ -6,12 +6,13 @@ undoable unit (`write_group`) joins the unit's group: the unit's first commit he
 unit whose first commit was undone or compacted meanwhile starts a new group.
 """
 import sqlite3
+import weakref
 from contextlib import AbstractContextManager, contextmanager
 from typing import Callable, Iterator
 
 from panoptic.core.databases.datadb.api import ApiWriter
 from panoptic_datadb.errors import WriteError
-from panoptic.core.project.write_group import WriteGroup, current_group, is_group_error
+from panoptic.core.project.write_group import WriteGroup, current_group, is_group_error, is_open
 
 
 class DataWriter:
@@ -19,11 +20,12 @@ class DataWriter:
 
     def __init__(self, open_write: Callable[[], AbstractContextManager[sqlite3.Connection]]):
         self._open_write = open_write
+        self._groups: weakref.WeakSet[WriteGroup] = weakref.WeakSet()   # the units that wrote here
 
     @contextmanager
     def writer(self, show_hidden: bool = False) -> Iterator[ApiWriter]:
         """`with data_writer.writer() as w`: the write API of data.db, for writes outside a
-        group (allocations, observed state, undo and redo)."""
+        group (allocations, undo and redo)."""
         with self._open_write() as conn:
             yield ApiWriter(conn, show_hidden=show_hidden)
 
@@ -35,6 +37,8 @@ class DataWriter:
         with self.writer(show_hidden) as w:
             if group is None:
                 return fn(w, group_id)
+            self._groups.add(group)
+            w.writer.author = group.author
             try:
                 return _in_group(w, fn, group)
             except WriteError as e:
@@ -42,6 +46,10 @@ class DataWriter:
                     raise
                 group.drop()   # its first commit was undone or compacted: a new group
                 return _in_group(w, fn, group)
+
+    def open_group_ids(self) -> set[int]:
+        """The groups of this file something is still writing (an import that runs)."""
+        return {g.id for g in list(self._groups) if g.id is not None and is_open(g)}
 
 
 def _in_group(w: ApiWriter, fn, group: WriteGroup):

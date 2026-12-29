@@ -1,182 +1,138 @@
-# Panoptic API Routes Reference
+# Panoptic API reference
 
-Every route registered in the FastAPI app, regenerated from
-`panoptic/routes/panoptic_routes.py` and `panoptic/routes/project_routes.py` on **2026-09-21**
-(`5a6893b9`).
+Every route of the backend. The docstring of a route is its contract; `test/contract` holds an
+example of each answer.
 
-> The v1 / v2 split this note used to describe is gone: there is no `panoptic2/` package any
-> more. What was "v2" is simply `panoptic/` today, and the endpoints that were stubbed at 501
-> (import, export, settings) are implemented.
+## Rules
 
----
+- **One write.** `POST /commit` is the only way a client changes the data. Its rules are checked in
+  the transaction that writes: all of it, or nothing.
+- **One identity.** A client opens its socket first, with a `connection_id` it keeps, and sends the
+  same id with every request (`?connection_id=`). The server knows its user and its project from it.
+  An unknown id is a 401. A script sends none and is the default user.
+- **One read.** `GET /state` and `/rows` once, then `GET /delta` at each `changed` event.
+- **One change event.** `changed {project_id, store}` for every store, below.
+- **Everything long is a job**, started with `POST /jobs`.
+- **Refusals** (`routes/errors.py`): 400 a request that cannot be done, 403 read-only or a path
+  outside `data_paths`, 404 what does not exist, 409 a conflict, 422 a malformed request, 503 the
+  project is busy. Nothing was written in any of them.
 
-## Panoptic-level routes — `panoptic/routes/panoptic_routes.py`
+## Events (Socket.IO, server to client)
 
-No prefix.
+| Event | Payload |
+|---|---|
+| `changed` | `{project_id, store}`: read the store again. To the clients of the project: `data` (with `sequence`, `reset`, `rewritten`), `vectors`, `media`, `plugins`, `settings`. To everyone, `project_id` null: `projects`, `plugins`, `users` |
+| `jobs` | `{project_id, jobs}`, the list of `GET /jobs`, at each step |
+| `connection_state` | `{connection_id, user, connected_project, loading_project}`: who and where the client is |
+| `project_progress` | The steps of a project opening or closing |
+| `notifs` | Messages of a plugin for the users of the project |
+| `legacy_projects`, `legacy_migration_state` | Projects of Panoptic 0.x and their migration |
 
-| Method | Path | Purpose |
-|--------|------|---------|
-| GET | `/projects` | Known projects (the home DB's project list) |
-| GET | `/plugins` | Installed plugins and their state |
-| POST | `/plugins` | Add a plugin (pip package, git URL or local path) |
-| DELETE | `/plugins` | Remove a plugin |
-| POST | `/plugin/update` | Reinstall / update a plugin |
-| GET | `/users` | Local user profiles |
-| POST | `/users` | Create a user profile |
-| DELETE | `/users/{user_id}` | Delete a user profile |
-| POST | `/connect_user` | Connect a user to the running instance (multi-user sessions) |
-| POST | `/disconnect_user` | Disconnect that user |
-| POST | `/create_project` | Create a project at a path |
-| POST | `/import_project` | Import an existing project folder |
-| POST | `/load` | Load a project by id |
-| POST | `/close` | Close the open project |
-| POST | `/update_project` | Rename a project / update its metadata |
-| POST | `/delete_project` | Delete a project (optionally its files) |
-| GET | `/images/{file_path:path}` | Serve an image straight from disk |
-| GET | `/filesystem/ls/{path:path}` | List a directory, flagging image folders and projects |
-| GET | `/filesystem/info` | Partitions and home directories |
-| GET | `/filesystem/count/{path:path}` | Count images under a path |
-| GET | `/packages` | Versions of key Python packages |
-| GET | `/legacy/projects` | Pre-2.0 projects found on disk, offered for migration |
-| POST | `/legacy/migrate` | Migrate one legacy project |
-| POST | `/legacy/dismiss` | Stop offering a legacy project |
-| GET | `/legacy/report/{run_id}` | Report of a migration run |
+## A project: prefix `/projects/{project_id}`
 
----
+### Data (`routes/data_routes.py`)
 
-## Project-level routes — `panoptic/routes/project_routes.py`
-
-Prefix: `/projects/{project_id}`. Most take `user_id` as a query parameter; undo/redo and the
-history stacks are **per author**.
-
-### Loading the project state
+A level is `instance`, `file` (a picture, one per hash) or `subimage`.
 
 | Method | Path | Purpose |
-|--------|------|---------|
-| GET | `/init_state` | Lightweight init payload: file sources, folders, tags, properties + current sequence |
-| GET | `/db_state` | Full DB snapshot in one response |
-| GET | `/db_state_stream` | The same, as newline-delimited `LoadResult` chunks |
-| GET | `/db_state_slim` | Structural state only (properties + instances, no values), NDJSON |
-| GET | `/delta` | Every row changed since `since`, as one `StreamResult` — the sync endpoint |
-| GET | `/project_state` | Project runtime state (tasks, sources, flags) |
-| GET | `/instances` | Instances |
-| GET | `/instances/base` | Instance base columns, batched NDJSON, for `columnStore` init |
-| GET | `/instances/column/{prop_id}` | All values of one property column, batched NDJSON |
-| POST | `/instances/values` | Values for a subset of instances × properties (lazy column load) |
+|---|---|---|
+| GET | `/state` | Sources, folders, property groups, properties, tags, and the sequence |
+| GET | `/rows/{level}` | Every row of a level, NDJSON |
+| POST | `/rows/{level}` | Some rows, `{ids}`. The files of the stream have ids and hashes only: their paths and sizes are here |
+| GET | `/rows/{level}/column/{property_id}` | The values of a property, NDJSON |
+| POST | `/rows/{level}/values` | Some cells, `{ids, property_ids}` |
+| GET | `/delta?since=&level=&property_id=` | What changed since a sequence, or `{"reset": true}` |
+| POST | `/commit` | The write, below |
+| POST | `/undo`, `/redo` | The last change of the user, imports and plugin actions included |
+| GET | `/history?scope=own\|all` | The undo and redo stacks |
+| GET | `/commits?limit=` | The commits, newest first |
+| POST | `/set_commit_active` | Switch any commit off or on, `{id, active}` |
 
-### Properties, tags & allocation
+`POST /commit` (every part may be left out; rules in `panoptic_datadb/user_commit.py`):
 
-| Method | Path | Purpose |
-|--------|------|---------|
-| GET | `/property` | All properties, computed ones included |
-| GET | `/tags` | All tags, optionally filtered by property |
-| GET | `/tags/counts` | Instance count per tag |
-| POST | `/tags/merge` | Merge tags into one |
-| GET | `/allocate/tags` | Reserve tag ids for the client |
-| GET | `/allocate/property_groups` | Reserve property-group ids |
+```json
+{
+  "property_groups": [{"id": -1, "name": "Review"}],
+  "properties": [{"id": -1, "name": "kind", "dtype": "multi_tags", "mode": "id", "property_group_id": -1}],
+  "tags": [{"id": -1, "property_id": -1, "value": "cat", "parents": [], "color": 2}],
+  "instances": [{"id": -1, "file_ids": [12]}],
+  "values": [{"property_id": -1, "level": "instance", "ids": [-1, 7], "values": [[-1], null]}],
+  "delete": {"instances": [3], "properties": [], "tags": [], "property_groups": [], "folders": [], "file_sources": []}
+}
+```
 
-### Folders & file sources
+A negative id is a new row, usable in the whole payload; a null value clears a cell. The answer is
+`{commit_id, sequence, ids}`, `ids` giving the real id of each new row. `{"merge_tags": [keep, other]}`
+is a commit of its own.
 
-| Method | Path | Purpose |
-|--------|------|---------|
-| GET | `/file_sources` | Registered file sources |
-| DELETE | `/file_source` | Remove a file source |
-| POST | `/file_source/resync` | Re-scan a source for new or missing files |
-| GET | `/folders` | Imported folder metadata |
-| GET | `/folders/counts` | Image count per folder |
-| POST | `/folders` | Add a folder for import |
-| POST | `/reimport_folder` | Re-import a folder |
-| DELETE | `/folder` | Remove a folder |
-| POST | `/import/iiif` | Import a IIIF Collection/Manifest URL as a file source |
-| POST | `/iiif/test` | Test a IIIF URL and return its metadata |
-
-### Writes, undo/redo & the commit log
+### Jobs (`routes/job_routes.py`)
 
 | Method | Path | Purpose |
-|--------|------|---------|
-| POST | `/commit/upsert` | Create or update instances / properties / tags / values |
-| POST | `/commit/delete` | Delete entities |
-| POST | `/undo` | Undo the caller's most recent still-active commit (per author) |
-| POST | `/redo` | Redo their oldest undone commit that is still `redoable` |
-| GET | `/history` | The caller's undo and redo stacks (`scope=all` for everyone's) |
-| GET | `/commits` | Full commit timeline, newest first |
-| POST | `/set_commit_active` | Toggle one commit on or off — non-sequential undo |
-| POST | `/compact` | Fold commits up to an id into the frozen baseline (irreversible) |
+|---|---|---|
+| GET | `/panel` | Every action with its inputs. `owner`: its plugin, null for the backend |
+| POST | `/jobs` | Start one: `{action, context: {instance_ids, file_ids, subimage_ids, ui_inputs}, origin, wait_ms}` |
+| GET | `/jobs`, `/jobs/{id}` | The jobs, one job |
+| GET | `/jobs/{id}/result` | Its result (bytes for a `binary` one) |
+| POST | `/jobs/{id}/stop` | Stop it |
+| DELETE | `/jobs`, `/jobs/{id}` | Forget the finished ones, one of them |
+| POST | `/uploads` | Send a CSV, for the `import.*` jobs that take an `upload_id` |
 
-A commit that asserts state the DB already holds writes no row and returns nothing to undo;
-writing a new commit clears the author's redo stack. See `opti/datadb/layout.md` §7 rule 7.
+The actions of the backend (`core/actions/core_actions.py`):
 
-### Images & renditions
+| Action | What it does |
+|---|---|
+| `import.folder`, `import.iiif`, `import.resync` | Import a source, or read it again |
+| `import.check`, `import.csv`, `import.tags` | Check an uploaded CSV, write its values, add its tags |
+| `iiif.test` | Try a IIIF address |
+| `export.data` | Write a CSV and images in `exports` |
+| `atlas.generate`, `thumbnails.generate` | Rebuild the atlas, make missing images |
+| `count.levels`, `count.tags`, `count.folders`, `count.images`, `count.vectors` | Counts |
+| `dendro.tree` | Build a dendrogram |
+| `data.compact`, `data.eraseDeleted`, `data.vacuum`, `data.integrity`, `data.exportMedia` | Upkeep of the files |
 
-| Method | Path | Purpose |
-|--------|------|---------|
-| GET | `/image/by_size/{sha1:path}` | Best-fit rendition for `size=N`; omit `size` for the largest |
-| GET | `/image/small/{sha1:path}` | Small thumbnail |
-| GET | `/image/medium/{sha1:path}` | Medium thumbnail |
-| GET | `/image/large/{sha1:path}` | Large thumbnail |
-| GET | `/image/raw/{sha1:path}` | Original file |
-| GET | `/image_types` | Configured rendition types |
-| POST | `/image_types` | Create or update one |
-| DELETE | `/image_types/{type_id}` | Delete one |
-| POST | `/image_types/generate` | (Re)generate missing renditions |
-| GET | `/image_stats` | Counts and sizes of stored renditions |
-| GET | `/atlas/{atlas_id}` | Atlas metadata for the map view |
-| GET | `/atlas_sheet/{atlas_id}/{sheet_nb}` | One atlas sheet as PNG |
+An action refused at the start is an HTTP error. One that fails later is a job of status `failed`,
+with its `error`.
 
-### Plugins, actions & vectors
+### Images, vectors, plugins, interface (`routes/project_routes.py`)
 
 | Method | Path | Purpose |
-|--------|------|---------|
-| GET | `/actions` | Available plugin actions and their parameters |
-| POST | `/action_execute` | Execute an action with a context |
-| GET | `/plugins_info` | Plugin descriptions for this project, stopped ones with `running: false` |
-| POST | `/plugin_params` | Set plugin parameters |
-| POST | `/plugin/stop` | Stop a plugin `{name}`: its tasks, actions and callbacks |
-| POST | `/plugin/start` | Queue the load of a stopped plugin `{name}` |
-| POST | `/task/stop` | Stop a queued or running task `{id}` |
-| POST | `/task/dismiss` | Remove a finished task `{id}` from the list |
-| POST | `/tasks/dismiss_finished` | Remove every finished task |
-| GET | `/vector_types` | Vector types |
-| GET | `/vectors_info` | Vector metadata |
-| GET | `/vector_stats` | Vector statistics |
-| POST | `/delete_vector_type` | Remove a vector type |
-| POST | `/default_vectors` | Set the default vector type |
-| GET | `/list_maps` | All 2D projection maps |
-| GET | `/map/{map_id}` | One map |
-| DELETE | `/map` | Delete a map |
+|---|---|---|
+| GET | `/image/by_size/{content_id}?size=` | The stored image that fits best |
+| GET | `/image/raw/{content_id}` | The original |
+| GET, POST | `/image_types` | The sizes made of each image; a new one, or its name and `auto_gen` |
+| DELETE | `/image_types/{id}` | |
+| GET | `/atlas/{id}`, `/atlas_sheet/{id}/{n}` | The atlas of the map view |
+| GET | `/vector_types` | `{vector_types, default_vector_id}` |
+| DELETE | `/vector_types/{id}` | |
+| POST | `/default_vectors` | `{id}` |
+| POST | `/dendro/score` | Score the images of a tree |
+| GET | `/maps`, `/maps/{id}` | |
+| DELETE | `/maps/{id}` | |
+| GET | `/plugins_info` | The plugins of the project |
+| POST | `/plugin/stop`, `/plugin/start` | `{name}` |
+| POST | `/plugin_params` | `{plugin, params}` |
+| GET, POST | `/ui_data` | What the user keeps, `{key: value}`; null forgets a key |
+| GET | `/tabs` | The tabs of the user |
+| PUT, DELETE | `/tabs/{id}` | Create or replace one, delete it |
 
-### UI state & tabs
-
-| Method | Path | Purpose |
-|--------|------|---------|
-| GET | `/ui_data` | Every stored UI key at once (what `actionStore` loads at init) |
-| GET | `/ui_data/{key:path}` | One key |
-| POST | `/ui_data` | Save one key |
-| POST | `/ui_data_bulk` | Save several keys in one call |
-| GET | `/tabs` | The user's tabs |
-| POST | `/tabs` | Create a tab |
-| PUT | `/tabs/{tab_id}` | Update a tab's state (the frontend's debounced autosave) |
-| DELETE | `/tabs/{tab_id}` | Delete a tab |
-
-### Import, export & settings
+## The application (`routes/panoptic_routes.py`)
 
 | Method | Path | Purpose |
-|--------|------|---------|
-| POST | `/import/upload` | Upload a CSV and parse its headers |
-| POST | `/import/parse` | Map CSV rows to instance ids |
-| POST | `/import/confirm` | Write the imported CSV |
-| POST | `/import/tags` | Import a tag hierarchy CSV (`name; color; parents`) |
-| POST | `/export` | Export properties, optionally with images (`images.csv` lists the copied names and the missing files), always in a new folder |
-| GET | `/settings` | Project settings |
-| POST | `/settings` | Update them |
-
----
-
-## Notes
-
-- Real-time events (import progress, plugin compute progress, `db_update` after a write) go over
-  **Socket.IO**, not REST.
-- Image endpoints return file bytes directly and back the grid and detail views.
-- Prefer `/init_state` + `/instances/base` + `/instances/column/{prop_id}` over `/db_state` for
-  large projects: the frontend's `columnStore` loads columns lazily.
-- `/delta` is how a client catches up after reconnecting, using the sequence from `/init_state`.
+|---|---|---|
+| GET, POST | `/users` | |
+| DELETE | `/users/{id}` | |
+| POST | `/connect_user`, `/disconnect_user` | Change the user of the client |
+| GET | `/user_data/{key}` | What a user keeps across projects |
+| POST | `/user_data` | `{key, data}`; null forgets the key |
+| GET | `/projects` | |
+| POST | `/create_project`, `/import_project` | Answer `{id}`, and open it for the client |
+| POST | `/load`, `/close` | Put the client on a project, take it off |
+| POST | `/update_project`, `/delete_project`, `/convert_project` | |
+| GET, POST | `/plugins` | The installed plugins, install one |
+| POST | `/plugin/update` | |
+| DELETE | `/plugins/{id}` | |
+| GET | `/images/{path}` | An image of the disk, for the file explorer |
+| GET | `/filesystem/ls/{path}`, `/filesystem/count/{path}`, `/filesystem/info` | |
+| GET | `/version`, `/packages` | |
+| GET | `/legacy/projects`, `/legacy/report/{run_id}` | Projects of Panoptic 0.x |
+| POST | `/legacy/migrate`, `/legacy/dismiss` | |

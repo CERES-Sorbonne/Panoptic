@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Callable, Optional
 
-from panoptic.core.databases.data.models import File, FileSource, Folder, UpsertCommit
+from panoptic.core.databases.datadb.models import File, FileSource, Folder, UpsertCommit
 from panoptic.core.databases.media.models import Image
 
 logger = logging.getLogger(__name__)
@@ -12,13 +12,13 @@ logger = logging.getLogger(__name__)
 
 class ScanError(Exception):
     """The source could not be read: the import fails with this message, and nothing the project
-    knows about the source is marked missing."""
+    knows about the source is counted as removed."""
     action_error_name = 'SourceUnreadable'   # shown to the user (`TaskManager._run`)
 
 
 class RootMissing(ScanError):
-    """The root folder is not there (deleted, moved, disk unplugged): its files are marked
-    missing, and present again once a scan finds them."""
+    """The root folder is not there (deleted, moved, disk unplugged): its files are counted
+    as removed in the sync status, and stay in the project."""
     action_error_name = 'SourceMissing'
 
 
@@ -28,7 +28,7 @@ class FolderNode:
     name: str
     parent_path: Optional[str]
     # The folder is there but its content could not be read: never created, and what the project
-    # knows under it is not marked missing
+    # knows under it is not counted as removed
     unread: bool = False
 
 
@@ -137,7 +137,7 @@ def update_file_source(project, fs_id: int, commit_source: str, **overrides) -> 
 def update_sync_status(project, fs_id: int, done: int, failed: int, total: int, removed: int = 0,
                        skipped: int = 0, unread: int = 0) -> None:
     """Compute and persist a generic last-sync snapshot for a FileSource. `removed`: the files
-    marked missing (a resync never deletes). `skipped`: files left out because a dead file holds
+    the scan no longer finds (a resync never deletes). `skipped`: files left out because a dead file holds
     their place or their picture is dead (deleted in Panoptic: only undo or redo brings them
     back). `unread`: folders whose content could not be read. `partial`: something failed, or the
     import was stopped (`done` < `total`)."""
@@ -351,7 +351,7 @@ def write_batch(project, results: list[dict], commit_source: str) -> int:
 
     for info, fid in zip(results, file_ids):
         if info.get('size') is not None:
-            sizes[fid] = info['size']   # observed file size
+            sizes[fid] = info['size']   # the content's size
         commit.files[fid] = File(
             id=fid,
             name=info['name'],

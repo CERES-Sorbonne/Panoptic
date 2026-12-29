@@ -2,15 +2,16 @@
 
 Each helper (`MediaDB`, `VectorDB`, `ProjectDB`, `PanopticDB`) works on a connection its owner
 opened (`sqlite_file.open_conn(desc.file, path, mode)`) and closes; it never opens or closes
-one. Writes run in `sqlite_file.write_transaction`; reads run on the connection as it is.
+one. Writes run in `DbHelper.write`; reads run on the connection as it is.
 """
 import sqlite3
+import threading
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable, Iterator, TypeVar
 
 from panoptic.core.databases.db_description import DbDescription
-from panoptic_datadb.sqlite_file import CREATE, FileVersionError, opened
+from panoptic_datadb.sqlite_file import CREATE, FileVersionError, opened, write_transaction
 import panoptic.core.databases.sqlite_types  # noqa: F401  registers the datetime adapter/converter
 
 
@@ -29,6 +30,14 @@ class DbHelper:
 
     def __init__(self, conn: sqlite3.Connection):
         self.conn = conn
+        self._writing = threading.RLock()
+
+    @contextmanager
+    def write(self) -> Iterator[sqlite3.Connection]:
+        """`with self.write() as tx`: one write transaction. Threads that share this helper wait
+        for each other: a connection holds one transaction at a time."""
+        with self._writing, write_transaction(self.conn) as tx:
+            yield tx
 
     def _table_exists(self, table_name: str) -> bool:
         query = "SELECT name FROM sqlite_master WHERE type='table' AND name=?"

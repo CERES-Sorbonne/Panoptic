@@ -1,29 +1,5 @@
 [
   [
-    "update_projects",
-    null
-  ],
-  [
-    "update_plugins",
-    null
-  ],
-  [
-    "update_users",
-    null
-  ],
-  [
-    "connection_state",
-    {
-      "connected_project": null,
-      "connection_id": "<CONNECTION_ID>",
-      "loading_project": "<PROJECT_ID>",
-      "user": {
-        "id": "default",
-        "name": "default"
-      }
-    }
-  ],
-  [
     "connection_state",
     {
       "connected_project": "<PROJECT_ID>",
@@ -34,9 +10,5 @@
         "name": "default"
       }
     }
-  ],
-  [
-    "update_projects",
-    null
   ]
 ]

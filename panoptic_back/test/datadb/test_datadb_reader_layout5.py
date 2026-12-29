@@ -6,7 +6,10 @@ import pytest
 from datadb_harness import SHA, Db, commit, make_api
 from test_datadb_structure import SUB, add_sub
 from panoptic.core.databases.datadb.api import Adapter, ApiWriter
-from panoptic_datadb.adapter_writes import HiddenPropertyError
+from panoptic.core.databases.datadb.levels import LEVELS, level_column
+from panoptic.core.databases.datadb.models import DataCommit, Sha1Value, Tag
+from panoptic.core.databases.datadb.state import delta, project_state
+from panoptic_datadb.errors import NotFoundError
 from panoptic_datadb.reader import Reader, ReaderError
 from panoptic_datadb.table_ids import (
     CONTENT_TAG_VALUES, CONTENT_VALUES, CONTENTS, INSTANCES, PROPERTIES, TAGS,
@@ -170,7 +173,7 @@ def test_front_adapter_hides_weighted_and_subcontents(tmp_path):
     det, cat, run, sub, hidden = _hidden_setup(api)
     front, plugin = api.a, Adapter(api.conn, show_hidden=True)
     assert not front.show_hidden
-    state = front.init_state()
+    state = project_state(front)
     assert not {p['id'] for p in state['properties']} & hidden
     assert not {t['id'] for t in state['tags']} & {cat, run}
     assert not {p.id for p in front.get_properties()} & hidden
@@ -180,14 +183,15 @@ def test_front_adapter_hides_weighted_and_subcontents(tmp_path):
     assert front.get_sha1_tag_values() == []
     assert [v.value for v in plugin.get_sha1_values(property_id=det)] == [[[cat, 0.9]]]
     with pytest.raises(KeyError):
-        list(front.column_lines(det))
+        level_column(front, 'file', det)
     assert front.instance_values([1], [det]) == {}
-    delta = front.get_delta(s)
-    assert not {p.id for p in delta['properties']} & hidden
-    assert not {t.id for t in delta['tags']} & {cat, run}
-    assert {v.property_id for v in delta['image_values']} <= {api.P['date']} and \
-        all(v.sha1 for v in delta['image_values'])                        # no subcontent cell
-    assert {v.property_id for v in plugin.get_delta(s)['image_values']} >= {det}
+    d = delta(front, s, LEVELS)
+    assert not {p['id'] for p in d['properties']} & hidden
+    assert not {t['id'] for t in d['tags']} & {cat, run}
+    cells = {level: {c['property_id'] for c in d['levels'][level]['values']} for level in LEVELS}
+    assert cells == {'instance': set(), 'file': set(), 'subimage': {api.P['date']}}
+    shown = delta(plugin, s, LEVELS)['levels']
+    assert det in {c['property_id'] for c in shown['file']['values']}
     assert front.history(scope='all')['undo'][-1]['values'] == 1          # the plugin commit: the subcontent date only
     api.conn.close()
 
@@ -196,19 +200,18 @@ def test_front_writes_cannot_target_hidden_properties(tmp_path):
     api = make_api(tmp_path / 'data.db')
     det, cat, run, _sub, _hidden = _hidden_setup(api)
     for payload in (
-            {'image_values': [{'property_id': det, 'sha1': SHA[1], 'value': [[cat, 0.5]]}]},
+            {'values': [{'property_id': det, 'level': 'file', 'ids': [2], 'values': [[cat]]}]},
             {'properties': [{'id': det, 'name': 'x'}]},
-            {'properties': [{'id': -1, 'name': 'w', 'type': 'weighted_multi_tags', 'mode': 'sha1'}]},
             {'tags': [{'id': run, 'value': 'renamed'}]},
-            {'tags': [{'id': -1, 'property_id': det, 'value': 'new tag'}]}):
-        with pytest.raises(HiddenPropertyError):
-            api.w.upsert(payload, author='front')
-    for payload in ({'empty_properties': [det]}, {'empty_tags': [cat]}):
-        with pytest.raises(HiddenPropertyError):
-            api.w.delete(payload, author='front')
+            {'tags': [{'id': -1, 'property_id': det, 'value': 'new tag'}]},
+            {'merge_tags': [cat, run]},
+            {'delete': {'properties': [det]}},
+            {'delete': {'tags': [cat]}}):
+        with pytest.raises(NotFoundError):           # hidden: as if it did not exist
+            api.w.commit(payload, author='front')
     # the plugin path writes them
-    ApiWriter(api.conn, show_hidden=True).upsert(
-        {'image_values': [{'property_id': det, 'sha1': SHA[1], 'value': [[cat, 0.5]]}],
-         'tags': [{'id': run, 'value': 'renamed'}]}, author='plugin')
+    ApiWriter(api.conn, show_hidden=True).apply_commit('plugin', DataCommit(
+        sha1_values=[Sha1Value(property_id=det, sha1=SHA[1], value=[[cat, 0.5]])],
+        tags=[Tag(id=run, value='renamed', operation=0)]))
     assert Reader(api.conn).load_column(det).values[-1] == [(cat, 0.5)]
     api.conn.close()

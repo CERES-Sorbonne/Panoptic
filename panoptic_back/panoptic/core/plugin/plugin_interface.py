@@ -25,12 +25,13 @@ from panoptic.core.databases.media.create import datastore_desc
 from panoptic.core.databases.media.media_db import MediaDB
 from panoptic.core.databases.vectors.create import vectors_desc
 from panoptic.core.databases.vectors.vector_db import VectorDB
-from panoptic.core.databases.media.models import ImageType, Map, Vector, VectorType
+from panoptic.core.databases.media.models import ImageType
+from panoptic.core.databases.vectors.models import Map, Vector, VectorType
 from panoptic.core.databases.project.models import UserDefaults
 from panoptic.core.databases.project.project_db import ProjectDB, open_project_db, project_db
 from panoptic.core.databases.sqlite_db import open_helper
 from panoptic_datadb.sqlite_file import close_conn
-from panoptic.core.databases.data.models import (
+from panoptic.core.databases.datadb.models import (
     Commit, DataCommit, DeleteCommit, File, FileSource, Folder, Instance, InstanceValue,
     Property, PropertyGroup, Sha1Value, Tag, UpsertCommit,
 )

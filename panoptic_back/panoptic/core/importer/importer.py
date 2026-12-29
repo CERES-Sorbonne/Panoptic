@@ -27,20 +27,22 @@ if TYPE_CHECKING:
     from panoptic.core.project.project import Project
     from panoptic.core.task.task import Task
 
-from panoptic.core.databases.data.models import (
+from panoptic.core.databases.datadb.models import (
     Property, Tag, InstanceValue, Sha1Value, UpsertCommit,
 )
-from panoptic.core.databases.data.models import Instance
+from panoptic.core.databases.datadb.models import Instance
 from panoptic.core.databases.entity_schema import OP_CREATE, OP_UPDATE
 from panoptic_datadb import codec
+from panoptic_datadb.errors import NotFoundError
 from panoptic_datadb.table_ids import INSTANCES, RESERVED_MAX_ID
+from panoptic.core.actions.results import ActionError
 from panoptic.core.importer.tag_cells import single_tag, split_tags
 from panoptic.core.project.write_group import WriteGroup, held_open
 
 logger = logging.getLogger(__name__)
 
 
-class CsvImportError(ValueError):
+class CsvImportError(ActionError, ValueError):
     """An import step that cannot run: nothing uploaded, not a valid CSV, not checked yet."""
 
 
@@ -244,14 +246,15 @@ class Importer:
 
     Usage::
 
-        importer = project.importer   # or project.import_sessions.of(user_id)
+        importer = Importer(project)   # a client's: `project.uploads`
         confirm  = importer.parse_headers('/path/to/file.csv')
         verify   = importer.verify_mapping(relative=False)
         task     = importer.start_import()   # or importer.import_data_and_commit()
     """
 
-    def __init__(self, project: 'Project'):
+    def __init__(self, project: 'Project', author: str | None = None):
         self.project = project
+        self.author = author   # the user who can undo what this session imports
         self.file_path: str = ''
         self.columns:   list[str] = []
         self.file_key:  str | None = None
@@ -281,7 +284,7 @@ class Importer:
         Each upload gets its own folder and is deleted once imported, so an import still
         reading its CSV is not affected by a later upload of a file with the same name.
         """
-        self._discard_upload()
+        self.discard()
         path = self.project.folder / 'imports' / uuid.uuid4().hex / (Path(file_name).name or 'import.csv')
         path.parent.mkdir(parents=True)
         path.write_bytes(content)
@@ -547,7 +550,7 @@ class Importer:
 
     @staticmethod
     def _files_by_id(reader, cells: list[str]) -> dict[int, tuple[str, int | None]]:
-        """Content id → (sha1, its first file id, present first; None without a path)
+        """Content id → (sha1, its first file id; None without a path)
         for the file ids of ``cells`` that exist."""
         wanted = sorted({int(c.strip()) for c in cells if c.strip().isdigit()})
         if not wanted:
@@ -556,7 +559,7 @@ class Importer:
         first: dict[int, int] = {}
         for file_id, cid in reader.conn.execute(
                 "SELECT id, content_id FROM files WHERE deleted = 0 AND content_id IN "
-                "(SELECT value FROM json_each(?)) ORDER BY status, id", (str(list(hashes)),)):
+                "(SELECT value FROM json_each(?)) ORDER BY id", (str(list(hashes)),)):
             first.setdefault(cid, file_id)
         return {cid: (h, first.get(cid)) for cid, h in hashes.items()}
 
@@ -627,7 +630,7 @@ class Importer:
         job = CsvImport(self.project, self.file_path, working, self._row_ids,
                         self._row_sha1, self._sha1s, key=self.file_key,
                         creates=self._creates, ignore_empty=ignore_empty,
-                        delete_file=owns_file)
+                        delete_file=owns_file, author=self.author)
         if owns_file:
             self._upload_path = None
         self._clear()
@@ -637,74 +640,37 @@ class Importer:
     # Tag CSV import  (separate from the main CSV flow)
     # ------------------------------------------------------------------
 
-    def import_tags(self, file_bytes: bytes, property_id: int):
-        """Import tag hierarchy from a CSV with columns: name, color, parents."""
+    def import_tags(self, property_id: int) -> dict:
+        """Add the tags of the CSV (name; color; parents, no header) to a property, and set the
+        parents of those it has already. One commit of the session's author, with the rules of any
+        user's commit (`user_commit`), whose answer it returns."""
         try:
-            df = pl.read_csv(
-                io.BytesIO(file_bytes),
-                separator=';',
-                encoding='utf-8',
-                has_header=False,
-                new_columns=['name', 'color', 'parents'],
-                infer_schema=False,
-            )
+            df = pl.read_csv(self._upload_path, separator=';', encoding='utf-8', has_header=False,
+                             infer_schema=False)
         except Exception as e:
             raise CsvImportError(f"Failed to parse tags CSV: {e}")
+        rows: dict[str, tuple[str, str]] = {}   # name -> (color, parents)
+        for name, color, parents, *_ in ((*row, None, None) for row in df.iter_rows()):
+            name = (name or '').strip()
+            if name:
+                rows[name] = ((color or '').strip(), (parents or '').strip())
+        if not rows:
+            raise CsvImportError('No tag in this CSV')
 
-        existing   = {t.value: t for t in self.project.get_tags() if t.list_id == property_id}
-        name_to_id: dict[str, int] = {v: t.id for v, t in existing.items()}
-        new_tags:   list[Tag] = []
-
-        # Pass 1: allocate IDs for new tags
-        rows = list(df.iter_rows(named=True))
-        for row in rows:
-            name = (row['name'] or '').strip()
-            if not name or name in name_to_id:
-                continue
-            raw_color = (row['color'] or '').strip()
-            try:
-                color = max(0, min(11, int(raw_color)))
-            except (ValueError, TypeError):
-                color = randint(0, 11)
-            new_id = self.project.allocate_tags(1)
-            if isinstance(new_id, range):
-                new_id = new_id.start
-            new_tags.append(Tag(id=new_id, list_id=property_id, parents=[],
-                                value=name, color=color, commit_id=0, operation=OP_CREATE))
-            name_to_id[name] = new_id
-
-        # Pass 2: resolve parent references
-        tags_with_parents: list[Tag] = []
-        for i, row in enumerate(rows):
-            name = (row['name'] or '').strip()
-            if not name:
-                continue
-            tag_id = name_to_id.get(name)
-            if tag_id is None:
-                continue
-            raw_parents = (row['parents'] or '').strip()
-            parent_ids  = [name_to_id[p] for p in split_tags(raw_parents) if p in name_to_id]
-
-            if name in existing:
-                orig = existing[name]
-                tags_with_parents.append(
-                    Tag(id=orig.id, list_id=orig.list_id, parents=parent_ids,
-                        value=orig.value, color=orig.color, commit_id=0, operation=OP_UPDATE)
-                )
-            else:
-                for j, t in enumerate(new_tags):
-                    if t.id == tag_id:
-                        new_tags[j] = Tag(id=t.id, list_id=t.list_id, parents=parent_ids,
-                                          value=t.value, color=t.color,
-                                          commit_id=0, operation=t.operation)
-                        break
-
-        all_tags = new_tags + tags_with_parents
-        if all_tags:
-            commit = UpsertCommit()
-            for t in all_tags:
-                commit.tags[t.id] = t
-            self.project.apply_upsert_commit('import', commit)
+        ids = {t.value: t.id for t in self.project.get_tags() if t.list_id == property_id}
+        new = [name for name in rows if name not in ids]
+        ids.update({name: -i for i, name in enumerate(new, start=1)})
+        tags = []
+        for name, (color, parents) in rows.items():
+            tag = {'id': ids[name], 'parents': [ids[p] for p in split_tags(parents) if p in ids]}
+            if tag['id'] < 0:
+                try:
+                    color = max(0, min(11, int(color)))
+                except ValueError:
+                    color = randint(0, 11)
+                tag |= {'property_id': property_id, 'value': name, 'color': color}
+            tags.append(tag)
+        return self.project.data.commit({'tags': tags}, author=self.author, source='import')
 
     # ------------------------------------------------------------------
     # Internal
@@ -723,28 +689,50 @@ class Importer:
         self._creates     = {}
         self._verified    = False
 
-    def _discard_upload(self):
+    def discard(self):
         """Delete the uploaded CSV no import has taken over."""
         if self._upload_path:
             _delete_upload(self._upload_path)
             self._upload_path = None
 
 
-class ImportSessions:
-    """One `Importer` per user: the steps of an import (upload, check, confirm) of one user do not
-    touch those of another. `None` is the session of the callers with no user."""
+class Uploads:
+    """The CSV files clients sent, each with the `Importer` that reads it, by upload id. An upload
+    is its user's: they can have several, from several tabs. It goes with its import, or once
+    `KEEP` newer ones came."""
+
+    KEEP = 20
 
     def __init__(self, project: 'Project'):
         self._project = project
-        self._sessions: dict[str | None, Importer] = {}
+        self._uploads: dict[str, Importer] = {}
         self._lock = threading.Lock()
 
-    def of(self, user_id: str | None) -> Importer:
+    def add(self, user_id: str | None, file_name: str, content: bytes) -> dict:
+        """Save a CSV and read its headers: `Importer.parse_headers` and its `upload_id`."""
+        importer = Importer(self._project, author=user_id)
+        headers = importer.upload(file_name, content)
+        upload_id = uuid.uuid4().hex
         with self._lock:
-            session = self._sessions.get(user_id)
-            if session is None:
-                session = self._sessions[user_id] = Importer(self._project)
-            return session
+            self._uploads[upload_id] = importer
+            old = [self._uploads.pop(i) for i in list(self._uploads)[:-self.KEEP]]
+        for importer in old:
+            importer.discard()
+        return {'upload_id': upload_id, **headers}
+
+    def get(self, upload_id: str, user_id: str | None) -> Importer:
+        with self._lock:
+            importer = self._uploads.get(upload_id)
+        if importer is None or importer.author != user_id:
+            raise NotFoundError('uploaded CSV', [upload_id])
+        return importer
+
+    def drop(self, upload_id: str) -> None:
+        """Forget an upload once imported. Its file is deleted, unless an import still reads it."""
+        with self._lock:
+            importer = self._uploads.pop(upload_id, None)
+        if importer is not None:
+            importer.discard()
 
 
 def _delete_upload(path: str):
@@ -963,7 +951,7 @@ class CsvImport:
     def __init__(self, project: 'Project', file_path: str, props: dict[int, ImportProp],
                  row_ids: array, row_sha1: array, sha1s: list[str], key: str = 'id',
                  creates: dict[int, Instance] | None = None, ignore_empty: bool = False,
-                 delete_file: bool = False):
+                 delete_file: bool = False, author: str | None = None):
         self.project       = project
         self.file_path     = file_path
         self.name          = Path(file_path).name
@@ -975,6 +963,7 @@ class CsvImport:
         self.creates       = creates or {}   # key id: row -> instance to create
         self.ignore_empty  = ignore_empty
         self.delete_file   = delete_file     # the CSV is an upload, delete it once done
+        self.author        = author          # of its commits
         self.plan: _IdPlan | None = None     # key id: set by run
         self.skipped: dict[int, str] = {}    # row -> why it was skipped (verify_mapping's reasons)
 
@@ -1019,7 +1008,7 @@ class CsvImport:
                     name=p.name, access='write', tag_list_id=real_id,
                     commit_id=0, operation=OP_CREATE,
                 )
-            project.apply_upsert_commit('import', prop_commit, group=group)
+            project.apply_upsert_commit('import', prop_commit, author=self.author, group=group)
             logger.info('properties created: %s', [p.name for p in new_props])
 
         if self.key in ('id', 'file_id'):
@@ -1037,7 +1026,7 @@ class CsvImport:
                     project.apply_upsert_commit('import', UpsertCommit(
                         instances={i.id: i for i in chunk},
                         instance_images={i.id: images[i.id] for i in chunk if i.id in images},
-                    ), group=group)
+                    ), author=self.author, group=group)
                 logger.info('instances created: %d (%d more images)', len(instances),
                             len(self.creates) - len(instances))
 
@@ -1066,7 +1055,7 @@ class CsvImport:
                 commit, n_values, n_failed = self._build_commit(
                     done, batch, columns, tag_cache, seen)
                 if n_values:
-                    project.apply_upsert_commit('import', commit, group=group)
+                    project.apply_upsert_commit('import', commit, author=self.author, group=group)
                 done    += len(batch)
                 failed  += n_failed
                 written += n_values

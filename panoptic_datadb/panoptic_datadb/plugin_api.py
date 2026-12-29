@@ -158,7 +158,7 @@ def read_contents(reader: Reader, ids=None, folder_id=None) -> list[dict]:
     out = []
     for cid, kind, blob, size in hashes:
         blob = bytes(blob)
-        ps = sorted(by_content.get(cid, []), key=lambda p: (p['status'], p['id']))
+        ps = by_content.get(cid, [])   # by id
         out.append({'file_id': cid,
                     'sha1': blob[1:].hex() if len(blob) == 21 and blob[0] == codec.HASH_SHA1 else None,
                     'kind': kind, 'size': size, 'path_ids': [p['id'] for p in ps],
@@ -225,9 +225,14 @@ def value_changes(reader: Reader, pid: int, cells, level=None, dtypes=None,
         if prop['dtype'] == codec.TAG and isinstance(value, (list, tuple, set, frozenset)):
             value = list(value)
             if len(value) > 1:
-                raise ValueError(f"property {pid} is a tag property: one tag per cell")
+                raise codec.ValueTypeError(codec.TAG, value, f"property {pid} holds one tag per cell")
             value = value[0] if value else None
         elif prop['dtype'] == codec.MULTI_TAGS and value is not None:
+            if not isinstance(value, (list, tuple, set, frozenset)):
+                raise codec.ValueTypeError(codec.MULTI_TAGS, value, f"property {pid} takes a list of tag ids")
+            for t in value:
+                if isinstance(t, bool) or not isinstance(t, numbers.Integral):
+                    raise codec.ValueTypeError(codec.MULTI_TAGS, t, "not a tag id")
             value = sorted(set(value)) or None
         elif prop['dtype'] == codec.WEIGHTED_MULTI_TAGS and value is not None:
             value = [(t, w) for t, w in value] or None

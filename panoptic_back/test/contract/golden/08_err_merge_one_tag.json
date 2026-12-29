@@ -1,6 +1,6 @@
 {
   "body": {
-    "message": "Select at least 2 tags to merge",
+    "message": "Refused: a merge needs at least 2 tags",
     "name": "HTTPException"
   },
   "content_type": "application/json",

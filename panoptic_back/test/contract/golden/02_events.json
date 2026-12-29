@@ -1,7 +1,10 @@
 [
   [
-    "update_users",
-    null
+    "changed",
+    {
+      "project_id": null,
+      "store": "users"
+    }
   ],
   [
     "connection_state",
@@ -28,11 +31,17 @@
     }
   ],
   [
-    "update_users",
-    null
+    "changed",
+    {
+      "project_id": null,
+      "store": "users"
+    }
   ],
   [
-    "update_users",
-    null
+    "changed",
+    {
+      "project_id": null,
+      "store": "users"
+    }
   ]
 ]

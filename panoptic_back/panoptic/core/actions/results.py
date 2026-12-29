@@ -1,4 +1,4 @@
-"""Typed results of actions, and the bridge with the older `ActionResult`.
+"""Typed results of actions, made from an `ActionResult` when a plugin returns one.
 
 Each type has a `kind`, which tells the client what to do with it whichever button started the
 action. An action declares its result as its return annotation:
@@ -14,7 +14,7 @@ from __future__ import annotations
 import inspect
 import types
 import typing
-from dataclasses import dataclass, field, is_dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable
 
 import msgspec
@@ -115,6 +115,17 @@ class Value(Result):
     """Data of no known type, passed through."""
     kind: typing.ClassVar[str] = 'value'
     value: Any = None
+
+
+@dataclass
+class Binary(Result):
+    """Bytes too big for JSON: `GET /jobs/{id}/result` answers them as they are."""
+    kind: typing.ClassVar[str] = 'binary'
+    data: bytes
+    headers: dict = field(default_factory=dict)
+
+    def payload(self) -> None:
+        return None
 
 
 #: what the UI can use from an action started from each hook. A hook not listed takes any result.
@@ -231,32 +242,3 @@ def _ranking(group: Group) -> Ranking:
 def _plain(value: Any) -> Any:
     """A msgspec struct as a dict: orjson does not write them."""
     return msgspec.structs.asdict(value) if isinstance(value, msgspec.Struct) else value
-
-
-# ---------------------------------------------------------------------------
-# typed result -> ActionResult
-# ---------------------------------------------------------------------------
-
-def action_result(project: Project, result: Result, notifs: list[Notif]) -> ActionResult:
-    """The `ActionResult` of a typed one, for clients of `/action_execute`."""
-    r = ActionResult(notifs=list(notifs) or None)
-    if isinstance(result, Clusters):
-        r.groups = result.groups
-    elif isinstance(result, Ranking):
-        ids = {'content_ids' if result.level == 'file' else 'ids': result.ids}
-        r.groups = [Group(**ids, scores=result.scores, name=result.name)]
-    elif isinstance(result, MapCreated):
-        r.value = {'id': result.map_id}
-    elif isinstance(result, VectorTypeCreated):
-        found = project.get_vector_types(id=result.vector_type_id)
-        r.value = _plain(found[0]) if found else {'id': result.vector_type_id}
-    elif isinstance(result, Started):
-        r.task_id = result.job_id
-    elif isinstance(result, Done):
-        if result.message:
-            r.notifs = [*(r.notifs or []), Notif(NotifType.INFO, name=result.name, message=result.message)]
-    elif isinstance(result, Value):
-        r.value = result.value
-    elif is_dataclass(result):
-        r.value = result.payload()
-    return r

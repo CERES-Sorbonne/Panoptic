@@ -5,9 +5,9 @@ from pathlib import Path
 
 import pytest
 
-from panoptic.core.databases.data.models import DataCommit, InstanceValue
+from panoptic.core.databases.datadb.api import Adapter
+from panoptic.core.databases.datadb.models import DataCommit, InstanceValue
 from panoptic_datadb import codec
-from panoptic_datadb.reader import Reader
 from panoptic_datadb.schema import open_data_db
 from panoptic_datadb.table_ids import CONTENTS
 from panoptic_datadb.writer import Create, Writer
@@ -191,21 +191,21 @@ def test_vectors_counter_moves_on_a_plugin_write_and_the_follower_emits(project)
     assert len(got) == 1
 
 
-# --- /db_state_stream snapshot ------------------------------------------------------------------
+# --- streamed rows ------------------------------------------------------------------------------
 
-def test_stream_reads_one_snapshot_under_a_concurrent_write(project):
-    """A write landing while the stream is open is not in what it sends, and its max_sequence
-    is the sequence of what it sent."""
-    import msgspec
-    from panoptic.routes.project_routes import db_state_lines
+def test_a_stream_reads_one_snapshot_under_a_concurrent_write(project):
+    """A write landing while a column is read is in none of its lines."""
+    from panoptic.core.databases.datadb import levels
+    from panoptic.core.databases.datadb.models import Instance, UpsertCommit
 
-    gen = db_state_lines(project)
-    first = msgspec.json.decode(next(gen))
-    seen_props = {p['id'] for p in first['chunk']['properties']}
-    start = _sequence(project)
-    _value_prop(project)                          # a write from another connection
-    assert _sequence(project) > start
-    rest = [msgspec.json.decode(line) for line in gen]
-    assert rest[-1]['state']['max_sequence'] == start
-    assert {p['id'] for p in first['chunk']['properties']} == seen_props
-    assert max(x.id for x in project.get_properties()) not in seen_props
+    def add(n):
+        ids = list(project.allocate_instances(n))
+        project.apply_upsert_commit('ui', UpsertCommit(
+            instances={i: Instance(id=i, file_id=None, sha1=f'{i:040x}') for i in ids}))
+    add(6)
+    with project.conns.data_readonly() as conn:
+        lines = levels.rows_base_lines(Adapter(conn), 'instance', batch_size=2)
+        first = next(lines)
+        add(3)                                    # a write from another connection
+        rest = [i for line in lines for i in line['ids']]
+    assert first['total'] == 6 == len(first['ids']) + len(rest)

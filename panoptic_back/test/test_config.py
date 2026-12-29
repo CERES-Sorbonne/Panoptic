@@ -1,10 +1,9 @@
 import os
 
 import pytest
-from fastapi import HTTPException
 
 from panoptic import config as config_module
-from panoptic.config import ConfigError, DataPath, PanopticConfig, is_allowed_path, load_config, set_config
+from panoptic.config import ConfigError, DataPath, ForbiddenPath, PanopticConfig, is_allowed_path, load_config, set_config
 from panoptic.routes import panoptic_routes
 
 
@@ -152,8 +151,7 @@ def test_filesystem_routes_restricted(data_root):
 
     outside = str(data_root.parent / 'secret')
     for call in (panoptic_routes.filesystem_ls, panoptic_routes.filesystem_count, panoptic_routes.get_image_file):
-        with pytest.raises(HTTPException) as e:
+        with pytest.raises(ForbiddenPath):
             call(outside)
-        assert e.value.status_code == 403
-    with pytest.raises(HTTPException):
+    with pytest.raises(ForbiddenPath):
         panoptic_routes.get_image_file(str(data_root / 'escape' / 'b.png'))

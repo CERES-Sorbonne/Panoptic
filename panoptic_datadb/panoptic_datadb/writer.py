@@ -1,4 +1,4 @@
-"""Writer of data.db: commits, entity_log, undo / redo, id reservation and observed state
+"""Writer of data.db: commits, entity_log, undo / redo, id reservation
 (layout §7 writer rules 1-10).
 
 A commit is a list of writes, in no order: the writer applies them owners first, a later
@@ -60,15 +60,11 @@ What is logged (layout §3, history):
   JSON values.
 
 Structural rules: an instance created without `key` gets `str(id)`; a file
-created without `created_at` gets the commit time. A file's observed fields (`size`, `mtime`,
-`status`) and a folder's (`status`) may be
-given in its `Create` or `Update`: they are written as observed state after resolution, without log.
+created without `created_at` gets the commit time.
 
 A payload with nothing to log (deletes of rows already gone, an empty set on an empty
 `multi_tags` cell, updates that only re-send `_IMMUTABLE` fields) writes no commit and
-takes no sequence. A payload that logs
-nothing but carries observed state writes it under one sequence, with no commit row, and
-returns None.
+takes no sequence.
 """
 import json
 import math
@@ -77,7 +73,7 @@ import numbers
 import sqlite3
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 from panoptic_datadb import codec
 from panoptic_datadb.errors import ConflictError, ContentHashTaken, DeadContentError, WriteError
@@ -131,12 +127,6 @@ _FIELD_TYPES = {
 ZONE_FIELDS = ('parent_id', 'label', 'x0', 'y0', 'x1', 'y1', 'polygon')
 _RECT_COORDS = ('x0', 'y0', 'x1', 'y1')
 
-# Observed state (layout §3 notes, rule 5): written without log, never restored by an undo.
-OBSERVED_FIELDS = {
-    FILES: {'size': int, 'mtime': int, 'status': int},
-    FOLDERS: {'status': int},
-}
-
 # Fields a new row must have.
 _REQUIRED = {
     PROPERTIES: ('dtype', 'mode'),
@@ -171,7 +161,6 @@ _REFERENCES = {
     (CONTENTS, 'parent_id'): CONTENTS,
     # instances: every content of `contents` (checked in `_check_references`)
 }
-
 
 
 def registered(cur, hashes) -> dict[bytes, int]:
@@ -272,15 +261,14 @@ class _NothingToWrite(Exception):
     """Rolls back a write transaction that turned out to change nothing (its sequence too)."""
 
 
-_NO_COMMIT = object()   # `_commit` wrote observed state but no commit row
-
-
 class Writer:
     """Writes data.db through commits, on one connection opened by `schema.open_data_db`."""
 
     def __init__(self, conn):
         self.conn = conn
         self.last_counts = {}   # what the last resolution pass wrote (tests and timings)
+        self.last_sequence: int | None = None   # of the last write
+        self.author: str | None = None   # of the commits written without one
 
     def _write(self, fn):
         """Run `fn(cur, seq)` in one write transaction. A result of None (or an empty one)
@@ -291,7 +279,8 @@ class Writer:
                 result = fn(cur, seq)
                 if result is None or result == []:
                     raise _NothingToWrite
-                return result
+            self.last_sequence = seq
+            return result
         except _NothingToWrite:
             return None
         except sqlite3.IntegrityError as e:
@@ -299,31 +288,29 @@ class Writer:
 
     # --- commits -------------------------------------------------------------------------------
 
-    def commit(self, source: str, author: str | None, changes: Iterable,
+    def commit(self, source: str, author: str | None, changes: Iterable | Callable[[], Iterable],
                group_id: int | None = None) -> Commit | None:
-        """Write `changes` as one commit, in one transaction with one sequence.
+        """Write `changes` as one commit, in one transaction with one sequence. A function is called
+        inside the transaction: what it reads cannot change before its commit is written.
 
-        Returns the commit, or None when the payload logs nothing (then no commit row; the
-        observed state it carries is still written). `group_id` joins the group of an
+        Returns the commit, or None when the payload logs nothing (then nothing is
+        written). `group_id` joins the group of an
         existing active commit (that commit's group, or a new group headed by it): the group is
         undone and redone as one. Raises `WriteError` (`ConflictError` for a broken structure)
         or `codec.ValueTypeError` before writing anything.
         """
-        changes = list(changes)
-        result = self._write(lambda cur, seq: self._commit(cur, seq, source, author, changes, group_id))
-        return None if result is _NO_COMMIT else result
+        build = changes if callable(changes) else lambda ready=list(changes): ready
+        return self._write(lambda cur, seq: self._commit(cur, seq, source, author, list(build()), group_id))
 
     def _commit(self, cur, seq, source, author, changes, group_id):
         batch = _CommitBuilder(cur, seq)
         batch.build(changes)
         if not batch.log:
-            if batch.observed:
-                batch.write_observed()
-                return _NO_COMMIT
             return None
         return self._finish_commit(cur, seq, batch, source, author, group_id)
 
     def _finish_commit(self, cur, seq, batch: '_CommitBuilder', source, author, group_id) -> Commit:
+        author = self.author if author is None else author
         _check_held_keys(cur, batch)
         timestamp = now_ms()
         commit_id = cur.execute(
@@ -342,7 +329,6 @@ class Writer:
         resolver = Resolver(cur, seq)
         resolver.add_commits([commit_id])
         self.last_counts = resolver.run()
-        batch.write_observed()
         return Commit(commit_id, group_id, source, timestamp, 1, 1, 1, author)
 
     @staticmethod
@@ -448,27 +434,7 @@ class Writer:
         if not hashes:
             return {}
         with _plain_transaction(self.conn) as cur:
-            out = registered(cur, hashes)
-            new = [h for h in hashes if h not in out]
-            out.update(zip(new, take_ids(cur, 'contents', len(new))))
-        return {h: out[h] for h in hashes}
-
-    # --- observed state (rule 5: a sequence, no commit) --------------------------------------
-
-    def observe(self, files=None, folders=None) -> int | None:
-        """Write observed state: `files` / `folders` map a row id to the fields to set
-        (`OBSERVED_FIELDS`). Rows that are not alive are skipped. One sequence, stamped on the
-        rows that change; None (no sequence) when nothing changes."""
-        todo = {FILES: dict(files or {}), FOLDERS: dict(folders or {})}
-        for table_id, rows in todo.items():
-            for row_id, fields in rows.items():
-                _check_id(row_id, f"{TABLES[table_id].table} id")
-                _check_fields(table_id, fields, OBSERVED_FIELDS[table_id])
-
-        def run(cur, seq):
-            n = sum(write_observed(cur, seq, t, rows) for t, rows in todo.items())
-            return seq if n else None
-        return self._write(run)
+            return take_content_ids(cur, hashes)
 
     # --- structural deletes (layout §3 deletes: every delete is a commit) -----------------------
 
@@ -482,7 +448,7 @@ class Writer:
         all in this commit: one undo brings everything back. An instance's file id is a hint and
         stays when its file is deleted. A deleted instance never touches its contents. Content
         values stay with their content. `changes` are the other writes of the same user action (for example the
-        schema deletes of one `/commit/delete`): they go in the same commit, so the action is
+        schema deletes of one payload): they go in the same commit, so the action is
         one undo step. Returns what the commit deleted; `commit` is None when nothing was."""
         changes = ([Delete(FILE_SOURCES, i) for i in sources] + [Delete(FOLDERS, i) for i in folders]
                    + [Delete(FILES, i) for i in files] + [Delete(INSTANCES, i) for i in instances]
@@ -575,6 +541,15 @@ def take_ids(cur, table: str, n: int) -> range:
         raise WriteError(f"reserve_ids: {n} ids of {table} would pass the largest id {MAX_ID}")
     cur.execute("UPDATE sqlite_sequence SET seq = ? WHERE name = ?", (last + n, table))
     return range(last + 1, last + n + 1)
+
+
+def take_content_ids(cur, hashes) -> dict[bytes, int]:
+    """`Writer.register_contents` inside the caller's transaction."""
+    hashes = list(dict.fromkeys(_check_hash(h) for h in hashes))
+    out = registered(cur, hashes)
+    new = [h for h in hashes if h not in out]
+    out.update(zip(new, take_ids(cur, 'contents', len(new))))
+    return {h: out[h] for h in hashes}
 
 
 # The unique keys of the logged rows (layout §3): a key a row held and that an undo or redo can give
@@ -784,25 +759,6 @@ def stacks(conn, author: str | None) -> tuple[list[int], list[int]]:
     return undo, redo
 
 
-def write_observed(cur, seq: int, table_id: int, rows: dict) -> int:
-    """Set observed columns (`rows`: id -> fields) on the alive rows whose value differs,
-    stamped with `seq`. Returns the number of rows changed."""
-    table = TABLES[table_id].table
-    by_columns: dict[tuple, list] = {}
-    for row_id, fields in rows.items():
-        if fields:
-            by_columns.setdefault(tuple(fields), []).append((row_id, fields))
-    changed = 0
-    for cols, items in by_columns.items():
-        sets = ', '.join(f"{c} = ?" for c in cols)
-        differ = ' OR '.join(f"{c} IS NOT ?" for c in cols)
-        cur.executemany(
-            f"UPDATE {table} SET {sets}, sequence = ? WHERE id = ? AND deleted = 0 AND ({differ})",
-            [(*(f[c] for c in cols), seq, row_id, *(f[c] for c in cols)) for row_id, f in items])
-        changed += cur.rowcount
-    return changed
-
-
 # ---------------------------------------------------------------------------------------------
 # building a commit's log rows
 
@@ -821,7 +777,6 @@ class _CommitBuilder:
         self.log: list[tuple] = []
         self._content_log: dict[int, int] = {}   # content id -> index of its last log row
         self.after: dict[tuple[int, int], dict | None] = {}   # rows this commit writes
-        self.observed: dict[int, dict[int, dict]] = {}       # table_id -> id -> observed fields
         self._stored: dict[tuple[int, int], dict | None] = {}
         self._zones: dict[int, dict | None] = {}     # content id -> its zone, None for a root
         self.created: set[tuple[int, int]] = set()   # rows this commit creates
@@ -1131,11 +1086,6 @@ class _CommitBuilder:
             fields = dict(w.fields)
             if w.table_id == INSTANCES and 'contents' in fields and fields['contents'] is None:
                 fields['contents'] = []   # no list is the empty list
-            observed = OBSERVED_FIELDS.get(w.table_id, {})
-            seen = {f: fields.pop(f) for f in list(fields) if f in observed}
-            if seen:
-                _check_fields(w.table_id, seen, observed)
-                self.observed.setdefault(w.table_id, {}).setdefault(row_id, {}).update(seen)
             fields = {f: self._mapped_field(w.table_id, f, v) for f, v in fields.items()}
             _check_fields(w.table_id, fields, _FIELD_TYPES[w.table_id])
             merged[key] = {**merged.get(key, {}), **fields}
@@ -1473,7 +1423,7 @@ class _CommitBuilder:
                 raise codec.ValueTypeError(prop['dtype'], tag_id,
                                            f"not an alive tag of the tag list of property {pid}")
 
-    # --- log rows and observed state -------------------------------------------------------
+    # --- log rows --------------------------------------------------------------------------
 
     def _log_row(self, table_id, row_id, op, changes=None) -> None:
         """The log row of a `Create` / `Update` / `Delete` entity: key `(id)`."""
@@ -1486,10 +1436,6 @@ class _CommitBuilder:
             self._content_log[k1] = len(self.log)
         self.log.append((table_id, k1, k2, k3, op, value, text))
 
-    def write_observed(self) -> None:
-        for table_id, rows in self.observed.items():
-            write_observed(self.cur, self.seq, table_id, rows)
-
 
 def _check_level(pid: int, prop: dict, level) -> str | None:
     """The level of a write on a property: one of its mode's levels (`canonical_level`), or None
@@ -1501,6 +1447,11 @@ def _check_level(pid: int, prop: dict, level) -> str | None:
     if level not in MODE_LEVELS[prop['mode']]:
         raise WriteError(f"property {pid}: a property of mode {prop['mode']!r} has no {level!r} cells")
     return level
+
+
+def ids_json(ids) -> str:
+    """Ids as the JSON list `json_each(?)` reads."""
+    return json.dumps(sorted(ids))
 
 
 def _is_int(value) -> bool:

@@ -2,13 +2,11 @@
 tags, edits and reads in the shape the tests talk about, and the replay check."""
 from types import SimpleNamespace
 
-from panoptic.core.databases.data.models import Property, UpsertCommit
-from panoptic.core.databases.data.system_properties import SYSTEM_PROPERTIES
 from panoptic_datadb import codec, placeholders
 from panoptic.core.databases.datadb.api import Adapter, ApiWriter
 from panoptic_datadb.reader import dead_rows
 from panoptic.core.databases.datadb.replay import replay, result_rows
-from panoptic_datadb.schema import open_data_db, write_transaction
+from panoptic_datadb.schema import open_data_db
 from panoptic_datadb.table_ids import (
     FILES, FILE_SOURCES, CONTENT_TAG_VALUES, CONTENT_VALUES, FOLDERS, INSTANCE_TAG_VALUES,
     CONTENTS, INSTANCE_VALUES, INSTANCES, PROPERTIES, TABLES, TAGS, TAG_LISTS, visible_cells,
@@ -280,30 +278,29 @@ def make_api(path, n_instances=4):
     add_structure(conn, n_instances)
     w, a = ApiWriter(conn), Adapter(conn)
     # the system properties are created with the file at fixed ids
-    resp = w.upsert({
-        'properties': [
-            {'id': -1, 'name': 'num', 'type': 'number', 'mode': 'id'},
-            {'id': -2, 'name': 'text', 'type': 'text', 'mode': 'id'},
-            {'id': -3, 'name': 'date', 'type': 'date', 'mode': 'sha1'},
-            {'id': -4, 'name': 'tags', 'type': 'multi_tags', 'mode': 'id'},
-            {'id': -5, 'name': 'mono', 'type': 'tag', 'mode': 'sha1'},
-            {'id': -6, 'name': 'cb', 'type': 'checkbox', 'mode': 'id'},
-        ],
-        'tags': [{'id': -1, 'property_id': -4, 'value': 'a', 'color': 1},
-                 {'id': -2, 'property_id': -4, 'value': 'b', 'parents': [-1]},
-                 {'id': -3, 'property_id': -5, 'value': 'm1'},
-                 {'id': -4, 'property_id': -5, 'value': 'm2'}],
-    }, author='setup')
-    P = {p['name']: p['id'] for p in resp['properties']}
-    T = {t['value']: t['id'] for t in resp['tags']}
+    properties = [('num', 'number', 'id'), ('text', 'text', 'id'), ('date', 'date', 'sha1'),
+                  ('tags', 'multi_tags', 'id'), ('mono', 'tag', 'sha1'), ('cb', 'checkbox', 'id')]
+    tags = [('a', 'tags', []), ('b', 'tags', ['a']), ('m1', 'mono', []), ('m2', 'mono', [])]
+    pid = {name: -k for k, (name, *_) in enumerate(properties, 1)}
+    tid = {value: -k for k, (value, *_) in enumerate(tags, 1)}
+    ids = w.commit({
+        'properties': [{'id': pid[name], 'name': name, 'dtype': dtype, 'mode': mode}
+                       for name, dtype, mode in properties],
+        'tags': [{'id': tid[value], 'property_id': pid[prop], 'value': value, 'color': 1,
+                  'parents': [tid[p] for p in parents]} for value, prop, parents in tags],
+    }, author='setup')['ids']
+    P = {name: ids['properties'][i] for name, i in pid.items()}
+    T = {value: ids['tags'][i] for value, i in tid.items()}
     S = {p.system_key: p.id for p in a.get_properties() if p.system_key}
     return SimpleNamespace(conn=conn, a=a, w=w, P=P, T=T, S=S)
 
 
 def set_values(api, iv=(), sv=(), author='alice'):
-    return api.w.upsert({'instance_values': [{'property_id': p, 'instance_id': i, 'value': v} for p, i, v in iv],
-                         'image_values': [{'property_id': p, 'sha1': s, 'value': v} for p, s, v in sv]},
-                        author=author)
+    """One commit of cells: `iv` (property, instance, value), `sv` (property, sha1, value)."""
+    files = api.a.reader.content_ids([s for _p, s, _v in sv])
+    cells = [(p, 'instance', i, v) for p, i, v in iv] + [(p, 'file', files[s], v) for p, s, v in sv]
+    return api.w.commit({'values': [{'property_id': p, 'level': level, 'ids': [i], 'values': [v]}
+                                    for p, level, i, v in cells]}, author=author)
 
 
 def assert_one_create_per_entity(conn):

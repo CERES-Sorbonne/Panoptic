@@ -9,8 +9,6 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
-from fastapi import FastAPI
-from fastapi.testclient import TestClient
 
 from panoptic.core.actions.job import CANCELLED, DONE, FAILED, job_status
 from panoptic.core.file_source import iiif_reader
@@ -21,7 +19,7 @@ from panoptic.core.file_source.local_reader import LocalFileSourceReader
 from panoptic.core.project.project import Project
 from panoptic.core.task.import_source_task import ImportSourceTask
 from panoptic.core.task.task import Task, TaskCancelled
-from panoptic.routes import project_routes
+from route_client import ProjectClient
 
 PICTURES = sorted((Path(__file__).parent / 'data' / 'images').rglob('number_*.png'))
 
@@ -36,10 +34,7 @@ def project(tmp_path):
 
 @pytest.fixture
 def client(project):
-    app = FastAPI()
-    app.include_router(project_routes.project_router)
-    app.dependency_overrides[project_routes._dep] = lambda: project
-    return TestClient(app)
+    return ProjectClient(project)
 
 
 class Host:
@@ -302,19 +297,18 @@ def test_iiif_reimport_uses_and_stores_new_credentials(project, host, tmp_path):
         again.close()
 
 
-def test_routes_never_give_the_credentials(project, client, host):
+def test_answers_never_give_the_credentials(project, client, host):
     host.manifest('m', [0])
     body = {'url': f'{host.url}/m', 'auth': {'type': 'basic', 'username': 'me', 'password': 's3cret'},
             'headers': {'X-Key': 'k3y'}, 'rate_limit_ms': 0}
-    answers = [client.post('/projects/p/iiif/test', json=body)]
-    assert answers[0].json()['success'] and answers[0].json()['itemCount'] == 1
-    answers.append(client.post('/projects/p/import/iiif', json=body))
-    for task in project.actions.jobs():
-        task.wait()
-    answers += [client.post('/projects/p/import/iiif', json=body), client.get('/projects/p/file_sources')]
+    probe = client.run('iiif.test', body)['value']
+    assert probe['success'] and probe['itemCount'] == 1
+    run = {'action': 'import.iiif', 'context': {'ui_inputs': body}, 'wait_ms': 30_000}
+    answers = [client.post('/jobs', json=run) for _ in range(2)]
+    answers += [client.get(url) for url in ('/jobs', '/state', '/delta?since=0')]
     for r in answers:
         assert r.status_code == 200 and 's3cret' not in r.text and 'k3y' not in r.text
-    shown = next(s for s in answers[-1].json() if s['dtype'] == 'iiif')['metadata']
+    shown = next(s for s in client.ok('GET', '/state')['file_sources'] if s['dtype'] == 'iiif')['metadata']
     assert shown['auth'] == {'type': 'basic', 'token': None, 'username': 'me', 'password': '***'}
     assert shown['headers'] == {'X-Key': '***'}
     stored = source(project).metadata
@@ -366,9 +360,9 @@ def test_iiif_credentials_stay_on_the_host_of_the_source(host):
         other.stop()
 
 
-def test_iiif_test_route_says_why(client, host):
+def test_iiif_test_says_why(client, host):
     host.fail['/m'] = 403
-    r = client.post('/projects/p/iiif/test', json={'url': f'{host.url}/m'}).json()
+    r = client.run('iiif.test', {'url': f'{host.url}/m'})['value']
     assert r['success'] is False and '403' in r['error']
 
 
@@ -437,13 +431,16 @@ def test_iiif_error_page_is_not_an_image(project, host):
     assert statuses(project) == {'0.png': 0, '1.png': 0}
 
 
-# --- the resync route ----------------------------------------------------------------------------
+# --- the resync action ----------------------------------------------------------------------------
 
 def test_one_resync_of_a_source_at_a_time(project, client, tmp_path):
     root = pictures(tmp_path / 'imgs', {'.': [0]})
     assert ended(project.import_folder(str(root))) == DONE
     sid = source(project, 'local').id
     gate = threading.Event()
+
+    def resync_job(source_id):
+        return client.post('/jobs', json={'action': 'import.resync', 'context': {'ui_inputs': {'source_id': source_id}}})
 
     class Hold(Task):
         def start(self):
@@ -452,13 +449,13 @@ def test_one_resync_of_a_source_at_a_time(project, client, tmp_path):
     project.add_task(Hold())
     try:
         for _ in range(3):
-            assert client.post('/projects/p/file_source/resync', json={'id': sid}).json() == {'ok': True}
+            assert resync_job(sid).status_code == 200
         jobs = [j for j in project.actions.jobs() if j.job.action == 'import.resync']
         assert len(jobs) == 1
     finally:
         gate.set()
     assert ended(jobs[0]) == DONE
-    client.post('/projects/p/file_source/resync', json={'id': sid})   # done: another one may run
+    resync_job(sid)   # done: another one may run
     jobs = [j for j in project.actions.jobs() if j.job.action == 'import.resync']
     assert len(jobs) == 2 and ended(jobs[1]) == DONE
-    assert client.post('/projects/p/file_source/resync', json={'id': 999}).status_code == 404
+    assert resync_job(999).status_code == 404

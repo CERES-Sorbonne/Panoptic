@@ -1,0 +1,8 @@
+{
+  "body": {
+    "message": "Unknown connection_id: open the socket first",
+    "name": "HTTPException"
+  },
+  "content_type": "application/json",
+  "status": 401
+}

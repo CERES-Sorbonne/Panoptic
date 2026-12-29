@@ -8,7 +8,7 @@ import json
 import sys
 from pathlib import Path
 
-from panoptic.core.databases.data.models import (
+from panoptic.core.databases.datadb.models import (
     DataCommit, File, Folder, Instance, InstanceValue, Property, PropertyGroup, Sha1Value, Tag, UpsertCommit,
 )
 from panoptic.core.databases.datadb.api import Adapter, ApiWriter

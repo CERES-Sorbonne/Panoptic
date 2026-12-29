@@ -24,6 +24,10 @@ port = 8000
 # Reload plugins when their source files change (plugin development). Env: PANOPTIC_WATCH_PLUGINS=1
 watch_plugins = false
 
+# A client gone for this many seconds (closed tab, computer asleep) leaves its project. The project
+# closes when nobody else is on it and its jobs are over. Env: PANOPTIC_IDLE_CLOSE
+# idle_close_seconds = 300
+
 # When set, only these folders can be browsed, served or used for projects (everything else gets 403).
 # data_paths = [
 #     { path = "/mnt/data/panoptic/images", alias = "images" },

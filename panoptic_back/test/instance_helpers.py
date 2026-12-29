@@ -1,6 +1,6 @@
 """A scan creates files and paths only. Tests about instances
 create them explicitly with this helper: one instance per path, as a scan did before."""
-from panoptic.core.databases.data.models import Instance, UpsertCommit
+from panoptic.core.databases.datadb.models import Instance, UpsertCommit
 
 
 def add_instance_per_path(project, source: str = 'import') -> list[int]:

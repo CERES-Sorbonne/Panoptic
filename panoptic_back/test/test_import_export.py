@@ -10,9 +10,11 @@ import pytest
 
 from instance_helpers import add_instance_per_path
 
-from panoptic.core.databases.data.models import Instance, UpsertCommit
+from panoptic.core.databases.datadb.models import Instance, UpsertCommit
 from panoptic.core.exporter import ExportError
+from panoptic.core.importer.importer import Importer
 from panoptic.core.project.project import Project
+from route_client import ProjectClient
 
 DATA = Path(__file__).parent / 'data'
 IMAGES = DATA / 'images'
@@ -29,9 +31,10 @@ def project(tmp_path):
 
 
 def _import_csv(project: Project, csv_path: Path) -> dict:
-    project.importer.parse_headers(str(csv_path))
-    mapping = project.importer.verify_mapping(relative=True)
-    project.importer.import_data_and_commit()
+    importer = Importer(project)
+    importer.parse_headers(str(csv_path))
+    mapping = importer.verify_mapping(relative=True)
+    importer.import_data_and_commit()
     return mapping
 
 
@@ -82,7 +85,7 @@ def test_import_folder(project):
     assert len(project.get_instances()) == 10
     folders = {f.id: f.name for f in project.get_folders()}
     assert sorted(folders.values()) == ['2-3', '4-6', '7-10', 'images']
-    counts = {folders[fid]: n for fid, n in project.count_instances_per_folder().items() if fid in folders}
+    counts = {folders[int(i)]: n for i, n in ProjectClient(project).count('folders').items()}
     assert counts['2-3'] == 2
     assert counts['4-6'] == 3
     assert counts['7-10'] == 4
@@ -93,7 +96,8 @@ def test_import_folder(project):
 # ---------------------------------------------------------------------------
 
 def test_parse_headers_detects_property_types(project):
-    headers = project.importer.parse_headers(str(DATA / 'import.csv'))
+    importer = Importer(project)
+    headers = importer.parse_headers(str(DATA / 'import.csv'))
     assert headers['key'] == 'path'
     assert headers['errors'] == {}
     types = {c['name']: c['type'] for c in headers['col_to_property'].values()}
@@ -129,27 +133,30 @@ def test_import_csv_with_empty_cells(project):
 
 
 def test_import_csv_reports_missing_rows(project):
-    project.importer.parse_headers(str(DATA / 'import_with_missing.csv'))
-    mapping = project.importer.verify_mapping(relative=True)
+    importer = Importer(project)
+    importer.parse_headers(str(DATA / 'import_with_missing.csv'))
+    mapping = importer.verify_mapping(relative=True)
     # number_200.png and number_300.png are not in the project
     assert len(mapping['missing_rows']) == 2
 
 
 def test_import_csv_with_absolute_paths(project, tmp_path):
+    importer = Importer(project)
     csv_path = tmp_path / 'absolute.csv'
     csv_path.write_text(f'path;artiste[tag]\n{IMAGES / "number_1.png"};Monet\n', encoding='utf-8')
-    project.importer.parse_headers(str(csv_path))
-    mapping = project.importer.verify_mapping(relative=False)
-    project.importer.import_data_and_commit()
+    importer.parse_headers(str(csv_path))
+    mapping = importer.verify_mapping(relative=False)
+    importer.import_data_and_commit()
     assert mapping['missing_rows'] == []
     assert _values_by_file(project)['number_1.png'] == {'artiste': ['Monet']}
 
 
 def test_import_csv_as_task(project):
     """start_import writes the same values as a direct import, in a background task."""
-    project.importer.parse_headers(str(DATA / 'import.csv'))
-    project.importer.verify_mapping(relative=True)
-    task = project.importer.start_import()
+    importer = Importer(project)
+    importer.parse_headers(str(DATA / 'import.csv'))
+    importer.verify_mapping(relative=True)
+    task = importer.start_import()
     task.wait()
     assert task.state.finished and not task.state.cancelled
     assert task.state.total == task.state.done == 10
@@ -162,29 +169,31 @@ def test_import_csv_as_task(project):
 
 def test_import_csv_upload_is_deleted(project):
     """An uploaded CSV gets its own file, deleted once imported or replaced by another upload."""
+    importer = Importer(project)
     content = (DATA / 'import.csv').read_bytes()
-    project.importer.upload('import.csv', content)
-    first = Path(project.importer.file_path)
+    importer.upload('import.csv', content)
+    first = Path(importer.file_path)
     assert first.name == 'import.csv' and first.read_bytes() == content
 
-    project.importer.upload('import.csv', content)
-    second = Path(project.importer.file_path)
+    importer.upload('import.csv', content)
+    second = Path(importer.file_path)
     assert not first.exists() and second.exists()
 
-    project.importer.verify_mapping(relative=True)
-    project.importer.start_import().wait()
+    importer.verify_mapping(relative=True)
+    importer.start_import().wait()
     assert not second.exists()
     assert _values_by_file(project)['number_7.png']['string'] == 'seven'
 
 
 def test_import_csv_stopped_keeps_written_rows(project, monkeypatch):
     """Stopping an import between commits keeps the rows already written."""
-    from panoptic.core.importer import importer
+    from panoptic.core.importer import importer as importer_module
+    importer = Importer(project)
     # One CSV row per commit
-    monkeypatch.setattr(importer, '_COMMIT_VALUES', 1)
-    project.importer.parse_headers(str(DATA / 'import.csv'))
-    project.importer.verify_mapping(relative=True)
-    job = project.importer._take_import(None, None)
+    monkeypatch.setattr(importer_module, '_COMMIT_VALUES', 1)
+    importer.parse_headers(str(DATA / 'import.csv'))
+    importer.verify_mapping(relative=True)
+    job = importer._take_import(None, None)
     progress = job.run()
     assert next(progress) == (1, 0)
     assert next(progress) == (2, 0)
@@ -195,13 +204,14 @@ def test_import_csv_stopped_keeps_written_rows(project, monkeypatch):
 
 
 def test_import_csv_counts_unparsable_cells(project, tmp_path):
+    importer = Importer(project)
     csv_path = tmp_path / 'bad.csv'
     csv_path.write_text('path;string[text];number[number]\n'
                         'images/number_1.png;one;not a number\n'
                         'images/7-10/number_7.png;seven;7\n')
-    project.importer.parse_headers(str(csv_path))
-    project.importer.verify_mapping(relative=True)
-    task = project.importer.start_import()
+    importer.parse_headers(str(csv_path))
+    importer.verify_mapping(relative=True)
+    task = importer.start_import()
     task.wait()
     assert task.state.failed == 1
 
@@ -213,7 +223,8 @@ def test_import_csv_counts_unparsable_cells(project, tmp_path):
 def test_import_csv_path_refuses_instance_property(project, tmp_path):
     """A path row is an image: an instance-mode column is refused, image columns are written
     once per image (first row wins), and no instance is created."""
-    from panoptic.core.databases.data.models import Property, UpsertCommit
+    importer = Importer(project)
+    from panoptic.core.databases.datadb.models import Property, UpsertCommit
     pid = project.allocate_properties(1)
     pid = pid.start if isinstance(pid, range) else pid
     project.apply_upsert_commit('test', UpsertCommit(properties={pid: Property(
@@ -224,13 +235,13 @@ def test_import_csv_path_refuses_instance_property(project, tmp_path):
     csv_path.write_text('path;inote[text];note[text]\n'
                         'images/number_1.png;a;first\n'
                         'images/number_1.png;b;second\n')
-    confirm = project.importer.parse_headers(str(csv_path))
+    confirm = importer.parse_headers(str(csv_path))
     assert 1 in confirm['errors'] and 2 not in confirm['errors']
     assert confirm['col_to_property']['2']['mode'] == 'sha1'
-    mapping = project.importer.verify_mapping(relative=True)
+    mapping = importer.verify_mapping(relative=True)
     assert mapping == {'missing_rows': []}
     # even forced to instance mode, a path import writes image values only
-    project.importer.import_data_and_commit(properties={'2': {'mode': 'id'}})
+    importer.import_data_and_commit(properties={'2': {'mode': 'id'}})
 
     assert len(project.get_instances()) == n_instances
     assert project.get_instance_values() == []
@@ -284,11 +295,12 @@ def _edit_cell(csv_path: Path, inst_id: int, column: str, value: str):
 
 
 def _import_by_id(project: Project, csv_path: Path, **kw):
-    project.importer.parse_headers(str(csv_path))
+    importer = Importer(project)
+    importer.parse_headers(str(csv_path))
     props = kw.get('properties')
-    mapping = project.importer.verify_mapping(relative=True, ignore_empty=kw.get('ignore_empty', False),
+    mapping = importer.verify_mapping(relative=True, ignore_empty=kw.get('ignore_empty', False),
                                               properties=props)
-    job = project.importer._take_import(None, props, kw.get('ignore_empty', False))
+    job = importer._take_import(None, props, kw.get('ignore_empty', False))
     for _ in job.run():
         pass
     return mapping, job
@@ -478,6 +490,7 @@ def test_id_import_refuses_erased_ids_and_keys_of_dead_instances(project, tmp_pa
     """A deleted instance's id is refused (`deleted`), and so is a key held by a dead instance.
     Erased, both are forgotten: the id is like one never used, the key is free. The instances the CSV
     creates name alive pictures only: the import logs no content create."""
+    importer = Importer(project)
     gone = project.get_instances()[0].id
     project.delete_instances([gone])
     held = _instance_with_key(project, '7000')
@@ -485,8 +498,8 @@ def test_id_import_refuses_erased_ids_and_keys_of_dead_instances(project, tmp_pa
     csv_path = tmp_path / 'create.csv'
     csv_path.write_text(f'id;path;note[text]\n{gone};images/number_1.png;back\n'
                         f'7000;images/number_1.png;dead key\n')
-    project.importer.parse_headers(str(csv_path))
-    mapping = project.importer.verify_mapping(relative=True)
+    importer.parse_headers(str(csv_path))
+    mapping = importer.verify_mapping(relative=True)
     reasons = {row: reason for row, _key, reason in mapping['missing_rows']}
     assert reasons == {0: 'deleted', 1: 'deleted'}
     assert project.erase_deleted() >= 2
@@ -511,6 +524,7 @@ def test_id_import_refuses_a_key_held_by_an_alive_instance(project, tmp_path):
 def test_id_import_skips_rows_changed_since_the_check(project, tmp_path):
     """Rows mapped by verify_mapping that the project changed under before the import starts
     are skipped with verify_mapping's reason; the rest of the CSV is imported."""
+    importer = Importer(project)
     seven, eight = _instance_of(project, 'number_7.png'), _instance_of(project, 'number_8.png')
     csv_path = tmp_path / 'stale.csv'
     csv_path.write_text(f'id;path;note[text]\n'
@@ -518,15 +532,15 @@ def test_id_import_skips_rows_changed_since_the_check(project, tmp_path):
                         f'{eight};;gone\n'
                         f'9400;images/4-6/number_4.png;undone\n'
                         f'9401;images/4-6/number_5.png;new\n')
-    project.importer.parse_headers(str(csv_path))
-    mapping = project.importer.verify_mapping(relative=True, properties={'2': {'mode': 'sha1'}})
+    importer.parse_headers(str(csv_path))
+    mapping = importer.verify_mapping(relative=True, properties={'2': {'mode': 'sha1'}})
     assert mapping['missing_rows'] == [] and mapping['preview']['created'] == 2
     # meanwhile: instance `eight` is deleted, and 9400 is created then undone (its id is used)
     project.delete_instances([eight])
     sha1 = next(i.sha1 for i in project.get_instances() if i.id == seven)
     project.apply_upsert_commit('ui', UpsertCommit(instances={9400: Instance(id=9400, file_id=None, sha1=sha1)}))
     project.undo()
-    job = project.importer._take_import(None, {'2': {'mode': 'sha1'}}, False)
+    job = importer._take_import(None, {'2': {'mode': 'sha1'}}, False)
     for _ in job.run():
         pass
     assert job.skipped == {1: 'deleted', 2: 'deleted'}
@@ -539,22 +553,23 @@ def test_id_import_skips_rows_changed_since_the_check(project, tmp_path):
 def test_id_reimport_sha1_conflict(project, tmp_path):
     """Two instances of one image giving different values: the one differing from the DB
     is written and the conflict reported."""
+    importer = Importer(project)
     seven = _instance_of(project, 'number_7.png')
     csv_path = tmp_path / 'conflict.csv'
     csv_path.write_text(f'id;path;note[text]\n{seven};;a\n7000;images/7-10/number_7.png;b\n')
-    project.importer.parse_headers(str(csv_path))
-    mapping = project.importer.verify_mapping(relative=True, properties={'2': {'mode': 'sha1'}})
+    importer.parse_headers(str(csv_path))
+    mapping = importer.verify_mapping(relative=True, properties={'2': {'mode': 'sha1'}})
     assert mapping['preview']['conflicts'] == [[1, 'note']]
-    project.importer.import_data_and_commit(properties={'2': {'mode': 'sha1'}})
+    importer.import_data_and_commit(properties={'2': {'mode': 'sha1'}})
     assert _values_by_file(project)['number_7.png'] == {'note': 'a'}
 
     # now the DB holds "a": the row giving "b" is the change
     csv_path.write_text(f'id;note[text]\n{seven};a\n7000;b\n')
-    project.importer.parse_headers(str(csv_path))
-    mapping = project.importer.verify_mapping()
+    importer.parse_headers(str(csv_path))
+    mapping = importer.verify_mapping()
     assert mapping['preview']['conflicts'] == [[1, 'note']]
     assert mapping['preview']['written'] == 1
-    project.importer.import_data_and_commit()
+    importer.import_data_and_commit()
     assert _values_by_file(project)['number_7.png'] == {'note': 'b'}
 
 
@@ -566,17 +581,18 @@ def test_id_import_ignores_system_columns(filled, tmp_path):
     seven = _instance_of(project, 'number_7.png')
     csv_path = tmp_path / 'sys.csv'
     csv_path.write_text(f'id;{p.name}[{p.dtype}]\n{seven};whatever\n')
-    headers = project.importer.parse_headers(str(csv_path))
+    headers = Importer(project).parse_headers(str(csv_path))
     assert headers['errors'] == {} and headers['col_to_property'] == {}
     assert headers['ignored'] == {1: p.name}
 
 
 def test_id_import_new_property_defaults_to_instance_mode(project, tmp_path):
     """An id key CSV holds per-instance values: a new column defaults to instance mode."""
+    importer = Importer(project)
     seven = _instance_of(project, 'number_7.png')
     csv_path = tmp_path / 'inst.csv'
     csv_path.write_text(f'id;note[text]\n{seven};x\n')
-    confirm = project.importer.parse_headers(str(csv_path))
+    confirm = importer.parse_headers(str(csv_path))
     assert confirm['col_to_property']['1']['mode'] == 'id'
 
 
@@ -584,18 +600,10 @@ def test_id_import_new_property_defaults_to_instance_mode(project, tmp_path):
 # Export folder and image files
 # ---------------------------------------------------------------------------
 
-@pytest.fixture
-def export_client(project, monkeypatch):
-    """The /export route on the project, without opening the file manager."""
-    import subprocess
-    from fastapi import FastAPI
-    from fastapi.testclient import TestClient
-    from panoptic.routes import project_routes
-    monkeypatch.setattr(subprocess, 'Popen', lambda *a, **kw: None)
-    app = FastAPI()
-    app.include_router(project_routes.project_router)
-    app.dependency_overrides[project_routes._dep] = lambda: project
-    return TestClient(app)
+def _export_job(project, **inputs):
+    """The answer to an `export.data` job."""
+    return ProjectClient(project).post('/jobs', json={
+        'action': 'export.data', 'wait_ms': 30_000, 'context': {'ui_inputs': inputs}})
 
 
 def _images_csv(export_dir) -> list[dict]:
@@ -632,12 +640,12 @@ def test_export_refuses_a_name_that_is_not_a_folder_name(project, name):
     assert not (project.folder / 'exports').exists()
 
 
-def test_export_absolute_name_keeps_that_folder(project, export_client, tmp_path):
+def test_export_absolute_name_keeps_that_folder(project, tmp_path):
     victim = tmp_path / 'victim'
     victim.mkdir()
     (victim / 'photo.png').write_bytes(b'x')
-    r = export_client.post('/projects/p/export', json={'name': str(victim)})
-    assert r.status_code == 400 and 'refused' in r.json()['detail']
+    job = _export_job(project, name=str(victim)).json()['job']
+    assert job['status'] == 'failed' and 'refused' in job['error']['message']
     assert (victim / 'photo.png').read_bytes() == b'x'
 
 
@@ -706,23 +714,24 @@ def test_export_shared_file_is_copied_once(project):
         (Path(path).name, ''), (Path(path).name, ''), ('', 'no file')]
 
 
-def test_export_reports_missing_images(project, export_client, tmp_path):
+def test_export_reports_missing_images(project, tmp_path):
     content = _same_names(project, tmp_path / 'twins')
     (tmp_path / 'twins' / 'b' / '1.png').unlink()
-    r = export_client.post('/projects/p/export', json={'name': 'x', 'export_images': True, 'images': list(content)})
-    assert r.status_code == 200 and r.json()['missing_images'] == 1
-    rows = _images_csv(r.json()['path'])
+    result = _export_job(project, name='x', copy_images=True, instance_ids=list(content)).json()['result']
+    assert result['missing_images'] == 1
+    rows = _images_csv(result['path'])
     lost = [r for r in rows if r['error']]
     assert len(rows) == 4 and len(lost) == 1
     assert lost[0]['image'] == '' and lost[0]['error'] == 'file not found'
     assert lost[0]['source'].endswith('1.png')
 
 
-@pytest.mark.parametrize('body', [{'level': 'nope'}, {'key': 'nope'}, {'name': '../x'}])
-def test_export_route_refusals_are_400(export_client, body):
-    assert export_client.post('/projects/p/export', json=body).status_code == 400
+@pytest.mark.parametrize('body', [{'level': 'nope'}, {'key': 'nope'}, {'images': [1]}])
+def test_export_refuses_its_inputs(project, body):
+    assert _export_job(project, **body).status_code == 400
 
 
-def test_export_route_folder_that_cannot_be_made_is_400(project, export_client):
+def test_export_folder_that_cannot_be_made_is_a_failed_job(project):
     (project.folder / 'exports').write_text('a file')
-    assert export_client.post('/projects/p/export', json={'name': 'x'}).status_code == 400
+    job = _export_job(project, name='x').json()['job']
+    assert job['status'] == 'failed' and 'Cannot create' in job['error']['message']

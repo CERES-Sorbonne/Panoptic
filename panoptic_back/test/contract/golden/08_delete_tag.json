@@ -1,7 +1,13 @@
 {
   "body": {
-    "ok": true,
-    "reload": false
+    "commit_id": 12,
+    "ids": {
+      "instances": {},
+      "properties": {},
+      "property_groups": {},
+      "tags": {}
+    },
+    "sequence": "<seq:+12>"
   },
   "content_type": "application/json",
   "status": 200

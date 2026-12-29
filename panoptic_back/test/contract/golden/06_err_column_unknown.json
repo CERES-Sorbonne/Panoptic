@@ -1,6 +1,6 @@
 {
   "body": {
-    "message": "Property 99999 not found",
+    "message": "property 99999 not found",
     "name": "HTTPException"
   },
   "content_type": "application/json",

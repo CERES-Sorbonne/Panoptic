@@ -87,17 +87,12 @@ CREATE TABLE files (
   content_id INTEGER NOT NULL,        -- → contents.id
   name  TEXT,                        -- NULL only in a dead row backfilled from a migrated history
                                       -- whose key a later row took (ensure_dead_rows)
-  size  INTEGER NOT NULL,             -- size and mtime as of the last hash
-  mtime INTEGER NOT NULL,             -- unix ms
   created_at INTEGER NOT NULL,        -- unix ms, when a scan added it
-  status INTEGER NOT NULL,            -- 0 present, 1 missing. The file is also missing when
-                                      -- any parent folder is
   sequence INTEGER NOT NULL,
   deleted INTEGER NOT NULL DEFAULT 0  -- 0 alive, 1 dead (§3 notes, dead rows)
 ) STRICT;
 CREATE UNIQUE INDEX files_location ON files(folder_id, name);   -- the rescan join; dead rows hold their key
 CREATE INDEX files_content ON files(content_id) WHERE deleted = 0;
-CREATE INDEX files_missing ON files(folder_id) WHERE status = 1 AND deleted = 0; -- the report's missing list
 CREATE INDEX files_seq     ON files(sequence);
 CREATE INDEX files_dead ON files(deleted) WHERE deleted = 1;
 
@@ -143,7 +138,6 @@ CREATE TABLE folders (
   parent INTEGER,                     -- → folders.id. NULL: the source's root folder
   name TEXT,                          -- '' for the root, NULL: see files.name. Path = root_url + names
                                       -- down from the root
-  status INTEGER NOT NULL,            -- 0 present, 1 missing. Its subfolders and files are missing too
   sequence INTEGER NOT NULL,
   deleted INTEGER NOT NULL DEFAULT 0  -- 0 alive, 1 dead (§3 notes, dead rows)
 ) STRICT;
@@ -707,6 +701,39 @@ def drop_source_excludes(conn: sqlite3.Connection) -> None:
         raise
 
 
+# What a scan saw on the disk of one computer: not data, no longer held.
+_DISK_STATE = {'files': ('status', 'size', 'mtime'), 'folders': ('status',)}
+
+
+def drop_disk_state(conn: sqlite3.Connection) -> None:
+    """Drop the `_DISK_STATE` columns (and the index on one) from a file that has them, in
+    place; nothing is written when they are gone."""
+    def held() -> list[tuple[str, str]]:
+        return [(table, r[1]) for table, names in _DISK_STATE.items()
+                for r in conn.execute(f"PRAGMA table_info({table})") if r[1] in names]
+    if not held():
+        return
+    own = not conn.in_transaction
+    if own:
+        conn.execute("BEGIN IMMEDIATE")
+    try:
+        conn.execute("DROP INDEX IF EXISTS files_missing")
+        for table, column in held():   # read again under the lock: another connection may have done it
+            conn.execute(f"ALTER TABLE {table} DROP COLUMN {column}")
+        if own:
+            conn.execute("COMMIT")
+    except BaseException:
+        if own and conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+
+
+def _drop_retired(conn: sqlite3.Connection) -> None:
+    """Drop the columns the layout no longer has."""
+    drop_source_excludes(conn)
+    drop_disk_state(conn)
+
+
 # The 13 result tables (layout §3), each with its `deleted` column.
 RESULT_TABLES = ('contents', 'files', 'instances', 'file_sources', 'folders', 'property_groups',
                  'properties', 'tag_lists', 'tags', 'content_values', 'instance_values',
@@ -778,8 +805,8 @@ def ensure_dead_rows(conn: sqlite3.Connection) -> int:
         if not missing:
             continue
         values = value_columns(info)
-        observed = {'born': 0} if info.id == table_ids.TAGS else table_ids.OBSERVED_DEFAULTS.get(info.id, {})
-        cols = ('id', *values, *observed, 'sequence', 'deleted')
+        extra = {'born': 0} if info.id == table_ids.TAGS else {}
+        cols = ('id', *values, *extra, 'sequence', 'deleted')
         types = {r[1]: r[2] for r in conn.execute(f"PRAGMA table_info({info.table})")}
         not_null = {r[1] for r in conn.execute(f"PRAGMA table_info({info.table})") if r[3]}
         taken = set()
@@ -803,7 +830,7 @@ def ensure_dead_rows(conn: sqlite3.Connection) -> int:
                 by_col = dict(zip(values, stored))
                 _free_taken_keys(conn, info.table, by_col, taken)
                 stored = [by_col[c] for c in values]
-                rows.append((k1, *stored, *observed.values(), 0, 1))
+                rows.append((k1, *stored, *extra.values(), 0, 1))
         conn.executemany(f"INSERT INTO {info.table} ({', '.join(cols)}) "
                          f"VALUES ({', '.join('?' * len(cols))})", rows)
         added += len(rows)
@@ -847,7 +874,7 @@ DATA_FILE = DbFile(
     add_missing=add_missing,
     added_in_place=ADDED_TO_LAYOUT_8,
     prepare=check_sqlite_version,
-    after_open=drop_source_excludes,
+    after_open=_drop_retired,
 )
 # The deferred v2 migration makes the file without the system rows
 DATA_FILE_WITHOUT_SYSTEM_ROWS = replace(DATA_FILE, create=partial(_create, system_rows=False))

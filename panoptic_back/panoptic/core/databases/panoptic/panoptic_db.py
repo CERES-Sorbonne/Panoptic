@@ -73,17 +73,17 @@ class PanopticDB(DbHelper):
             name=name or _Path(path).name,
             excluded_plugins=excluded_plugins or [],
         )
-        with write_transaction(self.conn) as tx:
+        with self.write() as tx:
             PROJECTS_SCHEMA.upsert(tx, project)
         return project
 
     def update_project(self, project: ProjectKey) -> ProjectKey:
-        with write_transaction(self.conn) as tx:
+        with self.write() as tx:
             PROJECTS_SCHEMA.upsert(tx, project)
         return project
 
     def delete_project(self, id_: str) -> None:
-        with write_transaction(self.conn) as tx:
+        with self.write() as tx:
             PROJECTS_SCHEMA.delete(tx, id=id_)
 
     # ------------------------------------------------------------------
@@ -100,16 +100,16 @@ class PanopticDB(DbHelper):
             description=description,
             password_hash=password_hash,
         )
-        with write_transaction(self.conn) as tx:
+        with self.write() as tx:
             USERS_SCHEMA.upsert(tx, user)
         return user
 
     def update_user(self, user: User) -> None:
-        with write_transaction(self.conn) as tx:
+        with self.write() as tx:
             USERS_SCHEMA.upsert(tx, user)
 
     def delete_user(self, user_id: str) -> None:
-        with write_transaction(self.conn) as tx:
+        with self.write() as tx:
             USERS_SCHEMA.delete(tx, id=user_id)
             USER_DATA_SCHEMA.delete(tx, user_id=user_id)
 
@@ -123,7 +123,7 @@ class PanopticDB(DbHelper):
 
     def set_user_data(self, data: UserData) -> None:
         """Store the item; with data None it is forgotten."""
-        with write_transaction(self.conn) as tx:
+        with self.write() as tx:
             if data.data is None:
                 USER_DATA_SCHEMA.delete(tx, user_id=data.user_id, key=data.key)
             else:
@@ -143,16 +143,16 @@ class PanopticDB(DbHelper):
             source_type=source_type,
             source_path=source_path,
         )
-        with write_transaction(self.conn) as tx:
+        with self.write() as tx:
             PLUGINS_SCHEMA.upsert(tx, plugin)
         return plugin
 
     def update_plugin(self, plugin: PluginKey) -> None:
-        with write_transaction(self.conn) as tx:
+        with self.write() as tx:
             PLUGINS_SCHEMA.upsert(tx, plugin)
 
     def delete_plugin(self, plugin_id: str) -> None:
-        with write_transaction(self.conn) as tx:
+        with self.write() as tx:
             PLUGINS_SCHEMA.delete(tx, id=plugin_id)
 
     # ------------------------------------------------------------------
@@ -160,7 +160,7 @@ class PanopticDB(DbHelper):
     # ------------------------------------------------------------------
 
     def set_config_key(self, key: str, value) -> PanopticConfig:
-        with write_transaction(self.conn) as tx:
+        with self.write() as tx:
             PANOPTIC_CONFIG_SCHEMA.set_key(tx, key, value)
         self.config = PANOPTIC_CONFIG_SCHEMA.get(self.conn)
         return self.config
@@ -177,10 +177,10 @@ class PanopticDB(DbHelper):
         return rows[0] if rows else None
 
     def set_legacy_migration(self, migration: LegacyMigration) -> LegacyMigration:
-        with write_transaction(self.conn) as tx:
+        with self.write() as tx:
             LEGACY_MIGRATIONS_SCHEMA.upsert(tx, migration)
         return migration
 
     def delete_legacy_migration(self, legacy_path: str) -> None:
-        with write_transaction(self.conn) as tx:
+        with self.write() as tx:
             LEGACY_MIGRATIONS_SCHEMA.delete(tx, legacy_path=legacy_path)

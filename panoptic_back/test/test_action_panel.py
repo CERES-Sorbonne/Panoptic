@@ -2,21 +2,20 @@
 import threading
 import time
 from pathlib import Path
+from typing import Literal
 from urllib.parse import quote
 
 import pytest
-from fastapi import FastAPI
-from fastapi.testclient import TestClient
 
 from panoptic.core.actions import action_job
 from panoptic.core.actions.job import CANCELLED, DONE, FAILED, RUNNING, job_status, job_view
 from panoptic.core.actions.panel import ActionBusy, JobCancelled
 from panoptic.core.actions.progress import ProgressReporter
-from panoptic.core.actions.results import ActionError, Clusters, Counts, Done, MapCreated, Ranking, Value
+from panoptic.core.actions.results import ActionError, Binary, Clusters, Counts, Done, MapCreated, Ranking, Value
 from panoptic.core.project.project import Project
 from panoptic.core.task.task import Task
 from panoptic.models.action_models import ActionContext, ActionResult, Group, Score, ScoreList
-from panoptic.routes import action_routes, project_routes
+from route_client import ProjectClient
 
 IMAGES = Path(__file__).parent / 'data' / 'images'
 WAIT = 10
@@ -35,11 +34,7 @@ def project(tmp_path):
 
 @pytest.fixture
 def client(project):
-    app = FastAPI()
-    app.include_router(project_routes.project_router)
-    app.include_router(action_routes.action_router)
-    app.dependency_overrides[project_routes._dep] = lambda: project
-    return TestClient(app)
+    return ProjectClient(project, user='bob')
 
 
 class Gate:
@@ -54,7 +49,7 @@ class Gate:
     def open(self):
         self._open.set()
 
-    def __call__(self, ctx, **inputs):
+    def __call__(self, ctx, n: int = 0):
         self.runs += 1
         step = ctx.progress.step('working', total=10)
         step.advance(3)
@@ -169,11 +164,11 @@ def test_exclusive_group_refuses_a_second_action(project):
     project.actions.add_core('t.a', gate, exclusive='data')
     job = project.actions.start('t.a')
     with pytest.raises(ActionBusy) as busy:
-        project.run_data_action('vacuum')
+        project.actions.start('data.vacuum')
     assert busy.value.job is job
     gate.open()
     job.wait(WAIT)
-    assert project.run_data_action('vacuum') == {'count': 0, 'reload': False}
+    assert project.actions.run('data.vacuum').result.count == 0
 
 
 def test_stop_ends_the_job_and_its_waiters(project):
@@ -308,7 +303,7 @@ def test_hook_refuses_a_result_it_cannot_use(project):
     assert iface.register_action(ok, ['group']).results == ['clusters']
 
 
-def test_old_and_typed_results_are_the_same_for_both_routes(project, client):
+def test_old_and_typed_results_are_the_same(project, client):
     project.import_folder(str(IMAGES)).wait()
     iface = project.make_plugin_interface('plugin')
     files = iface.list_files()[:2]
@@ -330,58 +325,30 @@ def test_old_and_typed_results_are_the_same_for_both_routes(project, client):
     for fn, hook in ((old_group, 'group'), (new_group, 'group'), (old_similar, 'similar'), (new_similar, 'similar')):
         iface.register_action(fn, [hook])
 
-    def legacy(name):
-        r = client.post('/projects/p/action_execute', json={'function': f'plugin.{name}'})
-        assert r.status_code == 200, r.text
-        return r.json()
-
-    def job(name):
-        r = client.post('/projects/p/jobs', json={'action': f'plugin.{name}', 'wait_ms': 5000})
-        assert r.status_code == 200, r.text
-        return r.json()['result']
-    assert legacy('old_group') == legacy('new_group')
-    assert legacy('new_group')['groups'][0]['content_ids'] == ids
-    assert legacy('old_similar') == legacy('new_similar')
+    job = lambda name: client.run(f'plugin.{name}')   # noqa: E731
     assert job('old_group') == job('new_group') and job('new_group')['kind'] == 'clusters'
+    assert job('new_group')['groups'][0]['content_ids'] == ids
     assert job('old_similar') == job('new_similar')
     assert job('new_similar')['ids'] == ids and job('new_similar')['scores']['values'] == [0.9, 0.5]
 
 
-def test_legacy_route_errors_stops_and_queued(project, client):
-    iface = project.make_plugin_interface('plugin')
-    gate = Gate()
+# --- inputs ---------------------------------------------------------------------------------------
 
-    def fail(context: ActionContext):
-        raise ActionError('no data', name='NoData')
+def test_a_core_action_checks_its_inputs(project):
+    seen = []
 
-    def wait(context: ActionContext):
-        return gate(context)
-
-    class Work(Task):
-        def start(self):
-            pass
-
-    def work(context: ActionContext):
-        return Work()
-    iface.register_action(fail)
-    iface.register_action(wait)
-    iface.register_action(work, run='queued', makes_task=True)
-
-    def call(name):
-        return client.post('/projects/p/action_execute', json={'function': f'plugin.{name}'})
-    notif = call('fail').json()['notifs'][0]
-    assert (notif['type'], notif['name'], notif['message']) == ('error', 'NoData', 'no data')
-    assert call('work').json()['task_id'] == 'Work#1'
-    assert call('unknown').status_code == 404 and call('x').status_code == 404
-
-    got = []
-    caller = threading.Thread(target=lambda: got.append(call('wait').json()))
-    caller.start()
-    assert gate.entered.acquire(timeout=WAIT)
-    job = next(t for t in project.actions.jobs() if t.job.action == 'plugin.wait')
-    assert client.post('/projects/p/task/stop', json={'id': job.id}).status_code == 200
-    caller.join(WAIT)
-    assert got[0]['notifs'][0]['name'] == 'Stopped'
+    def act(ctx, n: int, name: str = 'x', kind: Literal['a', 'b'] = 'a'):
+        seen.append((n, name, kind))
+        return Done()
+    project.actions.add_core('t.inputs', act)
+    run = lambda **inputs: project.actions.run('t.inputs', ActionContext(ui_inputs=inputs))   # noqa: E731
+    run(n=1)
+    run(n=2, kind='b')
+    assert seen == [(1, 'x', 'a'), (2, 'x', 'b')]
+    for inputs, what in (({}, 'n'), ({'n': 'one'}, 'n'), ({'n': 1, 'kind': 'c'}, 'kind'), ({'n': 1, 'other': 1}, 'other')):
+        with pytest.raises(ActionError, match=f't.inputs: {what}'):
+            run(**inputs)
+    assert len(seen) == 2
 
 
 # --- routes --------------------------------------------------------------------------------------
@@ -389,40 +356,46 @@ def test_legacy_route_errors_stops_and_queued(project, client):
 def test_a_job_is_found_again_after_a_reload(project, client):
     gate = Gate(Counts({1: 2}))
     project.actions.add_core('t.gate', gate)
-    r = client.post('/projects/p/jobs?user_id=bob', json={'action': 't.gate', 'origin': {'tab': 'x'}})
+    r = client.post('/jobs', json={'action': 't.gate', 'origin': {'tab': 'x'}})
     assert r.status_code == 200 and r.json()['result'] is None
     job_id = r.json()['job']['id']
-    url = f'/projects/p/jobs/{quote(job_id, safe="")}'
+    url = f'/jobs/{quote(job_id, safe="")}'
 
     # the page that asked is gone: another one finds the job, then its result
-    listed = client.get('/projects/p/jobs').json()
+    listed = client.get('/jobs').json()
     assert [(j['id'], j['status'], j['origin'], j['user_id']) for j in listed] == [
         (job_id, RUNNING, {'tab': 'x'}, 'bob')]
     assert client.get(f'{url}/result').status_code == 409
     assert client.delete(url).status_code == 409
-    panel = {a['id']: a for a in client.get('/projects/p/panel').json()}
-    assert panel['t.gate']['jobs'] == [job_id] and 'import.folder' not in panel
+    panel = {a['id']: a for a in client.get('/panel').json()}
+    assert panel['t.gate']['jobs'] == [job_id] and panel['import.folder']['jobs'] == []
     gate.open()
     project.actions.job(job_id).wait(WAIT)
     assert client.get(url).json()['result_kind'] == 'counts'
     for _ in range(2):   # reading it twice is fine, it is kept until deleted
         assert client.get(f'{url}/result').json() == {'kind': 'counts', 'values': {'1': 2}}
     assert client.delete(url).status_code == 200
-    assert client.get('/projects/p/jobs').json() == []
+    assert client.get('/jobs').json() == []
 
 
-def test_result_is_kept_when_the_client_of_the_old_route_left(project, client, monkeypatch):
-    iface = project.make_plugin_interface('plugin')
-
-    def group(context: ActionContext) -> Clusters:
-        time.sleep(0.1)
-        return Clusters([])
-    iface.register_action(group, ['group'])
-    monkeypatch.setattr(action_job, 'LIST_AFTER', 0.01)
-    monkeypatch.setattr(project_routes, 'client_left', lambda request: True)
-    client.post('/projects/p/action_execute', json={'function': 'plugin.group'})
-    [job] = client.get('/projects/p/jobs').json()
+def test_a_result_that_comes_late_is_kept(project, client, monkeypatch):
+    """The client did not wait long enough: the job is listed at once, with its result."""
+    gate = Gate(Clusters([]))
+    project.actions.add_core('t.gate', gate)
+    r = client.ok('POST', '/jobs', json={'action': 't.gate', 'wait_ms': 20})
+    assert r['result'] is None and [j['id'] for j in client.ok('GET', '/jobs')] == [r['job']['id']]
+    gate.open()
+    project.actions.job(r['job']['id']).wait(WAIT)
+    [job] = client.ok('GET', '/jobs')
     assert job['status'] == DONE and job['result_kind'] == 'clusters'
+
+
+def test_a_binary_result_is_read_by_its_job(project, client):
+    project.actions.add_core('t.bytes', lambda ctx: Binary(b'abc', {'X-Name': 'n'}))
+    r = client.ok('POST', '/jobs', json={'action': 't.bytes', 'wait_ms': 5000})
+    assert r['result'] is None and r['job']['result_kind'] == 'binary'
+    r = client.get(f"/jobs/{quote(r['job']['id'], safe='')}/result")
+    assert (r.content, r.headers['X-Name']) == (b'abc', 'n')
 
 
 def test_dismissed_job_keeps_its_result_for_who_waits(project, client):
@@ -430,9 +403,9 @@ def test_dismissed_job_keeps_its_result_for_who_waits(project, client):
     job = project.actions.start('t.count')
     job.wait(WAIT)
     job.show()
-    assert client.post('/projects/p/tasks/dismiss_finished').status_code == 200
-    url = f'/projects/p/jobs/{quote(job.id, safe="")}'
-    assert client.get('/projects/p/jobs').json() == []
+    client.ok('DELETE', '/jobs')
+    url = f'/jobs/{quote(job.id, safe="")}'
+    assert client.get('/jobs').json() == []
     assert client.get(f'{url}/result').json() == {'kind': 'counts', 'values': 1}
 
 
@@ -441,24 +414,28 @@ def test_job_route_refusals(project, client):
     project.actions.add_core('t.gate', gate, exclusive='data', stoppable=False)
 
     def start(action):
-        return client.post('/projects/p/jobs', json={'action': action}).status_code
-    assert start('unknown') == 404 and start('import.folder') == 404
-    assert client.get('/projects/p/jobs/none').status_code == 404
-    r = client.post('/projects/p/jobs', json={'action': 't.gate'})
+        return client.post('/jobs', json={'action': action}).status_code
+    assert start('unknown') == 404 and start('import.folder') == 400
+    assert client.get('/jobs/none').status_code == 404
+    r = client.post('/jobs', json={'action': 't.gate'})
     job_id = r.json()['job']['id']
     assert start('data.vacuum') == 409
-    assert client.post('/projects/p/data/action', json={'kind': 'vacuum'}).status_code == 409
-    assert client.post(f'/projects/p/jobs/{quote(job_id, safe="")}/stop').status_code == 409
-    assert client.post('/projects/p/task/stop', json={'id': job_id}).status_code == 409
+    assert client.post(f'/jobs/{quote(job_id, safe="")}/stop').status_code == 409
     gate.open()
     project.actions.job(job_id).wait(WAIT)
 
 
-def test_data_action_progress_after_its_end(project, client):
-    r = client.post('/projects/p/data/action', json={'kind': 'integrity'})
-    assert r.json() == {'count': 0, 'reload': False, 'problems': []}
-    snap = client.get('/projects/p/data/action_progress').json()
-    assert snap['status'] == 'done' and snap['kind'] == 'integrity' and snap['result'] == r.json()
+def test_data_actions(project, client):
+    assert client.run('data.integrity')['count'] == 0
+    pid = client.new_property('note')
+    for name in ('a', 'b', 'c'):
+        client.commit(properties=[{'id': pid, 'name': name}])
+    last = client.ok('GET', '/commits')[0]['id']
+    assert client.run('data.compact', {'commit_id': last})['kind'] == 'maintenance'
+    assert client.ok('GET', '/history')['undo'] == []
+    client.commit(delete={'properties': [pid]})
+    assert client.run('data.eraseDeleted')['count'] >= 1
+    client.refused(400, 'POST', '/undo')
 
 
 def test_stopped_export_leaves_nothing(project):

@@ -2,20 +2,16 @@
 
 - the v2 structs: the SDK models (`models.py`), with the backend's names and fields, and the
   `UpsertCommit` / `DeleteCommit` payloads below;
-- `SYSTEM_PROPERTY_MAP`: the backend's system properties;
-- `dumps`, through the standard `json`;
-- the stream models of the backend routes: not used by plugins (the route payload builders of
-  the adapter are not called by the SDK), so they refuse to be built.
+- `SYSTEM_PROPERTY_MAP`: the backend's system properties.
 """
 from __future__ import annotations
 
-import json as _json
 from dataclasses import dataclass, field
 from typing import NamedTuple
 
 from ..models import (  # noqa: F401  (the adapter reads them here)
     Commit, DataCommit, File, FileSource, Folder, Instance, InstanceTagValue, InstanceValue,
-    Property, PropertyGroup, Sha1TagValue, Sha1Value, Tag, to_jsonable,
+    Property, PropertyGroup, Sha1TagValue, Sha1Value, Tag,
 )
 
 
@@ -69,16 +65,3 @@ class DeleteCommit:
     properties: list = field(default_factory=list)
     tags: list = field(default_factory=list)
     property_groups: list = field(default_factory=list)
-
-
-def dumps(value) -> str:
-    """One value as a JSON string."""
-    return _json.dumps(to_jsonable(value), separators=(',', ':'))
-
-
-class _RouteModel:
-    def __init__(self, *args, **kwargs):
-        raise NotImplementedError("backend route payloads are not built by the plugin SDK")
-
-
-FullInstance = ImageValuesColumn = InstanceValuesColumn = LoadState = StreamChunk = StreamResult = _RouteModel

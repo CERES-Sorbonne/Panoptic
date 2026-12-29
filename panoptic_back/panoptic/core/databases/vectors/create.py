@@ -18,7 +18,7 @@ TREE_SHEMA = EntitySchema(Tree, 'trees')
 
 ALL_SCHEMAS = [VECTOR_TYPE_SHEMA, VECTOR_SHEMA, MAP_SHEMA, TREE_SHEMA]
 
-# One row: a counter that every write of vector types or vectors adds 1 to, in its own
+# One row: a counter that every write of vector types, vectors or maps adds 1 to, in its own
 # transaction (`VectorDB`, the plugin SDK's `VectorWriter`, `export_keys.remap_vectors`, the media
 # upgrade). It tells any connection, of any process, that the vectors changed
 # (`VectorsFollower`, the dendro cache).

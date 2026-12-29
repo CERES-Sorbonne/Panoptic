@@ -598,7 +598,7 @@ def test_system_rows_at_their_fixed_ids(conn):
     assert dict(conn.execute("SELECT name, seq FROM sqlite_sequence WHERE name IN "
                              "('properties', 'tag_lists')")) == {'properties': 1000, 'tag_lists': 1000}
     # the app's system property list and the fixed table agree
-    from panoptic.core.databases.data.system_properties import SYSTEM_PROPERTIES
+    from panoptic.core.databases.datadb.system_properties import SYSTEM_PROPERTIES
     assert {sp.key for sp in SYSTEM_PROPERTIES} <= set(table_ids.SYSTEM_PROPERTY_IDS)
 
 
@@ -655,7 +655,7 @@ def test_open_adds_the_erasure_table_and_row_to_a_file_without_it(db_path):
     c.close()
     for kw in ({'readonly': True}, {'upgrade': False}):
         c = open_data_db(db_path, **kw)
-        assert Reader(c).erasure() == (0, 0) and not Reader(c).stale(5)
+        assert Reader(c).erasure() == (0, 0) and not Reader(c).stale(0)
         assert c.execute("SELECT 1 FROM sqlite_master WHERE name = 'erasure'").fetchone() is None
         c.close()
     c = open_data_db(db_path)

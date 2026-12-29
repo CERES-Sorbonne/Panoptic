@@ -10,8 +10,7 @@ Everything is written in one write transaction of a fresh file (`schema.open_dat
    the writer. One file source per root folder (`root_url` = the root's path,
    root folder named ''), folders by name below it, files with `created_at` (local naive →
    UTC ms), instances with `key = str(id)`. Images (0x01 + sha1) are not logged;
-   `contents.size`, `files.size` and `files.mtime` come from the file on disk when it can be
-   read (observed state).
+   `contents.size` comes from the file on disk when it can be read.
 3. **Schema**: properties, groups and tags keep their history, op 1 / 2 / 3 with partial
    changes. A property's dtype and mode are pinned to its final ones (data.db cannot change
    them in history); its mode is the stored one (`image` / `instance`; file mode becomes
@@ -323,7 +322,6 @@ class Builder:
         self.content_size: dict[int, int] = {}
         self.instances: set[int] = set()
         self.file_instances: dict[int, list[int]] = defaultdict(list)   # v2 file id -> instances
-        self.observed: dict[int, tuple[int, int]] = {}                  # file id -> (size, mtime)
         self.textified: dict[int, list] = {}
         self.first_files: dict[str, dict] = {}    # sha1 -> its first v2 file (system values)
         self.horizon = 0
@@ -373,31 +371,29 @@ class Builder:
         try:
             with write_transaction(self.conn) as (cur, seq):
                 self.cur, self.seq = cur, seq
-                self._phase(0, 13, 'commits')
+                self._phase(0, 12, 'commits')
                 self._commits()
-                self._phase(1, 13, 'prepare_schema')
+                self._phase(1, 12, 'prepare_schema')
                 self._prepare_schema()
-                self._phase(2, 13, 'structure')
+                self._phase(2, 12, 'structure')
                 self._structure()
-                self._phase(3, 13, 'decide_text_properties')
+                self._phase(3, 12, 'decide_text_properties')
                 self._decide_text_properties()
-                self._phase(4, 13, 'write_schema')
+                self._phase(4, 12, 'write_schema')
                 self._write_schema()
-                self._phase(5, 13, 'write_values')
+                self._phase(5, 12, 'write_values')
                 self._write_values()
-                self._phase(6, 13, 'content_system_values')
+                self._phase(6, 12, 'content_system_values')
                 self._content_system_values()
-                self._phase(7, 13, 'flush')
+                self._phase(7, 12, 'flush')
                 self._flush()
-                self._phase(8, 13, 'write_contents')
+                self._phase(8, 12, 'write_contents')
                 self._write_contents()
-                self._phase(9, 13, 'log_contents')
+                self._phase(9, 12, 'log_contents')
                 log_contents(self.cur)   # contents are logged entities: their commit-0 creation, the register
-                self._phase(10, 13, 'resolve')
+                self._phase(10, 12, 'resolve')
                 self._resolve()
-                self._phase(11, 13, 'write_observed')
-                self._write_observed()
-                self._phase(12, 13, 'sequences')
+                self._phase(11, 12, 'sequences')
                 self._sequences()
             # v2 id -> new id, for the project's other files (migrate.move_project_ids)
             self.report.property_ids = {v2: p.id for v2, p in sorted(self.props.items())}
@@ -603,16 +599,14 @@ class Builder:
             created = created or 0
             self.emit(FILES, fid, 0, 0, 0, OP_CREATE, changes={
                 'folder_id': folder_id, 'content_id': content, 'name': name, 'created_at': created})
-            size, mtime = 0, created
+            size = 0
             if self.stat_files and source_dtype.get(folder_source[folder_id]) == 'local' \
                     and folders[folder_id].get('path'):
                 try:
-                    st = os.stat(os.path.join(folders[folder_id]['path'], name))
-                    size, mtime = st.st_size, st.st_mtime_ns // 1_000_000
+                    size = os.stat(os.path.join(folders[folder_id]['path'], name)).st_size
                     self.report.count('files_found_on_disk')
                 except (OSError, ValueError):
                     pass
-            self.observed[fid] = (size, mtime)
             if size and not self.content_size.get(content):
                 self.content_size[content] = size
 
@@ -951,7 +945,7 @@ class Builder:
                     continue
                 self.emit(CONTENT_VALUES, prop.id, content, 0, 0, OP_CREATE, native)
 
-    # --- 7. images, resolution, observed state, ids --------------------------------------------
+    # --- 7. images, resolution, ids --------------------------------------------
 
     def _write_contents(self) -> None:
         self.cur.executemany(
@@ -965,10 +959,6 @@ class Builder:
         self.report.verification['resolver'] = dict(resolver.run())
         # entities dead by their log get no row from the resolver: a dead row keeps each id
         self.report.verification['dead_rows'] = ensure_dead_rows(self.cur)
-
-    def _write_observed(self) -> None:
-        self.cur.executemany("UPDATE files SET size = ?, mtime = ? WHERE id = ?",
-                             [(size, mtime, fid) for fid, (size, mtime) in self.observed.items()])
 
     def _sequences(self) -> None:
         """`sqlite_sequence` for every AUTOINCREMENT table (layout §7 rule 4): above every id in

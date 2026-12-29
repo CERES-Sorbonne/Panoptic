@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from panoptic.core.databases.data.models import FileSource, UpsertCommit
+from panoptic.core.databases.datadb.models import FileSource, UpsertCommit
 from panoptic.core.file_source.base import FileSourceReader, FolderNode, ItemRef, ScanError, update_file_source
 from panoptic.core.file_source.iiif_config import IIIFSourceConfig
 from panoptic.core.file_source.processing import IMAGE_EXTENSIONS, ImageTypeSpec, process_bytes
