@@ -26,23 +26,24 @@ TAG_LISTS = 23
 OP_CREATE = 1
 OP_UPDATE = 2
 OP_DELETE = 3
-OP_SET = 4   # tag tables, k3 = 0: the whole cell is set, and what older commits did to it does not count
+OP_ADD = 4   # tag tables: tags are added to the cell, or get another weight
 OP_RESTORE = 5   # objects: the deletes of older commits do not count
+OP_REMOVE = 6   # tag tables: tags are removed from the cell
 
 
 class LogKind(Enum):
     """What `entity_log` records for a row of the table."""
     VALUE = 'value'   # the value itself, in `entity_log.value`
     CHANGES = 'changes'   # the fields set, as a JSON object in `entity_log.changes`
-    # one tag of a cell; `entity_log.value` holds its weight, NULL for `multi_tags`
-    TAG_ROW = 'tag_row'
+    # a change of a multi-tag cell: `entity_log.value` holds the tags set, added or removed (`codec.dump_tags`)
+    TAGS = 'tags'
 
 
 @dataclass(frozen=True)
 class TableInfo:
     id: int
     table: str
-    keys: tuple[str, ...]   # key columns, in k1, k2, k3 order
+    keys: tuple[str, ...]   # key columns: k1, k2, then the tag of a multi-tag cell, not in the log
     log: LogKind
     fields: tuple[str, ...] = ()   # the fields of `changes`
 
@@ -51,9 +52,9 @@ TABLES: dict[int, TableInfo] = {t.id: t for t in (
     TableInfo(INSTANCE_VALUES, 'instance_values', ('property_id', 'instance_id'), LogKind.VALUE),
     TableInfo(CONTENT_VALUES, 'content_values', ('property_id', 'content_id'), LogKind.VALUE),
     TableInfo(INSTANCE_TAG_VALUES, 'instance_tag_values', ('property_id', 'instance_id', 'tag_id'),
-              LogKind.TAG_ROW),
+              LogKind.TAGS),
     TableInfo(CONTENT_TAG_VALUES, 'content_tag_values', ('property_id', 'content_id', 'tag_id'),
-              LogKind.TAG_ROW),
+              LogKind.TAGS),
     # `contents` is the whole ordered list of content ids, stored in `instance_contents`
     TableInfo(INSTANCES, 'instances', ('id',), LogKind.CHANGES, ('contents',)),
     TableInfo(FILES, 'files', ('id',), LogKind.CHANGES, ('folder_id', 'content_id', 'name', 'created_at')),

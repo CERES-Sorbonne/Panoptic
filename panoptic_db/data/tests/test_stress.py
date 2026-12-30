@@ -91,7 +91,7 @@ class Front:
         if changes is None:
             return self.load()
         dead = defaultdict(set)
-        for t, k1, k2, _k3, _hash in changes.dead_rows:
+        for t, k1, k2, _k3, _seq in changes.dead_rows:
             dead[t].add(k1)
             if t in VALUE_TABLE_IDS:
                 parts['cells'].pop((t, k1, k2), None)
@@ -116,7 +116,7 @@ class Front:
             elif pid in zones:
                 parts['cells'][key] = codec.without_labels(value, dead[TAGS])
         for t, rows in changes.values.items():
-            for pid, row, value, _dtype in rows:
+            for pid, row, value, _seq in rows:
                 if value is None:
                     parts['cells'].pop((t, pid, row), None)
                 else:

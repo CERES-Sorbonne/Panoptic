@@ -74,7 +74,7 @@ def open_media_db(path, *, create: bool = True, readonly: bool = False, check: b
     - `readonly=True`: the connection cannot write.
     - `check=True`: runs `quick_check` first, a full read of the file.
 
-    Raises `FileVersionError` for a file of another version, `DamagedFileError` for a file that is
-    corrupt or lacks a table."""
+    Raises `FileVersionError` for a file of another version, `DamagedFileError` for a file that lacks
+    a table, or that `check` finds corrupt. A file that SQLite cannot read at all raises `sqlite3.DatabaseError`."""
     mode = READ_ONLY if readonly else CREATE if create else READ_WRITE
     return open_conn(MEDIA_FILE, path, mode, check=check, check_same_thread=check_same_thread)

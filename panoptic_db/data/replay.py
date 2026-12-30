@@ -9,7 +9,7 @@ from itertools import groupby
 from panoptic_db.data import codec
 from panoptic_db.data.resolver import (
     RESOLVE_ORDER, ROW_OWNER, drop_contents, fold, kind_matches, read_stored,
-    refused_links, to_stored,
+    to_stored,
 )
 from panoptic_db.data.table_ids import (
     FILES, FILE_SOURCES, CONTENTS, FOLDERS, INSTANCES, PROPERTIES, TABLES, TAGS,
@@ -25,24 +25,20 @@ def replay(conn, active: set[int] | None = None, hidden: bool = False) -> dict[s
     if active is None:
         active = {r[0] for r in conn.execute("SELECT id FROM commits WHERE active = 1")}
     states: dict[int, dict[tuple, object]] = {t: {} for t in RESOLVE_ORDER}
-    rows = conn.execute("SELECT table_id, k1, k2, k3, commit_id, op, value, changes "
-                        "FROM entity_log ORDER BY table_id, k1, k2, k3, commit_id")
-    last_set = {}   # cell of tags -> the last active commit that set it as a whole; its rows come first (k3 = 0)
+    rows = conn.execute("SELECT table_id, k1, k2, commit_id, op, value, changes "
+                        "FROM entity_log ORDER BY table_id, k1, k2, commit_id")
     kinds = {}   # property -> its fields that never change, deleted or not
-    for (table_id, k1, k2, k3), group in groupby(rows, key=lambda r: r[:4]):
+    for (table_id, k1, k2), group in groupby(rows, key=lambda r: r[:3]):
         if table_id == PROPERTIES:
             group = list(group)
-            kinds[k1] = next(c for c in (json.loads(r[7]) for r in group if r[7]) if 'dtype' in c)
-        if table_id not in states:
+            kinds[k1] = next(c for c in (json.loads(r[6]) for r in group if r[6]) if 'dtype' in c)
+        state = fold(TABLES[table_id], [(op, v, c) for _, _, _, cid, op, v, c in group if cid in active])
+        if state is None:
             continue
-        if table_id in TAG_TABLE_IDS and k3 == 0:
-            last_set[(table_id, k1, k2)] = max((r[4] for r in group if r[4] in active), default=0)
-            continue
-        since = last_set.get((table_id, k1, k2), 0)
-        state = fold(TABLES[table_id], [(op, v, c) for _, _, _, _, cid, op, v, c in group
-                                        if cid in active and cid >= since])
-        if state is not None:
-            states[table_id][(k1, k2, k3)] = state
+        if table_id in TAG_TABLE_IDS:
+            states[table_id].update({(k1, k2, tag): (weight,) for tag, weight in state.items()})
+        else:
+            states[table_id][(k1, k2, 0)] = state
 
     zone_parents = dict(conn.execute("SELECT content_id, parent_id FROM content_zones"))
     logged_contents = {k[0] for k in states[CONTENTS]}
@@ -55,7 +51,6 @@ def replay(conn, active: set[int] | None = None, hidden: bool = False) -> dict[s
     contents = set(content_rows)
     lists = {k[0] for k in states[TAG_LISTS]}
     tags = {k[0] for k, s in states[TAGS].items() if s['list_id'] in lists}
-    parents = _tag_parents({k[0]: s for k, s in states[TAGS].items() if k[0] in tags})
     folders = _shown_folders({k[0]: s for k, s in states[FOLDERS].items()},
                              {k[0] for k in states[FILE_SOURCES]})
     props = {k[0]: s for k, s in states[PROPERTIES].items()
@@ -85,7 +80,6 @@ def replay(conn, active: set[int] | None = None, hidden: bool = False) -> dict[s
             if table_id == TAGS:
                 if key[0] not in tags:
                     continue
-                s = {**s, 'parents': parents[key[0]]}
             if table_id == PROPERTIES and key[0] not in props:
                 continue
             if table_id == FOLDERS and key[0] not in folders:
@@ -122,23 +116,10 @@ def _shown_folders(folders: dict, sources: set) -> set:
     return {f for f in folders if walk(f, frozenset())}
 
 
-def _tag_parents(tags: dict) -> dict:
-    """Each alive tag's parents, without the links that close a loop."""
-    out = {}
-    by_list: dict = {}
-    for tid, s in tags.items():
-        by_list.setdefault(s['list_id'], {})[tid] = s['parents']
-    for members in by_list.values():
-        refused = refused_links({t: [p for p in ps or () if p in members] for t, ps in members.items()})
-        for tid, ps in members.items():
-            out[tid] = None if ps is None else [p for p in ps if (tid, p) not in refused]
-    return out
-
-
 def result_rows(conn, hidden: bool = False) -> dict[str, set[tuple]]:
     """The stored rows a reader sees, in the shape of `replay`.
 
-    `hidden=True` keeps the cells of dead properties and tags too."""""
+    `hidden=True` keeps the cells of dead properties and tags too."""
     out = {'contents': {(i, None if h is None else bytes(h))
                         for i, h in conn.execute("SELECT id, hash FROM contents WHERE deleted = 0")}}
     for table_id in RESOLVE_ORDER:

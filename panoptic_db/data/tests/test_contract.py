@@ -1,6 +1,4 @@
 """One test per rule of the contract that nothing else checks, and per wrong write that must be refused."""
-import itertools
-import json
 import random
 from fractions import Fraction
 
@@ -16,7 +14,7 @@ from panoptic_db.data.table_ids import (
     CONTENTS, FILES, FILE_SOURCES, FOLDERS, INSTANCE_TAG_VALUES, INSTANCE_VALUES, INSTANCES, PROPERTIES,
     PROPERTY_GROUPS, SYSTEM_PROPERTY_IDS, TAGS, visible_cells, TAG_LISTS,
 )
-from panoptic_db.data.writer import Create, Delete, Restore, TagRow, Update, Value
+from panoptic_db.data.writer import Create, Delete, Restore, AddTags, RemoveTags, Update, Value
 
 ZONE = {'x0': 0, 'y0': 0, 'x1': 9, 'y1': 9}
 
@@ -52,7 +50,7 @@ def refused(db, *changes, match=None, error=WriteError):
 
 
 def parents(db) -> dict:
-    return {i: json.loads(p or '[]') for i, p in db.conn.execute("SELECT id, parents FROM tags WHERE deleted = 0")}
+    return {i: t['parents'] for i, t in Reader(db.conn).tags().items()}
 
 
 # --- tag loops (rule 11)
@@ -68,8 +66,8 @@ def broken_loop(db, a, b, c):
 
 
 def test_a_write_cannot_close_a_loop_through_a_hidden_link(db):
-    """a gets parent c: the link b -> a comes back, and closes a -> c -> b -> a. The resolver would cut the
-    older link c -> b, not the one added."""
+    """a gets parent c: the link b -> a comes back, and closes a -> c -> b -> a. The
+    link hidden would be the older c -> b, not the one added."""
     broken_loop(db, db.A1, db.A2, db.A3)
     refused(db, Update(TAGS, db.A1, {'parents': [db.A3]}), match='inside itself')
 
@@ -80,27 +78,97 @@ def test_a_write_that_only_removes_a_link_is_accepted(db):
     assert parents(db)[db.A2] == [db.A1]
 
 
-def test_removing_a_link_can_hide_another_one(db):
-    """Two crossing loops. Without a -> b, the hidden link b -> a comes back and c -> b is the one hidden."""
-    a, b, c = db.A1, db.A2, db.A3
+def crossing_loops(db, a, b, c):
+    """a has parents b and c, b has parent a, hidden, and c has parent b."""
     x = db.commit(Update(TAGS, a, {'parents': [b, c]}))
     db.flip(x, False)
     db.commit(Update(TAGS, b, {'parents': [a]}), Update(TAGS, c, {'parents': [b]}))
     db.flip(x, True)
+    assert [parents(db)[t] for t in (a, b, c)] == [[b, c], [], [b]]
+
+
+def test_removing_a_link_can_hide_another_one(db):
+    """Two crossing loops. Without a -> b, the hidden link b -> a comes back and c -> b is the one hidden."""
+    a, b, c = db.A1, db.A2, db.A3
+    crossing_loops(db, a, b, c)
     shown = lambda: [parents(db)[t] for t in (a, b, c)]
-    assert shown() == [[b, c], [], [b]]
     db.commit(Update(TAGS, a, {'parents': [c]}))
     assert shown() == [[c], [a], []]
     db.commit(Update(TAGS, a, {'parents': []}))   # no loop left: it is back
     assert shown() == [[], [a], [b]]
 
 
+def test_an_added_link_that_would_be_hidden_is_refused(db):
+    """Without a -> b, the hidden link b -> a comes back: the added link c -> b would close a loop."""
+    a, b, c = db.A1, db.A2, db.A3
+    x = db.commit(Update(TAGS, a, {'parents': [b, c]}))
+    db.flip(x, False)
+    db.commit(Update(TAGS, b, {'parents': [a]}))
+    db.flip(x, True)
+    refused(db, Update(TAGS, a, {'parents': [c]}), Update(TAGS, c, {'parents': [b]}), match='inside itself')
+
+
 def test_an_added_link_outside_the_loop_is_accepted(db):
-    """The commit removes a link of a loop, which cuts another one, and adds a link that is in no loop."""
-    broken_loop(db, db.A1, db.A2, db.A3)
+    """The commit removes a link of a loop, which hides another one, and adds a link that is in no loop."""
+    a, b, c = db.A1, db.A2, db.A3
     _c, tag = db.add_tag('t', list_id=db.LIST_A)
-    db.commit(Update(TAGS, db.A1, {'parents': []}), Update(TAGS, tag, {'parents': [db.A3]}))
-    assert parents(db)[db.A2] == [db.A1] and parents(db)[tag] == [db.A3]
+    crossing_loops(db, a, b, c)
+    db.commit(Update(TAGS, a, {'parents': [c]}), Update(TAGS, tag, {'parents': [a]}))
+    assert [parents(db)[t] for t in (a, b, c, tag)] == [[c], [a], [], [a]]
+    db.check()
+
+
+def test_a_hidden_link_that_is_removed_is_forgotten(db):
+    """b loses its hidden parent a: its shown parents stay empty, and a -> c -> b is then no loop."""
+    a, b, c = db.A1, db.A2, db.A3
+    later = db.commit(Update(TAGS, a, {'parents': [c]}), Update(TAGS, c, {'parents': [b]}))
+    db.flip(later, False)
+    broken_loop(db, a, b, c)
+    db.commit(Update(TAGS, c, {'parents': []}))
+    db.commit(Update(TAGS, b, {'parents': []}))
+    db.check()
+    links = Update(TAGS, a, {'parents': [c]}), Update(TAGS, c, {'parents': [b]})
+    added = db.commit(*links)
+    assert [parents(db)[t] for t in (a, b, c)] == [[c], [], [b]]
+    db.flip(added, False)
+    db.flip(added, True)
+    assert [parents(db)[t] for t in (a, b, c)] == [[c], [], [b]]
+    db.check()
+
+
+def test_deleting_a_tag_of_a_loop_brings_the_hidden_link_back(db):
+    a, b, c = db.A1, db.A2, db.A3
+    x = db.commit(Update(TAGS, a, {'parents': [b]}))
+    db.flip(x, False)
+    db.commit(Update(TAGS, b, {'parents': [c]}), Update(TAGS, c, {'parents': [a]}))
+    db.flip(x, True)
+    assert parents(db)[c] == []
+    deleted = db.commit(Delete(TAGS, b))
+    assert parents(db)[c] == [a]
+    db.check()
+    db.flip(deleted, False)
+    assert parents(db)[c] == []
+    db.check()
+
+
+def test_two_loops_stay_broken_after_a_commit_on_another_tag(db):
+    a, b, m, n = db.A1, db.A2, db.M1, db.M2
+    x = db.commit(Update(TAGS, a, {'parents': [b]}), Update(TAGS, m, {'parents': [n]}))
+    db.flip(x, False)
+    db.commit(Update(TAGS, b, {'parents': [a]}), Update(TAGS, n, {'parents': [m]}))
+    db.flip(x, True)
+    db.add_tag('other')
+    assert [parents(db)[t] for t in (a, b, m, n)] == [[b], [], [n], []]
+    db.check()
+
+
+def test_the_hidden_links_of_a_deleted_list_go_and_come_back(db):
+    broken_loop(db, db.A1, db.A2, db.A3)
+    c = db.commit(Delete(TAG_LISTS, db.LIST_A))
+    db.check()
+    db.flip(c, False)
+    assert parents(db)[db.A2] == []
+    db.check()
 
 
 # --- a set replaces everything set before
@@ -142,12 +210,13 @@ def test_a_set_wins_over_an_older_commit_switched_on_later(db):
 def test_adding_one_tag_leaves_the_hidden_ones(db):
     db.commit(Value(db.TAGS, 1, [db.A1, db.A2]))
     deleted = db.commit(Delete(TAGS, db.A1))
-    db.commit(TagRow(db.TAGS, 1, db.A2, add=False), TagRow(db.TAGS, 1, db.A3))
+    db.commit(RemoveTags(db.TAGS, 1, [db.A2]))
+    db.commit(AddTags(db.TAGS, 1, [db.A3]))
     db.flip(deleted, False)
     assert db.tags(1) == [db.A1, db.A3]
 
 
-# --- several changes of a cell in one commit
+# --- one change of an object or a cell in a commit
 
 def weighted_prop(db):
     return db.commit(Create(PROPERTIES, -1, {'dtype': 'weighted_multi_tags', 'mode': 'instance', 'name': 'w',
@@ -164,14 +233,15 @@ def test_one_weighted_tag_is_added_changed_and_removed(db):
     pid = weighted_prop(db)
     db.commit(Value(pid, 1, [(db.A1, .5), (db.A2, .5)]))
     hidden = db.commit(Delete(TAGS, db.A1))
-    changed = db.commit(TagRow(pid, 1, db.A2, weight=.9))
-    db.commit(TagRow(pid, 1, db.A3, weight=1))
+    changed = db.commit(AddTags(pid, 1, [(db.A2, .9)]))
+    db.commit(AddTags(pid, 1, [(db.A3, 1)]))
     db.flip(hidden, False)
     assert tag_weights(db, pid, 1) == {db.A1: .5, db.A2: .9, db.A3: 1.0}
     db.flip(changed, False)
-    db.commit(TagRow(pid, 1, db.A3, add=False))
+    db.commit(RemoveTags(pid, 1, [db.A3]))
     assert tag_weights(db, pid, 1) == {db.A1: .5, db.A2: .5}
-    db.commit(Value(pid, 1, [(db.A1, .1)]), TagRow(pid, 1, db.A1, weight=.2), TagRow(pid, 1, db.A3, weight=0))
+    db.commit(Value(pid, 1, [(db.A1, .1)]))
+    db.commit(AddTags(pid, 1, [(db.A1, .2), (db.A3, 0)]))
     assert tag_weights(db, pid, 1) == {db.A1: .2, db.A3: 0.0}
 
 
@@ -179,16 +249,16 @@ def test_only_the_writer_of_a_property_writes_its_values(db):
     plugin, other = 'plugin:a', 'plugin:b'
     db.commit(Value(db.NUM, 1, 1), Value(db.TAGS, 1, [db.A1]))
     db.commit(*[Update(PROPERTIES, p, {'writer': plugin}) for p in (db.NUM, db.TAGS)])
-    for change in (Value(db.NUM, 1, 2), Value(db.NUM, 1, None), Value(db.TAGS, 1, []), TagRow(db.TAGS, 1, db.A2),
-                   TagRow(db.TAGS, 1, db.A1, add=False)):
+    for change in (Value(db.NUM, 1, 2), Value(db.NUM, 1, None), Value(db.TAGS, 1, []), AddTags(db.TAGS, 1, [db.A2]),
+                   RemoveTags(db.TAGS, 1, [db.A1])):
         refused(db, change, match='only commits of source')
         with pytest.raises(WriteError, match='only commits of source'):
             db.writer.commit(other, 'u1', [change])
-    c = db.writer.commit(plugin, 'u1', [Value(db.NUM, 1, 3), TagRow(db.TAGS, 1, db.A2)])
+    c = db.writer.commit(plugin, 'u1', [Value(db.NUM, 1, 3), AddTags(db.TAGS, 1, [db.A2])])
     assert db.num(1) == 3 and db.tags(1) == [db.A1, db.A2]
     db.flip(c, False)   # a switch is not a write of the values
     assert db.num(1) == 1 and db.tags(1) == [db.A1]
-    db.commit(Update(PROPERTIES, db.NUM, {'name': 'mine'}), Delete(INSTANCES, 1))   # nor is this
+    db.commit(Update(PROPERTIES, db.NUM, {'name': 'mine'}))   # nor is this
     db.commit(Update(PROPERTIES, db.NUM, {'writer': None}), Value(db.NUM, 2, 5))
     assert db.num(2) == 5
     refused(db, Value(SYSTEM_PROPERTY_IDS['width'], 1, 5), match="source 'system'")
@@ -218,61 +288,10 @@ def test_a_tag_is_once_in_a_cell(db):
     pid = weighted_prop(db)
     refused(db, Value(db.TAGS, 1, [db.A1, db.A2, db.A1]), match='twice', error=ValueTypeError)
     refused(db, Value(pid, 1, [(db.A1, .9), (db.A1, .4)]), match='twice', error=ValueTypeError)
-    db.commit(Value(db.TAGS, 1, [db.A1]), TagRow(db.TAGS, 1, db.A1))
-    db.commit(TagRow(db.TAGS, 1, db.A1))
+    refused(db, AddTags(db.TAGS, 1, [db.A1, db.A1]), match='twice', error=ValueTypeError)
+    db.commit(Value(db.TAGS, 1, [db.A1]))
+    db.commit(AddTags(db.TAGS, 1, [db.A1]))
     assert db.tags(1) == [db.A1]
-
-
-def test_a_tag_row_adds_or_removes(db):
-    for add in ('no', None, 1, 0):
-        refused(db, TagRow(db.TAGS, 1, db.A1, add=add), match='adds')
-
-
-def test_the_weight_of_a_tag_row_is_checked(db):
-    pid = weighted_prop(db)
-    for weight in (None, 2, -1, True, 'x', float('nan')):
-        refused(db, TagRow(pid, 1, db.A1, weight=weight), error=ValueTypeError)
-    refused(db, TagRow(pid, 1, db.A1, add=False, weight=.5), match='takes a weight')
-    refused(db, TagRow(db.TAGS, 1, db.A1, weight=.5), match='takes a weight')
-
-
-def test_the_changes_of_a_cell_in_one_commit_apply_in_order(db):
-    """Every sequence of 3 changes gives the same cell in one commit and in three."""
-    a, b = db.A1, db.A2
-    kinds = [lambda c: Value(db.TAGS, c, [a]), lambda c: Value(db.TAGS, c, []),
-             lambda c: TagRow(db.TAGS, c, a), lambda c: TagRow(db.TAGS, c, b),
-             lambda c: TagRow(db.TAGS, c, a, add=False)]
-    for steps in itertools.product(kinds, repeat=3):
-        db.commit(Value(db.TAGS, 1, [b, db.A3]), Value(db.TAGS, 2, [b, db.A3]))
-        db.commit(*(step(1) for step in steps))
-        for step in steps:
-            db.commit(step(2))
-        assert db.tags(1) == db.tags(2)
-
-
-def test_a_change_that_a_later_one_replaces_must_be_valid(db):
-    dead = db.A3
-    db.commit(Delete(TAGS, dead))
-    good = Value(db.TAGS, 1, [db.A1])
-    for bad in (0, '', 5, 'ab', ['x'], [1.0], {db.A1: 1}, [[db.A1, .5]], [dead]):
-        refused(db, Value(db.TAGS, 1, bad), good, error=ValueTypeError)
-        refused(db, Value(db.TAGS, 1, bad), TagRow(db.TAGS, 1, db.A1), error=ValueTypeError)
-    for add in (True, False):
-        refused(db, TagRow(db.TAGS, 1, dead, add=add), good, error=ValueTypeError)
-    refused(db, Value(db.NUM, 1, 'x'), Value(db.NUM, 1, 1), error=ValueTypeError)
-    refused(db, Value(db.MONO, 1, dead), Value(db.MONO, 1, None), error=ValueTypeError)
-
-
-def test_an_update_that_a_later_one_replaces_must_be_valid(db):
-    db.commit(Delete(TAGS, db.A3), Update(TAGS, db.A2, {'parents': [db.A1]}))
-    list_id = db.conn.execute("SELECT list_id FROM tags WHERE id = ?", (db.A1,)).fetchone()[0]
-    for bad, good in (({'parents': [db.A3]}, {'parents': []}), ({'parents': [db.A1]}, {'parents': []}),
-                      ({'parents': [db.A2]}, {'parents': []}), ({'list_id': 99}, {'list_id': list_id})):
-        refused(db, Update(TAGS, db.A1, bad), Update(TAGS, db.A1, good))
-    refused(db, Update(INSTANCES, 1, {'contents': [10 ** 6]}), Update(INSTANCES, 1, {'contents': [1]}))
-    refused(db, Update(PROPERTIES, 17, {'name': 'x'}), Update(PROPERTIES, 17, {'name': 'width'}))
-    db.commit(Update(TAGS, db.A1, {'value': 'one'}), Update(TAGS, db.A1, {'value': 'two'}))
-    assert db.conn.execute("SELECT value FROM tags WHERE id = ?", (db.A1,)).fetchone()[0] == 'two'
 
 
 def test_deleting_twice_is_accepted_and_deleting_the_unknown_refused(db):
@@ -281,17 +300,9 @@ def test_deleting_twice_is_accepted_and_deleting_the_unknown_refused(db):
     db.commit(Delete(TAGS, db.A3), Delete(INSTANCES, 4), Delete(CONTENTS, 4))
     again = [Delete(TAGS, db.A3), Delete(INSTANCES, 4), Delete(CONTENTS, 4), Delete(TAGS, 50)]
     db.commit(*again)
-    db.commit(*again, Value(db.NUM, 1, 5))
+    db.commit(*again)
     for table in (TAGS, INSTANCES, CONTENTS, PROPERTIES, FILES):
-        refused(db, Value(db.NUM, 1, 6), Delete(table, 10 ** 6), match='does not exist')
-
-
-def test_a_subcontent_goes_with_its_parent_in_the_same_commit(db):
-    sub = db.writer.reserve_ids('contents', 1)[0]
-    db.commit(Create(CONTENTS, sub, {'parent_id': 1, **ZONE}))
-    refused(db, Delete(CONTENTS, 1), Update(INSTANCES, 2, {'contents': [2, sub]}), match='not alive')
-    refused(db, Delete(CONTENTS, 1), Create(INSTANCES, 900, {'contents': [sub]}), match='not alive')
-    db.commit(Delete(CONTENTS, 2), Update(INSTANCES, 2, {'contents': [sub]}))
+        refused(db, Delete(INSTANCES, 5), Delete(table, 10 ** 6), match='does not exist')
 
 
 def test_wrong_values_give_a_clear_error(db):
@@ -304,9 +315,8 @@ def test_wrong_values_give_a_clear_error(db):
         refused(db, Value(weighted_prop(db), 1, [(db.A1, number)]), error=ValueTypeError)
     for labels in ('', 0, False, {}):
         refused(db, Value(zones, 1, [[0, 0, 9, 9, None, labels]]), error=ValueTypeError)
-    refused(db, Create(TAGS, 900, {'value': 'x'}), Update(TAGS, 900, {'list_id': db.LIST_A}), match='required')
-    refused(db, Create(PROPERTIES, 900, {'dtype': 'tag', 'mode': 'instance'}),
-            Update(PROPERTIES, 900, {'tag_list_id': db.LIST_A}), match='set once')
+    refused(db, Create(TAGS, 900, {'value': 'x'}), match='required')
+    refused(db, Create(PROPERTIES, 900, {'dtype': 'tag', 'mode': 'instance'}), match='needs a tag list')
     value = [Value(db.NUM, 1, 1)]
     w = db.writer
     for call in (lambda: w.commit(lone, None, value), lambda: w.commit('ui', lone, value),
@@ -338,17 +348,115 @@ def test_a_tag_without_parents_has_an_empty_list(db):
 def test_one_invalid_change_refuses_the_whole_commit(db):
     """Whatever its kind and its place in the commit (rule 3)."""
     db.commit(Delete(TAGS, db.A3))
-    good = [Value(db.NUM, 1, 5), TagRow(db.TAGS, 2, db.A1), Update(PROPERTIES, db.TEXT, {'name': 'new'}),
-            Delete(INSTANCES, 4)]
+    good = [Value(db.NUM, 3, 5), AddTags(db.TAGS, 2, [db.A1]), Update(PROPERTIES, db.TEXT, {'name': 'new'}),
+            Update(INSTANCES, 4, {'contents': [5]})]
     unknown = 10 ** 6
     for bad in (Create(TAGS, unknown, {'value': 'no list'}), Update(PROPERTIES, db.NUM, {'unknown': 1}),
                 Update(TAGS, db.A3, {'value': 'deleted'}), Update(TAGS, unknown, {'value': 'unknown'}),
-                Update(TAGS, db.A1, {'parents': [db.A3]}), Delete(PROPERTIES, 17), Delete(INSTANCES, 'x'),
-                Value(db.NUM, 1, '12'), Value(db.NUM, unknown, 1), Value(unknown, 1, 1), Value(db.MONO, 1, db.A3),
-                TagRow(db.TAGS, 1, db.A3), 'not a change'):
+                Update(TAGS, db.A1, {'parents': [db.A3]}), Value(db.NUM, 1, '12'), Value(db.NUM, unknown, 1), Value(unknown, 1, 1),
+                Value(db.MONO, 1, db.A3), AddTags(db.TAGS, 1, [db.A3]), 'not a change'):
         for place in (0, 2, 4):
             refused(db, *good[:place], bad, *good[place:], error=(WriteError, ValueTypeError))
     assert db.commit(*good)
+    for kind in (Delete, Restore):
+        good = [kind(INSTANCES, 4), kind(TAGS, db.A1), kind(CONTENTS, 2), kind(PROPERTIES, db.NUM)]
+        for bad in (kind(PROPERTIES, 17), kind(INSTANCES, 'x'), kind(INSTANCES, unknown), 'not a change'):
+            for place in (0, 2, 4):
+                refused(db, *good[:place], bad, *good[place:])
+        assert db.commit(*good)
+
+
+def test_a_commit_holds_one_kind_of_change(db):
+    writes = [Create(TAG_LISTS, 900, {'name': 'x'}), Update(TAGS, db.A1, {'value': 'x'}), Value(db.NUM, 1, 5),
+              AddTags(db.TAGS, 1, [db.A1]), RemoveTags(db.TAGS, 1, [db.A1]),
+              Create(CONTENTS, 900, {'hash': b'\x01ab'})]
+    delete, restore = Delete(INSTANCES, 5), Restore(INSTANCES, 6)
+    for a, b in [(delete, restore), *((w, x) for w in writes for x in (delete, restore))]:
+        refused(db, a, b, match='only deletes')
+        refused(db, b, a, match='only deletes')
+
+
+def test_an_object_or_a_cell_is_changed_once_in_a_commit(db):
+    """The same for every object: it is for the caller to find that two files hold one content."""
+    for table, i in ((TAGS, db.A1), (INSTANCES, 1), (PROPERTIES, db.NUM)):
+        for change in (Update(table, i, {}), Delete(table, i), Restore(table, i)):
+            refused(db, change, change, match='twice in the same commit')
+    refused(db, Create(TAGS, 900, {'list_id': db.LIST_A}), Update(TAGS, 900, {'value': 'x'}), match='twice')
+    for same in (Create(CONTENTS, 900, {'hash': b'\x01ab'}), Create(INSTANCES, 900, {'contents': [1]})):
+        refused(db, same, same, match='twice')
+    changes = [Value(db.TAGS, 1, [db.A1]), Value(db.TAGS, 1, None), AddTags(db.TAGS, 1, [db.A2]),
+               RemoveTags(db.TAGS, 1, [db.A3])]
+    for a in changes:
+        for b in changes:
+            refused(db, a, b, match='twice in the same commit')
+    refused(db, Value(db.NUM, 1, 1), Value(db.NUM, 1, 1), match='twice in the same commit')
+    db.commit(*(type(c)(c.property_id, row, getattr(c, 'value', None) if isinstance(c, Value) else c.tags)
+                for row, c in enumerate(changes, 1)))   # four cells
+    assert len(db.writer.register_contents([b'\x01ab', b'\x01ab'])) == 1   # how the caller finds it
+
+
+def test_the_order_of_the_changes_does_not_count(db):
+    """An object the commit creates can be used before its create."""
+    changes = [Value(900, 901, [902]), Create(INSTANCES, 901, {'contents': [1]}), Create(TAGS, 902, {'list_id': 903}),
+               Create(PROPERTIES, 900, {'dtype': 'multi_tags', 'mode': 'instance', 'tag_list_id': 903}),
+               Create(TAG_LISTS, 903, {'name': 'l'})]
+    db.commit(*changes)
+    assert db.tags(901, prop=900) == [902]
+
+
+def test_a_file_named_before_its_folder_in_a_deleted_source_is_refused(db):
+    source = db.commit(Create(FILE_SOURCES, -1, {'dtype': 'local', 'root_url': '/x'})).new_ids[(FILE_SOURCES, -1)]
+    db.commit(Delete(FILE_SOURCES, source))
+    refused(db, Create(FILES, 900, {'folder_id': 901, 'content_id': 1, 'name': 'a'}),
+            Create(FOLDERS, 901, {'source_id': source, 'name': ''}), match='not an alive file_sources')
+
+
+def test_a_cleared_cell_always_makes_a_commit(db):
+    """Also when it was never written: it wins over an older commit switched on later."""
+    old = db.commit(Value(db.NUM, 1, 5), Value(db.TAGS, 1, [db.A1]))
+    db.flip(old, False)
+    assert db.commit(Value(db.NUM, 1, None), Value(db.TAGS, 1, [])) is not None
+    db.flip(old, True)
+    assert db.num(1) is None and db.tags(1) == []
+
+
+def test_tags_added_and_removed_are_checked(db):
+    pid = weighted_prop(db)
+    for weight in (None, 2, -1, True, 'x', float('nan')):
+        refused(db, AddTags(pid, 1, [(db.A1, weight)]), error=ValueTypeError)
+    refused(db, AddTags(pid, 1, [db.A1]), error=ValueTypeError)
+    refused(db, RemoveTags(pid, 1, [(db.A1, .5)]), match='weight', error=ValueTypeError)
+    refused(db, AddTags(db.TAGS, 1, [(db.A1, .5)]), match='weight', error=ValueTypeError)
+    for change in (AddTags, RemoveTags):
+        refused(db, change(db.TAGS, 1, None), match='got None')
+        refused(db, change(db.MONO, 1, [db.M1]), match='multi_tags')
+        for tags in ([True], ['1'], [1.0], [None], [0], db.A1, 'ab', [db.M1], [10 ** 6]):
+            refused(db, change(db.TAGS, 1, tags), error=ValueTypeError)
+        assert db.commit(change(db.TAGS, 1, [])) is None   # nothing to write
+        refused(db, change(db.TAGS, 10 ** 6, []), match='not alive')
+
+
+def test_several_tags_are_added_and_removed_at_once(db):
+    db.commit(AddTags(db.TAGS, 1, [db.A1, db.A2]), AddTags(db.TAGS, 2, [db.A3]))
+    c = db.commit(RemoveTags(db.TAGS, 1, [db.A1, db.A3]))
+    assert (db.tags(1), db.tags(2)) == ([db.A2], [db.A3])
+    db.flip(c, False)
+    assert db.tags(1) == [db.A1, db.A2]
+
+
+def test_a_field_fixed_at_creation_is_refused_in_an_update(db):
+    for table, i, fields in ((TAGS, db.A1, {'list_id': db.LIST_A}), (PROPERTIES, db.TAGS, {'mode': 'instance'}),
+                             (PROPERTIES, db.TAGS, {'dtype': 'multi_tags'}),
+                             (PROPERTIES, db.TAGS, {'tag_list_id': db.LIST_A})):
+        refused(db, Update(table, i, fields), match='set once')   # also with the same value
+
+
+def test_a_hidden_parent_sent_again_is_refused(db):
+    broken_loop(db, db.A1, db.A2, db.A3)
+    refused(db, Update(TAGS, db.A2, {'parents': [db.A1]}), match='inside itself')
+    db.commit(Update(TAGS, db.A1, {'parents': [db.A2]}))   # this one is shown
+    db.commit(Update(TAGS, db.A2, {'value': 'x'}))
+    assert parents(db)[db.A2] == []
 
 
 @pytest.mark.parametrize('seed', range(16))
@@ -381,12 +489,10 @@ def test_sets_and_tag_edits_follow_the_commit_order(tmp_path, monkeypatch, seed)
 
     def random_change(alive_tags, alive_rows):
         kind, pid, row = rng.choice(['set', 'add', 'remove']), rng.choice([db.TAGS, weighted]), rng.choice(alive_rows)
-        some = rng.sample(alive_tags, rng.randrange(len(alive_tags) + 1) if kind == 'set' else 1)
+        some = rng.sample(alive_tags, rng.randrange(len(alive_tags) + 1))
         value = {t: rng.choice([0.0, .25, .5, 1.0]) if pid == weighted else None for t in some}
-        if kind == 'set':
-            write = Value(pid, row, list(value.items()) if pid == weighted else some)
-        else:
-            write = TagRow(pid, row, some[0], kind == 'add', value[some[0]] if kind == 'add' else None)
+        sent = list(value.items()) if pid == weighted and kind != 'remove' else some
+        write = {'set': Value, 'add': AddTags, 'remove': RemoveTags}[kind](pid, row, sent)
         return write, (kind, (pid, row), value)
 
     for _ in range(120):
@@ -396,7 +502,8 @@ def test_sets_and_tag_edits_follow_the_commit_order(tmp_path, monkeypatch, seed)
         alive_rows = [i for i in rows if (INSTANCES, i) not in gone]
         open_ = [i for i in commits if i > frozen]
         if step == 'values' and alive_tags and alive_rows:
-            pairs = [random_change(alive_tags, alive_rows) for _ in range(rng.choice([1, 1, 2, 3, 5]))]
+            made = [random_change(alive_tags, alive_rows) for _ in range(rng.choice([1, 1, 2, 3, 5]))]
+            pairs = list({change[1]: (write, change) for write, change in made}.values())   # a cell once
             active = [i for i in open_ if commits[i][0] and
                       db.conn.execute("SELECT 1 FROM commits WHERE id = ?", (i,)).fetchone()]
             group = rng.choice(active) if active and rng.random() < .2 else None
@@ -441,12 +548,6 @@ def test_sets_and_tag_edits_follow_the_commit_order(tmp_path, monkeypatch, seed)
 
 # --- wrong writes
 
-@pytest.mark.parametrize('tag', [True, '1', 1.0, None, 0])
-def test_the_tag_of_a_tag_row_is_checked(db, tag):
-    for add in (True, False):
-        refused(db, TagRow(db.TAGS, 1, tag, add=add), error=ValueTypeError)
-
-
 @pytest.mark.parametrize('i', [LikeNumpy(1), 1.0, '1', True])
 def test_an_id_is_a_python_integer(db, i):
     c = db.set_num(5)
@@ -469,20 +570,6 @@ def test_numpy_integers_are_refused(db):
     refused(db, Delete(TAGS, np.int64(1)))
     with pytest.raises(WriteError):
         db.writer.set_commit_active(np.int64(1), False)
-
-
-def test_an_object_is_created_once_in_a_commit(db):
-    """The same for every object: it is for the caller to find that two files hold one content."""
-    for same in (Create(CONTENTS, 900, {'hash': b'\x01ab'}), Create(INSTANCES, 900, {'contents': [1]}),
-                 Create(TAGS, 900, {'list_id': db.LIST_A, 'value': 'x'})):
-        refused(db, same, same)
-    one = db.writer.register_contents([b'\x01ab', b'\x01ab'])   # which is how
-    assert len(one) == 1
-
-
-def test_no_zone_in_a_content_deleted_by_the_same_commit(db):
-    sub = db.writer.reserve_ids('contents', 1)[0]
-    refused(db, Delete(CONTENTS, 1), Create(CONTENTS, sub, {'parent_id': 1, **ZONE}), match='not alive')
 
 
 @pytest.mark.parametrize('pid', [1, *SYSTEM_PROPERTY_IDS.values(), 100])
@@ -525,6 +612,17 @@ def test_an_erase_leaves_what_is_not_deleted(db):
     before = result_rows(db.conn)
     assert compaction.erase(db.conn, [(PROPERTIES, db.NUM), (INSTANCES, 1), (TAGS, db.A1)]).count == 0
     assert result_rows(db.conn) == before
+
+
+def test_erasing_a_content_erases_its_subcontents(db):
+    sub = db.writer.reserve_ids('contents', 1)[0]
+    db.commit(Create(CONTENTS, sub, {'parent_id': 1, **ZONE}))
+    db.commit(Delete(CONTENTS, 1))
+    compaction.erase(db.conn, [(CONTENTS, 1)])
+    for sql in ("SELECT id FROM contents WHERE id IN (1, ?)", "SELECT content_id FROM content_zones WHERE content_id IN (1, ?)",
+                f"SELECT k1 FROM entity_log WHERE table_id = {CONTENTS} AND k1 IN (1, ?)"):
+        assert db.conn.execute(sql, (sub,)).fetchall() == []
+    db.check()
 
 
 def test_an_erased_tag_leaves_the_parents_of_the_others(db):
@@ -716,18 +814,52 @@ def test_a_compacted_delete_can_be_restored_and_an_erased_object_cannot(db):
     refused(db, Restore(INSTANCES, 1), match='does not exist')
 
 
+def test_a_late_client_sees_empty_a_cell_undone_while_its_content_was_deleted(db):
+    value = db.commit(Value(db.DATE, 1, '2020-01-01'))
+    late = Front(db.conn)
+    deleted = db.commit(Delete(CONTENTS, 1))
+    db.flip(value, False)
+    db.flip(deleted, False)
+    late.sync()
+    assert late.parts == loaded(db.conn)
+
+
+def test_a_folder_hidden_by_its_parent_is_not_in_the_deleted_ones(db):
+    add_structure(db.conn)
+    root, sub = db.conn.execute("SELECT parent, id FROM folders WHERE name = 'sub'").fetchone()
+    parent = db.commit(Delete(FOLDERS, root))
+    db.commit(Delete(FOLDERS, sub))
+    assert [f['id'] for f in Reader(db.conn).deleted(FOLDERS)] == [root]
+    db.flip(parent, False)   # the subfolder is deleted by itself: no hidden link is left
+    assert [f['id'] for f in Reader(db.conn).deleted(FOLDERS)] == [sub]
+    db.check()
+
+
 def test_an_undone_creation_is_not_restored(db):
     c, tag = db.add_tag()
     db.flip(c, False)
-    refused(db, Value(db.NUM, 1, 6), Restore(TAGS, tag), match='creation is switched off')
+    refused(db, Restore(INSTANCES, 1), Restore(TAGS, tag), match='creation is switched off')
     assert Reader(db.conn).deleted(TAGS) == []
+
+
+def test_an_undone_creation_with_an_update_is_not_restored(db):
+    c, tag = db.add_tag()
+    db.commit(Update(TAGS, tag, {'value': 'x'}))
+    db.flip(c, False)
+    refused(db, Restore(TAGS, tag), match='creation is switched off')
+
+
+def test_an_empty_update_writes_nothing(db):
+    assert db.commit(Update(TAGS, db.A1, {})) is None
+    db.commit(Delete(TAG_LISTS, db.LIST_A))
+    refused(db, Update(TAGS, db.A1, {}), match='not alive')
 
 
 def test_compaction_does_not_bring_back_an_undone_creation(db):
     """Its creation is switched off below the horizon, a restore stays above it."""
     c, tag = db.add_tag()
     d = db.delete(TAGS, tag)
-    r = db.commit(Restore(TAGS, tag), Value(db.NUM, 1, 6))
+    r = db.commit(Restore(TAGS, tag), Restore(INSTANCES, 1))
     db.flip(c, False)
     compaction.compact(db.conn, d.id)
     assert db.row('tags', tag) is None
@@ -745,12 +877,10 @@ def test_what_a_restore_refuses(db):
     db.commit(Delete(TAG_LISTS, db.LIST_A))
     refused(db, Restore(TAGS, db.A1), match='not an alive tag_lists')
     assert Reader(db.conn).deleted(TAGS) == []   # hidden with its list
-    refused(db, Restore(TAG_LISTS, db.LIST_A), Delete(TAG_LISTS, db.LIST_A), match='same commit')
-    refused(db, Restore(TAG_LISTS, db.LIST_A), Update(TAG_LISTS, db.LIST_A, {'name': 'x'}), match='same commit')
     refused(db, Restore(PROPERTIES, 17), match='1-100')
     refused(db, Restore(4, 1), match='not written by Restore')
-    # with its list, and used by the same commit
-    db.commit(Value(db.TAGS, 1, [db.A1, db.A2]), Restore(TAGS, db.A1), Restore(TAG_LISTS, db.LIST_A))
+    db.commit(Restore(TAGS, db.A1), Restore(TAG_LISTS, db.LIST_A))   # with its list
+    db.commit(Value(db.TAGS, 1, [db.A1, db.A2]))
     assert db.tags() == [db.A1, db.A2]
     db.check()
 
@@ -758,18 +888,20 @@ def test_what_a_restore_refuses(db):
 def test_a_restored_content_can_be_the_parent_of_a_new_subcontent(db):
     db.delete(CONTENTS, 1)
     a, b = db.writer.reserve_ids('contents', 2)
-    db.commit(Restore(CONTENTS, 1), Create(CONTENTS, a, {'parent_id': 1, **ZONE}))
+    db.commit(Restore(CONTENTS, 1))
+    db.commit(Create(CONTENTS, a, {'parent_id': 1, **ZONE}))
     h = Reader(db.conn).content_hashes()[a]
     db.commit(Delete(CONTENTS, a))
     refused(db, Create(CONTENTS, b, {'parent_id': 1, **ZONE}))   # the same zone, so the same hash
     assert Reader(db.conn).deleted(CONTENTS)[0]['id'] == a and h
 
 
-def test_a_restore_that_closes_a_loop_of_tags_is_refused(db):
+def test_a_restore_that_makes_a_loop_of_tags_is_accepted_and_the_loop_broken(db):
     db.commit(Update(TAGS, db.A1, {'parents': [db.A2]}), Update(TAGS, db.A3, {'parents': [db.A1]}))
     db.delete(TAGS, db.A1)
-    db.commit(Update(TAGS, db.A2, {'parents': [db.A3]}))   # A2 > A3 > A1 (deleted) > A2
-    refused(db, Restore(TAGS, db.A1), match='inside itself')
+    db.commit(Update(TAGS, db.A2, {'parents': [db.A3]}))
+    db.commit(Restore(TAGS, db.A1))   # A1 > A2 > A3 > A1
+    assert [parents(db)[t] for t in (db.A1, db.A2, db.A3)] == [[db.A2], [db.A3], []]
 
 
 def test_an_empty_root_url_or_writer_is_refused(db):
@@ -782,12 +914,13 @@ def test_an_empty_root_url_or_writer_is_refused(db):
 
 @pytest.fixture
 def merged(db):
-    """Tags A and B merged into A, in one commit: A set on the cell of B, B deleted."""
+    """Tags A and B merged into A, in one group: A set on the cell of B, then B deleted."""
     a, tag_a = db.add_tag('A', list_id=db.LIST_M)
     b, tag_b = db.add_tag('B', list_id=db.LIST_M)
     db.set_mono(tag_a, instance=1)
     on_b = db.set_mono(tag_b, instance=2)
-    db.commit(Value(db.MONO, 2, tag_a), Delete(TAGS, tag_b))
+    put = db.commit(Value(db.MONO, 2, tag_a))
+    db.commit(Delete(TAGS, tag_b), group_id=put.id)
     assert (db.mono(1), db.mono(2)) == (tag_a, tag_a)
     return a, tag_a, b, tag_b, on_b
 

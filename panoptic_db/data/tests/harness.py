@@ -3,10 +3,11 @@ import json
 from types import SimpleNamespace
 
 import placeholders
-from panoptic_db.data import codec, compaction
+from panoptic_db.data import codec
 from panoptic_db.data.errors import ConflictError
-from panoptic_db.data.reader import dead_rows
+from panoptic_db.data.reader import Reader, dead_rows
 from panoptic_db.data.replay import replay, result_rows
+from panoptic_db.data.resolver import logged_objects
 from panoptic_db.data.schema import open_data_db
 from panoptic_db.data.table_ids import (
     FILES, FILE_SOURCES, CONTENT_TAG_VALUES, OP_CREATE, OP_DELETE, CONTENT_VALUES, FOLDERS, INSTANCE_TAG_VALUES,
@@ -67,8 +68,7 @@ class AppWriter(Writer):
             for i, parents in self.conn.execute(
                     "SELECT k1, json_extract(changes, '$.parents') FROM entity_log WHERE commit_id = ? AND table_id = ? "
                     "AND json_type(changes, '$.parents') = 'array'", (c.id, TAGS)).fetchall():
-                shown = self.conn.execute("SELECT parents FROM tags WHERE id = ?", (i,)).fetchone()[0]
-                assert json.loads(shown or '[]') == json.loads(parents), f'commit {c.id}: a parent of tag {i} is hidden'
+                assert Reader(self.conn).tags()[i]['parents'] == json.loads(parents), f'commit {c.id}: a parent of tag {i} is hidden'
         return c
 
     def set_commit_active(self, commit_id, active):
@@ -269,6 +269,7 @@ class Db:
                 assert got[table] == expected[table], (
                     f"{table} (hidden={hidden}): extra {got[table] - expected[table]}, "
                     f"missing {expected[table] - got[table]}")
+        assert_hidden_links(self.conn)
         assert_ids_kept(self.conn)
         assert_one_create_per_entity(self.conn)
 
@@ -324,12 +325,23 @@ def add_structure(conn, n_instances=4, sources=(('local', 'loc', '/data/photos')
     return conn.execute("SELECT id FROM sequence").fetchone()[0]
 
 
+def assert_hidden_links(conn):
+    """The hidden links are between a deleted owner and a row alive by its own log: hidden, or an instance without
+    that content."""
+    for owner_table, owner_id, table_id, i in conn.execute("SELECT * FROM hidden_links").fetchall():
+        link = f"hidden link of {TABLES[table_id].table} {i} to {TABLES[owner_table].table} {owner_id}"
+        hidden = [(owner_table, owner_id)] + [(table_id, i)] * (table_id != INSTANCES)
+        for table, row in hidden:
+            assert conn.execute(f"SELECT deleted FROM {TABLES[table].table} WHERE id = ?", (row,)).fetchone() == (1,), link
+        assert logged_objects(conn.cursor(), table_id, [i])[i][1], link
+
+
 def assert_one_create_per_entity(conn):
     """No entity is created twice in the log."""
     entity = ', '.join(str(t) for t, info in TABLES.items() if info.fields)
     twice = conn.execute(
-        f"SELECT table_id, k1, k2, k3 FROM entity_log WHERE op = 1 AND table_id IN ({entity}) "
-        "GROUP BY 1, 2, 3, 4 HAVING COUNT(*) > 1 LIMIT 10").fetchall()
+        f"SELECT table_id, k1, k2 FROM entity_log WHERE op = 1 AND table_id IN ({entity}) "
+        "GROUP BY 1, 2, 3 HAVING COUNT(*) > 1 LIMIT 10").fetchall()
     assert twice == [], f"entities created more than once: {twice}"
 
 

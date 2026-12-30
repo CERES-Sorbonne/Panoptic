@@ -56,7 +56,7 @@ The small images are:
 | `add_type(name, format, max_width, max_height, at_import)` | a new large image type; returns its id |
 | `update_type(id, name, at_import)` | changes its name and `at_import` |
 | `delete_type(id)` | deletes a type and hides its images (rule 6) |
-| `clean()` | maintenance: removes the images of deleted types and gives the free space back to the disk, by rewriting the file. Every other write waits, and it needs free disk space, up to twice the size of what is kept |
+| `clean()` | maintenance: removes the images of deleted types and gives the free space back to the disk, by rewriting the file. Every other write waits, and fails after 30 seconds. It needs free disk space, up to twice the size of the file. If another connection is in use, the space can come back later, at the latest when the last connection closed is one that can write |
 | `put_small(images)` | writes the small images of contents: the 16, 64 and 256 px ones of each, and its mean colour |
 | `put_large(images)` | writes large images, each with its type and content |
 | `remove_contents(contents)` | removes all that belongs to these contents (rule 7) |
@@ -65,7 +65,7 @@ Reads:
 - small images: those of a list of contents for one size, which of a list of contents have them, the colours of all contents;
 - large images: the types with their number of images, one image, those of a list of contents for one type, which of a list
   of contents have one;
-- every content id in the file.
+- every content that has an image.
 
 ## 4. Not in the core
 

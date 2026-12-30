@@ -7,7 +7,7 @@ from panoptic_db.data.codec import ValueTypeError
 from panoptic_db.data.errors import WriteError
 from panoptic_db.data.reader import Reader
 from panoptic_db.data.table_ids import CONTENT_VALUES, CONTENTS, PROPERTIES, TAG_LISTS, TAGS
-from panoptic_db.data.writer import Create, Delete, Restore, TagRow, Value
+from panoptic_db.data.writer import Create, Delete, Restore, AddTags, Value
 
 BOX, BOX2 = (0, 0, 100, 200), (5, 5, 50, 50)
 
@@ -81,7 +81,7 @@ def test_the_property_and_the_tags_are_checked(db):
     with pytest.raises(ValueTypeError, match='tag list'):   # a tag of another list
         db.commit(Value(db.Z, 1, [[*BOX, None, [[db.A1, .5]]]]))
     with pytest.raises(WriteError):
-        db.commit(TagRow(db.Z, 1, db.I1, True))
+        db.commit(AddTags(db.Z, 1, [db.I1]))
 
 
 def test_a_deleted_tag_hides_its_labels(db):

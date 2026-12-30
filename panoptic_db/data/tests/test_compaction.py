@@ -61,7 +61,7 @@ def test_compaction_folds_into_the_baseline_and_keeps_the_state(db):
     assert db.commit_ids() == [later.id]
     # at most one row per entity up to H
     assert one(db, "SELECT count(*) FROM (SELECT 1 FROM entity_log WHERE commit_id <= ? "
-                   "GROUP BY table_id, k1, k2, k3 HAVING count(*) > 1)", h) == 0
+                   "GROUP BY table_id, k1, k2 HAVING count(*) > 1)", h) == 0
     assert all(db.flip(i, False) == [] for i, in db.conn.execute("SELECT id FROM commits WHERE id <= ?", (h,)).fetchall())
     # a deleted object keeps a marker (op 3, its last state) and what it owns
     assert db.conn.execute("SELECT table_id, commit_id <= ?, op, value FROM entity_log WHERE table_id IN (1, 20) "
@@ -132,13 +132,13 @@ def test_folding_twice_changes_nothing(db):
     import_tree(db, n=3)
     h = db.commit_ids()[-1]
     compaction.compact(db.conn, h)
-    log = "SELECT * FROM entity_log ORDER BY table_id, k1, k2, k3, commit_id"
+    log = "SELECT * FROM entity_log ORDER BY table_id, k1, k2, commit_id"
     before = db.conn.execute(log).fetchall()
     active = {0: 1}
     cur = db.conn.cursor()
     cur.execute("BEGIN IMMEDIATE")
     for table_id in compaction.FOLD_ORDER:
-        keys = cur.execute("SELECT DISTINCT k1, k2, k3 FROM entity_log WHERE table_id = ? AND commit_id = 0",
+        keys = cur.execute("SELECT DISTINCT k1, k2 FROM entity_log WHERE table_id = ? AND commit_id = 0",
                            (table_id,)).fetchall()
         if keys:
             compaction._fold(cur, table_id, keys, h, active)
@@ -231,8 +231,10 @@ def _owned_log_rows(db, owner, ids):
     where = {
         'instance': ("table_id IN (1, 4) AND k2 = ?", (ids['instance'],)),
         'property': ("table_id IN (1, 2, 4, 5) AND k1 = ?", (db.NUM,)),
-        'tag': ("(k3 = ? AND k3 > 0) OR (table_id = 1 AND k1 = ? AND value = ?)", (db.A1, db.MONO, db.M1)),
-        'tag_list': ("table_id = 22 AND k1 IN (?, ?, ?) OR (k3 = ? AND k3 > 0)", (db.A1, db.A2, db.A3, db.A1)),
+        'tag': ("(table_id = 4 AND EXISTS (SELECT 1 FROM json_each(entity_log.value) WHERE value = ?)) "
+                "OR (table_id = 1 AND k1 = ? AND value = ?)", (db.A1, db.MONO, db.M1)),
+        'tag_list': ("table_id = 22 AND k1 IN (?, ?, ?) OR (table_id = 4 AND EXISTS "
+                     "(SELECT 1 FROM json_each(entity_log.value) WHERE value = ?))", (db.A1, db.A2, db.A3, db.A1)),
         'image': ("table_id IN (2, 5) AND k2 IN (?, ?) OR table_id = 14 AND k1 = ?",
                   (ids['image'], ids['sub'], ids['sub'])),
         'subcontent': ("table_id IN (2, 5) AND k2 = ?", (ids['sub'],)),
@@ -267,7 +269,7 @@ def test_a_compacted_delete_keeps_what_its_owner_held_until_erase(db, owner):
     db.check()
     held = _owned_log_rows(db, owner, ids)
     horizon = compaction.baseline(db.conn)
-    assert held != [] and all(r[4] <= horizon for r in held)
+    assert held != [] and all(r[3] <= horizon for r in held)
     before = result_rows(db.conn)
     assert compaction.erase(db.conn).count >= 1
     db.check()
@@ -409,7 +411,8 @@ def assert_no_orphan_log_rows(conn):
         'property': f"table_id IN (1, 2, 4, 5) AND " + gone.format(t='properties', c='e.k1', tid=20, k='k1'),
         'instance': f"table_id IN (1, 4) AND " + gone.format(t='instances', c='e.k2', tid=10, k='k1'),
         'content': f"table_id IN (2, 5) AND " + gone.format(t='contents', c='e.k2', tid=14, k='k1'),
-        'tag': f"table_id IN (4, 5) AND k3 > 0 AND " + gone.format(t='tags', c='e.k3', tid=22, k='k1'),
+        'tag': "table_id IN (4, 5) AND EXISTS (SELECT 1 FROM json_each(e.value) j WHERE "
+               + gone.format(t='tags', c="iif(j.type = 'array', json_extract(j.value, '$[0]'), j.value)", tid=22, k='k1') + ")",
         'subcontent parent': f"table_id = 14 AND k1 IN (SELECT z.content_id FROM content_zones z WHERE "
                              + gone.format(t='contents', c='z.parent_id', tid=14, k='k1') + ")",
     }

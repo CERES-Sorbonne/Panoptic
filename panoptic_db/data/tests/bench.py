@@ -15,7 +15,7 @@ from panoptic_db.data.schema import open_data_db
 from panoptic_db.data.table_ids import (
     CONTENTS, FILE_SOURCES, FILES, FOLDERS, INSTANCES, PROPERTIES, TAG_LISTS, TAGS,
 )
-from panoptic_db.data.writer import Create, Delete, Restore, TagRow, Value, Writer
+from panoptic_db.data.writer import AddTags, Create, Delete, Restore, Value, Writer
 
 NUMBER, TAGGED, TEXT, ZONES, N_TAGS = 101, 102, 103, 104, 100
 
@@ -77,7 +77,7 @@ def bench(folder: Path, n: int) -> None:
     timed('1 number', lambda: commit(Value(NUMBER, 5, rng.randrange(10 ** 6))), 31)
     timed('1,000 numbers', lambda: commit(*[Value(NUMBER, i, rng.randrange(99)) for i in some()]), 7)
     timed('1,000 cells of tags, set', lambda: commit(*[Value(TAGGED, i, [rng.randrange(1, 101)]) for i in some()]), 7)
-    timed('1,000 tags added', lambda: commit(*[TagRow(TAGGED, i, rng.randrange(1, 101)) for i in some()]), 7)
+    timed('1,000 tags added', lambda: commit(*[AddTags(TAGGED, i, [rng.randrange(1, 101)]) for i in some()]), 7)
 
     print('\n## Reads')
     for name, pid in (('numbers', NUMBER), ('texts', TEXT), ('tags', TAGGED), ('zones', ZONES)):

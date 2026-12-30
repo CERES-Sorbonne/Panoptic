@@ -20,7 +20,7 @@ from panoptic_db.data.codec import ValueTypeError
 from panoptic_db.data.errors import WriteError
 from panoptic_db.data.reader import Reader
 from panoptic_db.data.table_ids import CONTENTS, INSTANCES, PROPERTIES, TABLES, TAG_LISTS, TAGS
-from panoptic_db.data.writer import Create, Delete, Restore, TagRow, Value
+from panoptic_db.data.writer import Create, Delete, Restore, AddTags, RemoveTags, Value
 
 STEPS = 70
 OBJECTS = (TAG_LISTS, TAGS, PROPERTIES, CONTENTS, INSTANCES)
@@ -31,7 +31,7 @@ ACTIONS = {'values': 22, 'restore': 10, 'delete': 10, 'create': 8, 'flip': 24, '
 
 class Model:
     """`commits`: id -> [active, changes]. A change is `(kind, table, id)` for an object, `('set', property, row,
-    value)` or `('tag', property, row, tag, added, weight)` for a cell."""
+    value)` or `('add' or 'remove', property, row, tags)` for a cell."""
 
     def __init__(self):
         self.commits = {}
@@ -83,12 +83,13 @@ class Model:
                     if dtype in MULTI:
                         value = dict(value if dtype != 'multi_tags' else ((t, None) for t in value))
                     raw[pid, row] = value
-                elif kind == 'tag':
-                    pid, row, tag, added, weight = what
-                    cell = raw[pid, row] = dict(raw.get((pid, row)) or {})
-                    cell.pop(tag, None)
-                    if added:
-                        cell[tag] = weight
+                elif kind == 'add':
+                    pid, row, tags = what
+                    raw[pid, row] = {**(raw.get((pid, row)) or {}),
+                                     **dict(t if isinstance(t, tuple) else (t, None) for t in tags)}
+                elif kind == 'remove':
+                    pid, row, tags = what
+                    raw[pid, row] = {t: w for t, w in (raw.get((pid, row)) or {}).items() if t not in tags}
         alive, out = self.alive(), {}
         for (pid, row), value in raw.items():
             if (PROPERTIES, pid) not in alive or (self.row_table(pid), row) not in alive:
@@ -128,8 +129,8 @@ class Model:
             pid, row, value = what[:3]
             if (PROPERTIES, pid) in gone or (self.row_table(pid), row) in gone:
                 return None
-            if kind == 'tag':
-                return None if (TAGS, value) in gone else change
+            if kind == 'remove':
+                return kind, pid, row, [t for t in value if (TAGS, t) not in gone]
             dtype = self.fields[PROPERTIES, pid]['dtype']
             if dtype == 'multi_tags':
                 value = [t for t in value if (TAGS, t) not in gone]
@@ -202,7 +203,7 @@ class Run:
 
     def cell_writes(self, n, alive=None) -> list:
         rng, fields = self.rng, self.model.fields
-        out, pids = [], self.ids(PROPERTIES, alive)
+        out, pids, seen = [], self.ids(PROPERTIES, alive), set()   # a cell is changed once
         for _ in range(n if pids else 0):
             pid = rng.choice(pids)
             dtype, list_id = fields[PROPERTIES, pid]['dtype'], fields[PROPERTIES, pid].get('tag_list_id')
@@ -210,12 +211,19 @@ class Run:
             tags = [t for t in self.ids(TAGS, alive) if fields[TAGS, t]['list_id'] == list_id]
             if not rows:
                 continue
-            row, weight = rng.choice(rows), lambda: rng.choice([0.0, .25, .5, 1.0])
+            row = rng.choice(rows)
+            if (pid, row) in seen:
+                continue
+            seen.add((pid, row))
+            weight = lambda: rng.choice([0.0, .25, .5, 1.0])
             some = rng.sample(tags, rng.randrange(min(3, len(tags)) + 1))
             if dtype in MULTI and tags and rng.random() < .55:
-                added = rng.random() < .55
-                change = (pid, row, rng.choice(tags), added, weight() if added and dtype != 'multi_tags' else None)
-                out.append((TagRow(*change), ('tag', *change)))
+                some = some or [rng.choice(tags)]
+                if rng.random() < .55:
+                    given = some if dtype == 'multi_tags' else [(t, weight()) for t in some]
+                    out.append((AddTags(pid, row, given), ('add', pid, row, given)))
+                else:
+                    out.append((RemoveTags(pid, row, some), ('remove', pid, row, some)))
                 continue
             value = {'multi_tags': some, 'weighted_multi_tags': [(t, weight()) for t in some],
                      'tag': rng.choice([None, *tags]), 'number': rng.choice([None, 1, 2, 3]),
@@ -291,12 +299,8 @@ class Run:
         if not pool:
             return
         keys = rng.sample(pool, rng.choice([1, 1, min(3, len(pool))]))
-        # what it restores can be used by its other changes
-        pairs = [(Restore(*k), ('restore', *k)) for k in keys]
-        model.commits[10 ** 9] = [True, [change for _, change in pairs]]
-        after = model.alive()
-        del model.commits[10 ** 9]
-        self.commit(pairs + self.cell_writes(rng.choice([0, 1, 3]), after))
+        self.commit([(Restore(*k), ('restore', *k)) for k in keys])
+        self.commit(self.cell_writes(rng.choice([0, 1, 3])))
 
     def refuse(self, alive) -> None:
         """A hidden object cannot be used by a write."""
@@ -311,7 +315,11 @@ class Run:
         for row in self.ids(table)[:1]:
             tag = rng.choice([i for t, i in fields if t == TAGS and (t, i) not in alive] + [10 ** 6])
             self.refused(Value(pid, row, [tag]))
-            self.refused(TagRow(pid, row, tag, rng.random() < .5))
+            self.refused(rng.choice([AddTags, RemoveTags])(pid, row, [tag]))
+        if len(alive) > 1:
+            a, b = rng.sample(sorted(alive), 2)
+            self.refused(Delete(*a), Delete(*a))
+            self.refused(Delete(*a), Restore(*b))
 
     # The checks
 

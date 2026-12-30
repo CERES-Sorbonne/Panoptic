@@ -147,8 +147,10 @@ def write_transaction(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
     """One write transaction, rolled back when the block raises.
 
     `BEGIN IMMEDIATE` takes the write lock at once, so two writers wait instead of deadlocking."""
-    conn.execute("BEGIN IMMEDIATE")
+    if conn.in_transaction:
+        raise RuntimeError("a transaction is already open on this connection")
     try:
+        conn.execute("BEGIN IMMEDIATE")   # inside: interrupted, it can leave the transaction open
         yield conn
         conn.execute("COMMIT")
     except BaseException:

@@ -3,12 +3,14 @@ import sqlite3
 import subprocess
 import sys
 from array import array
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from panoptic_db.vectors.reader import Reader
-from panoptic_db.vectors.schema import LAYOUT_VERSION, TABLES, open_vectors_db
+from panoptic_db.vectors.schema import LAYOUT_VERSION, PAGE_SIZE, TABLES, open_vectors_db
 from panoptic_db.vectors.writer import Writer, WriteError
 from panoptic_db.sqlite import DamagedFileError, FileVersionError
 
@@ -75,7 +77,7 @@ def test_an_old_file_is_refused_and_not_changed(path):
     c.executescript("CREATE TABLE _version (key TEXT, value INTEGER); INSERT INTO _version VALUES ('db_version', 1)")
     c.close()
     before = path.read_bytes()
-    with pytest.raises(FileVersionError):
+    with pytest.raises(FileVersionError, match='format is not the one of this code'):
         open_vectors_db(path)
     assert path.read_bytes() == before
 
@@ -98,7 +100,8 @@ def t(w):
 
 
 def check_counts(conn):
-    real = dict(conn.execute("SELECT type_id, count(*) FROM vectors GROUP BY type_id"))
+    real = dict(conn.execute("SELECT type_id, count(*) FROM vectors "
+                             "WHERE type_id IN (SELECT id FROM vector_types) GROUP BY type_id"))
     assert {i: n for i, n in conn.execute("SELECT id, vector_count FROM vector_types") if n} == real
 
 
@@ -109,17 +112,15 @@ def test_types(conn, w, r, t):
     assert r.types()[t].params == {'model': 'clip'} and r.types()[t].dim is None
     w.put_vectors(t, {1: f32(1, 2)})
     w.put_vectors(other, {1: f32(1, 2, 3)})   # each type has its own size
-    s = r.sequence()
-    assert w.put_tree(other, 'k', b'tree', s, 8)
     w.delete_type(other)
-    assert list(r.types()) == [t] and r.tree('k') is None and list(r.vector_ids(other)) == []
+    assert list(r.types()) == [t] and list(r.vector_ids(other)) == []
     w.delete_type(other)
     assert w.add_type('ml', {}) > other   # an id is never given again
     check_counts(conn)
 
 
-@pytest.mark.parametrize('args', [('', {}), (None, {}), ('p', []), ('p', None), ('p', {1: 2}),
-                                  ('p', {'a': (1, 2)}), ('p', {'a': float('nan')}), ('p', {'a': b'x'})])
+@pytest.mark.parametrize('args', [('', {}), (None, {}), ('\ud800', {}), ('p', {'a': '\ud800'}), ('p', []), ('p', None), ('p', {1: 2}),
+                                  ('p', {'a': (1, 2)}), ('p', {'a': float('nan')}), ('p', {'a': float('inf')}), ('p', {'a': b'x'})])
 def test_refused_types(conn, w, args):
     before = dump(conn)
     with pytest.raises(WriteError):
@@ -144,7 +145,7 @@ def test_vectors(conn, w, r, t):
 
 @pytest.mark.parametrize('bad', [
     {5: f32(1, 2, 3)}, {5: b''}, {5: b'abc'}, {5: [1.0, 2.0]}, {5: f32(1, float('nan'))},
-    {5: f32(float('inf'), float('-inf'))}, {0: f32(1, 2)}, {'5': f32(1, 2)}, {2 ** 63: f32(1, 2)}])
+    {5: f32(float('inf'), float('-inf'))}, {5: f32(1, float('inf'))}, {5: bytearray(8)}, {5: np.zeros(2, '<f4')}, {0: f32(1, 2)}, {'5': f32(1, 2)}, {2 ** 63: f32(1, 2)}])
 def test_one_refused_vector_refuses_the_whole_write(conn, w, t, bad):
     w.put_vectors(t, {1: f32(1, 1)})
     before = dump(conn)
@@ -157,6 +158,17 @@ def test_one_refused_vector_refuses_the_whole_write(conn, w, t, bad):
     assert dump(conn) == before
 
 
+@pytest.mark.parametrize('bad', [0, '1', True, 1.0, None, np.int64(1)])
+def test_writes_refuse_a_bad_type_id(conn, w, t, bad):
+    before = dump(conn)
+    for write in (lambda: w.put_vectors(bad, {1: f32(1)}), lambda: w.delete_type(bad)):
+        with pytest.raises(WriteError):
+            write()
+    with pytest.raises(WriteError):
+        w.put_vectors(t, {1: b''})   # the first vector of the type
+    assert dump(conn) == before
+
+
 def test_the_size_stays_when_the_vectors_are_gone(w, r, t):
     w.put_vectors(t, {1: f32(1, 1)})
     w.remove_contents([1])
@@ -164,20 +176,25 @@ def test_the_size_stays_when_the_vectors_are_gone(w, r, t):
         w.put_vectors(t, {1: f32(1, 1, 1)})
 
 
+@pytest.mark.parametrize('bad', [0, -1, 1.0, 1.9, '1', True, None, 2 ** 63, np.int64(1)])
+def test_reads_refuse_a_bad_id(w, r, t, bad):
+    w.put_vectors(t, {1: f32(1)})
+    for read in (lambda: r.vectors(t, [1, bad]), lambda: r.vectors(bad, [1]), lambda: r.matrix(bad),
+                 lambda: r.vector_ids(bad)):
+        with pytest.raises(ValueError):
+            read()
+
+
 def test_removing_contents(conn, w, r, t):
+    other = w.add_type('ml', {})
     w.put_vectors(t, {1: f32(1, 1), 2: f32(2, 2)})
-    by_content = w.add_map('ml', 'a', 'content', {1: (0.0, 1.0), 3: (2, 3)})
-    by_instance = w.add_map('ml', 'b', 'instance', {1: (0.0, 1.0), 8: (1.0, 1.0)})
+    w.put_vectors(other, {1: f32(1), 3: f32(3)})
     assert r.content_ids() == [1, 2, 3]
     w.remove_contents([1, 1, 77])
-    assert r.content_ids() == [2, 3]
-    assert r.points(by_content) == {3: (2.0, 3.0)} and set(r.points(by_instance)) == {1, 8}
-    w.remove_instances([8])
-    assert set(r.points(by_instance)) == {1} and set(r.points(by_content)) == {3}
+    assert r.content_ids() == [2, 3] and list(r.vector_ids(t)) == [2] and list(r.vector_ids(other)) == [3]
     check_counts(conn)
     before = dump(conn)
     w.remove_contents([])
-    w.remove_instances([])
     with pytest.raises(WriteError):
         w.remove_contents([2, '3'])
     assert dump(conn) == before
@@ -185,88 +202,177 @@ def test_removing_contents(conn, w, r, t):
 
 # Sequence
 
-def test_every_write_but_that_of_a_tree_moves_the_sequence(path, w, r, t):
+def test_every_write_moves_the_sequence(path, w, r, t):
     other = Reader(open_vectors_db(path, readonly=True))
     seen = [other.sequence()]
-    for write in (lambda: w.put_vectors(t, {1: f32(1)}), lambda: w.add_map('ml', 'a', 'content', {}),
-                  lambda: w.rename_map(1, 'b'), lambda: w.delete_map(1), lambda: w.remove_contents([1]),
-                  lambda: w.delete_type(t)):
+    for write in (lambda: w.put_vectors(t, {1: f32(1)}), lambda: w.remove_contents([1]),
+                  lambda: w.delete_type(t), lambda: w.add_type('ml', {})):
         write()
         seen.append(other.sequence())
     assert seen == sorted(set(seen))
-    t2 = w.add_type('ml', {})
-    s = r.sequence()
-    assert r.types()[t2].sequence == s
-    w.put_tree(t2, 'k', b'x', s, 8)
-    assert other.sequence() == s
+    assert [x.sequence for x in r.types().values()] == [seen[-1]]
     other.conn.close()
 
 
-# Maps
-
-def test_maps(w, r):
-    a = w.add_map('ml', 'umap', 'content', {2: (1.5, -2.0), 1: (0, 0)})
-    m = r.maps()[a]
-    assert (m.source, m.name, m.level, m.point_count) == ('ml', 'umap', 'content', 2)
-    w.rename_map(a, 'other')
-    assert r.maps()[a].name == 'other' and r.points(a) == {1: (0.0, 0.0), 2: (1.5, -2.0)}
-    w.delete_map(a)
-    w.delete_map(a)
-    assert r.maps() == {} and r.points(a) == {} and r.content_ids() == []
-    assert w.add_map('ml', 'umap', 'instance', {}) > a
+def test_a_type_gives_the_number_of_its_last_write(w, r, t):
+    other = w.add_type('ml', {})
+    alone = r.types()[other].sequence
+    for write in (lambda: w.put_vectors(t, {1: f32(1)}), lambda: w.put_vectors(t, {1: f32(2)}),
+                  lambda: w.remove_contents([1])):
+        write()
+        assert r.types()[t].sequence == r.sequence() and r.types()[other].sequence == alone
 
 
-def test_refused_maps(conn, w):
-    before = dump(conn)
-    for args in [('', 'a', 'content', {}), ('ml', '', 'content', {}), ('ml', 'a', 'sha1', {}),
-                 ('ml', 'a', 'content', {0: (1.0, 1.0)}), ('ml', 'a', 'content', {1: (1.0,)}),
-                 ('ml', 'a', 'content', {1: (1.0, float('nan'))}), ('ml', 'a', 'content', {1: ('1', 2.0)}),
-                 ('ml', 'a', 'content', {'1': (1.0, 1.0)})]:
-        with pytest.raises(WriteError):
-            w.add_map(*args)
-    with pytest.raises(WriteError):
-        w.rename_map(9, 'x')
-    assert dump(conn) == before
-
-
-# Trees
-
-def test_trees_keep_the_newest(w, r, t):
-    s = r.sequence()
-    for k in ('a', 'b', 'c', 'a'):   # `a` is written again: it is the newest
-        assert w.put_tree(t, k, k.encode(), s, 2)
-    assert [r.tree(k) for k in 'abc'] == [b'a', None, b'c']
-
-
-def test_a_tree_goes_when_a_vector_is_replaced_or_removed(w, r, t):
+def test_replaced_moves_only_when_a_vector_is_replaced_or_removed(w, r, t):
+    other = w.add_type('ml', {})
+    w.put_vectors(other, {5: f32(5)})
+    alone = r.types()[other].replaced
     w.put_vectors(t, {1: f32(1), 2: f32(2)})
-    s = r.sequence()
-    assert w.put_tree(t, 'k', b'x', s, 8)
-    w.put_vectors(t, {3: f32(3)})        # a new vector changes no tree
-    w.remove_contents([99])
-    assert r.tree('k') == b'x' and w.put_tree(t, 'k2', b'x', s, 8)
+    start = r.types()[t].replaced
+    w.put_vectors(t, {3: f32(3)})        # a new vector
+    w.remove_contents([99])              # a content that has none
+    assert r.types()[t].replaced == start
+    w.put_vectors(t, {2: f32(9), 4: f32(4)})
+    assert r.types()[t].replaced == r.sequence() > start
+    w.put_vectors(t, {6: f32(6)})
     w.remove_contents([1])
-    assert r.tree('k') is None and r.tree('k2') is None
-    assert not w.put_tree(t, 'k', b'x', s, 8)   # computed from the vectors of before
-    s = r.sequence()
-    assert w.put_tree(t, 'k', b'x', s, 8)
-    w.put_vectors(t, {2: f32(9)})
-    assert r.tree('k') is None and not w.put_tree(t, 'k', b'x', s, 8)
-    s = r.sequence()
-    w.delete_type(t)
-    assert not w.put_tree(t, 'k', b'x', s, 8)
+    assert r.types()[t].replaced == r.sequence()
+    assert r.types()[other].replaced == alone
 
 
-def test_refused_trees(conn, w, t):
+# Deleted types
+
+def test_the_vectors_of_a_deleted_type_are_hidden_then_cleaned(conn, w, r, t):
+    gone = w.add_type('ml', {})
+    w.put_vectors(t, {1: f32(1), 2: f32(2)})
+    w.put_vectors(gone, {1: f32(1), 9: f32(9)})
+    w.delete_type(gone)
+    assert r.vectors(gone, [1, 9]) == {} and list(r.matrix(gone).ids) == [] == list(r.vector_ids(gone))
+    assert r.content_ids() == [1, 2] and list(r.types()) == [t]
+    with pytest.raises(WriteError):
+        w.put_vectors(gone, {1: f32(1)})
+    left = lambda: [x[0] for x in conn.execute("SELECT content_id FROM vectors WHERE type_id = ?", (gone,))]
+    w.remove_contents([1])
+    assert left() == [9] and r.content_ids() == [2]   # nothing of a removed content is left
+    s, types = r.sequence(), r.types()
+    w.clean()
+    assert left() == [] and r.vectors(t, [2]) == {2: f32(2)}
+    assert (r.sequence(), r.types()) == (s, types)
+    check_counts(conn)
+
+
+def test_clean_gives_the_space_back(path, conn, w, r, t):
+    gone = w.add_type('ml', {}), w.add_type('ml', {})
+    w.put_vectors(t, {1: f32(1, 2)})
+    for g in gone:
+        w.put_vectors(g, {c: f32(*[1] * 512) for c in range(1, 1001)})
+        w.delete_type(g)
+    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    size = path.stat().st_size
+    w.clean()
+    assert size > 4_000_000 and path.stat().st_size < 1_000_000
+    assert Path(f"{path}-wal").stat().st_size == 0
+    assert r.vectors(t, [1]) == {1: f32(1, 2)} and w.add_type('ml', {}) > max(gone)
+    assert conn.execute("PRAGMA temp_store").fetchone() == (2,)
+    w.clean()   # nothing to do
+
+
+def test_a_failure_in_clean_leaves_everything(conn, w, t):
+    gone = [w.add_type('ml', {}) for _ in range(2)]
+    for g in gone:
+        w.put_vectors(g, {1: f32(1)})
+        w.delete_type(g)
     before = dump(conn)
-    for args in [(t, '', b'x', 1, 8), (t, 'k', b'', 1, 8), (t, 'k', 'x', 1, 8), (t, 'k', b'x', None, 8),
-                 (t, 'k', b'x', 1, 0)]:
-        with pytest.raises(WriteError):
-            w.put_tree(*args)
-    assert dump(conn) == before
+    conn.execute(f"CREATE TEMP TRIGGER stop BEFORE DELETE ON main.vectors WHEN OLD.type_id = {gone[1]} "
+                 "BEGIN SELECT RAISE(ABORT, 'stop'); END")
+    with pytest.raises(sqlite3.IntegrityError):
+        w.clean()
+    assert dump(conn) == before and not conn.in_transaction
 
 
-def test_ids_are_read_without_the_vectors(conn):
-    plan = ' / '.join(row[3] for row in conn.execute(
-        "EXPLAIN QUERY PLAN SELECT content_id FROM vectors WHERE type_id = 1 ORDER BY content_id"))
-    assert 'COVERING INDEX' in plan and 'TEMP B-TREE' not in plan, plan
+# A failure in the middle, several connections, and speed
+
+@pytest.mark.parametrize('event, write', [
+    ('INSERT ON main.vectors WHEN NEW.content_id = 3', lambda w, t: w.put_vectors(t, {1: f32(9), 2: f32(2), 3: f32(3)})),
+    ('UPDATE OF replaced ON main.vector_types', lambda w, t: w.put_vectors(t, {1: f32(9)})),
+    ('UPDATE ON main.vector_types', lambda w, t: w.remove_contents([1])),
+    ('DELETE ON main.vector_types', lambda w, t: w.delete_type(t)),
+    ('INSERT ON main.vector_types', lambda w, t: w.add_type('ml', {}))])
+def test_a_failure_in_the_middle_leaves_nothing(conn, w, t, event, write):
+    w.put_vectors(t, {1: f32(1)})
+    before = dump(conn)
+    conn.execute(f"CREATE TEMP TRIGGER stop BEFORE {event} BEGIN SELECT RAISE(ABORT, 'stop'); END")
+    with pytest.raises(sqlite3.IntegrityError):
+        write(w, t)
+    assert dump(conn) == before and not conn.in_transaction
+
+
+def test_two_connections_write_at_once(path, conn, r, t):
+    def write(start):
+        c = open_vectors_db(path)
+        try:
+            for i in range(start, start + 200, 2):
+                Writer(c).put_vectors(t, {i: f32(i), 1000: f32(i)})   # 1000: written by both
+        finally:
+            c.close()
+    with ThreadPoolExecutor(2) as pool:
+        for f in [pool.submit(write, s) for s in (1, 2)]:
+            f.result()
+    assert r.content_ids() == [*range(1, 201), 1000]
+    assert r.sequence() == 201   # the type, then one number per write
+    check_counts(conn)
+
+
+def test_clean_does_not_copy_the_file_in_memory(conn, w):
+    seen = []
+    conn.set_trace_callback(seen.append)
+    w.clean()
+    conn.set_trace_callback(None)
+    assert seen.index("PRAGMA temp_store = FILE") < seen.index("VACUUM") < seen.index("PRAGMA temp_store = 2")
+
+
+def test_a_clean_that_stops_can_be_done_again(path, conn, w, r, t):
+    w.put_vectors(t, {1: f32(1)})
+    w.delete_type(w.add_type('ml', {}))
+    conn.set_authorizer(lambda action, *_: sqlite3.SQLITE_DENY if action == sqlite3.SQLITE_ATTACH else sqlite3.SQLITE_OK)
+    with pytest.raises(sqlite3.Error):   # VACUUM attaches its temporary copy
+        w.clean()
+    conn.set_authorizer(None)
+    assert conn.execute("PRAGMA temp_store").fetchone() == (2,) and not conn.in_transaction
+    w.clean()
+    assert r.vectors(t, [1]) == {1: f32(1)}
+
+
+def test_check_finds_a_damaged_page(path):
+    c = open_vectors_db(path)
+    ty = Writer(c).add_type('ml', {})
+    Writer(c).put_vectors(ty, {i: f32(*[i] * 512) for i in range(1, 1001)})
+    c.close()
+    data = bytearray(path.read_bytes())
+    root = sqlite3.connect(path).execute("SELECT rootpage FROM sqlite_master WHERE name = 'vectors'").fetchone()[0]
+    data[(root - 1) * PAGE_SIZE:root * PAGE_SIZE] = b'\xff' * PAGE_SIZE
+    path.write_bytes(data)
+    open_vectors_db(path).close()
+    with pytest.raises(DamagedFileError):
+        open_vectors_db(path, check=True)
+
+
+def test_page_size(conn):
+    assert conn.execute("PRAGMA page_size").fetchone() == (PAGE_SIZE,) == (65536,)
+
+
+def test_reads_go_straight_to_their_rows(conn, w, r, t):
+    """The plans of the queries that really run."""
+    w.put_vectors(t, {1: f32(1)})
+
+    def plan(read):
+        seen = []
+        conn.set_trace_callback(seen.append)
+        read()
+        conn.set_trace_callback(None)
+        return ' / '.join(row[3] for row in conn.execute(f"EXPLAIN QUERY PLAN {seen[0]}"))
+    assert '(type_id=? AND content_id=?)' in plan(lambda: r.vectors(t, [1]))
+    whole, ids = plan(lambda: r.matrix(t)), plan(lambda: r.vector_ids(t))
+    assert 'COVERING INDEX' in ids and 'COVERING INDEX' in plan(r.content_ids)
+    for p in (whole, ids):
+        assert '(type_id=?)' in p and 'TEMP B-TREE' not in p, p

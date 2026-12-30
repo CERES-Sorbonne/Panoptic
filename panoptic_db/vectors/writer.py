@@ -1,4 +1,5 @@
-"""Writer of vectors.db. Each method is one transaction: it writes everything or nothing.
+"""Writer of vectors.db. Each method is one transaction: it writes everything or nothing. `clean`
+then rewrites the file.
 
 Values are checked, never converted."""
 import json
@@ -9,11 +10,9 @@ from typing import Iterable, Mapping
 
 from panoptic_db.sqlite import write_transaction
 from panoptic_db.vectors.errors import WriteError
-from panoptic_db.vectors.reader import ids_json
+from panoptic_db.vectors.reader import ids_json, is_whole_number
 
 __all__ = ['Writer', 'WriteError']
-
-CONTENT, INSTANCE = 'content', 'instance'   # levels of a map
 
 
 class Writer:
@@ -42,18 +41,37 @@ class Writer:
                               "VALUES (?, ?, ?, ?)", (source, text, seq, seq)).lastrowid
 
     def delete_type(self, type_id: int) -> None:
-        """Delete a type, its vectors and its trees. Accepted when it is already deleted."""
+        """Delete a type. Its vectors are hidden at once; `clean` removes them. Accepted when it is
+        already deleted."""
         _check_id(type_id, 'vector type')
         with self._write() as (tx, _seq):
-            tx.execute("DELETE FROM vectors WHERE type_id = ?", (type_id,))
-            tx.execute("DELETE FROM trees WHERE type_id = ?", (type_id,))
             tx.execute("DELETE FROM vector_types WHERE id = ?", (type_id,))
+
+    def clean(self) -> None:
+        """Remove the vectors of deleted types, then rewrite the file without its free space.
+
+        Maintenance: every other write waits, and fails after 30 seconds. It needs free disk space,
+        up to twice the size of the file. If it stops, nothing kept is lost; call it again. No read
+        changes, so it has no sequence number."""
+        with write_transaction(self.conn) as tx:
+            known = {r[0] for r in tx.execute("SELECT id FROM vector_types")}
+            for type_id in _types_with_vectors(tx):
+                if type_id not in known:
+                    tx.execute("DELETE FROM vectors WHERE type_id = ?", (type_id,))
+        # VACUUM makes a temporary copy, which `temp_store = MEMORY` would keep in memory
+        temp_store = self.conn.execute("PRAGMA temp_store").fetchone()[0]
+        self.conn.execute("PRAGMA temp_store = FILE")
+        try:
+            self.conn.execute("VACUUM")
+        finally:
+            self.conn.execute(f"PRAGMA temp_store = {temp_store}")
+        # the new content is in the -wal file: move it, so that the space is given back now
+        self.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
 
     # Vectors
 
     def put_vectors(self, type_id: int, vectors: Mapping[int, bytes]) -> None:
-        """Write vectors, content id → little-endian float32. One already there is replaced, and the
-        trees of the type are then dropped."""
+        """Write vectors, content id → little-endian float32. One already there is replaced."""
         _check_id(type_id, 'vector type')
         for content_id, data in vectors.items():
             _check_id(content_id, 'content')
@@ -81,106 +99,31 @@ class Writer:
             tx.execute("UPDATE vector_types SET dim = ?, vector_count = vector_count + ?, sequence = ? "
                        "WHERE id = ?", (dim, len(vectors) - replaced, seq, type_id))
             if replaced:
-                _drop_trees(tx, type_id, seq)
+                tx.execute("UPDATE vector_types SET replaced = ? WHERE id = ?", (seq, type_id))
 
     def remove_contents(self, content_ids: Iterable[int]) -> None:
-        """Remove the vectors of these contents and their points on the maps. The trees of the types
-        that lose a vector are dropped. Contents that have nothing are accepted."""
+        """Remove the vectors of these contents, of every type. Contents that have nothing are accepted."""
         ids = _checked_ids(content_ids, 'content')
         if ids is None:
             return
         with self._write() as (tx, seq):
-            # by type: the key starts with it
-            for (type_id,) in tx.execute("SELECT id FROM vector_types").fetchall():
+            # by type: the key starts with it. Deleted types included: their vectors may still be there
+            for type_id in _types_with_vectors(tx):
                 removed = tx.execute("DELETE FROM vectors WHERE type_id = ? "
                                      "AND content_id IN (SELECT value FROM json_each(?))",
                                      (type_id, ids)).rowcount
                 if removed:
-                    tx.execute("UPDATE vector_types SET vector_count = vector_count - ?, sequence = ? "
-                               "WHERE id = ?", (removed, seq, type_id))
-                    _drop_trees(tx, type_id, seq)
-            _remove_points(tx, CONTENT, ids, seq)
-
-    def remove_instances(self, instance_ids: Iterable[int]) -> None:
-        """Remove the points of these instances on the maps."""
-        ids = _checked_ids(instance_ids, 'instance')
-        if ids is None:
-            return
-        with self._write() as (tx, seq):
-            _remove_points(tx, INSTANCE, ids, seq)
-
-    # Maps
-
-    def add_map(self, source: str, name: str, level: str,
-                points: Mapping[int, tuple[float, float]]) -> int:
-        """A new map, content or instance id → (x, y); returns its id."""
-        _check_text(source, 'source')
-        _check_text(name, 'name')
-        if level not in (CONTENT, INSTANCE):
-            raise WriteError(f"level: expected 'content' or 'instance', got {level!r}")
-        for row_id, point in points.items():
-            _check_id(row_id, level)
-            if not isinstance(point, tuple) or len(point) != 2 or \
-                    not all(type(v) in (int, float) and math.isfinite(v) for v in point):
-                raise WriteError(f"point of {level} {row_id}: expected two finite numbers, got {point!r}")
-        with self._write() as (tx, seq):
-            map_id = tx.execute("INSERT INTO maps (source, name, level, sequence) VALUES (?, ?, ?, ?)",
-                                (source, name, level, seq)).lastrowid
-            tx.executemany("INSERT INTO map_points (map_id, row_id, x, y) VALUES (?, ?, ?, ?)",
-                           ((map_id, row_id, x, y) for row_id, (x, y) in points.items()))
-            return map_id
-
-    def rename_map(self, map_id: int, name: str) -> None:
-        _check_id(map_id, 'map')
-        _check_text(name, 'name')
-        with self._write() as (tx, seq):
-            if not tx.execute("UPDATE maps SET name = ?, sequence = ? WHERE id = ?",
-                              (name, seq, map_id)).rowcount:
-                raise WriteError(f"no such map: {map_id}")
-
-    def delete_map(self, map_id: int) -> None:
-        """Accepted when it is already deleted."""
-        _check_id(map_id, 'map')
-        with self._write() as (tx, _seq):
-            tx.execute("DELETE FROM map_points WHERE map_id = ?", (map_id,))
-            tx.execute("DELETE FROM maps WHERE id = ?", (map_id,))
-
-    # Trees
-
-    def put_tree(self, type_id: int, key: str, data: bytes, sequence: int, keep: int) -> bool:
-        """Store a tree in place of the one with this key, then keep only the `keep` newest.
-
-        `sequence` is `Reader.sequence()` read before the vectors. When a vector of the type was
-        replaced or removed since, or the type deleted, the tree is out of date: it is not stored,
-        and the result is False."""
-        _check_id(type_id, 'vector type')
-        _check_text(key, 'key')
-        _check_int(sequence, 'sequence', 0)
-        _check_int(keep, 'keep', 1)
-        if not isinstance(data, bytes) or not data:
-            raise WriteError("tree: expected bytes, not empty")
-        with write_transaction(self.conn) as tx:
-            if tx.execute("SELECT 1 FROM vector_types WHERE id = ? AND replaced <= ?",
-                          (type_id, sequence)).fetchone() is None:
-                return False
-            tx.execute("DELETE FROM trees WHERE key = ?", (key,))
-            tx.execute("INSERT INTO trees (type_id, key, data) VALUES (?, ?, ?)", (type_id, key, data))
-            tx.execute("DELETE FROM trees WHERE id NOT IN "
-                       "(SELECT id FROM trees ORDER BY id DESC LIMIT ?)", (keep,))
-            return True
+                    tx.execute("UPDATE vector_types SET vector_count = vector_count - ?, sequence = ?, "
+                               "replaced = ? WHERE id = ?", (removed, seq, seq, type_id))
 
 
-def _drop_trees(tx, type_id: int, seq: int) -> None:
-    """Vectors of the type were replaced or removed."""
-    tx.execute("DELETE FROM trees WHERE type_id = ?", (type_id,))
-    tx.execute("UPDATE vector_types SET replaced = ? WHERE id = ?", (seq, type_id))
-
-
-def _remove_points(tx, level: str, ids: str, seq: int) -> None:
-    for (map_id,) in tx.execute("SELECT id FROM maps WHERE level = ?", (level,)).fetchall():
-        if tx.execute("DELETE FROM map_points WHERE map_id = ? "
-                      "AND row_id IN (SELECT value FROM json_each(?))", (map_id, ids)).rowcount:
-            tx.execute("UPDATE maps SET sequence = ? WHERE id = ?", (seq, map_id))
+def _types_with_vectors(tx) -> list[int]:
+    """The types that have rows in vectors, deleted ones included. One step in the index each."""
+    found, last = [], 0
+    while (last := tx.execute("SELECT min(type_id) FROM vectors WHERE type_id > ?",
+                              (last,)).fetchone()[0]) is not None:
+        found.append(last)
+    return found
 
 
 def _checked_ids(ids, what: str) -> str | None:
@@ -199,6 +142,7 @@ def _json(value, what: str) -> str:
         raise WriteError(f"{what}: not a JSON value: {e}") from None
     if json.loads(text) != value:
         raise WriteError(f"{what}: JSON would change it (a tuple, or a key that is not a text)")
+    _check_characters(text, what)
     return text
 
 
@@ -213,12 +157,16 @@ def _check_vector(data, content_id: int) -> None:
 def _check_text(value, what: str) -> None:
     if not isinstance(value, str) or not value:
         raise WriteError(f"{what}: expected a text that is not empty, got {value!r}")
+    _check_characters(value, what)
+
+
+def _check_characters(text: str, what: str) -> None:
+    try:
+        text.encode()
+    except UnicodeEncodeError:
+        raise WriteError(f"{what}: it has characters that cannot be stored") from None
 
 
 def _check_id(value, what: str) -> None:
-    _check_int(value, what, 1)
-
-
-def _check_int(value, what: str, least: int) -> None:
-    if type(value) is not int or not least <= value < 2 ** 63:
-        raise WriteError(f"{what}: expected a whole number from {least}, got {value!r}")
+    if not is_whole_number(value):
+        raise WriteError(f"{what}: expected a whole number from 1, got {value!r}")

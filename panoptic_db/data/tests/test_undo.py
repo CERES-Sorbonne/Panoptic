@@ -189,13 +189,13 @@ def test_two_users_setting_the_same_value_both_have_to_undo(db):
 
 
 def test_two_users_adding_the_same_tag_both_have_to_undo(db):
-    from panoptic_db.data.writer import TagRow
+    from panoptic_db.data.writer import AddTags
     a = db.set_tags([db.A1], author='u1')
     db.set_tags([db.A1], author='u2')
     db.flip(a, False)
     assert db.tags() == [db.A1]
-    b = db.commit(TagRow(db.TAGS, 1, db.A2), author='u1')
-    db.commit(TagRow(db.TAGS, 1, db.A2), author='u2')
+    b = db.commit(AddTags(db.TAGS, 1, [db.A2]), author='u1')
+    db.commit(AddTags(db.TAGS, 1, [db.A2]), author='u2')
     db.flip(b, False)
     assert db.tags() == [db.A1, db.A2]
 
@@ -221,13 +221,6 @@ def test_a_second_delete_holds_until_it_is_undone_too(db):
     assert db.row('tags', tag) is None
     db.flip(second, False)
     assert db.row('tags', tag) is not None
-
-
-def test_an_empty_tag_set_on_a_cell_never_written_makes_no_commit(db):
-    before = db.commit_ids()
-    assert db.set_tags([]) is None  # nothing older to win over
-    assert db.commit_ids() == before
-    assert db.set(db.NUM, 1, None) is not None  # a cleared cell is still logged
 
 
 def test_an_unchanged_cell_is_logged_beside_a_change(db):

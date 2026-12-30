@@ -7,7 +7,7 @@ from panoptic_db.data.errors import WriteError
 from panoptic_db.data.table_ids import (
     CONTENTS, INSTANCES, MODE_INSTANCE, PROPERTIES, TABLES, TAGS,
 )
-from panoptic_db.data.writer import _REFERENCES, Create, Delete, TagRow, Update, Value, hash_states
+from panoptic_db.data.writer import _REFERENCES, AddTags, Create, Delete, RemoveTags, Restore, Update, Value, hash_states
 
 
 class DeadContentError(WriteError):
@@ -97,18 +97,18 @@ def _rewrite(changes: list, real, props) -> list:
         if isinstance(w, (Create, Update)):
             out.append(type(w)(w.table_id, real(w.table_id, w.id),
                                {f: _field(real, w.table_id, f, v) for f, v in w.fields.items()}))
-        elif isinstance(w, Delete):
-            out.append(Delete(w.table_id, real(w.table_id, w.id)))
-        elif isinstance(w, Value):
+        elif isinstance(w, (Delete, Restore)):
+            out.append(type(w)(w.table_id, real(w.table_id, w.id)))
+        elif isinstance(w, (Value, AddTags, RemoveTags)):
             pid = real(PROPERTIES, w.property_id)
             prop = props.get(w.property_id)
-            out.append(Value(pid, real(_row_table(prop), w.row_id),
-                             _tags_in_value(real, prop, w.value)))
-        elif isinstance(w, TagRow):
-            pid = real(PROPERTIES, w.property_id)
-            prop = props.get(w.property_id)
-            out.append(TagRow(pid, real(_row_table(prop), w.row_id), real(TAGS, w.tag_id),
-                              w.add, w.weight))
+            row = real(_row_table(prop), w.row_id)
+            if isinstance(w, Value):
+                out.append(Value(pid, row, _tags_in_value(real, prop, w.value)))
+            elif isinstance(w, AddTags):
+                out.append(AddTags(pid, row, _tags_in_value(real, prop, w.tags)))
+            else:
+                out.append(RemoveTags(pid, row, [real(TAGS, t) for t in w.tags]))
         else:
             out.append(w)
     return out
@@ -145,9 +145,9 @@ def _tags_in_value(real, prop: dict | None, value):
 
 
 def _has_placeholder(w) -> bool:
-    if isinstance(w, (Create, Update, Delete)):
+    if isinstance(w, (Create, Update, Delete, Restore)):
         return _is_placeholder(w.id)
-    if isinstance(w, (Value, TagRow)):
+    if isinstance(w, (Value, AddTags, RemoveTags)):
         return _is_placeholder(w.property_id) or _is_placeholder(w.row_id)
     return False
 

@@ -62,7 +62,7 @@ def import_tree(db, n=4, author='u1', root='/data/photos', source='import', grou
 
 
 def log_of(db, commit_id):
-    return sorted(rows(db, "SELECT table_id, k1, k2, k3, op, value, changes FROM entity_log "
+    return sorted(rows(db, "SELECT table_id, k1, k2, op, value, changes FROM entity_log "
                            "WHERE commit_id = ?", commit_id))
 
 
@@ -74,9 +74,9 @@ def test_import_logs_structure_and_undo_redo_round_trips(db):
     kinds = sorted({r[0] for r in log})
     assert kinds == [1, 10, 11, 12, 13, 14]
     file_row = [r for r in log if r[0] == FILES][0]
-    assert set(__import__('json').loads(file_row[6])) == {'folder_id', 'content_id', 'name'}   # no date was given
+    assert set(__import__('json').loads(file_row[5])) == {'folder_id', 'content_id', 'name'}   # no date was given
     inst_row = [r for r in log if r[0] == INSTANCES][0]
-    assert json.loads(inst_row[6]) == {'contents': [ids['contents'][0]]}
+    assert json.loads(inst_row[5]) == {'contents': [ids['contents'][0]]}
     inst = rows(db, f"SELECT id, content_id FROM {INST} WHERE id IN (?, ?)",
                 *ids['instances'][:2])
     assert inst == [(ids['instances'][0], ids['contents'][0]), (ids['instances'][1], ids['contents'][1])]
@@ -160,9 +160,6 @@ def test_folders_and_files_are_never_changed(db):
         for field, value in fields.items():
             with pytest.raises(WriteError, match='never changed'):
                 db.commit(Update(table_id, row_id, {field: value}))
-    with pytest.raises(WriteError, match='never changed'):   # nor in the commit that creates it
-        db.commit(Create(FILES, -1, {'folder_id': ids['root'], 'content_id': ids['contents'][0], 'name': 'a'}),
-                  Update(FILES, -1, {'name': 'b'}))
 
 
 def test_a_source_can_be_renamed_and_moved(db):
@@ -303,7 +300,7 @@ def test_contents_get_ids_by_hash_and_are_created_once(db):
     assert again != got[new] and db.seq() == seq
     assert one(db, "SELECT count(*) FROM contents WHERE id IN (?, ?)", got[new], again) == 0
     c = db.commit(Create(CONTENTS, got[new], {'hash': new}), author=None)
-    assert log_of(db, c.id) == [(14, got[new], 0, 0, 1, None,
+    assert log_of(db, c.id) == [(14, got[new], 0, 1, None,
                                  json.dumps({'kind': 1, 'hash': new.hex()}, separators=(',', ':')))]
     # a second create is refused; named by its hash, an existing content is only a reference
     with pytest.raises(WriteError, match='created once'):
@@ -345,7 +342,7 @@ def test_a_folder_delete_logs_one_row_and_hides_each_subfolder_and_file(db):
     d = db.commit(Delete(FOLDERS, ids['sub']))
     sub_files = [f for i, f in enumerate(ids['files'], 1) if i % 2 == 0] + [deep_file]
     gone = [(FOLDERS, ids['sub']), (FOLDERS, deep_id)] + [(FILES, f) for f in sub_files]
-    assert [(r[0], r[1], r[4]) for r in log_of(db, d.id)] == [(FOLDERS, ids['sub'], 3)]
+    assert [(r[0], r[1], r[3]) for r in log_of(db, d.id)] == [(FOLDERS, ids['sub'], 3)]
     assert sorted((t[0], t[1]) for t in db.dead_rows(seq)) == sorted(gone)
     assert db.num(ids['instances'][1]) == 20  # the contents and instances stay
     db.undo()
@@ -374,7 +371,7 @@ def test_subcontent_create_log_and_refused_update(db):
         (sub, 1, '{"label":"face","confidence":0.9}', 0, 0, 100, 200, None)]
     kind = one(db, "SELECT kind FROM contents WHERE deleted = 0 AND id = 1")
     assert rows(db, "SELECT kind, hash FROM contents WHERE deleted = 0 AND id = ?", sub) == [(kind, zone_hash(sha(db, 1), (0, 0, 100, 200)))]
-    (t, k1, k2, _k3, op, _v, changes), = log_of(db, c.id)
+    (t, k1, k2, op, _v, changes), = log_of(db, c.id)
     assert (t, k1, k2, op) == (CONTENTS, sub, 0, 1)
     assert json.loads(changes) == {'kind': kind, 'hash': sha(db, sub).hex()}   # the zone is not logged
     seq = db.seq()

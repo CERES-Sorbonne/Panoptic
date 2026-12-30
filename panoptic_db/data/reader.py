@@ -103,7 +103,7 @@ class Changes:
     Apply `dead_rows` first, then the rows. A row that died and came back is only among the rows."""
     since: int
     sequence: int
-    dead_rows: list = field(default_factory=list)   # (table_id, k1, k2, k3, sequence), by sequence
+    dead_rows: list = field(default_factory=list)   # (table_id, k1, k2, tag id or 0, sequence), by sequence
     values: dict = field(default_factory=dict)   # table_id -> [(property_id, row_id, value, sequence)]
     # table_id -> [(property_id, row_id, tag_id, weight, sequence)]
     tag_rows: dict = field(default_factory=dict)
@@ -189,7 +189,7 @@ class Reader:
             ids = [r[0] for r in self.conn.execute(
                 f"SELECT t.id FROM {info.table} t WHERE t.deleted = 1 AND (?1 IS NULL OR t.id < ?1) "
                 f"{_OWNERS_ALIVE.get(table_id, '')} AND EXISTS (SELECT 1 FROM entity_log e CROSS JOIN commits c "
-                "ON c.id = e.commit_id WHERE e.table_id = ?2 AND e.k1 = t.id AND e.k2 = 0 AND e.k3 = 0 AND c.active = 1 "
+                "ON c.id = e.commit_id WHERE e.table_id = ?2 AND e.k1 = t.id AND e.k2 = 0 AND c.active = 1 "
                 "AND (e.op = ?3 OR (e.op = ?4 AND e.changes IS NOT NULL))) ORDER BY t.id DESC LIMIT ?5",
                 (before, table_id, OP_CREATE, OP_DELETE, limit))]
             logged = logged_objects(self.conn, table_id, ids)
@@ -250,6 +250,8 @@ class Reader:
         for r in out.values():
             if r['parents']:
                 r['parents'] = [p for p in r['parents'] if p in out]
+        for child, parent in loop_links({i: r['parents'] for i, r in out.items() if r['parents']}):
+            out[child]['parents'].remove(parent)
         return out
 
     # Columns
@@ -612,7 +614,7 @@ class Reader:
                 f"SELECT {', '.join(_FILE_COLUMNS)} FROM files WHERE sequence > ? AND deleted = 0", (since,)))
             ch.folders = _dicts(_FOLDER_COLUMNS, self.conn.execute(
                 f"SELECT {', '.join(_FOLDER_COLUMNS)} FROM folders WHERE sequence > ? AND deleted = 0", (since,)))
-            ch.small = self._small_tables(since, {t[0] for t in ch.dead_rows})
+            ch.small = self._small_tables(since)
             return ch
 
     def _zone_changes(self, rows: list, born: str, since: int) -> list:
@@ -661,15 +663,11 @@ class Reader:
                     cells[key].append(tag_id)
         return cells
 
-    def _small_tables(self, since: int, deleted_tables: set) -> dict:
-        """The small tables with a row newer than `since`, whole.
-
-        `deleted_tables`: the tables already known to have a dead one."""
+    def _small_tables(self, since: int) -> dict:
+        """The small tables with a row newer than `since`, whole."""
         out = {}
 
         def changed(table_id: int) -> bool:
-            if table_id in deleted_tables:
-                return True
             return self.conn.execute(f"SELECT EXISTS (SELECT 1 FROM {TABLES[table_id].table} WHERE sequence > ?)  -- any row",
                                      (since,)).fetchone()[0] == 1
 
@@ -685,7 +683,7 @@ class Reader:
 
 
 def dead_rows(conn, since: int) -> list:
-    """The rows that died after `since`: `(table_id, k1, k2, k3, sequence)`, by sequence."""
+    """The rows that died after `since`: `(table_id, k1, k2, tag id or 0, sequence)`, by sequence."""
     out = []
     for info in TABLES.values():
         keys = list(info.keys) + ['0'] * (3 - len(info.keys))
@@ -697,3 +695,51 @@ def dead_rows(conn, since: int) -> list:
         out += conn.execute(sql, (since,)).fetchall()
     out.sort(key=lambda t: t[4])
     return out
+
+
+def hidden_tag_links(cur) -> set:
+    """The `(child, parent)` links hidden to break the loops of tags."""
+    tags = {i: json.loads(p) for i, p in cur.execute("SELECT id, parents FROM tags WHERE deleted = 0")}
+    return loop_links({i: [p for p in parents if p in tags] for i, parents in tags.items() if parents})
+
+
+def loop_links(parents: dict) -> set:
+    """The `(child, parent)` links to hide so that no loop of tags is left. `parents`: tag -> its parents.
+    Links are taken by lowest child id, then parent id; one is hidden when the links kept so far
+    already lead from its parent up to its child."""
+    up: dict = {}     # kept links: tag -> its kept parents
+    down: dict = {}   # and the other way: tag -> its kept children
+    hidden = set()
+    for child in sorted(parents):
+        for parent in sorted(set(parents[child])):
+            if _leads_up(up, down, parent, child):
+                hidden.add((child, parent))
+            else:
+                up.setdefault(child, []).append(parent)
+                down.setdefault(parent, []).append(child)
+    return hidden
+
+
+def _leads_up(up: dict, down: dict, start, target) -> bool:
+    """Whether the kept links lead from `start` up to `target`. Searched from both ends, growing
+    the smaller side, so a long chain costs what its short side does."""
+    if start == target:
+        return True
+    above, below = {start}, {target}
+    rising, falling = [start], [target]
+    while rising and falling:
+        grow_up = len(above) <= len(below)
+        frontier, links, mine, theirs = (rising, up, above, below) if grow_up else (falling, down, below, above)
+        nxt = []
+        for node in frontier:
+            for other in links.get(node, ()):
+                if other in theirs:
+                    return True
+                if other not in mine:
+                    mine.add(other)
+                    nxt.append(other)
+        if grow_up:
+            rising = nxt
+        else:
+            falling = nxt
+    return False

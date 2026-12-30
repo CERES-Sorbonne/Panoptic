@@ -1,7 +1,7 @@
 """Writer of data.db: commits, `entity_log`, switching commits off and on, id reservation.
 
-A commit is a list of writes with no order between tables. The value writes apply in the order given.
-Each write logs what the caller asked, not a diff with the stored state, so it still holds when an
+A commit is a list of changes without order, each object and each cell in it at most once: only deletes, only
+restores, or only writes. Each write logs what the caller asked, not a diff with the stored state, so it still holds when an
 older commit is switched off.
 """
 import json
@@ -12,15 +12,16 @@ from typing import Any, Iterable
 
 from panoptic_db.data import codec
 from panoptic_db.data.errors import ConflictError, ContentHashTaken, WriteError
+from panoptic_db.data.reader import hidden_tag_links
 from panoptic_db.data.resolver import Resolver, from_stored, logged_objects, read_stored
 from panoptic_db.data.schema import now_ms, plain_transaction, write_transaction
 from panoptic_db.data.table_ids import (
-    KIND_IMAGE, KINDS, FILES, FILE_SOURCES, FOLDERS, CONTENTS, INSTANCES, MODE_CONTENT, MODES, OP_CREATE, OP_DELETE,
-    OP_RESTORE, OP_SET, OP_UPDATE, PROPERTIES, PROPERTY_GROUPS, RESERVED_MAX_ID, SOURCE_TYPES,
+    KIND_IMAGE, KINDS, FILES, FILE_SOURCES, FOLDERS, CONTENTS, INSTANCES, MODE_CONTENT, MODES, OP_ADD, OP_CREATE,
+    OP_DELETE, OP_REMOVE, OP_RESTORE, OP_UPDATE, PROPERTIES, PROPERTY_GROUPS, RESERVED_MAX_ID, SOURCE_TYPES,
     TABLES, TAGS, TAG_LISTS, is_reserved, value_table_id,
 )
 
-__all__ = ['Create', 'Update', 'Delete', 'Restore', 'Value', 'TagRow', 'Commit', 'Writer', 'WriteError',
+__all__ = ['Create', 'Update', 'Delete', 'Restore', 'Value', 'AddTags', 'RemoveTags', 'Commit', 'Writer', 'WriteError',
            'ConflictError', 'ContentHashTaken', 'take_ids']
 
 SCHEMA_TABLE_IDS = (TAG_LISTS, PROPERTY_GROUPS, PROPERTIES, TAGS)
@@ -71,7 +72,7 @@ _KNOWN_VALUES = {
     CONTENTS: {'kind': KINDS},
 }
 
-# Fields set at creation. An update may re-send one unchanged (it is not logged); a change is refused.
+# Fields set at creation, for good: an update cannot name them.
 _IMMUTABLE = {
     PROPERTIES: ('mode', 'dtype', 'tag_list_id'),
     TAGS: ('list_id',),
@@ -79,7 +80,7 @@ _IMMUTABLE = {
 }
 
 # Created or deleted, never changed: a renamed file or folder is a new one.
-_NEVER_CHANGED = frozenset({FOLDERS, FILES})
+_NEVER_CHANGED = frozenset({FOLDERS, FILES, CONTENTS})
 
 # Text fields that are never empty.
 _NOT_EMPTY = {FILE_SOURCES: ('root_url',), PROPERTIES: ('writer',)}
@@ -168,14 +169,19 @@ class Value:
 
 
 @dataclass(frozen=True)
-class TagRow:
-    """Add or remove one tag of a multi-tag cell. Logged whatever the cell holds. An add to
-    `weighted_multi_tags` needs a `weight`; nothing else takes one."""
+class AddTags:
+    """Add tags to a multi-tag cell, and leave the others. `tags` has the form of a `Value` of the property."""
     property_id: int
     row_id: int
-    tag_id: int
-    add: bool = True
-    weight: float | None = None
+    tags: Any
+
+
+@dataclass(frozen=True)
+class RemoveTags:
+    """Remove tags, a list of ids, from a multi-tag cell, and leave the others."""
+    property_id: int
+    row_id: int
+    tags: Any
 
 
 @dataclass
@@ -237,7 +243,7 @@ class Writer:
         return self._write(lambda cur, seq: self._commit(cur, seq, source, author, changes, group_id))
 
     def _commit(self, cur, seq, source, author, changes, group_id):
-        batch = _CommitBuilder(cur, seq, source)
+        batch = _CommitBuilder(cur, source)
         batch.build(changes)
         if not batch.log:
             return None
@@ -250,19 +256,16 @@ class Writer:
             "INSERT INTO commits (group_id, source, timestamp, active, author) "
             "VALUES (NULL, ?, ?, 1, ?) RETURNING id", (source, timestamp, author)
         ).fetchall()[0][0]
-        batch.log.sort(key=itemgetter(0, 1, 2, 3))   # in key order: much faster than scattered
+        batch.log.sort(key=itemgetter(0, 1, 2))   # in key order: much faster than scattered
         cur.executemany(
-            "INSERT INTO entity_log (table_id, k1, k2, k3, commit_id, op, value, changes) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            ((t, k1, k2, k3, commit_id, op, v, c) for t, k1, k2, k3, op, v, c in batch.log))
+            "INSERT INTO entity_log (table_id, k1, k2, commit_id, op, value, changes) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            ((t, k1, k2, commit_id, op, v, c) for t, k1, k2, op, v, c in batch.log))
         if group_id is not None:
             group_id = self._join_group(cur, commit_id, group_id)
-        cut_before = _cut_links(cur) if batch.tag_links else set()
         resolver = Resolver(cur, seq, strict=not batch.restores)
         resolver.add_commits([commit_id])
         resolver.run()
-        if batch.tag_links:
-            _check_no_loop_closed(cur, set(batch.tag_links), cut_before)
         return Commit(commit_id, group_id, source, timestamp, 1, author)
 
     @staticmethod
@@ -340,32 +343,6 @@ class Writer:
             return {}
         with plain_transaction(self.conn) as cur:
             return take_content_ids(cur, hashes)
-
-
-def _cut_links(cur) -> set[tuple[int, int]]:
-    """The (tag, parent) links hidden because they close a loop."""
-    return set(cur.execute("SELECT id, owner_id FROM hidden_links WHERE table_id = ? AND owner_table = ?",
-                           (TAGS, TAGS)).fetchall())
-
-
-def _check_no_loop_closed(cur, added: set, cut_before: set) -> None:
-    """Refuse the commit if a link it adds closes a loop. `_check_tag_loops` sees only the shown links: a
-    hidden one can come back in this commit, and the resolver then cuts the added link or another one."""
-    cut = _cut_links(cur)
-    for tag, parent in sorted(cut & added):
-        raise WriteError(f"tag {tag}: it would be inside itself, by its parent {parent}")
-    for tag, parent in sorted(cut - cut_before):
-        # the loop goes from `parent` up to `tag`: without the added links, is it still there?
-        seen, todo = {parent}, [parent]
-        while todo and tag not in seen:
-            node = todo.pop()
-            row = cur.execute("SELECT parents FROM tags WHERE id = ? AND deleted = 0", (node,)).fetchone()
-            for up in json.loads(row[0]) if row is not None and row[0] else ():
-                if up not in seen and (node, up) not in added:
-                    seen.add(up)
-                    todo.append(up)
-        if tag not in seen:
-            raise WriteError(f"tag {tag}: it would be inside itself, by its parent {parent}")
 
 
 def _horizon(cur) -> int:
@@ -510,87 +487,71 @@ def _check_not_reserved(table_id: int, row_id) -> None:
 
 # --- building a commit's log rows
 
-_REMOVED = object()   # a tag taken out of a cell
-
-
 class _CommitBuilder:
     """The log rows of one commit, built from its writes and the current tables: `log` holds
-    `(table_id, k1, k2, k3, op, value, changes)`."""
+    `(table_id, k1, k2, op, value, changes)`."""
 
-    def __init__(self, cur, seq: int, source: str):
+    def __init__(self, cur, source: str):
         self.cur = cur
         self.source = source   # of the commit
-        self.seq = seq
         self.log: list[tuple] = []
         self.after: dict[tuple[int, int], dict | None] = {}   # rows this commit writes, None when deleted
         self._stored: dict[tuple[int, int], dict | None] = {}
         self._zones: dict[int, dict | None] = {}     # content id -> its zone, None for a root
         self.created: set[tuple[int, int]] = set()
         self.sent: dict[tuple[int, int], set] = {}   # the fields written on each row
-        self.moved = False      # the commit deletes or restores: what hangs on a row changes with it
         self.restores = False
-        self._memo: dict | None = None   # of `alive_after`, once `after` is final
-        self.tag_links: list[tuple[int, int]] = []   # the (tag, parent) links this commit adds
 
     def build(self, changes: list) -> None:
-        contents, rows, deletes, restores, values = [], [], [], [], []
+        deletes, restores, contents, rows, values = [], [], [], [], []
+        seen = set()
         for w in changes:
-            if isinstance(w, Create) and w.table_id == CONTENTS:
-                contents.append(w)
-            elif isinstance(w, (Create, Update)):
-                rows.append(w)
-            elif isinstance(w, Delete):
-                deletes.append(w)
-            elif isinstance(w, Restore):
-                restores.append(w)
-            elif isinstance(w, (Value, TagRow)):
+            if isinstance(w, (Value, AddTags, RemoveTags)):
                 values.append(w)
-            else:
+                continue
+            if not isinstance(w, (Create, Update, Delete, Restore)):
                 raise WriteError(f"unknown write {w!r}")
-            if isinstance(w, (Create, Update)) and not isinstance(w.fields, dict):
-                raise WriteError(f"{type(w).__name__} {w.id}: expected the fields as a dict, got {w.fields!r}")
-        for w in rows:
-            if w.table_id not in ROW_TABLE_IDS:
-                raise WriteError(f"table {w.table_id} is not written by Update"
-                                 if w.table_id == CONTENTS else
-                                 f"table {w.table_id} is not written by Create / Update")
-            if w.table_id in _NEVER_CHANGED and isinstance(w, Update):
-                raise WriteError(f"{TABLES[w.table_id].table} {w.id}: created or deleted, never changed")
-        written = {(w.table_id, w.id) for w in (*contents, *rows) if _is_int(w.id)}
-        for w in (*deletes, *restores):
-            what = type(w).__name__
             if w.table_id not in ROW_TABLE_IDS and w.table_id != CONTENTS:
-                raise WriteError(f"table {w.table_id} is not written by {what}")
-            _check_id(w.id, f"{TABLES[w.table_id].table} id")
+                raise WriteError(f"table {w.table_id} is not written by {type(w).__name__}")
+            table = TABLES[w.table_id].table
+            _check_id(w.id, f"{table} id")
             _check_not_reserved(w.table_id, w.id)
-            if (w.table_id, w.id) in written:
-                raise WriteError(f"{TABLES[w.table_id].table} {w.id}: written and {what.lower()}d in the same commit")
-        deletes = dict.fromkeys((d.table_id, d.id) for d in deletes)   # in order, each once
-        restores = dict.fromkeys((r.table_id, r.id) for r in restores)
-        for t, i in restores:
-            if (t, i) in deletes:
-                raise WriteError(f"{TABLES[t].table} {i}: deleted and restored in the same commit")
-        self.moved, self.restores = bool(deletes or restores), bool(restores)
-        self._delete(deletes)   # first: nothing may use what is deleted here
-        self._restore(restores)
-        self._contents(contents)
-        self._rows(rows)
-        self._values(values)
+            if (w.table_id, w.id) in seen:
+                raise WriteError(f"{table} {w.id}: changed twice in the same commit")
+            seen.add((w.table_id, w.id))
+            if isinstance(w, Delete):
+                deletes.append((w.table_id, w.id))
+            elif isinstance(w, Restore):
+                restores.append((w.table_id, w.id))
+            elif not isinstance(w.fields, dict):
+                raise WriteError(f"{type(w).__name__} {w.id}: expected the fields as a dict, got {w.fields!r}")
+            elif isinstance(w, Update) and w.table_id in _NEVER_CHANGED:
+                raise WriteError(f"{table} {w.id}: created or deleted, never changed")
+            else:
+                (contents if w.table_id == CONTENTS else rows).append(w)
+        if bool(deletes) + bool(restores) + bool(contents or rows or values) > 1:
+            raise WriteError("a commit holds only deletes, only restores or only writes")
+        self.restores = bool(restores)
+        if deletes:
+            self._delete(deletes)
+        elif restores:
+            self._restore(restores)
+        else:
+            self._contents(contents)
+            self._rows(rows)
+            self._values(values)
 
     # --- contents
 
     def _contents(self, creates: list[Create]) -> None:
         """Log the new contents: a root content is given its hash, a subcontent its zone, which makes
-        its hash. Each is created once; a hash another row holds raises `ContentHashTaken`."""
+        its hash. A hash another row holds raises `ContentHashTaken`."""
         if not creates:
             return
         created: dict[int, dict] = {}
         for w in creates:
-            _check_id(w.id, "content id")
             fields = dict(w.fields)
             _check_fields(CONTENTS, fields, _FIELD_TYPES[CONTENTS])
-            if w.id in created:
-                raise WriteError(f"content {w.id}: created twice in the same commit")
             created[w.id] = fields
         used = _used_ids(self.cur, CONTENTS, created)
         _take_id(self.cur, 'contents', max(created))
@@ -629,7 +590,7 @@ class _CommitBuilder:
         for h, holder in registered(self.cur, list(hashes)).items():
             raise ContentHashTaken(h, holder)
         for content_id in created:
-            self._log(CONTENTS, content_id, 0, 0, OP_CREATE, changes=self.after[(CONTENTS, content_id)])
+            self._log(CONTENTS, content_id, 0, OP_CREATE, changes=self.after[(CONTENTS, content_id)])
         self.cur.executemany(
             "INSERT INTO content_zones (content_id, parent_id, info, x0, y0, x1, y1, polygon) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -691,33 +652,15 @@ class _CommitBuilder:
         return self._stored.get((table_id, row_id))
 
     def alive_after(self, table_id: int, row_id) -> dict | None:
-        """The row after this commit, or None when it is not alive."""
-        key = (table_id, row_id)
-        if key in self.after:
-            return self.after[key]
-        if not self.moved:
-            return self.stored(table_id, row_id)
-        if self._memo is not None and key in self._memo:
-            return self._memo[key]
-        state = self.stored(table_id, row_id)
-        if state is None and self.restores:   # perhaps hidden by an owner that this commit restores
-            fields, alive = logged_objects(self.cur, table_id, [row_id]).get(row_id, (None, False))
-            state = fields if alive else None
-        if state is not None and self._dead_owner(table_id, row_id, state) is not None:
-            state = None
-        if self._memo is not None:
-            self._memo[key] = state
-        return state
+        """The row after this commit of writes, or None when it is not alive."""
+        return self.after.get((table_id, row_id)) or self.stored(table_id, row_id)
 
-    def _dead_owner(self, table_id: int, row_id, state: dict) -> tuple | None:
-        """The first `(field, table, id)` that owns the object and is not alive after this commit."""
-        owners = [(name, target, state[name]) for name, target in _OWNERS.get(table_id, ())]
+    def _owners(self, table_id: int, row_id, state: dict) -> list[tuple]:
+        """`(field, table, id)` of what owns the object."""
         if table_id == CONTENTS:
-            owners = [('parent_id', CONTENTS, (self.zone(row_id) or {}).get('parent_id'))]
-        for name, target, i in owners:
-            if i is not None and self.alive_after(target, i) is None:
-                return name, target, i
-        return None
+            parent = self.zone(row_id)
+            return [] if parent is None else [('parent_id', CONTENTS, parent['parent_id'])]
+        return [(name, target, state[name]) for name, target in _OWNERS.get(table_id, ()) if state[name] is not None]
 
     # --- deletes and restores
 
@@ -734,7 +677,6 @@ class _CommitBuilder:
         """Log each restore, even of an object that is alive: an older delete switched on again does nothing."""
         for table_id, ids in _by_table(keys).items():
             self._check_known(table_id, ids, "restore")
-            self._load(table_id, ids)
             logged = logged_objects(self.cur, table_id, ids)
             for i in ids:
                 fields = logged.get(i, (None, False))[0]
@@ -742,7 +684,28 @@ class _CommitBuilder:
                     raise WriteError(f"{TABLES[table_id].table} {i}: its creation is switched off, switch it on "
                                      "to bring it back")
                 self._log_row(table_id, i, OP_RESTORE)
-                self.after[(table_id, i)] = self.stored(table_id, i) or fields
+                self.after[(table_id, i)] = fields
+        owners = {(table_id, i): self._owners(table_id, i, state) for (table_id, i), state in self.after.items()}
+        for table_id, ids in _by_table((t, i) for found in owners.values() for _name, t, i in found).items():
+            self._load(table_id, dict.fromkeys(ids))
+        shown: dict = {}
+        for (table_id, i), found in owners.items():
+            for name, target, owner in found:
+                if not self._comes_back(target, owner, shown):
+                    raise WriteError(f"{TABLES[table_id].table} {i}: {name} {owner} is not an alive "
+                                     f"{TABLES[target].table} row")
+
+    def _comes_back(self, table_id: int, row_id, shown: dict) -> bool:
+        """Whether the object is alive after this commit of restores. `shown`: the answers so far."""
+        key = (table_id, row_id)
+        if key not in shown:
+            state = self.after.get(key) or self.stored(table_id, row_id)
+            if state is None:   # perhaps hidden by an owner that this commit restores
+                fields, alive = logged_objects(self.cur, table_id, [row_id]).get(row_id, (None, False))
+                state = fields if alive else None
+            shown[key] = state is not None and all(
+                self._comes_back(t, i, shown) for _name, t, i in self._owners(table_id, row_id, state))
+        return shown[key]
 
     def _check_known(self, table_id: int, ids, what: str) -> None:
         """The objects exist, alive or deleted."""
@@ -751,117 +714,61 @@ class _CommitBuilder:
             raise WriteError(f"{TABLES[table_id].table} {min(unknown)} does not exist: nothing to {what}")
 
     def _rows(self, rows: list) -> None:
-        """Log the row writes, and check what the commit leaves."""
-        # one write per row: an update after the create of the same commit joins it
-        merged: dict[tuple[int, int], Any] = {}
-        creates: set[tuple[int, int]] = set()
-        replaced = []   # (key, {field: value}) that a later write of this commit replaces
+        """Log the creates and updates, and check what the commit leaves."""
+        creates, updates = {}, {}
         for w in rows:
-            row_id = w.id
-            _check_id(row_id, f"table {w.table_id} id")
-            key = (w.table_id, row_id)
-            if isinstance(w, Create):
-                if key in merged:
-                    raise WriteError(f"{TABLES[w.table_id].table} {row_id}: created after another "
-                                     "write of the same commit")
-                creates.add(key)
-                _check_required(w.table_id, row_id, {**dict.fromkeys(_REQUIRED.get(w.table_id, ())), **w.fields})
             fields = dict(w.fields)
-            for t, f in ((INSTANCES, 'contents'), (TAGS, 'parents')):   # an empty list, never None
-                if w.table_id == t and (f in fields or isinstance(w, Create)) and fields.get(f) is None:
-                    fields[f] = []
-            for f, v in fields.items():   # as they are read back from the log: lists, not tuples
-                if (w.table_id, f) in ((INSTANCES, 'contents'), (TAGS, 'parents')) and isinstance(v, tuple):
-                    fields[f] = list(v)
+            for t, f in ((INSTANCES, 'contents'), (TAGS, 'parents')):   # a list, as it is read back; never None
+                if w.table_id == t and (f in fields or isinstance(w, Create)):
+                    fields[f] = [] if fields.get(f) is None else fields[f]
+                    if isinstance(fields[f], tuple):
+                        fields[f] = list(fields[f])
             _check_fields(w.table_id, fields, _FIELD_TYPES[w.table_id])
-            before = merged.get(key, {})
-            if key in creates and isinstance(w, Update):
-                for f in _IMMUTABLE.get(w.table_id, ()):
-                    if f in fields and not _same_field(before.get(f), fields[f]):
-                        raise WriteError(f"{TABLES[w.table_id].table} {row_id}: {f} is set once, at creation")
-            lost = {f: before[f] for f, v in fields.items() if f in before and not _same_field(before[f], v)}
-            if lost:
-                replaced.append((key, lost))
-            merged[key] = {**before, **fields}
-
-        for table_id, ids in _by_table(merged).items():
-            self._load(table_id, ids)
-        used = set()   # the ids to create that have a row
-        for table_id, ids in _by_table(creates).items():
-            used.update((table_id, i) for i in _used_ids(self.cur, table_id, ids))
-            _take_id(self.cur, TABLES[table_id].table, max(ids))
-        ordered = sorted(merged.items(), key=lambda kv: ROW_TABLE_IDS.index(kv[0][0]))
-        for (table_id, row_id), fields in ordered:
-            current = self.stored(table_id, row_id)
-            table = TABLES[table_id].table
-            if (table_id, row_id) in creates:
-                if current is not None:
-                    raise WriteError(f"{table} {row_id} already exists")
-                _check_not_reserved(table_id, row_id)
-                if (table_id, row_id) in used:
-                    raise WriteError(f"{table} {row_id} was used before: deleted, or its creation switched off; "
-                                     "a create takes a new id")
-                self._create(table_id, row_id, fields)
-            elif current is None:
-                _check_not_reserved(table_id, row_id)
-                raise WriteError(f"{table} {row_id} is not alive: nothing to update")
+            if isinstance(w, Create):
+                fields = {**dict.fromkeys(_REQUIRED.get(w.table_id, ())), **fields}
+                creates[(w.table_id, w.id)] = fields
             else:
-                self._update(table_id, row_id, current, fields)
-        self._memo = {}
+                updates[(w.table_id, w.id)] = fields
+            _check_required(w.table_id, w.id, fields)
+
+        for table_id, ids in _by_table(creates).items():
+            used = _used_ids(self.cur, table_id, ids)
+            if used:
+                raise WriteError(f"{TABLES[table_id].table} {min(used)} already exists: alive, deleted, or its creation "
+                                 "switched off; a create takes a new id")
+            _take_id(self.cur, TABLES[table_id].table, max(ids))
+        for table_id, ids in _by_table(updates).items():
+            self._load(table_id, ids)
+        for (table_id, row_id), fields in creates.items():
+            self._create(table_id, row_id, fields)
+        for (table_id, row_id), fields in updates.items():
+            self._update(table_id, row_id, fields)
         self._load_references()
         for (table_id, row_id), state in self.after.items():
-            if state is not None:
-                self._check_references(table_id, row_id, state, self.sent.get((table_id, row_id), ()))
-                self._check_row(table_id, row_id, state)
+            self._check_references(table_id, row_id, state, self.sent.get((table_id, row_id), ()))
+        for (table_id, row_id), state in self.after.items():
+            self._check_row(table_id, row_id, state)
         self._check_tag_loops()
-        for key, fields in replaced:
-            self._check_replaced(*key, fields)
-
-    def _check_replaced(self, table_id: int, row_id: int, fields: dict) -> None:
-        """Values that a later write of the same commit replaces must be valid too."""
-        _check_not_reserved(table_id, row_id)
-        for f in _IMMUTABLE.get(table_id, ()):
-            if f in fields:
-                raise WriteError(f"{TABLES[table_id].table} {row_id}: {f} is set once, at creation")
-        _check_required(table_id, row_id, fields)
-        state = {**self.after[(table_id, row_id)], **fields}
-        self._check_references(table_id, row_id, state, fields)
-        if table_id == TAGS and 'parents' in fields:
-            stored = (self.stored(TAGS, row_id) or {}).get('parents') or ()
-            todo, seen = [p for p in state['parents'] or () if p not in stored], set()
-            while todo:
-                up = todo.pop()
-                if up == row_id:
-                    raise WriteError(f"tag {row_id}: it would be inside itself, by its parents")
-                if up not in seen:
-                    seen.add(up)
-                    todo += (self.alive_after(TAGS, up) or {}).get('parents') or ()
 
     def _check_tag_loops(self) -> None:
-        """Refuse a parent link that closes a loop of tags, so that its author is told. The tags had no
-        loop before (the resolver cuts those a flip makes), so only an added link can close one."""
-        for (t, tag), state in self.after.items():
-            if t == TAGS and state is not None:
-                before = () if (t, tag) in self.created else (self.stored(t, tag) or {}).get('parents') or ()
-                self.tag_links += [(tag, p) for p in state['parents'] or () if p not in before]
-
-        def parents(tag):
-            return iter((self.alive_after(TAGS, tag) or {}).get('parents') or ())
-        done: set[int] = set()
-        for start in dict.fromkeys(tag for tag, _p in self.tag_links):
-            if start in done:
+        """Refuse a parent link that closes a loop, so that its author is told. A loop made by a switch or a
+        restore can be there already: a link that was shown stays accepted."""
+        hidden = None   # the links hidden before this commit
+        for (table_id, tag), state in self.after.items():
+            if table_id != TAGS or 'parents' not in self.sent[(table_id, tag)]:
                 continue
-            path, walk = {start: None}, [parents(start)]   # the tags from `start` up, in order
-            while walk:
-                up = next(walk[-1], None)
-                if up is None:
-                    walk.pop()
-                    done.add(path.popitem()[0])
-                elif up in path:
-                    raise WriteError(f"tag {up}: it would be inside itself, by its parents")
-                elif up not in done:
-                    path[up] = None
-                    walk.append(parents(up))
+            before = () if (TAGS, tag) in self.created else self.stored(TAGS, tag)['parents']
+            for parent in state['parents']:
+                seen, todo = {parent}, [parent]
+                while todo:
+                    for up in (self.alive_after(TAGS, todo.pop()) or {}).get('parents') or ():
+                        if up == tag and parent in before and hidden is None:
+                            hidden = hidden_tag_links(self.cur)
+                        if up == tag and (parent not in before or (tag, parent) in hidden):
+                            raise WriteError(f"tag {tag}: it would be inside itself, by its parent {parent}")
+                        if up not in seen:
+                            seen.add(up)
+                            todo.append(up)
 
     def _create(self, table_id: int, row_id: int, fields: dict) -> None:
         self.created.add((table_id, row_id))
@@ -880,32 +787,22 @@ class _CommitBuilder:
         self.after[(table_id, row_id)] = state
         self.sent[(table_id, row_id)] = set(fields)
 
-    def _update(self, table_id: int, row_id: int, current: dict, fields: dict) -> None:
-        # `diff` is what the rules check; every field given is logged, even unchanged
-        diff = {f: v for f, v in fields.items() if not _same_field(current[f], v)}
-        if is_reserved(table_id, row_id):
-            if diff:
-                _check_not_reserved(table_id, row_id)
-            return
-        table = TABLES[table_id].table
-        immutable = _IMMUTABLE.get(table_id, ())
-        for f in immutable:
-            if f in diff:
+    def _update(self, table_id: int, row_id: int, fields: dict) -> None:
+        table, current = TABLES[table_id].table, self.stored(table_id, row_id)
+        if current is None:
+            raise WriteError(f"{table} {row_id} is not alive: nothing to update")
+        for f in _IMMUTABLE.get(table_id, ()):
+            if f in fields:
                 raise WriteError(f"{table} {row_id}: {f} is set once, at creation")
-        _check_required(table_id, row_id, fields)
-        logged = {f: v for f, v in fields.items() if f not in immutable}
-        if not logged:
-            return
-        self._log_row(table_id, row_id, OP_UPDATE, changes=logged)
-        self.after[(table_id, row_id)] = {**current, **logged}
-        self.sent[(table_id, row_id)] = set(logged)
+        if fields:
+            self._log_row(table_id, row_id, OP_UPDATE, changes=fields)
+            self.after[(table_id, row_id)] = {**current, **fields}
+            self.sent[(table_id, row_id)] = set(fields)
 
     def _load_references(self) -> None:
         """Read at once the stored rows that the written ones name."""
         named: dict[int, set] = {}
         for (table_id, _id), state in self.after.items():
-            if state is None:
-                continue
             for (t, name), target in _REFERENCES.items():
                 if t == table_id and state.get(name) is not None:
                     named.setdefault(target, set()).add(state[name])
@@ -917,10 +814,9 @@ class _CommitBuilder:
     def _check_references(self, table_id: int, row_id: int, state: dict, sent) -> None:
         """What the row belongs to is alive, and so is all that its fields `sent` name."""
         what = f"{TABLES[table_id].table} {row_id}"
-        dead = self._dead_owner(table_id, row_id, state)
-        if dead is not None:
-            name, target, i = dead
-            raise WriteError(f"{what}: {name} {i} is not an alive {TABLES[target].table} row")
+        for name, target, i in self._owners(table_id, row_id, state):
+            if self.alive_after(target, i) is None:
+                raise WriteError(f"{what}: {name} {i} is not an alive {TABLES[target].table} row")
         for t, name in _SOFT_REFERENCES:
             target = _REFERENCES[(t, name)]
             if t == table_id and name in sent and state[name] is not None \
@@ -962,24 +858,21 @@ class _CommitBuilder:
                 raise WriteError(f"file {row_id}: content {state['content_id']} is a subcontent: a "
                                  "file holds a root content")
             folder = self.alive_after(FOLDERS, state['folder_id'])
-            if folder is not None and self._is_local(folder['source_id']):
+            if self._is_local(folder['source_id']):
                 _check_name('file', row_id, state['name'])
 
     def _is_local(self, source_id) -> bool:
         """Whether a file source is a disk folder, whose names must be valid in a path."""
-        source = self.alive_after(FILE_SOURCES, source_id)
-        return source is not None and source['dtype'] == 'local'
+        return self.alive_after(FILE_SOURCES, source_id)['dtype'] == 'local'
 
     # --- values
 
     def _values(self, values: list) -> None:
-        """Log the value writes, applied in the order given. Each one must be valid, even when a later one
-        replaces it. A write on a row this commit deletes is refused."""
+        """Log one row per cell: the whole cell is set, tags are added, or tags are removed."""
         by_property: dict[int, list] = {}
         for v in values:
-            pid = v.property_id
-            _check_id(pid, "property id")
-            by_property.setdefault(pid, []).append(v)
+            _check_id(v.property_id, "property id")
+            by_property.setdefault(v.property_id, []).append(v)
         for pid, writes in by_property.items():
             prop = self.alive_after(PROPERTIES, pid)
             if prop is None:
@@ -988,98 +881,28 @@ class _CommitBuilder:
                 raise WriteError(f"property {pid}: only commits of source {prop['writer']!r} write its values, "
                                  f"not {self.source!r}")
             dtype, mode = prop['dtype'], prop['mode']
-            row_table = CONTENTS if mode == MODE_CONTENT else INSTANCES
             table_id = value_table_id(mode, dtype)
-            # cells: row -> value to store; edits: row -> {tag: weight, or _REMOVED}, for the rows without a whole-cell write
-            cells, edits, used_tags = {}, {}, set()
+            row_ids, used_tags = set(), set()
             for v in writes:
-                row_id = v.row_id
-                _check_id(row_id, "row id")
-                if isinstance(v, TagRow):
-                    if dtype not in codec.ROW_DTYPES:
-                        raise WriteError(f"property {pid}: a tag row edit needs a multi_tags or "
-                                         "weighted_multi_tags property")
-                    tag_id = codec.encode_tag_id(v.tag_id, dtype)
-                    if type(v.add) is not bool:
-                        raise WriteError(f"property {pid}: a tag row adds (True) or removes (False), got {v.add!r}")
-                    weight = v.weight
-                    if v.add and dtype == codec.WEIGHTED_MULTI_TAGS:
-                        weight = codec.encode_weight(weight)
-                    elif weight is not None:
-                        raise WriteError(f"property {pid}: only an add to weighted tags takes a weight")
-                    used_tags.add(tag_id)
-                    if row_id not in cells:
-                        edits.setdefault(row_id, {})[tag_id] = weight if v.add else _REMOVED
-                    elif v.add:
-                        cells[row_id][tag_id] = weight
-                    else:
-                        cells[row_id].pop(tag_id, None)
-                else:
-                    edits.pop(row_id, None)
-                    cells[row_id], tags = _encode_cell(dtype, v.value)
-                    used_tags.update(tags)
-            row_ids = [*cells, *sorted(edits)]
-            self._check_rows_alive(row_table, row_ids)
+                _check_id(v.row_id, "row id")
+                if v.row_id in row_ids:
+                    raise WriteError(f"property {pid}: the cell of row {v.row_id} is changed twice in the same commit")
+                row_ids.add(v.row_id)
+                op, value, tags = _encode_change(pid, dtype, v)
+                used_tags.update(tags)
+                if op is not None:
+                    self._log(table_id, pid, v.row_id, op, value=value)
+            self._check_rows_alive(CONTENTS if mode == MODE_CONTENT else INSTANCES, row_ids)
             self._check_tags(pid, prop, used_tags)
-            if is_reserved(PROPERTIES, pid):
-                self._load(CONTENTS, row_ids)   # for their zones
-                for r in row_ids:
-                    if self.zone(r) is not None:
-                        raise WriteError(f"property {pid}: {prop['name']!r} is of a whole file, content {r} "
-                                         "is a subcontent")
-            for row_id, tags in sorted(edits.items()):
-                for tag_id in sorted(tags):
-                    if tags[tag_id] is _REMOVED:
-                        self._log(table_id, pid, row_id, tag_id, OP_DELETE)
-                    else:
-                        self._log(table_id, pid, row_id, tag_id, OP_CREATE, value=tags[tag_id])
-            if dtype in codec.ROW_DTYPES:
-                self._tag_cells(pid, cells, table_id)
-            else:
-                self._scalar_cells(pid, cells, table_id)
 
-    def _check_rows_alive(self, table_id: int, row_ids: list) -> None:
-        if self.moved:   # an owner of theirs may go or come back: read them with it
-            self._load(table_id, row_ids)
-        unknown = []
-        for r in row_ids:
-            key = (table_id, r)
-            if key in self.after or key in self._stored:
-                if self.alive_after(table_id, r) is None:
-                    raise WriteError(f"{TABLES[table_id].table} {r} is not alive: it holds no values")
-            else:
-                unknown.append(r)
-        if not unknown:
-            return
+    def _check_rows_alive(self, table_id: int, row_ids: set) -> None:
+        unknown = [r for r in row_ids if (table_id, r) not in self.after]
         found = {row[0] for row in self.cur.execute(
             f"SELECT id FROM {TABLES[table_id].table} WHERE deleted = 0 "
-            "AND id IN (SELECT value FROM json_each(?))", (json.dumps(unknown),))}
+            "AND id IN (SELECT value FROM json_each(?))", (json.dumps(unknown),))} if unknown else ()
         missing = [r for r in unknown if r not in found]
         if missing:
             raise WriteError(f"{TABLES[table_id].table} {missing[:5]} not alive: they hold no values")
-
-    def _scalar_cells(self, pid: int, cells: dict, table_id: int) -> None:
-        # logged even when the cell already holds the value: the write holds when an older one is switched off
-        for row_id, value in cells.items():
-            if value is None:
-                self._log(table_id, pid, row_id, 0, OP_DELETE)
-            else:
-                self._log(table_id, pid, row_id, 0, OP_CREATE, value=value)
-
-    def _tag_cells(self, pid: int, cells: dict, table_id: int) -> None:
-        """Whole cells of tags, `{tag id: weight}`."""
-        self._log_sets(pid, table_id, cells)
-        for row_id, tags in cells.items():
-            for tag_id in sorted(tags):
-                self._log(table_id, pid, row_id, tag_id, OP_CREATE, value=tags[tag_id])
-
-    def _log_sets(self, pid: int, table_id: int, row_ids) -> None:
-        """Log that these whole cells are set: the resolver ignores what older commits did to them. A cell that
-        no commit wrote yet needs none."""
-        for (row_id,) in self.cur.execute(
-                "SELECT value FROM json_each(?) j WHERE EXISTS (SELECT 1 FROM entity_log e "
-                "WHERE e.table_id = ? AND e.k1 = ? AND e.k2 = j.value)", (json.dumps(list(row_ids)), table_id, pid)):
-            self._log(table_id, pid, row_id, 0, OP_SET)
 
     def _check_tags(self, pid: int, prop: dict, tag_ids: set) -> None:
         """Every tag must be alive and in the property's tag list."""
@@ -1095,10 +918,10 @@ class _CommitBuilder:
     # --- log rows
 
     def _log_row(self, table_id, row_id, op, changes=None) -> None:
-        self._log(table_id, row_id, 0, 0, op, changes=changes)
+        self._log(table_id, row_id, 0, op, changes=changes)
 
-    def _log(self, table_id, k1, k2, k3, op, value=None, changes=None) -> None:
-        self.log.append((table_id, k1, k2, k3, op, value, None if changes is None else codec.dump_json(changes)))
+    def _log(self, table_id, k1, k2, op, value=None, changes=None) -> None:
+        self.log.append((table_id, k1, k2, op, value, None if changes is None else codec.dump_json(changes)))
 
 
 def _is_int(value) -> bool:
@@ -1111,6 +934,22 @@ def _check_id(value, what: str) -> None:
         raise WriteError(f"{what}: expected an id (integer, 1 or more), got {value!r}")
     if value > MAX_ID:
         raise WriteError(f"{what}: id {value} is above the largest id {MAX_ID}")
+
+
+def _encode_change(pid: int, dtype: str, change) -> tuple:
+    """`(op, value, tags)` of the log row of a cell, and the tags it uses. No op when it adds or removes no tag."""
+    if isinstance(change, Value):
+        value, tags = _encode_cell(dtype, change.value)
+        if dtype in codec.ROW_DTYPES:
+            value = codec.dump_tags(tags) if tags else None
+        return (OP_DELETE if value is None else OP_CREATE), value, tags
+    if dtype not in codec.ROW_DTYPES:
+        raise WriteError(f"property {pid}: only a multi_tags or weighted_multi_tags cell takes tags added or removed")
+    if change.tags is None:
+        raise WriteError(f"property {pid}: expected the tags to add or remove, got None")
+    add = isinstance(change, AddTags)
+    tags, _used = _encode_cell(dtype if add else codec.MULTI_TAGS, change.tags)
+    return (OP_ADD if add else OP_REMOVE) if tags else None, codec.dump_tags(tags), tags
 
 
 def _encode_cell(dtype: str, value) -> tuple:
@@ -1137,12 +976,6 @@ def _encode_cell(dtype: str, value) -> tuple:
     if dtype == codec.TAG:
         return stored, (stored,)
     return stored, codec.zone_tags(json.loads(stored)) if dtype == codec.ZONES else ()
-
-
-def _same_field(a, b) -> bool:
-    if isinstance(a, (list, dict)) or isinstance(b, (list, dict)):
-        return a == b
-    return type(a) is type(b) and a == b
 
 
 def _check_contents(table: str, name: str, value) -> None:

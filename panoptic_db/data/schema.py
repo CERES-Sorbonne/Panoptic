@@ -13,7 +13,7 @@ from panoptic_db.sqlite import (
     UserVersion, open_conn,
 )
 
-LAYOUT_VERSION = 11
+LAYOUT_VERSION = 12
 MIN_SQLITE_VERSION = (3, 37, 0)
 
 # Set once, at creation, in this order: a WAL file cannot change its page size.
@@ -152,12 +152,11 @@ CREATE TABLE tags (
 CREATE INDEX tags_list ON tags(list_id) WHERE deleted = 0;
 CREATE INDEX tags_seq ON tags(sequence);
 CREATE INDEX tags_dead ON tags(deleted) WHERE deleted = 1;
--- Links left out of the tables though the log has them: their owner is not shown, or the tag parent
--- would close a loop. A row is resolved again when its owner comes back. Not logged.
+-- Links left out of the tables though the log has them, as their owner is not shown. A row is resolved again when its owner comes back. Not logged.
 CREATE TABLE hidden_links (
-  owner_table INTEGER NOT NULL,       -- table id of the owner: folder, source, content or parent tag
+  owner_table INTEGER NOT NULL,       -- table id of the owner: folder, source or content
   owner_id    INTEGER NOT NULL,
-  table_id    INTEGER NOT NULL,       -- table id of the row: instance, file, folder or tag
+  table_id    INTEGER NOT NULL,       -- table id of the row: instance, file or folder
   id          INTEGER NOT NULL,
   PRIMARY KEY (owner_table, owner_id, table_id, id)
 ) STRICT, WITHOUT ROWID;
@@ -176,17 +175,16 @@ CREATE TABLE commits (
 -- One row per row a commit touched. All the tables above and below that hold data are the result of
 -- the active commits of this log, but for content_zones.
 CREATE TABLE entity_log (
-  table_id  INTEGER NOT NULL,         -- table_ids.TABLES, which gives the meaning of k1, k2, k3
+  table_id  INTEGER NOT NULL,         -- table_ids.TABLES, which gives the meaning of k1, k2
   k1        INTEGER NOT NULL,
   k2        INTEGER NOT NULL DEFAULT 0,   -- 0: not part of this key
-  k3        INTEGER NOT NULL DEFAULT 0,   -- the tag id in the *_tag_values tables (0 for op 4), else 0
   commit_id INTEGER NOT NULL,         -- → commits.id
-  op        INTEGER NOT NULL,         -- 1 create, 2 update, 3 delete, 4 the whole cell of tags is set,
-                                      -- 5 restore
-  value     ANY,                      -- *_values: the value. *_tag_values: the weight. Else NULL
+  op        INTEGER NOT NULL,         -- 1 create or set, 2 update, 3 delete or clear, 4 add tags, 5 restore,
+                                      -- 6 remove tags
+  value     ANY,                      -- *_values: the value. *_tag_values: the tags, as JSON. Else NULL
   changes   TEXT,                     -- other tables: JSON object of the fields set. For a delete,
                                       -- NULL, or the last state once compacted
-  PRIMARY KEY (table_id, k1, k2, k3, commit_id)
+  PRIMARY KEY (table_id, k1, k2, commit_id)
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX entity_log_commit ON entity_log(commit_id);
 
@@ -292,8 +290,8 @@ def _create_system_rows(conn: sqlite3.Connection) -> None:
 def _log_create(conn: sqlite3.Connection, table_id: int, row_id: int, fields: dict) -> None:
     changes = {f: fields[f] for f in table_ids.TABLES[table_id].fields}
     conn.execute(
-        "INSERT INTO entity_log (table_id, k1, k2, k3, commit_id, op, value, changes) "
-        "VALUES (?, ?, 0, 0, 0, ?, NULL, ?)",
+        "INSERT INTO entity_log (table_id, k1, k2, commit_id, op, value, changes) "
+        "VALUES (?, ?, 0, 0, ?, NULL, ?)",
         (table_id, row_id, table_ids.OP_CREATE, codec.dump_json(changes)))
 
 
@@ -374,8 +372,8 @@ def _create(conn: sqlite3.Connection) -> None:
     """Create the tables in a new file, in one transaction: a crash leaves an empty file.
 
     A file another process made meanwhile is left as it is."""
-    conn.execute("BEGIN IMMEDIATE")
     try:
+        conn.execute("BEGIN IMMEDIATE")
         version, has_tables = _layout_state(conn)
         if version == 0 and not has_tables:
             # not executescript: it commits the open transaction first
@@ -420,8 +418,8 @@ def plain_transaction(conn: sqlite3.Connection):
     if conn.in_transaction:
         raise RuntimeError("a transaction is already open on this connection")
     cur = conn.cursor()
-    cur.execute("BEGIN IMMEDIATE")
     try:
+        cur.execute("BEGIN IMMEDIATE")   # inside: interrupted, it can leave the transaction open
         yield cur
         conn.execute("COMMIT")
     except BaseException:
@@ -448,8 +446,8 @@ def read_transaction(conn: sqlite3.Connection):
     if conn.in_transaction:
         raise RuntimeError("read_transaction: a transaction is already open on this connection")
     cur = conn.cursor()
-    cur.execute("BEGIN")
     try:
+        cur.execute("BEGIN")   # inside, as in `plain_transaction`
         # the snapshot is taken at the first read, not at BEGIN
         seq = cur.execute("SELECT id FROM sequence").fetchall()[0][0]
         yield cur, seq

@@ -181,7 +181,7 @@ def test_undone_create_leaves_a_dead_row(db):
     i = c.new_ids[(INSTANCES, -1)]
     db.undo()
     assert base(db, 'instances', i)[0] == 1
-    with pytest.raises(WriteError, match='was used before'):
+    with pytest.raises(WriteError, match='already exists'):
         db.commit(Create(INSTANCES, i, {'contents': [1]}))
     db.redo()
     assert base(db, 'instances', i)[0] == 0
@@ -228,7 +228,7 @@ def test_tags_of_a_dead_list_keep_their_rows(db):
 # deletes in `changes_since`
 
 def test_delta_returns_dead_rows(db):
-    """Each delete comes as `(table_id, k1, k2, k3, sequence)`, with the sequence of its write."""
+    """Each delete comes as `(table_id, k1, k2, sequence)`, with the sequence of its write."""
     _c, folder, _f = new_folder(db)
     db.set_num(5, instance=2)
     db.set_tags([db.A1, db.A2], instance=2)
@@ -438,8 +438,8 @@ def test_strict_resolver_refuses_a_revive(db):
         with write_transaction(db.conn) as (cur, seq):
             cid = cur.execute("INSERT INTO commits (group_id, source, timestamp, active, "
                               "author) VALUES (NULL, 'x', 0, 1, 'u1') RETURNING id").fetchone()[0]
-            cur.execute("INSERT INTO entity_log (table_id, k1, k2, k3, commit_id, op, value, changes) "
-                        "VALUES (?, 3, 0, 0, ?, 1, NULL, ?)",
+            cur.execute("INSERT INTO entity_log (table_id, k1, k2, commit_id, op, value, changes) "
+                        "VALUES (?, 3, 0, ?, 1, NULL, ?)",
                         (INSTANCES, cid, json.dumps({'contents': [3]})))
             r = Resolver(cur, seq)
             r.add_commits([cid])

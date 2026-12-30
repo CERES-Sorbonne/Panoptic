@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from panoptic_db import sqlite
 from panoptic_db.data import schema, table_ids
 from panoptic_db.data.schema import (
     DamagedFileError, LayoutVersionError, SQLiteVersionError, open_data_db, read_transaction,
@@ -149,7 +150,7 @@ def test_strict_refuses_wrong_types_and_any_keeps_them(conn):
 
 def test_entity_log_key_defaults(conn):
     conn.execute("INSERT INTO entity_log (table_id, k1, commit_id, op) VALUES (20, 5, 0, 1)")
-    assert conn.execute("SELECT k2, k3, value, changes FROM entity_log WHERE k1 = 5").fetchone() == (0, 0, None, None)
+    assert conn.execute("SELECT k2, value, changes FROM entity_log WHERE k1 = 5").fetchone() == (0, None, None)
 
 
 # columns allowed to be missing from the logged fields
@@ -184,7 +185,7 @@ def test_logged_fields_per_spec():
     assert t[table_ids.FOLDERS].fields == ('source_id', 'parent', 'name')
     assert t[table_ids.FILE_SOURCES].fields == ('dtype', 'name', 'root_url')
     assert {i for i, x in t.items() if x.log is table_ids.LogKind.VALUE} == {1, 2}
-    assert {i for i, x in t.items() if x.log is table_ids.LogKind.TAG_ROW} == {4, 5}
+    assert {i for i, x in t.items() if x.log is table_ids.LogKind.TAGS} == {4, 5}
     assert t[table_ids.CONTENTS].log is table_ids.LogKind.CHANGES
     assert t[table_ids.CONTENTS].fields == ('kind', 'hash')
 
@@ -219,11 +220,11 @@ def test_system_rows_created_with_the_file(conn):
 
 
 def test_system_rows_logged_under_commit_0(conn):
-    log = conn.execute("SELECT table_id, k1, k2, k3, commit_id, op, value, changes "
+    log = conn.execute("SELECT table_id, k1, k2, commit_id, op, value, changes "
                        "FROM entity_log").fetchall()
     assert len(log) == len(table_ids.SYSTEM_PROPERTY_ROWS)
-    assert all(r[2:7] == (0, 0, 0, 1, None) for r in log)
-    rows = {(r[0], r[1]): json.loads(r[7]) for r in log}
+    assert all(r[2:6] == (0, 0, 1, None) for r in log)
+    rows = {(r[0], r[1]): json.loads(r[6]) for r in log}
     for pid, dtype, mode, name, writer, list_id, group in conn.execute(
             "SELECT id, dtype, mode, name, writer, tag_list_id, property_group_id "
             "FROM properties"):
@@ -261,7 +262,7 @@ def test_file_and_connection_settings(conn, db_path):
 
     assert pragma(conn, 'page_size') == 8192
     assert pragma(conn, 'journal_mode') == 'wal'
-    assert pragma(conn, 'user_version') == 11
+    assert pragma(conn, 'user_version') == 12
     assert pragma(conn, 'synchronous') == 1   # NORMAL
     assert pragma(conn, 'wal_autocheckpoint') == 8192
     assert pragma(conn, 'busy_timeout') == 30000
@@ -275,7 +276,7 @@ def test_file_and_connection_settings(conn, db_path):
     plain = sqlite3.connect(db_path)
     assert pragma(plain, 'page_size') == 8192
     assert pragma(plain, 'journal_mode') == 'wal'
-    assert pragma(plain, 'user_version') == 11
+    assert pragma(plain, 'user_version') == 12
     plain.close()
 
 
@@ -322,7 +323,7 @@ def test_empty_file_without_create(tmp_path):
         assert (e.value.found, e.value.has_tables) == (0, False)
     assert path.stat().st_size == 0
     c = open_data_db(path)  # an empty file is a new file
-    assert c.execute("PRAGMA user_version").fetchone() == (11,)
+    assert c.execute("PRAGMA user_version").fetchone() == (12,)
     assert c.execute("PRAGMA page_size").fetchone() == (8192,)
     c.close()
 
@@ -431,6 +432,46 @@ def test_write_transaction_takes_one_sequence(conn):
     assert seqs == [2, 3, 4]  # sequence 1: the system rows
     assert conn.execute("SELECT id FROM sequence").fetchone() == (4,)
     assert conn.execute("SELECT sequence FROM tags ORDER BY id").fetchall() == [(2,), (3,), (4,)]
+
+
+@pytest.mark.parametrize('transaction', [write_transaction, sqlite.write_transaction])
+def test_an_interrupted_begin_leaves_no_transaction_open(conn, transaction):
+    interrupted = 0
+    for steps in range(1, 12):
+        left = [steps]
+
+        def stop():
+            left[0] -= 1
+            return left[0] == 0
+        conn.set_progress_handler(stop, 1)
+        try:
+            with transaction(conn):
+                pass
+        except sqlite3.OperationalError:
+            interrupted += 1
+        conn.set_progress_handler(None, 1)
+        assert not conn.in_transaction
+    assert interrupted
+
+
+def test_an_interrupted_read_leaves_no_transaction_open(conn):
+    conn.set_progress_handler(lambda: 1, 1)   # stops the BEGIN
+    try:
+        with pytest.raises(sqlite3.OperationalError):
+            with read_transaction(conn):
+                pass
+    finally:
+        conn.set_progress_handler(None, 1)
+    with write_transaction(conn):
+        pass
+
+
+def test_a_nested_shared_transaction_is_refused_and_leaves_the_first_one(conn):
+    with sqlite.write_transaction(conn):
+        with pytest.raises(RuntimeError, match='already open'):
+            with sqlite.write_transaction(conn):
+                pass
+        assert conn.in_transaction
 
 
 def test_write_transaction_rolls_back(conn):

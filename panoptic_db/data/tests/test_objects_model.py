@@ -202,6 +202,11 @@ class Bad(Exception):
 
 def validate(m, chs, source):
     """The contract, read naively: raises Bad when the commit must be refused."""
+    if len({c[0] if c[0] in ('delete', 'restore') else 'write' for c in chs}) > 1:
+        raise Bad('two kinds')
+    named = [(c[0] == 'value', *c[1:3]) for c in chs]
+    if len(set(named)) < len(named):
+        raise Bad('changed twice')
     before, al0, cut0 = m.view()
     o0, _ = m.raw()
     held0 = m.held
@@ -213,33 +218,20 @@ def validate(m, chs, source):
     created = [c[1:3] for c in chs if c[0] == 'create']
     dele = [c[1:3] for c in chs if c[0] == 'delete']
     upd = [c[1:3] for c in chs if c[0] == 'update']
-    if len(set(created)) < len(created):
-        raise Bad('two creates')
-    first = {}
     for c in chs:
-        if c[0] in ('create', 'update'):
-            first.setdefault(c[1:3], c[0])
         if c[0] == 'create' and c[2] in (c[3].get('parents') or ()):
             raise Bad('own parent')
-    if any((first[k] != 'create' for k in created)):
-        raise Bad('update before create')
     for k in created:
         if k in known:
             raise Bad('id used')
-        if k in dele:
-            raise Bad('created and deleted')
     for k in upd:
-        if k in dele:
-            raise Bad('upd+del')
-        if k not in al0 and k not in created:
+        if k not in al0:
             raise Bad('update of dead')
     for k in dele:
         if k not in known:
             raise Bad('delete unknown')
     rest = [c[1:3] for c in chs if c[0] == 'restore']
     for k in rest:
-        if k in dele or k in upd or k in created:
-            raise Bad('restored and written')
         if k not in known:
             raise Bad('restore unknown')
         if k not in held0:
@@ -313,7 +305,6 @@ def validate(m, chs, source):
         return {(i, p) for t, i in aa if t == TAGS for p in oo[TAGS, i].get('parents') or () if (TAGS, p) in aa}
     shown0 = {(i, p) for t, i in al0 if t == TAGS for p in o0[TAGS, i].get('parents') or ()} - cut0
     added = {(c[2], p) for c in chs if c[0] in ('create', 'update') and c[1] == TAGS for p in c[3].get('parents') or ()} - shown0
-    added |= {(i, p) for t, i in rest if t == TAGS and (t, i) not in al0 for p in held[t, i].get('parents') or ()}
     L = links(o, al)
     up = collections.defaultdict(set)
     for a, b in L:
@@ -331,9 +322,8 @@ def validate(m, chs, source):
             sn.add(x)
             todo += up[x]
         return False
-    may = any((l in L and reach(l[1], l[0]) for l in added))
-    must = bool(added & cut)
-    return (may, must)
+    if any(l in L and reach(l[1], l[0]) for l in added):
+        raise Bad('a loop of tags')
 
 
 def run(folder, monkeypatch, seed, steps):
@@ -497,17 +487,17 @@ def run(folder, monkeypatch, seed, steps):
                 chs = []
                 for _ in range(rng.choice([1, 1, 1, 2, 3, 4, 6])):
                     chs.append(change(al, o, chs))
-                sn = set()
-                chs = [c for c in chs if c[0] != 'update' or not (c[1:3] in sn or sn.add(c[1:3]))]
-                sn = set()
-                chs = [c for c in chs if c[0] != 'value' or not (c[1:3] in sn or sn.add(c[1:3]))]
+                if rng.random() < 0.95:   # else perhaps several kinds, or an object twice: refused
+                    kind_of = lambda c: c[0] if c[0] in ('delete', 'restore') else 'write'
+                    first = kind_of(chs[0])
+                    chs = list({(c[0] == 'value', *c[1:3]): c for c in reversed(chs) if kind_of(c) == first}.values())
+                    rng.shuffle(chs)
                 src = rng.choice(['ui', 'ui', 'w'])
                 try:
-                    may, must = validate(m, chs, src)
+                    validate(m, chs, src)
                     bad = None
                 except Bad as e:
                     bad = str(e)
-                    may = must = False
                 e = [eng(c) for c in chs]
                 g = None
                 if rng.random() < 0.2:
@@ -528,23 +518,23 @@ def run(folder, monkeypatch, seed, steps):
                         ids[c[1]].append(c[2])
                 if bad and (not ref):
                     raise AssertionError(('ACCEPTED', bad, chs))
-                if ref and (not bad) and (not (may and 'inside itself' in res[0][1])):
+                if ref and not bad:
                     raise AssertionError(('REFUSED', res[0][1], chs))
-                if must and (not ref):
-                    raise AssertionError(('LOOP ACCEPTED', chs))
                 if res[0] is None:
                     assert m.view(chs)[0] == view
                 elif not ref:
                     m.commits[res[0]] = [1, chs]
             elif kind == 'flip':
-                c = [i for i in m.commits if i > base]
+                # a commit left with nothing is gone from the compacted file
+                there = {i for i, in d.conn.execute('select id from commits')}
+                c = [i for i in m.commits if i > base and i in there]
                 if c:
                     i = rng.choice(c[-12:] if rng.random() < 0.6 else c)
                     on = not m.commits[i][0]
                     a = sorted((x.id for x in wr[rng.random() < 0.5].set_commit_active(i, on)))
                     b = sorted((x.id for x in twin.writer.set_commit_active(i, on)))
-                    assert a == b, (a, b)
-                    for x in a:
+                    assert a == [x for x in b if x in there], (a, b)
+                    for x in b:
                         m.commits[x][0] = on
             elif kind == 'compact':
                 c = [i for i in m.commits if i > base]

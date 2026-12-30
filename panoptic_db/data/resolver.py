@@ -6,13 +6,14 @@ instance link to something absent is left out and kept in `hidden_links`, to com
 """
 import json
 from itertools import chain, groupby
+from operator import itemgetter
 
 from panoptic_db.data import codec
 from panoptic_db.data.errors import WriteError
 from panoptic_db.data.table_ids import (
     KIND_IMAGE, FILES, FILE_SOURCES, FOLDERS, CONTENTS, CONTENT_TAG_VALUES, CONTENT_VALUES,
     INSTANCES, INSTANCE_TAG_VALUES, INSTANCE_VALUES, LogKind, MODE_CONTENT, MODE_INSTANCE, OP_CREATE, OP_DELETE,
-    OP_SET, OP_UPDATE, PROPERTIES, PROPERTY_GROUPS, TABLES, TAGS, TAG_LISTS, TABLE_MODE, TAG_TABLE_IDS,
+    OP_ADD, OP_UPDATE, PROPERTIES, PROPERTY_GROUPS, TABLES, TAGS, TAG_LISTS, TABLE_MODE, TAG_TABLE_IDS,
     TableInfo, value_table_id,
 )
 
@@ -29,12 +30,12 @@ PROPERTY_ROW_TABLES = (INSTANCE_VALUES, CONTENT_VALUES, INSTANCE_TAG_VALUES, CON
 ROW_OWNER = {INSTANCE_VALUES: INSTANCES, INSTANCE_TAG_VALUES: INSTANCES,
              CONTENT_VALUES: CONTENTS, CONTENT_TAG_VALUES: CONTENTS}
 
-# What a pass resolves: objects, cells, and tags of cells. k3 = 0 in a table of tags is the whole cell (`OP_SET`).
+# What a pass resolves: objects and cells.
 PENDING_TABLE = 'temp.resolve_pending'
 _PENDING_DDL = (
     "CREATE TEMP TABLE IF NOT EXISTS resolve_pending ("
-    "table_id INTEGER NOT NULL, k1 INTEGER NOT NULL, k2 INTEGER NOT NULL, k3 INTEGER NOT NULL, "
-    "PRIMARY KEY (table_id, k1, k2, k3)) WITHOUT ROWID"
+    "table_id INTEGER NOT NULL, k1 INTEGER NOT NULL, k2 INTEGER NOT NULL, "
+    "PRIMARY KEY (table_id, k1, k2)) WITHOUT ROWID"
 )
 
 # Owners that come back are at least 1/_RANGE_SHARE of their table, and _RANGE_MIN rows: the log
@@ -55,23 +56,32 @@ JSON_FIELDS = {(TAGS, 'parents'), (INSTANCES, 'contents')}
 def fold(info: TableInfo, rows):
     """Fold the active log rows `(op, value, changes)` of one entity, in commit id order.
 
-    Returns None when it is not alive, else its value, `(weight,)` for a tag row, or a dict of
-    its fields.
+    Returns None when it is not alive or empty, else its value, the `{tag: weight}` of a multi-tag cell, or a
+    dict of its fields.
     """
     if info.log is LogKind.CHANGES:
         fields, alive = fold_object(info, rows)
         return fields if alive else None
+    if info.log is LogKind.TAGS:
+        tags = {}
+        for op, value, _changes in rows:
+            tags = fold_tags(tags, op, codec.load_tags(value))
+        return tags or None
     state = None
-    for op, value, _changes in rows:
-        state = fold_cell(info, op, value)
+    for op, value, _changes in rows:   # the last one decides
+        state = None if op == OP_DELETE else value
     return state
 
 
-def fold_cell(info: TableInfo, op, value):
-    """The state of a cell, or of a tag of a cell, after a log row: the last one decides."""
+def fold_tags(tags: dict, op, given: dict) -> dict:
+    """The tags of a cell after a log row that names the tags `given`."""
+    if op == OP_CREATE:
+        return given
     if op == OP_DELETE:
-        return None
-    return value if info.log is LogKind.VALUE else (value,)
+        return {}
+    if op == OP_ADD:
+        return {**tags, **given}
+    return {t: w for t, w in tags.items() if t not in given}
 
 
 def fold_object(info: TableInfo, rows) -> tuple:
@@ -93,7 +103,7 @@ def logged_objects(cur, table_id: int, ids) -> dict[int, tuple]:
     info, out = TABLES[table_id], {}
     rows = cur.execute(
         "SELECT e.k1, e.op, e.value, e.changes FROM json_each(?) j CROSS JOIN entity_log e ON e.table_id = ? "
-        "AND e.k1 = j.value AND e.k2 = 0 AND e.k3 = 0 CROSS JOIN commits c ON c.id = e.commit_id "
+        "AND e.k1 = j.value AND e.k2 = 0 CROSS JOIN commits c ON c.id = e.commit_id "
         "WHERE c.active = 1 ORDER BY e.k1, e.commit_id", (json.dumps(sorted(ids)), table_id))
     for i, group in groupby(rows, key=lambda r: r[0]):
         fields, alive = fold_object(info, [r[1:] for r in group])
@@ -114,7 +124,7 @@ def value_columns(info: TableInfo) -> tuple[str, ...]:
     not one: it is its `instance_contents` rows."""
     if info.log is LogKind.VALUE:
         return ('value',)
-    if info.log is LogKind.TAG_ROW:
+    if info.log is LogKind.TAGS:
         return ('weight',)
     if info.id == INSTANCES:
         return ()
@@ -140,7 +150,7 @@ def instance_lists(cur, ids) -> dict[int, list]:
 
 
 def read_stored(cur, info: TableInfo, where: str, params) -> dict:
-    """`{(k1, k2, k3): stored tuple}` of the alive rows matching `where` (on alias r)."""
+    """`{(k1, k2, tag or 0): stored tuple}` of the alive rows matching `where` (on alias r)."""
     cols = ''.join(f", r.{c}" for c in value_columns(info))
     keys = ', '.join(f"r.{k}" for k in info.keys)
     pad = ', 0' * (3 - len(info.keys))
@@ -174,7 +184,7 @@ def _from_column(table_id: int, name: str, v):
 def to_stored(info: TableInfo, state) -> tuple:
     if info.log is LogKind.VALUE:
         return (state,)
-    if info.log is LogKind.TAG_ROW:
+    if info.log is LogKind.TAGS:
         return tuple(state)
     return tuple(_to_column(info.id, f, state[f]) for f in info.fields)
 
@@ -216,6 +226,17 @@ def _alive(cur, table: str, ids) -> set:
     return {r[0] for r in cur.execute(
         f"SELECT id FROM {table} WHERE deleted = 0 AND id IN (SELECT value FROM json_each(?))",
         (json.dumps(list(ids)),))}
+
+
+def _tag_states(rows):
+    """`(tag, stored columns or None)` of every tag that the log rows `(op, value, active)` of a cell name."""
+    tags, named = {}, set()
+    for op, value, active in rows:
+        given = codec.load_tags(value)
+        named.update(given)
+        if active:
+            tags = fold_tags(tags, op, given)
+    return [(t, (tags[t],) if t in tags else None) for t in sorted(named)]
 
 
 class _Owners:
@@ -262,10 +283,6 @@ class _Owners:
 
 def _cell_alive(owners, table_id, key, state):
     return owners.row_alive(key[1])
-
-
-_TAG_LIST_INDEX = TABLES[TAGS].fields.index('list_id')
-_TAG_PARENTS_INDEX = TABLES[TAGS].fields.index('parents')
 
 
 def _tag_alive(owners, table_id, key, state):
@@ -334,9 +351,6 @@ class Resolver:
         self.cur = cur
         self.seq = seq
         self.strict = strict
-        # list id -> its tags born or with new parents (empty when a tag only died)
-        self._tag_lists: dict = {}
-        self._tags_died: set = set()
         self._ranges = {}   # table_id -> {k1: row ids} (`_add_range`)
         self._commits: list[int] = []
         self._reborn = False   # a switch or a restore brought an owner back (`_tell_empty`)
@@ -351,14 +365,14 @@ class Resolver:
         self._commits.extend(commit_ids)
         self.cur.executemany(
             f"INSERT OR IGNORE INTO {PENDING_TABLE} "
-            "SELECT table_id, k1, k2, k3 FROM entity_log WHERE commit_id = ?",
+            "SELECT table_id, k1, k2 FROM entity_log WHERE commit_id = ?",
             [(c,) for c in commit_ids])
 
     def _add_from_log(self, where: str, params) -> None:
         """Add the keys of the log rows matching `where`."""
         self.cur.execute(
             f"INSERT OR IGNORE INTO {PENDING_TABLE} "
-            f"SELECT table_id, k1, k2, k3 FROM entity_log WHERE {where}", params)
+            f"SELECT table_id, k1, k2 FROM entity_log WHERE {where}", params)
 
     def _fill_ids(self, ids) -> None:
         self.cur.execute(f"DELETE FROM {IDS_TABLE}")
@@ -376,14 +390,11 @@ class Resolver:
                 self._resolve_folders()
             else:
                 self._resolve_table(table_id)
-        self._settle_tag_tree()
         self.cur.execute(f"DELETE FROM {PENDING_TABLE}")
 
     def _refuse_revive(self) -> None:
         """A new commit brings a dead row back only by a restore. The writer already
         refuses a create on a used id: this catches a path that missed the check."""
-        if not self._commits:
-            return
         commits = json.dumps(self._commits)
         for table_id, info in TABLES.items():
             if info.log is not LogKind.CHANGES:
@@ -393,7 +404,7 @@ class Resolver:
                 f"SELECT p.k1 FROM {PENDING_TABLE} p CROSS JOIN {info.table} t ON t.id = p.k1 "
                 "WHERE p.table_id = ? AND t.deleted = 1 AND EXISTS (SELECT 1 FROM json_each(?) j "
                 "CROSS JOIN entity_log l ON l.table_id = p.table_id AND l.k1 = p.k1 "
-                "AND l.k2 = 0 AND l.k3 = 0 AND l.commit_id = j.value WHERE l.op = ?) "
+                "AND l.k2 = 0 AND l.commit_id = j.value WHERE l.op = ?) "
                 "LIMIT 1  -- any row",
                 (table_id, commits, OP_CREATE)).fetchone()
             if row is not None:
@@ -403,17 +414,14 @@ class Resolver:
     def _resolve_table(self, table_id: int) -> None:
         info = TABLES[table_id]
         ranges = self._ranges.pop(table_id, None) or {}
-        if table_id in TAG_TABLE_IDS:   # a whole cell covers its tags
-            self.cur.execute(
-                f"DELETE FROM {PENDING_TABLE} AS p WHERE table_id = ? AND k3 > 0 AND EXISTS (SELECT 1 FROM "
-                f"{PENDING_TABLE} w WHERE w.table_id = p.table_id AND w.k1 = p.k1 AND w.k2 = p.k2 AND w.k3 = 0)",
-                (table_id,))
         states = self._fold_pending(info, ranges)
         current = self._stored_pending(info, ranges)
+        if table_id in _HIDING_TABLES:
+            self._forget_hidden(table_id)
         if not states and not current and not ranges:
             return
         owners = _Owners(self.cur, table_id, states, every_row=bool(ranges))
-        # `states` is in key order already, and has all the keys but those of rows without a log row
+        # `states` is in key order already, and has all the keys but those of rows without an active log row
         keys = states if current.keys() <= states.keys() else sorted(states.keys() | current.keys())
         states_get, current_get = states.get, current.get
         items = ((key, states_get(key), current_get(key)) for key in keys)
@@ -433,16 +441,12 @@ class Resolver:
 
         upserts, dead = [], []
         died, born, changed = [], [], []
-        # rows whose hidden links are rewritten
-        resolved = [] if table_id in _HIDING_TABLES else None
         # cells with no value and no row (`_tell_empty`)
         empty = [] if self._reborn and is_cell else None
         # the hot loop of a large switch: lookups hoisted, the common cases first
         plain = info.log is LogKind.VALUE
-        tag_row = info.log is LogKind.TAG_ROW
+        tagged = info.log is LogKind.TAGS
         for key, state, old in items:
-            if resolved is not None:
-                resolved.append(key[0])
             if state is not None:
                 if alive_rule is not None and not alive_rule(owners, table_id, key, state):
                     state = None
@@ -452,7 +456,7 @@ class Resolver:
                 new = None
             elif plain:
                 new = (state,)
-            elif tag_row:
+            elif tagged:
                 new = state
             else:
                 new = to_stored(info, state)
@@ -481,8 +485,7 @@ class Resolver:
             self._tell_empty(info, empty)
         if born and not self.strict:
             self._reborn = True
-        if resolved is not None:
-            self._keep_hidden(table_id, resolved, owners.hidden)
+        self._keep_hidden(table_id, owners.hidden)
         if cascade is not None and (died or born or changed):
             cascade(self, died, born, changed)
 
@@ -494,7 +497,7 @@ class Resolver:
         rows = self.cur.execute(
             f"SELECT p.k1, e.changes, c.active, e.op FROM {PENDING_TABLE} p "
             "CROSS JOIN entity_log e ON e.table_id = p.table_id AND e.k1 = p.k1 "
-            "AND e.k2 = p.k2 AND e.k3 = p.k3 "
+            "AND e.k2 = p.k2 "
             "CROSS JOIN commits c ON c.id = e.commit_id "
             "WHERE p.table_id = ? ORDER BY p.k1, e.commit_id", (CONTENTS,)).fetchall()
         if not rows:
@@ -533,10 +536,10 @@ class Resolver:
             self._rows_gone(MODE_CONTENT, died)
             # the files and instances that show them are resolved again
             self._fill_ids(died)
-            self.cur.execute(f"INSERT OR IGNORE INTO {PENDING_TABLE} SELECT {FILES}, p.id, 0, 0 "
+            self.cur.execute(f"INSERT OR IGNORE INTO {PENDING_TABLE} SELECT {FILES}, p.id, 0 "
                              f"FROM {IDS_TABLE} t CROSS JOIN files p ON p.content_id = t.id AND p.deleted = 0")
             self.cur.execute(f"INSERT OR IGNORE INTO {PENDING_TABLE} SELECT DISTINCT {INSTANCES}, "
-                             f"i.instance_id, 0, 0 FROM {IDS_TABLE} t CROSS JOIN instance_contents i "
+                             f"i.instance_id, 0 FROM {IDS_TABLE} t CROSS JOIN instance_contents i "
                              "ON i.content_id = t.id")
         if born:
             self._reborn = self._reborn or not self.strict
@@ -553,7 +556,7 @@ class Resolver:
         self.cur.execute(f"INSERT INTO {IDS_TABLE} SELECT k1 FROM {PENDING_TABLE} WHERE table_id = ?",
                          (CONTENTS,))
         self.cur.execute(
-            f"INSERT OR IGNORE INTO {PENDING_TABLE} SELECT {CONTENTS}, z.content_id, 0, 0 "
+            f"INSERT OR IGNORE INTO {PENDING_TABLE} SELECT {CONTENTS}, z.content_id, 0 "
             f"FROM {IDS_TABLE} t CROSS JOIN content_zones z ON z.parent_id = t.id")
         return dict(self.cur.execute(
             f"SELECT z.content_id, z.parent_id FROM {PENDING_TABLE} p CROSS JOIN content_zones z "
@@ -573,11 +576,12 @@ class Resolver:
             gone = [f for f in current if f not in shown]
             if gone:
                 self._fill_ids(gone)
-                cur.execute(f"INSERT OR IGNORE INTO {PENDING_TABLE} SELECT {FOLDERS}, f.id, 0, 0 "
+                cur.execute(f"INSERT OR IGNORE INTO {PENDING_TABLE} SELECT {FOLDERS}, f.id, 0 "
                             f"FROM {IDS_TABLE} t CROSS JOIN folders f ON f.parent = t.id AND f.deleted = 0")
             self._add_hidden(FOLDERS, [f for f in shown if f not in current], (FOLDERS,))
             if cur.execute(count).fetchone()[0] == before:
                 break
+        self._forget_hidden(FOLDERS)
         ids = sorted(states.keys() | current.keys())
         if not ids:
             return
@@ -590,7 +594,7 @@ class Resolver:
                 owner = (FOLDERS, state['parent']) if state['parent'] is not None \
                     else (FILE_SOURCES, state['source_id'])
                 links.append((*owner, f))
-        self._keep_hidden(FOLDERS, ids, links)
+        self._keep_hidden(FOLDERS, links)
 
     def _folders_shown(self, states: dict, stored_ids) -> set:
         """The folders shown among `states` (the pending ones alive by their log).
@@ -645,41 +649,37 @@ class Resolver:
 
     def _fold_pending(self, info: TableInfo, ranges=()) -> dict:
         """`{key: state}` of the pending keys by their own log, None when not alive, in key order, without
-        the k1s of `ranges`. A whole cell of tags gives a key per tag it ever had."""
+        the k1s of `ranges`. A multi-tag cell gives a key per tag that its rows name."""
         # CROSS JOIN keeps the pending keys as the outer loop: never a scan of the whole log
         rows = self.cur.execute(
-            f"SELECT p.k1, p.k2, e.k3, e.op, e.value, e.changes, e.commit_id, c.active FROM {PENDING_TABLE} p "
+            f"SELECT p.k1, p.k2, e.op, e.value, e.changes, c.active FROM {PENDING_TABLE} p "
             "CROSS JOIN entity_log e ON e.table_id = p.table_id AND e.k1 = p.k1 AND e.k2 = p.k2 "
-            "AND (p.k3 = 0 OR e.k3 IN (0, p.k3)) "
             "CROSS JOIN commits c ON c.id = e.commit_id "
             # `_tell_empty` needs the keys without an active row too
             f"WHERE p.table_id = ?{'' if self._reborn else ' AND c.active = 1'}{_not_in('p.k1', ranges)} "
-            "ORDER BY p.k1, p.k2, p.k3, e.k3, e.commit_id", (info.id,))
+            "ORDER BY p.k1, p.k2, e.commit_id", (info.id,))
         if info.log is LogKind.CHANGES:
-            return {key: fold(info, [r[3:6] for r in group if r[7]])
-                    for key, group in groupby(rows, key=lambda r: r[:3])}
-        # no groupby: this is the hot loop of a large switch
+            return {(*key, 0): fold(info, [r[2:5] for r in group if r[5]])
+                    for key, group in groupby(rows, key=itemgetter(0, 1))}
         states = {}
+        if info.log is LogKind.TAGS:
+            for key, group in groupby(rows, key=itemgetter(0, 1)):
+                states.update(((*key, tag), state) for tag, state in _tag_states((r[2], r[3], r[5]) for r in group))
+            return states
+        # no groupby: this is the hot loop of a large switch
         prev = None
-        cell = set_at = None   # the last active set of a whole cell of tags: its rows come first (k3 = 0)
-        for k1, k2, k3, op, value, _changes, commit_id, active in rows:
-            if op == OP_SET:
-                if active:
-                    cell, set_at = (k1, k2), commit_id
-                continue
-            key = (k1, k2, k3)
+        for k1, k2, op, value, _changes, active in rows:
+            key = (k1, k2, 0)
             if key != prev:
                 prev = key
                 states[key] = None
-            if active and (cell is None or commit_id >= set_at or cell != (k1, k2)):
-                states[key] = fold_cell(info, op, value)
+            if active:   # the last one decides
+                states[key] = None if op == OP_DELETE else value
         return states
 
     def _stored_pending(self, info: TableInfo, ranges=()) -> dict:
         """`{key: stored columns}` of the alive rows that are pending, without the k1s of `ranges`."""
         on = ' AND '.join(f"r.{col} = p.{k}" for col, k in zip(info.keys, ('k1', 'k2')))
-        if info.id in TAG_TABLE_IDS:
-            on += " AND (p.k3 = 0 OR r.tag_id = p.k3)"
         cols = ', '.join([*(f"r.{k}" for k in info.keys), *['0'] * (3 - len(info.keys)),
                           *(f"r.{c}" for c in value_columns(info))])
         rows = self.cur.execute(
@@ -702,51 +702,30 @@ class Resolver:
         """`(key, state, stored)` of the keys of one range that are of `row_ids` or are pending, in
         key order: the log and the result table read side by side."""
         cur, table_id = self.cur, info.id
-        keys = set(cur.execute(f"SELECT k2, k3 FROM {PENDING_TABLE} WHERE table_id = ? AND k1 = ?", (table_id, k1)))
-
-        def pending(k2, k3) -> bool:
-            return (k2, k3) in keys or (k2, 0) in keys
-        row_col = info.keys[1]
-        tag_col = info.keys[2] if len(info.keys) == 3 else None
+        wanted = row_ids | {r[0] for r in cur.execute(
+            f"SELECT k2 FROM {PENDING_TABLE} WHERE table_id = ? AND k1 = ?", (table_id, k1))}
+        row_col, *tag_col = info.keys[1:]
         cols = ', '.join(value_columns(info))
         # cursors of their own: the rules run statements on `cur` while these are read
-        stored = cur.connection.cursor().execute(
-            f"SELECT {row_col}, {tag_col or 0}, {cols} FROM {info.table} WHERE property_id = ? "
-            f"AND deleted = 0 ORDER BY {row_col}{', ' + tag_col if tag_col else ''}", (k1,))
+        stored = groupby(cur.connection.cursor().execute(
+            f"SELECT {row_col}, {tag_col[0] if tag_col else 0}, {cols} FROM {info.table} WHERE property_id = ? "
+            f"AND deleted = 0 ORDER BY {', '.join((row_col, *tag_col))}", (k1,)), key=itemgetter(0))
         log = cur.connection.cursor().execute(
-            "SELECT e.k2, e.k3, e.op, e.value, e.changes, c.active, e.commit_id FROM entity_log e "
-            "CROSS JOIN commits c ON c.id = e.commit_id WHERE e.table_id = ? AND e.k1 = ? "
-            "ORDER BY e.k2, e.k3, e.commit_id", (table_id, k1))
-        s = next(stored, None)
-        prev, state, hit = None, None, False
-        set_row = set_at = None   # the last active set of a whole cell of tags: its rows come first (k3 = 0)
-        for k2, k3, op, value, changes, active, commit_id in chain(log, ((None, None, None, None, None, 0, 0),)):
-            if op == OP_SET:
-                if active:
-                    set_row, set_at = k2, commit_id
+            "SELECT e.k2, e.op, e.value, c.active FROM entity_log e CROSS JOIN commits c ON c.id = e.commit_id "
+            "WHERE e.table_id = ? AND e.k1 = ? ORDER BY e.k2, e.commit_id", (table_id, k1))
+        at, held = next(stored, (None, ()))
+        for k2, rows in groupby(log, key=itemgetter(0)):
+            if k2 not in wanted:
                 continue
-            key = (k2, k3)
-            if key != prev:
-                if prev is not None and (hit or pending(*prev)):
-                    # stored rows with no log row: only when pending
-                    while s is not None and (s[0], s[1]) < prev:
-                        if pending(s[0], s[1]):
-                            yield (k1, s[0], s[1]), None, s[2:]
-                        s = next(stored, None)
-                    old = None
-                    if s is not None and s[0] == prev[0] and s[1] == prev[1]:
-                        old = s[2:]
-                        s = next(stored, None)
-                    yield (k1, *prev), state, old
-                prev, state, hit = key, None, k2 in row_ids
-                if k2 is None:
-                    break
-            if active and (k2 != set_row or commit_id >= set_at):
-                state = fold_cell(info, op, value)
-        while s is not None:
-            if pending(s[0], s[1]):
-                yield (k1, s[0], s[1]), None, s[2:]
-            s = next(stored, None)
+            while at is not None and at < k2:   # the rows not asked for
+                at, held = next(stored, (None, ()))
+            old = {r[1]: r[2:] for r in held} if at == k2 else {}
+            if info.log is LogKind.TAGS:
+                states = _tag_states(r[1:] for r in rows)
+            else:
+                states = ((0, fold(info, [(op, value, None) for _k2, op, value, active in rows if active])),)
+            for tag, state in states:
+                yield (k1, k2, tag), state, old.get(tag)
 
     def _write(self, info: TableInfo, upserts, dead) -> None:
         """`dead`: the keys of the rows to mark dead."""
@@ -805,8 +784,7 @@ class Resolver:
         filler = 0 if info.log is LogKind.VALUE else None   # `value` is NOT NULL; never read
         self.cur.executemany(
             f"INSERT INTO {info.table} ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))}) "
-            f"ON CONFLICT ({', '.join(info.keys)}) DO UPDATE SET sequence = excluded.sequence "
-            f"WHERE {info.table}.deleted = 1",
+            f"ON CONFLICT ({', '.join(info.keys)}) DO UPDATE SET sequence = excluded.sequence",
             [(*key[:len(info.keys)], filler, self.seq, 1) for key in keys])
 
     def _delete_owned(self, table: str, where: str, params) -> None:
@@ -822,27 +800,25 @@ class Resolver:
         self._fill_ids(owner_ids)
         only = '' if tables is None else f" AND h.table_id IN ({', '.join(str(t) for t in tables)})"
         self.cur.execute(
-            f"INSERT OR IGNORE INTO {PENDING_TABLE} SELECT h.table_id, h.id, 0, 0 FROM {IDS_TABLE} t "
+            f"INSERT OR IGNORE INTO {PENDING_TABLE} SELECT h.table_id, h.id, 0 FROM {IDS_TABLE} t "
             f"CROSS JOIN hidden_links h ON h.owner_table = ? AND h.owner_id = t.id{only}", (owner_table,))
 
-    def _keep_hidden(self, table_id: int, ids, links) -> None:
-        """Replace the hidden links of the rows `ids` by `links`: `(owner_table, owner_id, id)`."""
-        cur = self.cur
-        if not links and cur.execute("SELECT 1 FROM hidden_links WHERE table_id = ? LIMIT 1",
-                                     (table_id,)).fetchone() is None:
-            return
-        self._fill_ids(ids)
-        cur.execute(f"DELETE FROM hidden_links WHERE table_id = ? AND id IN (SELECT id FROM {IDS_TABLE})",
-                    (table_id,))
-        cur.executemany("INSERT OR IGNORE INTO hidden_links (owner_table, owner_id, table_id, id) "
-                        "VALUES (?, ?, ?, ?)", [(ot, oi, table_id, i) for ot, oi, i in links])
+    def _forget_hidden(self, table_id: int) -> None:
+        """Remove the hidden links of the pending rows: `_keep_hidden` writes those they have now."""
+        self.cur.execute(f"DELETE FROM hidden_links WHERE table_id = ? AND id IN "
+                         f"(SELECT k1 FROM {PENDING_TABLE} WHERE table_id = ?)", (table_id, table_id))
+
+    def _keep_hidden(self, table_id: int, links) -> None:
+        """Write the hidden links `(owner_table, owner_id, id)` of the rows resolved."""
+        self.cur.executemany("INSERT OR IGNORE INTO hidden_links (owner_table, owner_id, table_id, id) "
+                             "VALUES (?, ?, ?, ?)", [(ot, oi, table_id, i) for ot, oi, i in links])
 
     # --- cascades: an owner died, came back, or changed
 
     def _sources_changed(self, died, born, changed) -> None:
         if died:
             self._fill_ids([key[0] for key, _old in died])
-            self.cur.execute(f"INSERT OR IGNORE INTO {PENDING_TABLE} SELECT {FOLDERS}, f.id, 0, 0 "
+            self.cur.execute(f"INSERT OR IGNORE INTO {PENDING_TABLE} SELECT {FOLDERS}, f.id, 0 "
                              f"FROM {IDS_TABLE} t CROSS JOIN folders f ON f.source_id = t.id AND f.deleted = 0")
         self._add_hidden(FILE_SOURCES, [key[0] for key, _new in born])
 
@@ -850,7 +826,7 @@ class Resolver:
         """The files of these folders are resolved again (`_resolve_folders` does the subfolders)."""
         if died:
             self._fill_ids([key[0] for key, _old in died])
-            self.cur.execute(f"INSERT OR IGNORE INTO {PENDING_TABLE} SELECT {FILES}, p.id, 0, 0 "
+            self.cur.execute(f"INSERT OR IGNORE INTO {PENDING_TABLE} SELECT {FILES}, p.id, 0 "
                              f"FROM {IDS_TABLE} t CROSS JOIN files p ON p.folder_id = t.id AND p.deleted = 0")
         self._add_hidden(FOLDERS, [key[0] for key, _new in born], (FILES,))
 
@@ -894,25 +870,11 @@ class Resolver:
         self._rows_gone(MODE_INSTANCE, [key[0] for key, _old in died])
         self._rows_back(MODE_INSTANCE, [key[0] for key, _new in born])
 
-    def _tags_changed(self, died, born, changed) -> None:
-        # the cells of a dead tag stayed, hidden
-        # for `_settle_tag_tree`: these tags may close a cycle, or open one
-        for key, new in born:
-            self._tag_lists.setdefault(new[_TAG_LIST_INDEX], set()).add(key[0])
-        for key, old, new in changed:
-            if old[_TAG_PARENTS_INDEX] != new[_TAG_PARENTS_INDEX]:
-                self._tag_lists.setdefault(new[_TAG_LIST_INDEX], set()).add(key[0])
-        for key, old in died:
-            self._tag_lists.setdefault(old[_TAG_LIST_INDEX], set())
-            self._tags_died.add(key[0])
-
     def _tag_lists_changed(self, died, born, changed) -> None:
         """The tags and the properties of a list go and come back with it."""
         for (list_id, _, _), _old in died:
-            self.cur.execute(f"INSERT OR IGNORE INTO {PENDING_TABLE} SELECT {PROPERTIES}, id, 0, 0 "
+            self.cur.execute(f"INSERT OR IGNORE INTO {PENDING_TABLE} SELECT {PROPERTIES}, id, 0 "
                              "FROM properties WHERE tag_list_id = ? AND deleted = 0", (list_id,))
-            self.cur.execute(f"DELETE FROM hidden_links WHERE table_id = {TAGS} AND id IN "
-                             "(SELECT id FROM tags WHERE list_id = ? AND deleted = 0)", (list_id,))
             # its tags stay as dead rows
             self.cur.execute("UPDATE tags SET deleted = 1, sequence = ? WHERE list_id = ? AND deleted = 0",
                              (self.seq, list_id))
@@ -921,172 +883,13 @@ class Resolver:
             for table_id, field in ((TAGS, 'list_id'), (PROPERTIES, 'tag_list_id')):
                 self.cur.execute(
                     f"INSERT OR IGNORE INTO {PENDING_TABLE} "
-                    "SELECT DISTINCT table_id, k1, k2, k3 FROM entity_log "
+                    "SELECT DISTINCT table_id, k1, k2 FROM entity_log "
                     f"WHERE table_id = ? AND json_extract(changes, '$.{field}') = ?", (table_id, list_id))
-
-    # --- tag tree
-
-    def _settle_tag_tree(self) -> None:
-        """Cut the parent links that close a cycle (`refused_links`): `tags.parents` is the logged
-        list less the cut links, each kept as a `hidden_links` row (owner: the parent). The writer
-        refuses a write that closes a cycle, so they come from flips. Only the cycles near the tags touched by the pass
-        or holding a cut link are worked out, never a whole list."""
-        if not self._tag_lists:
-            return
-        cur = self.cur
-        if self._tags_died:
-            self._fill_ids(self._tags_died)
-            cur.execute(f"DELETE FROM hidden_links WHERE table_id = {TAGS} AND id IN (SELECT id FROM {IDS_TABLE})")
-        touched = set()
-        for tags in self._tag_lists.values():
-            touched |= tags
-        tree = _TagTree(cur, touched)
-        # a new cycle goes through a touched tag; a cycle already cut holds a tag with a cut link
-        groups = tree.cycle_groups(sorted(touched | set(tree.cuts)))
-        if not groups and not tree.cuts:
-            return
-        refused: set = set()
-        for group in groups:
-            refused |= refused_links({t: [p for p in tree.links(t) if p in group] for t in group})
-        old = {(c, p) for c, ps in tree.cuts.items() for p in ps}
-        # the touched tags holding a cut too: the pass just stored their logged parents
-        changed = {c for c, _p in refused ^ old} | (touched & {c for c, _p in refused})
-        if not changed:
-            return
-        info = TABLES[TAGS]
-        for tid in sorted(changed):
-            if tree.stored(tid) is None:
-                continue
-            # a touched tag's stored parents are the logged ones; another's lack its cut links
-            if tid in tree.cuts and tid not in touched:
-                logged = logged_objects(cur, TAGS, [tid])[tid][0]['parents']
-            else:
-                logged = tree.stored(tid)
-            kept = [p for p in logged if (tid, p) not in refused]
-            cur.execute("UPDATE tags SET parents = ?, sequence = ? WHERE id = ?",
-                        (_to_column(TAGS, 'parents', kept), self.seq, tid))
-        self._fill_ids(changed)
-        cur.execute(f"DELETE FROM hidden_links WHERE table_id = {TAGS} AND id IN (SELECT id FROM {IDS_TABLE})")
-        cur.executemany("INSERT INTO hidden_links (owner_table, owner_id, table_id, id) VALUES (?, ?, ?, ?)",
-                        [(TAGS, p, TAGS, c) for c, p in sorted(refused) if c in changed])
-
-
-class _TagTree:
-    """The tag graph, read one tag at a time. `cuts` holds the cut links, child -> parents. `fresh`:
-    the tags touched by the pass, whose stored parents are the logged ones, cuts included."""
-
-    def __init__(self, cur, fresh: set):
-        self.cur = cur
-        self.fresh = fresh
-        self._rows: dict = {}
-        self.cuts: dict = {}
-        for child, parent in cur.execute(f"SELECT id, owner_id FROM hidden_links WHERE table_id = {TAGS}"):
-            self.cuts.setdefault(child, set()).add(parent)
-
-    def stored(self, tid):
-        """The tag's stored parents, None when it is not alive."""
-        if tid not in self._rows:
-            row = self.cur.execute("SELECT parents FROM tags WHERE id = ? AND deleted = 0", (tid,)).fetchone()
-            self._rows[tid] = None if row is None else _from_column(TAGS, 'parents', row[0])
-        return self._rows[tid]
-
-    def links(self, tid) -> set:
-        """The tag's logged parents that are alive."""
-        parents = set(self.stored(tid) or ())
-        if tid not in self.fresh:
-            parents |= self.cuts.get(tid, set())
-        return {p for p in parents if p != tid and self.stored(p) is not None}
-
-    def cycle_groups(self, seeds) -> list[set]:
-        """The groups of two tags or more on a common cycle, among the tags reachable by going up
-        from `seeds` (strongly connected components, Tarjan, iterative)."""
-        index: dict = {}
-        low: dict = {}
-        on_stack: set = set()
-        stack: list = []
-        groups = []
-        for seed in seeds:
-            if seed in index or self.stored(seed) is None:
-                continue
-            index[seed] = low[seed] = len(index)
-            stack.append(seed)
-            on_stack.add(seed)
-            work = [(seed, iter(self.links(seed)))]
-            while work:
-                node, links = work[-1]
-                for parent in links:
-                    if parent not in index:
-                        index[parent] = low[parent] = len(index)
-                        stack.append(parent)
-                        on_stack.add(parent)
-                        work.append((parent, iter(self.links(parent))))
-                        break
-                    if parent in on_stack:
-                        low[node] = min(low[node], index[parent])
-                else:
-                    work.pop()
-                    if work:
-                        up = work[-1][0]
-                        low[up] = min(low[up], low[node])
-                    if low[node] == index[node]:
-                        group = set()
-                        while True:
-                            t = stack.pop()
-                            on_stack.discard(t)
-                            group.add(t)
-                            if t == node:
-                                break
-                        if len(group) > 1:
-                            groups.append(group)
-        return groups
-
-
-def refused_links(parents: dict) -> set:
-    """The `(child, parent)` links to cut so that no cycle is left. `parents`: tag -> its parents.
-    Links are taken by lowest child id, then parent id; one is cut when the links kept so far
-    already lead from its parent up to its child."""
-    up: dict = {}     # kept links: tag -> its kept parents
-    down: dict = {}   # and the other way: tag -> its kept children
-    refused = set()
-    for child in sorted(parents):
-        for parent in sorted(set(parents[child])):
-            if _leads_up(up, down, parent, child):
-                refused.add((child, parent))
-            else:
-                up.setdefault(child, []).append(parent)
-                down.setdefault(parent, []).append(child)
-    return refused
-
-
-def _leads_up(up: dict, down: dict, start, target) -> bool:
-    """Whether the kept links lead from `start` up to `target`. Searched from both ends, growing
-    the smaller side, so a long chain costs what its short side does."""
-    if start == target:
-        return True
-    above, below = {start}, {target}
-    rising, falling = [start], [target]
-    while rising and falling:
-        grow_up = len(above) <= len(below)
-        frontier, links, mine, theirs = (rising, up, above, below) if grow_up else (falling, down, below, above)
-        nxt = []
-        for node in frontier:
-            for other in links.get(node, ()):
-                if other in theirs:
-                    return True
-                if other not in mine:
-                    mine.add(other)
-                    nxt.append(other)
-        if grow_up:
-            rising = nxt
-        else:
-            falling = nxt
-    return False
 
 
 _CASCADES = {
     FILE_SOURCES: Resolver._sources_changed,
     FOLDERS: Resolver._folders_changed,
-    TAGS: Resolver._tags_changed,
     TAG_LISTS: Resolver._tag_lists_changed,
     INSTANCES: Resolver._instances_changed,
 }

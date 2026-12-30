@@ -26,8 +26,8 @@ FOLD_ORDER = (INSTANCE_TAG_VALUES, CONTENT_TAG_VALUES, INSTANCE_VALUES, CONTENT_
 BATCH = 5000   # entities folded at once
 
 _KEYS_DDL = ("CREATE TEMP TABLE IF NOT EXISTS compact_keys (table_id INTEGER NOT NULL, "
-             "k1 INTEGER NOT NULL, k2 INTEGER NOT NULL, k3 INTEGER NOT NULL, "
-             "PRIMARY KEY (table_id, k1, k2, k3)) WITHOUT ROWID")
+             "k1 INTEGER NOT NULL, k2 INTEGER NOT NULL, "
+             "PRIMARY KEY (table_id, k1, k2)) WITHOUT ROWID")
 _BATCH_DDL = _KEYS_DDL.replace('compact_keys', 'compact_batch')
 _DEAD_DDL = "CREATE TEMP TABLE IF NOT EXISTS compact_dead (id INTEGER PRIMARY KEY)"
 # The keys of the objects an erase removes, and of what they own: every log row of theirs is erased.
@@ -98,60 +98,46 @@ def _end_window(cur, base: int, h: int) -> None:
     cur.execute("DELETE FROM commits WHERE id <= ? AND id > 0 "
                 "AND NOT EXISTS (SELECT 1 FROM entity_log WHERE commit_id = commits.id)", (h,))
     cur.execute("UPDATE commits SET group_id = NULL "
-                "WHERE id > ? AND id <= ? AND id > 0", (base, h))
+                "WHERE id > ? AND id <= ?", (base, h))
 
 
 def _fold_all(conn, cur, h: int, base: int, active: dict, batch_size: int) -> None:
     """Fold every entity with log rows in (base, H], inside the transaction of `compact`."""
-    # the cells of tags set as a whole: every tag of theirs is folded, then the sets are no longer needed
-    tag_tables = ', '.join(str(t) for t in TAG_TABLE_IDS)
-    cur.execute(_SETS_DDL)
-    cur.execute("DELETE FROM temp.compact_sets")
-    cur.execute(f"INSERT OR IGNORE INTO temp.compact_sets SELECT table_id, k1, k2 FROM entity_log "
-                f"WHERE table_id IN ({tag_tables}) AND k3 = 0 AND commit_id > ? AND commit_id <= ?", (base, h))
     # Not in `compact_keys`: the entities whose only row up to H is an active create. That row stays where it
     # is, as their baseline row (`_end_window` freezes its commit). An empty cell is folded.
     # One pass of the log, in key order. A bare column of a group of one row is that row's.
     cur.execute("DELETE FROM temp.compact_keys")
     cur.execute(
-        "INSERT INTO temp.compact_keys SELECT table_id, k1, k2, k3 FROM entity_log "
-        f"WHERE commit_id <= ? AND NOT (table_id IN ({tag_tables}) AND k3 = 0) GROUP BY table_id, k1, k2, k3 "
-        "HAVING (table_id, k1, k2) IN (SELECT table_id, k1, k2 FROM temp.compact_sets) "
-        "OR (MAX(commit_id) > ? AND NOT (COUNT(*) = 1 AND op = ? "
+        "INSERT INTO temp.compact_keys SELECT table_id, k1, k2 FROM entity_log "
+        "WHERE commit_id <= ? GROUP BY table_id, k1, k2 "
+        "HAVING (MAX(commit_id) > ? AND NOT (COUNT(*) = 1 AND op = ? "
         "AND (SELECT active FROM commits WHERE id = commit_id) = 1))", (h, base, OP_CREATE))
     for table_id in FOLD_ORDER:
-        after = (-1, -1, -1)   # keyset paging: `_fold` adds no key to `compact_keys`
+        after = (-1, -1)   # keyset paging: `_fold` adds no key to `compact_keys`
         while True:
-            keys = conn.execute("SELECT k1, k2, k3 FROM temp.compact_keys WHERE table_id = ? "
-                                "AND (k1, k2, k3) > (?, ?, ?) ORDER BY k1, k2, k3 LIMIT ?",
+            keys = conn.execute("SELECT k1, k2 FROM temp.compact_keys WHERE table_id = ? "
+                                "AND (k1, k2) > (?, ?) ORDER BY k1, k2 LIMIT ?",
                                 (table_id, *after, batch_size)).fetchall()
             if not keys:
                 break
             _fold(cur, table_id, keys, h, active)
             after = keys[-1]
-    cur.execute("DELETE FROM entity_log WHERE k3 = 0 AND (table_id, k1, k2) IN "
-                "(SELECT table_id, k1, k2 FROM temp.compact_sets) AND commit_id <= ?", (h,))
-
-
-_SETS_DDL = ("CREATE TEMP TABLE IF NOT EXISTS compact_sets (table_id INTEGER NOT NULL, k1 INTEGER NOT NULL, "
-             "k2 INTEGER NOT NULL, PRIMARY KEY (table_id, k1, k2)) WITHOUT ROWID")
 
 
 def _add_owned(conn, owners: dict) -> set[int]:
-    """Mark `owners` ({table_id: [(k1, k2, k3)]}) in `compact_gone`, then, from every commit of the
+    """Mark `owners` ({table_id: [(k1, k2)]}) in `compact_gone`, then, from every commit of the
     log, all they own, down the tree. Returns the ids of the tags marked.
 
-    A `tag` cell holding a marked tag is not marked: `_erase_objects` clears it."""
+    A cell holding a marked tag is not marked: `_erase_objects` takes the tag out of it."""
     pids = [r[0] for r in conn.execute(
-        f"SELECT id FROM properties UNION SELECT k1 FROM entity_log WHERE table_id = {PROPERTIES}"
-        "  -- any row")]
+        "SELECT id FROM properties  -- any row")]
 
     def add(where: str, params=()) -> None:
-        conn.execute("INSERT OR IGNORE INTO temp.compact_gone SELECT DISTINCT table_id, k1, k2, k3 "
+        conn.execute("INSERT OR IGNORE INTO temp.compact_gone SELECT DISTINCT table_id, k1, k2 "
                      f"FROM entity_log WHERE {where}", params)
 
     def mark(table_id, keys) -> None:
-        conn.executemany("INSERT OR IGNORE INTO temp.compact_gone VALUES (?, ?, ?, ?)",
+        conn.executemany("INSERT OR IGNORE INTO temp.compact_gone VALUES (?, ?, ?)",
                          [(table_id, *k) for k in keys])
 
     for t, ks in owners.items():
@@ -168,17 +154,8 @@ def _add_owned(conn, owners: dict) -> set[int]:
             for t in table_ids:
                 add("table_id = ? AND k1 = ? AND k2 IN (SELECT id FROM temp.compact_dead)", (t, pid))
 
-    lists = [k[0] for k in owners.get(TAG_LISTS, ())]
     tags = {k[0] for k in owners.get(TAGS, ())}
-    if lists:   # any log row will do: a tag never changes list
-        _fill_dead(conn, lists)
-        of_lists = f"table_id = {TAGS} AND json_extract(changes, '$.list_id') IN (SELECT id FROM temp.compact_dead)"
-        tags.update(r[0] for r in conn.execute(f"SELECT DISTINCT k1 FROM entity_log WHERE {of_lists}"))
-    mark(TAGS, [(i, 0, 0) for i in tags])
-    if tags:
-        _fill_dead(conn, tags)
-        for t in TAG_TABLE_IDS:
-            add("table_id = ? AND k3 IN (SELECT id FROM temp.compact_dead)", (t,))
+    mark(TAGS, [(i, 0) for i in tags])
     for k in owners.get(PROPERTIES, ()):
         for t in PROPERTY_ROW_TABLES:
             add("table_id = ? AND k1 = ?", (t, k[0]))
@@ -187,7 +164,7 @@ def _add_owned(conn, owners: dict) -> set[int]:
         _fill_dead(conn, contents)
         contents |= {r[0] for r in conn.execute(
             "SELECT content_id FROM content_zones WHERE parent_id IN (SELECT id FROM temp.compact_dead)")}
-    mark(CONTENTS, [(i, 0, 0) for i in sorted(contents)])
+    mark(CONTENTS, [(i, 0) for i in sorted(contents)])
     if contents:
         add_rows_of(contents, (CONTENT_VALUES, CONTENT_TAG_VALUES))
     add_rows_of([k[0] for k in owners.get(INSTANCES, ())], (INSTANCE_VALUES, INSTANCE_TAG_VALUES))
@@ -256,7 +233,7 @@ def _instance_holders(conn, contents) -> set[int]:
 
 def _log_rows(conn, table_id: int, k1: int) -> list[tuple]:
     return conn.execute("SELECT commit_id, changes FROM entity_log WHERE table_id = ? AND k1 = ? "
-                        "AND k2 = 0 AND k3 = 0 ORDER BY commit_id", (table_id, k1)).fetchall()
+                        "AND k2 = 0 ORDER BY commit_id", (table_id, k1)).fetchall()
 
 
 def _dependents(conn) -> dict:
@@ -269,7 +246,7 @@ def _dependents(conn) -> dict:
             continue
         ids = _holders(conn, holder, field, gone[target]) - gone[holder]
         new.setdefault(holder, set()).update(ids)
-    return {t: sorted((i, 0, 0) for i in ids) for t, ids in new.items() if ids}
+    return {t: sorted((i, 0) for i in ids) for t, ids in new.items() if ids}
 
 
 def _strip_references(cur) -> None:
@@ -284,7 +261,7 @@ def _strip_references(cur) -> None:
 
     def write(table_id, i, cid, changes) -> None:
         cur.execute("UPDATE entity_log SET changes = ? WHERE table_id = ? AND k1 = ? AND k2 = 0 "
-                    "AND k3 = 0 AND commit_id = ?", (codec.dump_json(changes), table_id, i, cid))
+                    "AND commit_id = ?", (codec.dump_json(changes), table_id, i, cid))
 
     for holder, field, target, rule in _REF_RULES:
         targets = gone[target]
@@ -298,8 +275,8 @@ def _strip_references(cur) -> None:
                     continue
                 c[field] = None   # also in an update: without it, an older reference would come back
                 write(holder, i, cid, c)
-            cur.execute(f"UPDATE {table} SET {field} = NULL WHERE id = ? AND {field} IN "
-                        "(SELECT value FROM json_each(?))", (i, json.dumps(sorted(targets))))
+        cur.execute(f"UPDATE {table} SET {field} = NULL WHERE {field} IN (SELECT value FROM json_each(?))  -- any row",
+                    (json.dumps(sorted(targets)),))
     if gone[TAGS]:
         tags, ref = gone[TAGS], json.dumps(sorted(gone[TAGS]))
         holders = {r[0] for r in cur.execute(
@@ -346,22 +323,42 @@ def _strip_labels(cur, tags: set) -> None:
                     changed.append((zones, pid, content_id, commit_id))
             if source == 'entity_log':
                 cur.executemany(f"UPDATE entity_log SET value = ? WHERE table_id = {CONTENT_VALUES} AND k1 = ? "
-                                "AND k2 = ? AND k3 = 0 AND commit_id = ?", changed)
+                                "AND k2 = ? AND commit_id = ?", changed)
             else:
                 cur.executemany("UPDATE content_values SET value = ? WHERE property_id = ? AND content_id = ?",
                                 [c[:3] for c in changed])
 
 
+def _strip_cells(cur, tags: set) -> set:
+    """Take the erased `tags` out of the log rows of the multi-tag cells. A row left without a tag goes, unless it
+    still clears what older commits did. Returns the commits that lost a row."""
+    horizon, = cur.execute("SELECT horizon FROM baseline").fetchone()
+    changed, lost = [], []
+    for pid in _tag_cell_properties(cur):
+        for t in TAG_TABLE_IDS:
+            for k2, cid, op, text in cur.execute("SELECT k2, commit_id, op, value FROM entity_log WHERE table_id = ? "
+                                                 "AND k1 = ? AND value IS NOT NULL", (t, pid)):
+                cell = codec.load_tags(text)
+                if tags.isdisjoint(cell):
+                    continue
+                left = {tag: weight for tag, weight in cell.items() if tag not in tags}
+                if left:
+                    changed.append((op, codec.dump_tags(left), t, pid, k2, cid))
+                elif op == OP_CREATE and cid > horizon:
+                    changed.append((OP_DELETE, None, t, pid, k2, cid))
+                else:
+                    lost.append((t, pid, k2, cid))
+    row = "WHERE table_id = ? AND k1 = ? AND k2 = ? AND commit_id = ?"
+    cur.executemany(f"UPDATE entity_log SET op = ?, value = ? {row}", changed)
+    cur.executemany(f"DELETE FROM entity_log {row}", lost)
+    return {cid for *_key, cid in lost}
+
+
 def _tag_cell_properties(conn) -> list[int]:
-    """The `tag` properties whose cells may hold the tags of `compact_dead`: those of their lists,
-    by row or by log."""
-    lists = (f"SELECT json_extract(changes, '$.list_id') FROM entity_log WHERE table_id = {TAGS} "
-             "AND k1 IN (SELECT id FROM temp.compact_dead) AND changes IS NOT NULL "
-             "UNION SELECT list_id FROM tags WHERE id IN (SELECT id FROM temp.compact_dead)")
+    """The properties whose cells may hold the tags of `compact_dead`: those of their lists."""
+    lists = "SELECT list_id FROM tags WHERE id IN (SELECT id FROM temp.compact_dead)"
     return [r[0] for r in conn.execute(
-        f"SELECT id FROM properties WHERE tag_list_id IN ({lists}) UNION "
-        f"SELECT k1 FROM entity_log WHERE table_id = {PROPERTIES} AND "
-        f"json_extract(changes, '$.tag_list_id') IN ({lists})  -- any row")]
+        f"SELECT id FROM properties WHERE tag_list_id IN ({lists})  -- any row")]
 
 
 def _fill_dead(conn, ids) -> None:
@@ -378,24 +375,15 @@ def _fold(cur, table_id: int, keys, h: int, active: dict) -> None:
     must not bring back the marker. Its commit goes too if nothing else is in it."""
     info = TABLES[table_id]
     cur.execute("DELETE FROM temp.compact_batch")
-    cur.executemany("INSERT INTO temp.compact_batch VALUES (?, ?, ?, ?)", [(table_id, *k) for k in keys])
+    cur.executemany("INSERT INTO temp.compact_batch VALUES (?, ?, ?)", [(table_id, *k) for k in keys])
     rows = cur.execute(
-        "SELECT b.k1, b.k2, b.k3, e.commit_id, e.op, e.value, e.changes FROM temp.compact_batch b "
+        "SELECT b.k1, b.k2, e.commit_id, e.op, e.value, e.changes FROM temp.compact_batch b "
         "CROSS JOIN entity_log e ON e.table_id = b.table_id AND e.k1 = b.k1 AND e.k2 = b.k2 "
-        "AND e.k3 = b.k3 WHERE e.commit_id <= ? ORDER BY b.k1, b.k2, b.k3, e.commit_id", (h,)).fetchall()
-    if table_id in TAG_TABLE_IDS:   # what comes before the last active set of the cell does not count
-        sets = {}
-        for k1, k2, cid in cur.execute(
-                "SELECT s.k1, s.k2, e.commit_id FROM (SELECT DISTINCT table_id, k1, k2 FROM temp.compact_batch) s "
-                "CROSS JOIN entity_log e ON e.table_id = s.table_id AND e.k1 = s.k1 AND e.k2 = s.k2 AND e.k3 = 0 "
-                "WHERE e.commit_id <= ?", (h,)):
-            if active.get(cid):
-                sets[(k1, k2)] = max(cid, sets.get((k1, k2), 0))
-        rows = [r for r in rows if r[3] >= sets.get(r[:2], 0)]
+        "WHERE e.commit_id <= ? ORDER BY b.k1, b.k2, e.commit_id", (h,)).fetchall()
     out = []   # (key, op, state)
     never = []   # the ids of the objects whose creation is switched off
-    for key, group in groupby(rows, key=lambda r: r[:3]):
-        group = [(active.get(cid), (op, v, c)) for _k1, _k2, _k3, cid, op, v, c in group]
+    for key, group in groupby(rows, key=lambda r: r[:2]):
+        group = [(active.get(cid), (op, v, c)) for _k1, _k2, cid, op, v, c in group]
         rows_on = [row for on, row in group if on]
         if info.log is LogKind.CHANGES:
             fields, alive = fold_object(info, rows_on)
@@ -407,22 +395,22 @@ def _fold(cur, table_id: int, keys, h: int, active: dict) -> None:
             state = fold(info, rows_on)
             if state is not None:
                 out.append((key, OP_CREATE, state))
-    cur.execute("DELETE FROM entity_log WHERE (table_id, k1, k2, k3) IN "
-                "(SELECT table_id, k1, k2, k3 FROM temp.compact_batch) AND commit_id <= ?", (h,))
+    cur.execute("DELETE FROM entity_log WHERE (table_id, k1, k2) IN "
+                "(SELECT table_id, k1, k2 FROM temp.compact_batch) AND commit_id <= ?", (h,))
     if never:
         restores = cur.execute(
             "DELETE FROM entity_log WHERE table_id = ? AND k1 IN (SELECT value FROM json_each(?)) "
             "AND commit_id > ? AND op = ? RETURNING commit_id", (table_id, json.dumps(never), h, OP_RESTORE)).fetchall()
         _drop_empty_commits(cur, {r[0] for r in restores})
-    cur.executemany("INSERT INTO entity_log (table_id, k1, k2, k3, commit_id, op, value, changes) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?)", [_baseline_row(table_id, info, *r) for r in out])
+    cur.executemany("INSERT INTO entity_log (table_id, k1, k2, commit_id, op, value, changes) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)", [_baseline_row(table_id, info, *r) for r in out])
 
 
 def _baseline_row(table_id: int, info, key, op: int, state) -> tuple:
     if info.log is LogKind.VALUE:
         return (table_id, *key, 0, op, state, None)
-    if info.log is LogKind.TAG_ROW:   # the weight, NULL for `multi_tags`
-        return (table_id, *key, 0, op, state[0], None)
+    if info.log is LogKind.TAGS:
+        return (table_id, *key, 0, op, codec.dump_tags(state), None)
     return (table_id, *key, 0, op, None, codec.dump_json(state))
 
 
@@ -451,7 +439,7 @@ def erase(conn, objects=None) -> Erased:
     with plain_transaction(conn) as cur:
         markers = _deleted_objects(cur)
         if objects is not None:
-            wanted = {(*o, 0, 0) for o in objects}
+            wanted = {(*o, 0) for o in objects}
             markers = [m for m in markers if m in wanted]
         content_ids = []
         if markers:
@@ -464,7 +452,7 @@ def erase(conn, objects=None) -> Erased:
 def _deleted_objects(cur) -> list[tuple]:
     """The keys of the objects whose row is deleted, whatever hid them: a delete, a creation switched
     off, or a deleted owner. The resolver has decided: the log is not read again."""
-    return [(t, i, 0, 0) for t in _OBJECT_TABLES
+    return [(t, i, 0) for t in _OBJECT_TABLES
             for i, in cur.execute(f"SELECT id FROM {TABLES[t].table} WHERE deleted = 1 ORDER BY id").fetchall()]
 
 
@@ -488,9 +476,10 @@ def _erase_objects(cur, objects) -> list[int]:
                     f"DELETE FROM entity_log WHERE {held} AND commit_id <= (SELECT horizon FROM baseline) "
                     "RETURNING commit_id", (t, pid)).fetchall())
                 cur.execute(f"UPDATE entity_log SET op = ?, value = NULL WHERE {held}", (OP_DELETE, t, pid))
+        cleared |= _strip_cells(cur, tags)
     _strip_references(cur)   # after the `tag` cells: they are found by `tag_list_id`
-    gone_rows = ("FROM entity_log WHERE (table_id, k1, k2, k3) IN "
-                 "(SELECT table_id, k1, k2, k3 FROM temp.compact_gone)")
+    gone_rows = ("FROM entity_log WHERE (table_id, k1, k2) IN "
+                 "(SELECT table_id, k1, k2 FROM temp.compact_gone)")
     if _gone_share(cur) > REBUILD_LOG_OVER:
         commits = [r[0] for r in cur.execute(
             "SELECT DISTINCT commit_id FROM entity_log INDEXED BY entity_log_commit")]
@@ -533,7 +522,7 @@ def _rebuild_log_without_gone(cur) -> None:
     cur.execute(table_sql.replace("entity_log", "entity_log_rebuild", 1))
     cur.execute("INSERT INTO entity_log_rebuild SELECT * FROM entity_log e WHERE NOT EXISTS "
                 "(SELECT 1 FROM temp.compact_gone g WHERE g.table_id = e.table_id AND g.k1 = e.k1 "
-                "AND g.k2 = e.k2 AND g.k3 = e.k3) ORDER BY table_id, k1, k2, k3, commit_id")
+                "AND g.k2 = e.k2) ORDER BY table_id, k1, k2, commit_id")
     cur.execute("DROP TABLE entity_log")
     cur.execute("ALTER TABLE entity_log_rebuild RENAME TO entity_log")
     for sql in index_sql:

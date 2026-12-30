@@ -75,8 +75,8 @@ class Writer:
     def clean(self) -> None:
         """Remove the images of deleted types, then rewrite the file without its free space.
 
-        Maintenance: every other write waits until the end. It needs free disk space, up to twice
-        the size of what is kept. If it stops, nothing kept is lost; call it again."""
+        Maintenance: every other write waits, and fails after 30 seconds. It needs free disk space,
+        up to twice the size of the file. If it stops, nothing kept is lost; call it again."""
         with write_transaction(self.conn) as tx:
             known = {r[0] for r in tx.execute("SELECT id FROM large_types")}
             for type_id in _types_with_images(tx):

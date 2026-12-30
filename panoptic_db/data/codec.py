@@ -325,3 +325,16 @@ def zone_tags(zones: list) -> set[int]:
 def without_labels(zones: list, tag_ids) -> list:
     """These zones without the labels of `tag_ids`."""
     return [[*z[:5], [label for label in z[5] if label[0] not in tag_ids]] for z in zones]
+
+
+# --- the tags of a multi-tag cell, in the history
+
+def dump_tags(tags: dict) -> str:
+    """`{tag: weight}` as text: `[tag, ...]`, or `[[tag, weight], ...]` with weights."""
+    return dump_json([t if w is None else [t, w] for t, w in sorted(tags.items())])
+
+
+def load_tags(text: str | None) -> dict:
+    """`{tag: weight}` of `dump_tags`, the weights None without them."""
+    given = json.loads(text) if text is not None else []
+    return dict(given) if given and isinstance(given[0], list) else dict.fromkeys(given)

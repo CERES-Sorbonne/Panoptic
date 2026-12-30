@@ -6,7 +6,7 @@ The databases of a Panoptic project. A project is a folder with four SQLite file
 |---|---|---|
 | `data.db` | the data that describes the collection, and its history | [data/](data/CONTRACT.md) |
 | `media.db` | small images and mean colors for the interface, and optional large images | [media/](media/CONTRACT.md) |
-| `vectors.db` | vectors, and the maps and trees computed from them | [vectors/](vectors/README.md) |
+| `vectors.db` | vectors | [vectors/](vectors/CONTRACT.md) |
 | `project.db` | project settings, flags and interface state | [project/](project/README.md) |
 
 ## Who depends on whom
@@ -33,7 +33,7 @@ and `panoptic_back/panoptic/core/databases/`.
 - `data/schema.py`: the only definition of its tables.
 - [data/BENCHMARKS.md](data/BENCHMARKS.md): its measurements.
 - `media/`, `vectors/` and `project/` have the same: [media/CONTRACT.md](media/CONTRACT.md), [vectors/CONTRACT.md](vectors/CONTRACT.md),
-  [project/CONTRACT.md](project/CONTRACT.md), each with its `TODO.md`. Those of `vectors/` and `project/` are drafts.
+  [project/CONTRACT.md](project/CONTRACT.md), each with its `TODO.md`. That of `project/` is a draft.
 - [LATER.md](LATER.md): ideas put aside.
 
 ## Tests

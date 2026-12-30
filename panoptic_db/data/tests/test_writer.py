@@ -14,7 +14,7 @@ from panoptic_db.data.table_ids import (
     FILES, FILE_SOURCES, CONTENT_VALUES, FOLDERS, INSTANCES, INSTANCE_TAG_VALUES, INSTANCE_VALUES, PROPERTIES,
     PROPERTY_GROUPS, TAGS, TAG_LISTS,
 )
-from panoptic_db.data.writer import Delete, Create, TagRow, Update, Value, WriteError, Writer
+from panoptic_db.data.writer import Delete, Create, AddTags, RemoveTags, Update, Value, WriteError, Writer
 
 RESULT_TABLES = ('tag_lists', 'property_groups', 'properties', 'tags', 'instance_values',
                  'content_values', 'instance_tag_values', 'content_tag_values')
@@ -30,7 +30,7 @@ def db(tmp_path):
 
 def log_rows(db, commit_id):
     return sorted(tuple(r) for r in db.conn.execute(
-        "SELECT table_id, k1, k2, k3, op, value, changes FROM entity_log WHERE commit_id = ?",
+        "SELECT table_id, k1, k2, op, value, changes FROM entity_log WHERE commit_id = ?",
         (commit_id,)))
 
 
@@ -54,27 +54,27 @@ def test_commit_row(db):
 def test_value_log_rows_are_native_and_every_set_is_op_1(db):
     c1 = db.commit(Value(db.NUM, 1, 5), Value(db.TEXT, 1, 'héllo'), Value(db.DATE, 7, '2024-05-03'))
     assert log_rows(db, c1.id) == sorted([
-        (INSTANCE_VALUES, db.NUM, 1, 0, 1, 5, None),
-        (INSTANCE_VALUES, db.TEXT, 1, 0, 1, 'héllo', None),
-        (CONTENT_VALUES, db.DATE, 7, 0, 1, 1714694400000, None),
+        (INSTANCE_VALUES, db.NUM, 1, 1, 5, None),
+        (INSTANCE_VALUES, db.TEXT, 1, 1, 'héllo', None),
+        (CONTENT_VALUES, db.DATE, 7, 1, 1714694400000, None),
     ])
     c2 = db.commit(Value(db.NUM, 1, 6.5), Value(db.TEXT, 1, None))
     assert log_rows(db, c2.id) == sorted([
-        (INSTANCE_VALUES, db.NUM, 1, 0, 1, 6.5, None),  # op 1 again
-        (INSTANCE_VALUES, db.TEXT, 1, 0, 3, None, None),   # None deletes
+        (INSTANCE_VALUES, db.NUM, 1, 1, 6.5, None),  # op 1 again
+        (INSTANCE_VALUES, db.TEXT, 1, 3, None, None),   # None deletes
     ])
     assert db.value(db.DATE, 7) == 1714694400000
 
 
-def test_multi_tags_log_rows_carry_the_tag_in_k3(db):
+def test_a_multi_tag_cell_is_one_log_row(db):
     c1 = db.set_tags([db.A1, db.A2])
     c2 = db.set_tags([db.A2, db.A3])
-    assert log_rows(db, c1.id) == [(INSTANCE_TAG_VALUES, db.TAGS, 1, db.A1, 1, None, None),
-                                   (INSTANCE_TAG_VALUES, db.TAGS, 1, db.A2, 1, None, None)]
-    # the cell was written before: one row says that it is set as a whole
-    assert log_rows(db, c2.id) == [(INSTANCE_TAG_VALUES, db.TAGS, 1, 0, 4, None, None),
-                                   (INSTANCE_TAG_VALUES, db.TAGS, 1, db.A2, 1, None, None),
-                                   (INSTANCE_TAG_VALUES, db.TAGS, 1, db.A3, 1, None, None)]
+    c3 = db.commit(AddTags(db.TAGS, 1, [db.A1]))
+    c4 = db.commit(RemoveTags(db.TAGS, 1, [db.A2, db.A3]))
+    c5 = db.set_tags([])
+    row = lambda op, *tags: [(INSTANCE_TAG_VALUES, db.TAGS, 1, op, f"[{','.join(map(str, tags))}]" if tags else None, None)]
+    assert [log_rows(db, c.id) for c in (c1, c2, c3, c4, c5)] == [
+        row(1, db.A1, db.A2), row(1, db.A2, db.A3), row(4, db.A1), row(6, db.A2, db.A3), row(3)]
 
 
 def test_schema_rows_log_the_fields_given_without_id(db):
@@ -82,17 +82,16 @@ def test_schema_rows_log_the_fields_given_without_id(db):
                                   'parents': [db.A1]}))
     tag = c1.new_ids[(TAGS, -1)]
     # only the non-NULL fields given
-    assert log_rows(db, c1.id) == [(TAGS, tag, 0, 0, 1, None,
+    assert log_rows(db, c1.id) == [(TAGS, tag, 0, 1, None,
                                     json.dumps({'list_id': db.LIST_A, 'value': 'x',
                                                 'parents': [db.A1]}, separators=(',', ':')))]
-    c2 = db.commit(Update(TAGS, tag, {'list_id': db.LIST_A, 'value': 'x', 'color': 4,
+    c2 = db.commit(Update(TAGS, tag, {'value': 'x', 'color': 4,
                                    'parents': [db.A1, db.A2]}))
-    # the fields given; `list_id` only when it changes
-    assert log_rows(db, c2.id) == [(TAGS, tag, 0, 0, 2, None,
+    assert log_rows(db, c2.id) == [(TAGS, tag, 0, 2, None,
                                     json.dumps({'value': 'x', 'color': 4, 'parents': [db.A1, db.A2]},
                                                separators=(',', ':')))]
     c3 = db.delete(TAGS, tag)
-    assert log_rows(db, c3.id) == [(TAGS, tag, 0, 0, 3, None, None)]
+    assert log_rows(db, c3.id) == [(TAGS, tag, 0, 3, None, None)]
     db.undo()
     assert db.row('tags', tag)[1:4] == (db.LIST_A, f'[{db.A1},{db.A2}]', 'x')
 
@@ -214,7 +213,7 @@ def test_delete_and_undelete_of_a_property_with_its_values(db):
     seq = db.seq()
     c = db.delete(PROPERTIES, db.NUM)
     # one log row and one dead row stand for the property and its values
-    assert log_rows(db, c.id) == [(PROPERTIES, db.NUM, 0, 0, 3, None, None)]
+    assert log_rows(db, c.id) == [(PROPERTIES, db.NUM, 0, 3, None, None)]
     assert db.dead_rows(seq) == [(PROPERTIES, db.NUM, 0, 0, db.seq())]
     assert [db.num(i) for i in range(1, 6)] == [None] * 5
     # no value can be written, and undoing one writes nothing
@@ -254,8 +253,8 @@ def test_tag_delete_and_undelete_through_multi_tags_and_tag_cells(db):
               Value(db.IMG_MONO, 2, db.I2))
     seq = db.seq()
     c = db.commit(Delete(TAGS, db.A1), Delete(TAGS, db.I1))
-    assert log_rows(db, c.id) == [(TAGS, db.A1, 0, 0, 3, None, None),
-                                  (TAGS, db.I1, 0, 0, 3, None, None)]
+    assert log_rows(db, c.id) == [(TAGS, db.A1, 0, 3, None, None),
+                                  (TAGS, db.I1, 0, 3, None, None)]
     s = db.seq()
     assert db.dead_rows(seq) == [(TAGS, db.A1, 0, 0, s), (TAGS, db.I1, 0, 0, s)]
     assert (db.tags(1), db.tags(2), db.image_tags(1)) == ([db.A2], [], [db.I2])
@@ -597,22 +596,6 @@ def test_schema_writes_are_checked(db):
             db.commit(write)
 
 
-def test_fields_set_at_creation_can_be_re_sent_unchanged(db):
-    """Sent again unchanged, they are not logged; a change is refused."""
-    mono = db.row('properties', db.MONO)
-    c = db.commit(Update(PROPERTIES, db.MONO, {'dtype': 'tag', 'mode': 'instance',
-                                               'tag_list_id': db.LIST_M, 'name': 'm2'}))
-    assert log_rows(db, c.id)[0][6] == '{"name":"m2"}'
-    assert db.commit(Update(PROPERTIES, db.MONO, {'dtype': 'tag'})) is None
-    assert db.commit(Update(TAGS, db.M1, {'list_id': db.LIST_M})) is None
-    for field, value in (('dtype', 'multi_tags'), ('tag_list_id', db.LIST_A)):
-        with pytest.raises(WriteError, match=f'{field} is set once, at creation'):
-            db.commit(Update(PROPERTIES, db.MONO, {field: value}))
-    with pytest.raises(WriteError, match='list_id is set once, at creation'):
-        db.commit(Update(TAGS, db.M1, {'list_id': db.LIST_A}))
-    assert db.row('properties', db.MONO)[1] == mono[1]
-
-
 # random histories
 
 def _random_write(db, rng, state):
@@ -713,16 +696,15 @@ def test_a_group_of_more_commits_than_sqlite_variables_flips(db):
         "INSERT INTO commits (id, group_id, source, timestamp, active, author) "
         "VALUES (?, ?, 'plugin:p', 0, 1, 'u1')", [(first.id + i, first.id) for i in range(1, n + 1)])
     db.conn.executemany(
-        "INSERT INTO entity_log (table_id, k1, k2, k3, commit_id, op, value, changes) "
-        "VALUES (?, ?, 2, 0, ?, 1, ?, NULL)", [(INSTANCE_VALUES, db.NUM, first.id + i, i) for i in range(1, n + 1)])
+        "INSERT INTO entity_log (table_id, k1, k2, commit_id, op, value, changes) "
+        "VALUES (?, ?, 2, ?, 1, ?, NULL)", [(INSTANCE_VALUES, db.NUM, first.id + i, i) for i in range(1, n + 1)])
     db.conn.execute("COMMIT")
     assert len(db.undo()) == n + 1 and db.num(2) is None
     assert len(db.redo()) == n + 1 and db.num(2) == n
 
 
 def tag_parents(db, tid):
-    (text,) = db.conn.execute("SELECT parents FROM tags WHERE id = ?", (tid,)).fetchone()
-    return json.loads(text or 'null')
+    return Reader(db.conn).tags()[tid]['parents']
 
 
 def hidden(db):
@@ -732,7 +714,7 @@ def hidden(db):
 
 def test_tag_parents_are_alive_tags_of_the_list_once_and_never_a_cycle(db):
     """A tag as its own parent, a parent named twice and a parent of another list are refused. A write
-    that closes a loop is refused too. A flip that makes one is not: its closing link is cut."""
+    that closes a loop is refused too. A flip that makes one is not: its closing link is hidden."""
     for parents, match in (([db.A1], 'its own parent'), ([db.A2, db.A2], 'twice'),
                            ([db.M1], 'another tag list')):
         with pytest.raises(WriteError, match=match):
@@ -752,10 +734,10 @@ def test_tag_parents_are_alive_tags_of_the_list_once_and_never_a_cycle(db):
     assert tag_parents(db, db.A1) == [db.A2]   # the lowest id keeps its link
     assert tag_parents(db, db.A2) == []
     db.check()
-    db.commit(Update(TAGS, db.A2, {'value': 'renamed'}), author='u3')  # another write keeps the cut
+    db.commit(Update(TAGS, db.A2, {'value': 'renamed'}), author='u3')  # another write keeps it hidden
     assert tag_parents(db, db.A2) == []
     db.check()
-    db.undo('u2')  # A1 leaves A2: the cut link comes back
+    db.undo('u2')  # A1 leaves A2: the hidden link comes back
     assert tag_parents(db, db.A1) == [] and tag_parents(db, db.A2) == [db.A1]
     db.check()
 
@@ -778,37 +760,36 @@ def test_a_write_that_closes_a_tag_loop_is_refused(db):
     assert [tag_parents(db, t) for t in (a, b, c, d)] == [[c], [], [b], [b, c]]
 
 
-def test_a_write_cannot_add_a_link_that_is_cut_or_ends_up_cut(db):
+def test_a_write_cannot_add_a_link_that_is_hidden_or_ends_up_hidden(db):
     a, b, c = (db.add_tag(n)[1] for n in 'abc')
     x = db.commit(Update(TAGS, b, {'parents': [a]}), author='u1')
     db.flip(x, False)
     y = db.commit(Update(TAGS, a, {'parents': [b]}), author='u2')
-    db.flip(x, True)                                       # a loop: b's link is cut
+    db.flip(x, True)                                       # a loop: b's link is hidden
     assert (tag_parents(db, a), tag_parents(db, b)) == ([b], [])
     with pytest.raises(WriteError, match='inside itself'):
-        db.commit(Update(TAGS, b, {'parents': [a]}))       # the cut link again
+        db.commit(Update(TAGS, b, {'parents': [a]}))       # the hidden link again
     # a leaves b, so b's link to a comes back: a under c, itself under b, is a loop then
     with pytest.raises(WriteError, match='inside itself'):
-        db.commit(Update(TAGS, a, {'parents': []}), Update(TAGS, c, {'parents': [b]}),
-                  Update(TAGS, a, {'parents': [c]}))
+        db.commit(Update(TAGS, c, {'parents': [b]}), Update(TAGS, a, {'parents': [c]}))
     db.flip(y, False)
     assert (tag_parents(db, a), tag_parents(db, b)) == ([], [a])
     db.check()
 
 
-def test_refused_links_by_lowest_id():
-    from panoptic_db.data.resolver import refused_links
-    assert refused_links({1: [2], 2: [3], 3: []}) == set()  # a tree
-    assert refused_links({1: [2], 2: [1]}) == {(2, 1)}
-    assert refused_links({1: [3], 2: [1], 3: [2]}) == {(3, 2)}  # 3 -> 2 closes the loop
-    assert refused_links({5: [6], 6: [5], 7: [5, 6]}) == {(6, 5)}  # two parents are fine
-    # two loops through one tag: one cut each
-    assert refused_links({1: [2, 3], 2: [1], 3: [1]}) == {(2, 1), (3, 1)}
+def test_loop_links_by_lowest_id():
+    from panoptic_db.data.reader import loop_links
+    assert loop_links({1: [2], 2: [3], 3: []}) == set()  # a tree
+    assert loop_links({1: [2], 2: [1]}) == {(2, 1)}
+    assert loop_links({1: [3], 2: [1], 3: [2]}) == {(3, 2)}  # 3 -> 2 closes the loop
+    assert loop_links({5: [6], 6: [5], 7: [5, 6]}) == {(6, 5)}  # two parents are fine
+    # two loops through one tag: one hidden link each
+    assert loop_links({1: [2, 3], 2: [1], 3: [1]}) == {(2, 1), (3, 1)}
 
 
 @pytest.mark.parametrize('seed', range(15))
 def test_random_tag_trees_under_flips_match_a_full_replay(tmp_path, seed):
-    """The cut links match a full replay, in any order of moves, creates, deletes and switches."""
+    """The hidden links match a full replay, in any order of moves, creates, deletes and switches."""
     rng = random.Random(seed)
     db = Db(tmp_path / f't{seed}.db')
     authors = ['u1', 'u2', 'u3']
@@ -882,18 +863,8 @@ def test_the_lookup_of_contents_uses_its_indexes(db):
                                  "AND id IN (SELECT value FROM json_each(?))", '[1]')
 
 
-def test_a_row_written_and_deleted_in_one_commit_is_refused(db):
-    """The writes of a commit have no order."""
-    _c, tag = db.add_tag('a')
-    for writes in ([Update(TAGS, tag, {'value': 'b'}), Delete(TAGS, tag)],
-                   [Delete(TAGS, tag), Update(TAGS, tag, {'value': 'b'})]):
-        with pytest.raises(WriteError, match='written and deleted'):
-            db.commit(*writes)
-    assert db.row('tags', tag) is not None
-
-
-def test_a_cycle_opened_by_another_tag_gives_the_cut_link_back(db):
-    """A link cut on one tag comes back when another tag opens the loop."""
+def test_a_cycle_opened_by_another_tag_gives_the_hidden_link_back(db):
+    """A link hidden on one tag comes back when another tag opens the loop."""
     _, a = db.add_tag('a'); _, b = db.add_tag('b'); _, c = db.add_tag('c')
     x = db.commit(Update(TAGS, b, {'parents': [a]}), author='u1')
     db.flip(x, False)
@@ -902,7 +873,7 @@ def test_a_cycle_opened_by_another_tag_gives_the_cut_link_back(db):
     parents = lambda: [tag_parents(db, t) for t in (a, b, c)]
     assert parents() == [[b], [], []]
     db.commit(Update(TAGS, a, {'parents': [c]}), author='u3')  # a opens the loop
-    assert parents() == [[c], [a], []]                          # b's cut link is back
+    assert parents() == [[c], [a], []]                          # b's hidden link is back
     db.commit(Update(TAGS, b, {'parents': [c]}), author='u3')   # b leaves a
     assert parents() == [[c], [c], []]
     db.check()
@@ -927,14 +898,12 @@ def test_removing_a_dead_or_unknown_tag_or_from_such_a_row_is_refused(db):
     ids = db.commit(Create(TAGS, -1, {'list_id': tag_list}), Create(TAGS, -2, {'list_id': tag_list})).new_ids
     alive, dead = ids[(TAGS, -1)], ids[(TAGS, -2)]
     db.commit(Delete(TAGS, dead))
-    db.commit(TagRow(pid, 2, alive, add=False))   # the cell does not have it: accepted
+    db.commit(RemoveTags(pid, 2, [alive]))   # the cell does not have it: accepted
     for tag_id in (dead, 99999):
         with pytest.raises(ValueTypeError, match='not an alive tag'):
-            db.commit(TagRow(pid, 2, tag_id, add=False))
-        with pytest.raises(ValueTypeError, match='not an alive tag'):   # after a whole-cell write
-            db.commit(Value(pid, 2, [alive]), TagRow(pid, 2, tag_id, add=False))
+            db.commit(RemoveTags(pid, 2, [tag_id]))
     db.commit(Delete(INSTANCES, 1))
     for row_id in (1, 99999):
-        for change in (TagRow(pid, row_id, alive, add=False), Value(pid, row_id, [])):
+        for change in (RemoveTags(pid, row_id, [alive]), Value(pid, row_id, [])):
             with pytest.raises(WriteError, match='not alive'):
                 db.commit(change)
