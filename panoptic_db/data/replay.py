@@ -20,8 +20,8 @@ from panoptic_db.data.table_ids import (
 def replay(conn, active: set[int] | None = None, hidden: bool = False) -> dict[str, set[tuple]]:
     """The rows of each table, resolved from the log: key columns, then logged columns.
 
-    `active` replaces the set of active commit ids. `hidden=True` also keeps the cells of dead properties and tags,
-    except those of vacuumed tags: compare with `result_rows(conn, hidden=True)`."""
+    `active` replaces the set of active commit ids. `hidden=True` also keeps the cells of dead properties and tags:
+    compare with `result_rows(conn, hidden=True)`."""
     if active is None:
         active = {r[0] for r in conn.execute("SELECT id FROM commits WHERE active = 1")}
     states: dict[int, dict[tuple, object]] = {t: {} for t in RESOLVE_ORDER}
@@ -69,14 +69,8 @@ def replay(conn, active: set[int] | None = None, hidden: bool = False) -> dict[s
         if key[1] not in owners[ROW_OWNER[table_id]]:
             return False
         if table_id in TAG_TABLE_IDS:
-            return key[2] in shown
-        return p['dtype'] != codec.TAG or value in shown
-
-    # the tags whose cells are kept
-    shown = tags
-    if hidden:
-        vacuumed = {r[0] for r in conn.execute("SELECT tag_id FROM vacuumed_tags")}
-        shown = _AllBut(vacuumed - tags)
+            return hidden or key[2] in tags
+        return hidden or p['dtype'] != codec.TAG or value in tags
 
     def adjust_instance(state):
         return drop_contents(state, lambda i: i not in contents)
@@ -141,21 +135,10 @@ def _tag_parents(tags: dict) -> dict:
     return out
 
 
-class _AllBut:
-    """Every id but these."""
-
-    def __init__(self, ids):
-        self.ids = ids
-
-    def __contains__(self, i):
-        return i not in self.ids
-
-
 def result_rows(conn, hidden: bool = False) -> dict[str, set[tuple]]:
     """The stored rows a reader sees, in the shape of `replay`.
 
-    `hidden=True` keeps the cells of dead properties and tags too, except those of vacuumed tags: such a cell can come
-    back while its tag is dead, and stays until the next vacuum."""
+    `hidden=True` keeps the cells of dead properties and tags too."""""
     out = {'contents': {(i, None if h is None else bytes(h))
                         for i, h in conn.execute("SELECT id, hash FROM contents WHERE deleted = 0")}}
     for table_id in RESOLVE_ORDER:
@@ -169,7 +152,8 @@ def result_rows(conn, hidden: bool = False) -> dict[str, set[tuple]]:
     # the cells to leave out
     tag_pids = json.dumps([r[0] for r in conn.execute("SELECT id FROM properties WHERE dtype = ?  -- any row",
                                                       (codec.TAG,))])
-    vacuumed = " AND {col} IN (SELECT tag_id FROM vacuumed_tags)" if hidden else ""
+    if hidden:
+        return out
     for table_id in TAG_TABLE_IDS | VALUE_TABLE_IDS:
         info = TABLES[table_id]
         tag_table = table_id in TAG_TABLE_IDS
@@ -178,10 +162,9 @@ def result_rows(conn, hidden: bool = False) -> dict[str, set[tuple]]:
             cond += " AND property_id IN (SELECT value FROM json_each(?))"
         drop = {tuple(r) for r in conn.execute(
             f"SELECT {', '.join(info.keys)} FROM {info.table} WHERE {cond}"
-            + " AND deleted = 0" + vacuumed.format(col='tag_id' if tag_table else 'value'),
+            " AND deleted = 0",
             () if tag_table else (tag_pids,))}
         n = len(info.keys)
-        out[info.table] = {r for r in out[info.table] if r[:n] not in drop and (hidden or r[0] not in dead)}
-    if not hidden:
-        out['zone_labels'] = {r for r in out['zone_labels'] if r[0] not in dead}
+        out[info.table] = {r for r in out[info.table] if r[:n] not in drop and r[0] not in dead}
+    out['zone_labels'] = {r for r in out['zone_labels'] if r[0] not in dead}
     return out

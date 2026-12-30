@@ -10,5 +10,7 @@ into [CONTRACT.md](CONTRACT.md).
 - Sign the commit that writes `width`, `height`, `format` and `size` with the source `system`: any other is refused.
 - Open an existing `data.db` with `create=False` (there is no `upgrade=False`).
 - `Reader.changes_since` returns None when everything must be loaded again.
+- An import creates each content once, even when several files hold it: `register_contents` gives one id per hash.
+- Block the use of the project during a compaction or an erase: the core does not do it.
 - Recommend to the plugins, in their documentation, the names `label`, `confidence` and `model` in the `info` of a
   subcontent, with labels as text, not tag ids. The UI offers to copy them into properties, where they can be filtered.

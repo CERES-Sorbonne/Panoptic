@@ -8,9 +8,10 @@ from panoptic_db.data.reader import Reader, ReaderError
 from panoptic_db.data.schema import open_data_db, write_transaction
 from panoptic_db.data.table_ids import (
     SYSTEM_PROPERTY_ROWS,
-    CONTENT_VALUES, INSTANCE_TAG_VALUES, INSTANCE_VALUES, PROPERTIES, TAGS, TAG_LISTS,
+    CONTENT_VALUES, INSTANCE_TAG_VALUES, INSTANCE_VALUES, INSTANCES, PROPERTIES, TAGS, TAG_LISTS, CONTENTS,
 )
-from panoptic_db.data.writer import Create, Update, Value
+from panoptic_db.data.writer import Create, Delete, Update, Value
+
 
 @pytest.fixture
 def db(tmp_path):
@@ -291,3 +292,42 @@ def test_tag_cells_of_a_dead_tag_stay_hidden(db):
     db.undo()
     assert r.load_column(db.MONO).values == before[0].values
     assert r.load_column(db.TAGS).values == before[1].values
+
+
+def test_the_deleted_objects_by_pages(db):
+    for i in (2, 5, 7):
+        db.delete(INSTANCES, i)
+    r = Reader(db.conn)
+    assert [x['id'] for x in r.deleted(INSTANCES, limit=2)] == [7, 5]
+    assert [x['id'] for x in r.deleted(INSTANCES, before=5)] == [2]
+
+
+def test_a_client_is_told_of_a_cell_emptied_while_its_instance_was_deleted(db):
+    value = db.set_num(5)
+    seq = Reader(db.conn).sequence()
+    gone = db.delete(INSTANCES, 1)
+    db.flip(value, False)
+    db.flip(gone, False)
+    ch = Reader(db.conn).changes_since(seq)
+    assert (INSTANCE_VALUES, db.NUM, 1, 0) in [r[:4] for r in ch.dead_rows]
+
+
+def test_only_a_property_or_a_tag_that_comes_back_is_born(db):
+    c, tag = db.add_tag()
+    born = "SELECT born FROM tags WHERE id = ?"
+    assert db.conn.execute(born, (tag,)).fetchone() == (0,)
+    db.delete(TAGS, tag)
+    db.undo()
+    assert db.conn.execute(born, (tag,)).fetchone() == (Reader(db.conn).sequence(),)
+
+
+def test_a_deleted_subcontent_keeps_its_parent_its_zone_and_its_info(db):
+    fields = {'parent_id': 1, 'x0': 0, 'y0': 0, 'x1': 100, 'y1': 200, 'polygon': [0, 0, 100, 0, 50, 200],
+              'info': {'label': 'face'}}
+    db.commit(Create(CONTENTS, 900, fields))
+    r = Reader(db.conn)
+    alive, = r.subcontents(ids=[900])
+    db.commit(Delete(CONTENTS, 900), Delete(CONTENTS, 2))
+    sub, root = r.deleted(CONTENTS)
+    assert {k: sub[k] for k in fields} == fields == {k: alive[k] for k in fields}
+    assert root['id'] == 2 and 'parent_id' not in root

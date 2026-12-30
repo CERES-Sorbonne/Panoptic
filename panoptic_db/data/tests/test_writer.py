@@ -4,7 +4,7 @@ import random
 
 import pytest
 
-from harness import Db, leftovers
+from harness import Db
 from panoptic_db.data.codec import ValueTypeError
 from panoptic_db.data.reader import Reader
 from panoptic_db.data.schema import now_ms, open_data_db
@@ -292,23 +292,17 @@ def test_tag_cell_switching_to_a_dead_tag_reads_as_emptied(db):
     assert Reader(db.conn).changes_since(seq).values[INSTANCE_VALUES] == [(db.MONO, 1, None, db.seq())]
 
 
-def test_dead_tag_rows_stay_hidden_until_vacuum_then_come_back_from_the_log(db):
-    """Deleting a tag writes no cell; a vacuum removes the hidden cells."""
+def test_the_cells_of_a_dead_tag_stay_hidden_and_come_back(db):
+    """Deleting a tag writes no cell, and no compaction or erase of something else removes them."""
     db.commit(Value(db.TAGS, 1, [db.A1, db.A2]), Value(db.TAGS, 2, [db.A1]))
+    old = db.commit_ids()[-1]
     db.commit(Delete(TAGS, db.A1))
+    compaction.compact(db.conn, old)
+    compaction.erase(db.conn, [])
     assert (db.tags(1), db.tags(2)) == ([db.A2], [])
-    stored = "SELECT count(*) FROM instance_tag_values WHERE tag_id = ?"
-    assert db.conn.execute(stored, (db.A1,)).fetchone()[0] == 2   # hidden
-    seq = db.seq()
-    assert leftovers(db.conn, compaction._vacuum) == (1, 2)
-    assert db.seq() == seq and db.dead_rows(seq) == []           # readers see no change
-    assert db.conn.execute(stored, (db.A1,)).fetchone()[0] == 0
-    assert db.conn.execute("SELECT tag_id FROM vacuumed_tags").fetchall() == [(db.A1,)]
-    assert leftovers(db.conn, compaction._vacuum) == (0, 0)
-    db.check()
+    assert db.conn.execute("SELECT count(*) FROM instance_tag_values WHERE tag_id = ?", (db.A1,)).fetchone()[0] == 2
     db.undo()
     assert (db.tags(1), db.tags(2)) == ([db.A1, db.A2], [db.A1])
-    assert db.conn.execute("SELECT tag_id FROM vacuumed_tags").fetchall() == []
     db.check()
 
 
@@ -674,7 +668,7 @@ def test_random_history_matches_a_full_replay(tmp_path, seed):
     try:
         for step in range(120):
             seq = db.seq()
-            action = rng.choices(['write', 'undo', 'redo', 'flip', 'vacuum'], weights=[6, 2, 2, 1, 1])[0]
+            action = rng.choices(['write', 'undo', 'redo', 'flip', 'dead_cells'], weights=[6, 2, 2, 1, 1])[0]
             author = rng.choice(authors)
             if action == 'write':
                 writes = _random_write(db, rng, None)
@@ -694,9 +688,12 @@ def test_random_history_matches_a_full_replay(tmp_path, seed):
             elif action == 'flip':
                 cid = rng.choice(db.commit_ids())
                 done = db.flip(cid, rng.random() < 0.5) != []
-            else:  # removes hidden rows only: no sequence
-                leftovers(db.conn, compaction._vacuum)
-                done = False
+            else:
+                done = db.conn.execute("SELECT EXISTS (SELECT 1 FROM instance_values WHERE deleted = 1) OR EXISTS "
+                                       "(SELECT 1 FROM content_values WHERE deleted = 1) OR EXISTS (SELECT 1 FROM "
+                                       "instance_tag_values WHERE deleted = 1) OR EXISTS (SELECT 1 FROM "
+                                       "content_tag_values WHERE deleted = 1)").fetchone()[0]
+                compaction.erase(db.conn, [])
             assert db.seq() == seq + (1 if done else 0), f'seed {seed} step {step}'
             db.check()
         for author in authors:

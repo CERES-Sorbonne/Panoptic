@@ -37,7 +37,7 @@ DDL = """\
 -- hidden from reads: an object keeps its id and its name or hash there until it is erased.
 -- AUTOINCREMENT: an id is never handed out twice, even after its row is erased.
 
--- An image, or a zone of one (a subcontent, which has a content_zones row).
+-- What a file holds, or a zone of it: a subcontent, always an image, which has a content_zones row.
 CREATE TABLE contents (
   id   INTEGER PRIMARY KEY AUTOINCREMENT,
   kind INTEGER NOT NULL,              -- 1 image
@@ -152,8 +152,6 @@ CREATE TABLE tags (
 CREATE INDEX tags_list ON tags(list_id) WHERE deleted = 0;
 CREATE INDEX tags_seq ON tags(sequence);
 CREATE INDEX tags_dead ON tags(deleted) WHERE deleted = 1;
--- Dead tags whose hidden cells were removed: the cells are rebuilt from the log if the tag comes back.
-CREATE TABLE vacuumed_tags (tag_id INTEGER PRIMARY KEY) STRICT;
 -- Links left out of the tables though the log has them: their owner is not shown, or the tag parent
 -- would close a loop. A row is resolved again when its owner comes back. Not logged.
 CREATE TABLE hidden_links (
@@ -191,7 +189,6 @@ CREATE TABLE entity_log (
   PRIMARY KEY (table_id, k1, k2, k3, commit_id)
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX entity_log_commit ON entity_log(commit_id);
-CREATE INDEX entity_log_tag    ON entity_log(k3) WHERE k3 > 0;
 
 CREATE TABLE sequence (id INTEGER NOT NULL) STRICT;   -- one row: the last sequence handed out
 INSERT INTO sequence (id) VALUES (0);
@@ -201,11 +198,10 @@ CREATE TABLE baseline (               -- one row: how far the history is compact
 ) STRICT;
 INSERT INTO baseline (horizon) VALUES (0);
 
-CREATE TABLE erasure (               -- one row: what a reader cannot learn from the changes
-  horizon INTEGER NOT NULL,          -- a reader whose last sequence is below it must reload
-  count   INTEGER NOT NULL           -- moves when log or commit rows are removed or rewritten
+CREATE TABLE erasure (               -- one row: the sequence of the last compaction or erase
+  horizon INTEGER NOT NULL           -- a reader whose last sequence is below it must reload
 ) STRICT;
-INSERT INTO erasure (horizon, count) VALUES (0, 0);
+INSERT INTO erasure (horizon) VALUES (0);
 
 -- The cells. The property comes first in the key: one column is one contiguous range.
 CREATE TABLE content_values (

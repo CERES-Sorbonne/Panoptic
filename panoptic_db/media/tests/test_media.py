@@ -3,6 +3,7 @@ import re
 import sqlite3
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 
@@ -105,7 +106,7 @@ def test_an_old_file_is_refused_and_not_changed(path):
                     "INSERT INTO _version VALUES ('db_version', 4); CREATE TABLE images (a)")
     c.close()
     before = path.read_bytes()
-    with pytest.raises(FileVersionError):
+    with pytest.raises(FileVersionError, match='not the one of this code'):
         open_media_db(path)
     assert path.read_bytes() == before
 
@@ -147,7 +148,7 @@ def test_deleting_a_type_hides_its_images_only(conn, w, r, medium, large):
 
 @pytest.mark.parametrize('fields', [
     ('medium', 'jpeg', 1, 1, True), ('', 'jpeg', 1, 1, True), (None, 'jpeg', 1, 1, True),
-    ('a', 'jpg', 1, 1, True), ('a', 'gif', 1, 1, True), ('a', 'png', 0, 1, True),
+    ('a', 'jpg', 1, 1, True), ('a', ['jpeg'], 1, 1, True), ('\ud800', 'jpeg', 1, 1, True), ('a', 'gif', 1, 1, True), ('a', 'png', 0, 1, True),
     ('a', 'png', 1, '1', True), ('a', 'png', 1.0, 1, True), ('a', 'png', True, 1, True),
     ('a', 'png', 1, 1, 1), ('a', 'png', 1, 1, None)])
 def test_refused_types(conn, w, medium, fields):
@@ -180,7 +181,7 @@ def test_large_images(conn, w, r, medium, large):
 
 
 @pytest.mark.parametrize('bad', [
-    (99, 5, b'x'), ('s', 5, b''), ('s', 5, None), ('s', 5, 'text'), ('s', 0, b'x'), ('s', -1, b'x'),
+    (99, 5, b'x'), ('s', 5, b''), ('s', 5, None), ('s', 5, 'text'), ('s', 5, bytearray(b'x')), ('s', 5, memoryview(b'x')), ('s', 0, b'x'), ('s', -1, b'x'),
     ('s', '5', b'x'), ('s', 2 ** 63, b'x'), ('s', True, b'x'), ('s', 4, b'twice')])
 def test_one_refused_image_refuses_the_whole_write(conn, w, medium, bad):
     w.put_large([LargeImage(medium, 1, b'a')])
@@ -224,7 +225,7 @@ def test_a_black_image_is_not_a_missing_one(w, r):
 @pytest.mark.parametrize('change', [
     dict(content_id=0), dict(content_id='5'), dict(content_id=True), dict(content_id=2 ** 63), dict(content_id=4),
     dict(color=b'ab'), dict(color=b'abcd'), dict(color=(1, 2, 3)), dict(px16=bytes(767)), dict(px16=None),
-    dict(px64=b''), dict(px64=None), dict(px256=b''), dict(px256='text')])
+    dict(px64=b''), dict(px64=None), dict(px256=b''), dict(px256='text'), dict(px64=bytearray(b'x')), dict(px16=memoryview(bytes(768)))])
 def test_one_refused_set_refuses_the_whole_write(conn, w, change):
     w.put_small([small(1)])
     before = dump(conn)
@@ -280,23 +281,27 @@ def test_the_images_of_a_deleted_type_are_hidden_then_cleaned(conn, w, r, medium
 
     left = lambda: conn.execute("SELECT count(*) FROM large_images WHERE type_id = ?", (large,)).fetchone()[0]
     assert left() == 4
-    assert w.clean(3) is True and left() == 1
-    assert w.clean(1) is False and left() == 0
-    assert w.clean(1) is False
+    w.clean()
+    assert left() == 0
     assert r.having_large(medium, [1, 2, 3]) == {1, 2, 3}
     check_counts(conn)
 
 
-def test_clean_goes_through_several_deleted_types(conn, w, r, medium, large):
-    w.put_large([LargeImage(t, c, b'x') for t in (medium, large) for c in (1, 2)])
+def test_clean_gives_the_space_back(path, conn, w, r, medium, large):
+    w.put_small([small(c) for c in (1, 2)])
+    w.put_large([LargeImage(t, c, bytes(100_000)) for t in (medium, large) for c in range(1, 21)])
+    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    before, size = dump(conn), path.stat().st_size
     w.delete_type(medium)
     w.delete_type(large)
-    assert w.clean(2) is True      # exactly the first type
-    assert w.clean(1) is True and w.clean(10) is False
-    assert dump(conn)['large_images'] == []
-    for n in (0, -1, True, '1'):
-        with pytest.raises(WriteError):
-            w.clean(n)
+    w.clean()
+    assert size > 4_000_000 and path.stat().st_size < 200_000
+    assert Path(f"{path}-wal").stat().st_size == 0
+    assert {**dump(conn), 'large_types': 0, 'large_images': 0} == {**before, 'large_types': 0, 'large_images': 0}
+    assert conn.execute("SELECT count(*) FROM large_images").fetchone() == (0,)
+    assert w.add_type('new', 'png', None, None, True) > large   # still never given twice
+    assert conn.execute("PRAGMA temp_store").fetchone() == (2,)
+    w.clean()   # nothing to do
 
 
 def test_a_removed_content_leaves_nothing_in_a_deleted_type(conn, w, large):
@@ -306,13 +311,105 @@ def test_a_removed_content_leaves_nothing_in_a_deleted_type(conn, w, large):
     assert conn.execute("SELECT content_id FROM large_images").fetchall() == [(2,)]
 
 
-# Query plans: no read of ids walks the images
+# A failure in the middle, and several connections
 
-@pytest.mark.parametrize('sql', [
-    "SELECT content_id FROM large_images WHERE type_id = 1 AND content_id IN (SELECT value FROM json_each('[1]'))",
-    "SELECT content_id FROM large_images WHERE type_id IN (SELECT id FROM large_types)",
-    "SELECT min(type_id) FROM large_images WHERE type_id > 1",
-    "SELECT rowid FROM large_images WHERE type_id = 1 LIMIT 5"])
-def test_keys_are_read_from_the_index(conn, sql):
-    plan = ' / '.join(row[3] for row in conn.execute(f"EXPLAIN QUERY PLAN {sql}"))
-    assert re.search(r'large_images USING COVERING INDEX', plan), plan
+@pytest.mark.parametrize('event, write', [
+    ('INSERT ON main.large_images WHEN NEW.content_id = 3',
+     lambda w, m, l: w.put_large([LargeImage(m, 1, b'new'), LargeImage(m, 2, b'x'), LargeImage(m, 3, b'x')])),
+    ('UPDATE ON main.large_types', lambda w, m, l: w.put_large([LargeImage(m, 2, b'x')])),
+    ('DELETE ON main.large_images WHEN OLD.type_id = 2', lambda w, m, l: w.remove_contents([1])),
+    ('DELETE ON main.large_images WHEN OLD.type_id = 3',
+     lambda w, m, l: w.clean())])
+def test_a_failure_in_the_middle_leaves_nothing(conn, w, medium, large, event, write):
+    w.put_small([small(1)])
+    w.put_large([LargeImage(medium, 1, b'a'), LargeImage(large, 1, b'b')])
+    if 'type_id = 3' in event:   # two deleted types: the second one fails
+        third = w.add_type('third', 'png', None, None, True)
+        assert third == 3
+        w.put_large([LargeImage(third, 1, b'c')])
+        w.delete_type(large)
+        w.delete_type(third)
+    before = dump(conn)
+    conn.execute(f"CREATE TEMP TRIGGER stop BEFORE {event} BEGIN SELECT RAISE(ABORT, 'stop'); END")
+    with pytest.raises(sqlite3.IntegrityError):
+        write(w, medium, large)
+    assert dump(conn) == before and not conn.in_transaction
+
+
+def test_two_connections_write_at_once(path, conn, r, medium):
+    def write(start):
+        c = open_media_db(path)
+        try:
+            for i in range(start, start + 200, 2):
+                Writer(c).put_large([LargeImage(medium, i, b'x')])
+                Writer(c).put_small([small(i)])
+        finally:
+            c.close()
+    with ThreadPoolExecutor(2) as pool:
+        for f in [pool.submit(write, s) for s in (1, 2)]:   # the same color block
+            f.result()
+    assert r.content_ids() == list(colors(r)) == list(range(1, 201))
+    check_counts(conn)
+
+
+def test_content_ids_is_one_snapshot(path, conn, w, r, medium, monkeypatch):
+    w.put_small([small(1)])
+    other = open_media_db(path)
+    read = r.colors
+
+    def colors_then_a_write():
+        found = read()
+        Writer(other).put_large([LargeImage(medium, 2, b'x')])
+        return found
+    monkeypatch.setattr(r, 'colors', colors_then_a_write)
+    assert r.content_ids() == [1]
+    monkeypatch.undo()
+    assert r.content_ids() == [1, 2]
+    other.close()
+
+
+# Bad ids
+
+@pytest.mark.parametrize('bad', [0, -1, 1.0, '1', True, None, 2 ** 63])
+def test_an_id_is_never_converted(conn, w, r, medium, bad):
+    w.put_large([LargeImage(medium, 1, b'x')])
+    w.put_small([small(1)])
+    for read in (lambda: r.large_image(medium, bad), lambda: r.large_image(bad, 1),
+                 lambda: r.large_images(medium, [bad]), lambda: r.large_images(bad, [1]),
+                 lambda: r.having_large(medium, [bad]), lambda: r.having_large(bad, [1]),
+                 lambda: r.having_small([bad]), lambda: r.small_images(16, [bad])):
+        with pytest.raises(ValueError, match='whole number'):
+            read()
+    before = dump(conn)
+    for write in (lambda: w.delete_type(bad), lambda: w.update_type(bad, 'x', True)):
+        with pytest.raises(WriteError, match='whole number'):
+            write()
+    assert dump(conn) == before
+
+
+# Query plans, of the statements that really run: no read of ids walks the images
+
+def test_no_read_walks_the_images(conn, w, r, medium):
+    w.put_small([small(1)])
+    w.put_large([LargeImage(medium, 1, b'x')])
+    ran = []
+    conn.set_trace_callback(ran.append)
+    r.having_large(medium, [1]); r.content_ids(); r.having_small([1]); r.colors()
+    ids_only = len(ran)
+    r.large_image(medium, 1); r.large_images(medium, [1])
+    for size in (16, 64, 256):
+        r.small_images(size, [1])
+    conn.set_trace_callback(None)
+    images = 0
+    for i, sql in enumerate(ran):
+        if not sql.startswith('SELECT'):
+            continue
+        for row in conn.execute(f"EXPLAIN QUERY PLAN {sql}").fetchall():
+            step = row[3]
+            assert not re.search(r'SCAN (small_|large_images)', step), (sql, step)
+            if 'large_images' in step:
+                assert 'INDEX' in step and (i >= ids_only or 'COVERING' in step), (sql, step)
+                images += 1
+            if i < ids_only:
+                assert 'small_' not in step, (sql, step)
+    assert images == 4

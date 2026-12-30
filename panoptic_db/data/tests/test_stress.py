@@ -14,7 +14,7 @@ if __name__ == '__main__':
 
 import pytest
 
-from harness import Db, leftovers
+from harness import Db
 from test_structure import _random_structural_write
 from test_writer import _random_write
 from panoptic_db.data import compaction
@@ -35,7 +35,7 @@ OBJECTS = ('files', 'folders', 'file_sources', 'contents', 'instances', 'tags', 
            'property_groups')
 INSTANCE_TABLES = (INSTANCE_VALUES, INSTANCE_TAG_VALUES)
 ACTIONS = {'write': 12, 'undo': 2.5, 'redo': 2.5, 'flip': 1.5, 'flip_back': 1, 'delete_undo': 1.5,
-           'compact': .25, 'erase_all': .2, 'erase_one': .3, 'vacuum': .3,
+           'compact': .25, 'erase_all': .2, 'erase_one': .3,
            'dead_cells': .4}
 
 
@@ -266,10 +266,8 @@ def step(db, rng, action: str, author: str | None, who: int) -> None:
         table = rng.choice(OBJECTS)
         if ids := [r[0] for r in conn.execute(f"SELECT id FROM {table} WHERE deleted = 1")]:
             compaction.erase(conn, [(TABLE_IDS[table], rng.choice(ids))])
-    elif action == 'vacuum':
-        leftovers(conn, compaction._vacuum)
     elif action == 'dead_cells':
-        leftovers(conn, compaction._erase_dead_cells)
+        compaction.erase(conn, [])
 
 
 def run(folder: Path, seed: int) -> None:
@@ -291,7 +289,6 @@ def run(folder: Path, seed: int) -> None:
                 pass   # refused: nothing is written
             db.check()
             assert dangling(db.conn) == {}, where
-            assert conn_ids(db.conn, 'SELECT tag_id FROM vacuumed_tags') <= conn_ids(db.conn, 'SELECT id FROM tags'), where
             for name, front in (('fast', fast), ('late', late)):
                 if front is fast or rng.random() < .15:
                     front.sync()

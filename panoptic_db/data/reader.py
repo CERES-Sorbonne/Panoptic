@@ -8,12 +8,13 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 
 from panoptic_db.data import codec
-from panoptic_db.data.resolver import fold_object
+from panoptic_db.data.resolver import logged_objects
 from panoptic_db.data.schema import read_transaction
 from panoptic_db.data.table_ids import (
     FILE_SOURCES, CONTENT_TAG_VALUES, CONTENT_VALUES, INSTANCE_TAG_VALUES, INSTANCE_VALUES,
     FILES, FOLDERS, CONTENTS, INSTANCES, MODE_CONTENT, LogKind, OP_CREATE, OP_DELETE, PROPERTIES,
-    PROPERTY_GROUPS, TABLES, TABLE_MODE, TAG_TABLE_IDS, TAGS, TAG_LISTS, VALUE_TABLE_IDS, hidden_cells, value_table_id, visible_cells,
+    PROPERTY_GROUPS, TABLES, TABLE_MODE, TAG_TABLE_IDS, TAGS, TAG_LISTS, VALUE_TABLE_IDS, hidden_cells,
+    value_table_id, visible_cells,
 )
 
 # SQL condition keeping the valid stored values of each type
@@ -158,11 +159,9 @@ class Reader:
         """The last sequence handed out."""
         return self.conn.execute("SELECT id FROM sequence").fetchone()[0]
 
-    def erasure(self) -> tuple[int, int]:
-        """`(horizon, count)`: a client below the sequence `horizon` must reload.
-
-        `count` moves when an erase or a compaction touches the log."""
-        return self.conn.execute("SELECT horizon, count FROM erasure").fetchone()
+    def erasure(self) -> int:
+        """The sequence of the last compaction or erase: a client below it must reload."""
+        return self.conn.execute("SELECT horizon FROM erasure").fetchone()[0]
 
     # The history
 
@@ -180,8 +179,9 @@ class Reader:
 
     def deleted(self, table_id: int, before: int | None = None, limit: int = 100) -> list[dict]:
         """The last `limit` deleted objects of a table that a `Restore` can bring back, by id, highest first, those
-        below the id `before` if given. Each has its `id` and its fields as they were written. Not those whose
-        creation is switched off, nor those hidden because what they belong to is."""
+        below the id `before` if given. Each has its `id` and its fields as they were written, and a subcontent its
+        parent, zone and `info`. Not those whose creation is switched off, nor those hidden because what they
+        belong to is."""
         info = TABLES.get(table_id)
         if info is None or info.log is not LogKind.CHANGES:
             raise ReaderError(f"table {table_id!r} holds no objects")
@@ -192,15 +192,19 @@ class Reader:
                 "ON c.id = e.commit_id WHERE e.table_id = ?2 AND e.k1 = t.id AND e.k2 = 0 AND e.k3 = 0 AND c.active = 1 "
                 "AND (e.op = ?3 OR (e.op = ?4 AND e.changes IS NOT NULL))) ORDER BY t.id DESC LIMIT ?5",
                 (before, table_id, OP_CREATE, OP_DELETE, limit))]
-            out = []
-            for i in ids:
-                fields, _alive = fold_object(info, self.conn.execute(
-                    "SELECT e.op, e.value, e.changes FROM entity_log e JOIN commits c ON c.id = e.commit_id "
-                    "WHERE e.table_id = ? AND e.k1 = ? AND e.k2 = 0 AND e.k3 = 0 AND c.active = 1 ORDER BY e.commit_id",
-                    (table_id, i)))
-                if table_id == CONTENTS:
-                    fields['hash'] = bytes.fromhex(fields['hash'])
-                out.append({'id': i, **fields})
+            logged = logged_objects(self.conn, table_id, ids)
+            zones = self._zones(ids) if table_id == CONTENTS else {}
+        return [{'id': i, **logged[i][0], **zones.get(i, {})} for i in ids]
+
+    def _zones(self, ids) -> dict[int, dict]:
+        """`{id: parent, zone and info}` of the subcontents among these contents, alive or not."""
+        cols = ('parent_id', 'info', 'x0', 'y0', 'x1', 'y1', 'polygon')
+        out = {}
+        for i, *row in self.conn.execute(
+                f"SELECT content_id, {', '.join(cols)} FROM content_zones "
+                "WHERE content_id IN (SELECT value FROM json_each(?))", (_ids_json(ids),)):
+            out[i] = z = dict(zip(cols, row))
+            z['polygon'], z['info'] = _json_or_none(z['polygon']), _json_or_none(z['info'])
         return out
 
     # Properties and tags
@@ -275,10 +279,11 @@ class Reader:
         return prop, info, row_col, where, params
 
     def tag_counts(self, pid: int, roots_only: bool = False) -> dict[int, int]:
-        """tag id → number of cells holding it, for a `tag` or `multi_tags` property."""
+        """tag id → number of cells holding it, for a `tag`, `multi_tags` or `weighted_multi_tags`
+        property."""
         with self.snapshot():
             prop, info, _row_col, where, params = self._column_scope(pid, roots_only=roots_only)
-            if prop['dtype'] == codec.MULTI_TAGS:
+            if prop['dtype'] in (codec.MULTI_TAGS, codec.WEIGHTED_MULTI_TAGS):
                 # by the tag index, already in tag order (`+` keeps SQLite off the primary key)
                 sql = (f"SELECT tag_id, count(*) FROM {info.table} WHERE +{where} "
                        "AND tag_id IN (SELECT id FROM tags WHERE list_id = ?) GROUP BY tag_id")
@@ -398,7 +403,6 @@ class Reader:
                 r['contents'] = lists.get(r['id'], [])
         return rows
 
-
     def subcontents(self, ids=None, parent_ids=None) -> list[dict]:
         """The alive subcontents, by id, each with its zone, its `info` and its `parent_id`, a root content."""
         where, params = "", []
@@ -461,10 +465,10 @@ class Reader:
 
     @staticmethod
     def _path_of(folder_id, folders, sources):
-        """Set the `path` of a folder and of its parents, and return it."""
+        """Set the `path` of a folder and of its parents."""
         chain = []
         current = folder_id
-        while current is not None and current in folders and 'path' not in folders[current]:
+        while current in folders and 'path' not in folders[current]:
             chain.append(current)
             current = folders[current]['parent']
             if current in chain:   # a damaged file: no path, instead of no end
@@ -479,7 +483,6 @@ class Reader:
                 parent = folders.get(f['parent'])
                 base = parent.get('path') if parent is not None else None
                 f['path'] = None if base is None else base.rstrip('/') + '/' + f['name']
-        return folders[folder_id].get('path') if folder_id in folders else None
 
     def files(self, ids=None, folder_ids=None, content_ids=None) -> list[dict]:
         """File rows by id. A content can have several, or none; a subcontent has none of its own."""
@@ -530,9 +533,9 @@ class Reader:
 
     def changes_since(self, since: int) -> Changes | None:
         """What changed after `since`, in one snapshot. None: the client must load everything again, as it missed
-        an erase, or the file went back. `since = 0` is a client that has nothing yet: it misses nothing."""
+        a compaction or an erase, or the file went back. `since = 0` is a client that has nothing yet: it misses nothing."""
         with self.snapshot() as seq:
-            if 0 < since < self.erasure()[0] or since > seq:
+            if 0 < since < self.erasure() or since > seq:
                 return None
             ch = Changes(since=since, sequence=seq)
             ch.dead_rows = dead_rows(self.conn, since)

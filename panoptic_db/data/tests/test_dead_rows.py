@@ -1,7 +1,7 @@
 """A deleted object keeps its row, id and unique keys until it is erased; no id is used twice."""
 import pytest
 
-from harness import Db, leftovers, Content, add_contents
+from harness import Db, Content
 from panoptic_db.data import codec
 from panoptic_db.data import compaction
 from panoptic_db.data.errors import ConflictError, ContentHashTaken, WriteError
@@ -277,13 +277,13 @@ def test_an_erase_removes_the_dead_cells(db):
     seq = db.seq()
     assert dead_cells(db) == 2
     assert compaction.erase(db.conn).count == 0
-    assert dead_cells(db) == 0 and db.seq() == seq               # no sequence taken
-    assert Reader(db.conn).changes_since(seq - 1) is None and Reader(db.conn).changes_since(seq) is not None
+    assert dead_cells(db) == 0 and Reader(db.conn).changes_since(seq) is None
     db.set_num(1)
     db.set_num(None)
     db.delete(INSTANCES, 4)
-    assert leftovers(db.conn, compaction._erase_dead_cells) == 1
-    assert db.dead_rows() == [(INSTANCES, 4, 0, 0, db.seq())]
+    died = db.seq()
+    compaction.erase(db.conn, [])
+    assert db.dead_rows() == [(INSTANCES, 4, 0, 0, died)]
 
 
 # contents by hash

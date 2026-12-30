@@ -1,18 +1,18 @@
 """Writer of data.db: commits, `entity_log`, switching commits off and on, id reservation.
 
-A commit is a list of writes with no order between tables. The value writes apply in the order given. Each write logs what the caller asked,
-not a diff with the stored state, so it still holds when an older commit is switched off.
+A commit is a list of writes with no order between tables. The value writes apply in the order given.
+Each write logs what the caller asked, not a diff with the stored state, so it still holds when an
+older commit is switched off.
 """
 import json
 import sqlite3
 from dataclasses import dataclass, field
 from operator import itemgetter
-from itertools import groupby
 from typing import Any, Iterable
 
 from panoptic_db.data import codec
 from panoptic_db.data.errors import ConflictError, ContentHashTaken, WriteError
-from panoptic_db.data.resolver import Resolver, fold_object, from_stored, read_stored
+from panoptic_db.data.resolver import Resolver, from_stored, logged_objects, read_stored
 from panoptic_db.data.schema import now_ms, plain_transaction, write_transaction
 from panoptic_db.data.table_ids import (
     KIND_IMAGE, KINDS, FILES, FILE_SOURCES, FOLDERS, CONTENTS, INSTANCES, MODE_CONTENT, MODES, OP_CREATE, OP_DELETE,
@@ -131,7 +131,7 @@ def _check_hash(h) -> bytes:
 
 @dataclass(frozen=True)
 class Create:
-    """Create the row `id`: refused if a row, alive or dead, or a log row has this id."""
+    """Create the row `id`: refused if a row, alive or dead, has this id."""
     table_id: int
     id: int
     fields: dict = field(default_factory=dict)
@@ -461,15 +461,15 @@ def _sequence_of(cur, table: str) -> int:
     """The id counter of a table, its row added when missing (SQLite adds it at the first insert).
     At least RESERVED_MAX_ID for `properties`."""
     floor = RESERVED_MAX_ID if table == 'properties' else 0
-    base = table
-    row = cur.execute("SELECT seq FROM sqlite_sequence WHERE name = ?", (base,)).fetchone()
+    row = cur.execute("SELECT seq FROM sqlite_sequence WHERE name = ?", (table,)).fetchone()
     if row is not None:
         if row[0] < floor:
-            cur.execute("UPDATE sqlite_sequence SET seq = ? WHERE name = ?", (floor, base))
+            cur.execute("UPDATE sqlite_sequence SET seq = ? WHERE name = ?", (floor, table))
         return max(row[0], floor)
-    last = max(cur.execute(f"SELECT COALESCE(MAX(id), 0) FROM {base}  -- any row").fetchone()[0], floor)
-    cur.execute("INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)", (base, last))
+    last = max(cur.execute(f"SELECT COALESCE(MAX(id), 0) FROM {table}  -- any row").fetchone()[0], floor)
+    cur.execute("INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)", (table, last))
     return last
+
 
 # Largest id a row can have. Far below SQLite's 2**63 - 1, so that the counter never overflows.
 MAX_ID = 2 ** 62
@@ -584,19 +584,19 @@ class _CommitBuilder:
         its hash. Each is created once; a hash another row holds raises `ContentHashTaken`."""
         if not creates:
             return
-        merged: dict[int, dict] = {}
+        created: dict[int, dict] = {}
         for w in creates:
             _check_id(w.id, "content id")
             fields = dict(w.fields)
             _check_fields(CONTENTS, fields, _FIELD_TYPES[CONTENTS])
-            if merged.get(w.id, fields) != fields:   # the same create twice is one image found twice
-                raise WriteError(f"content {w.id}: created twice in the same commit, with different fields")
-            merged[w.id] = fields
-        used = _used_ids(self.cur, CONTENTS, merged)
-        _take_id(self.cur, 'contents', max(merged))
+            if w.id in created:
+                raise WriteError(f"content {w.id}: created twice in the same commit")
+            created[w.id] = fields
+        used = _used_ids(self.cur, CONTENTS, created)
+        _take_id(self.cur, 'contents', max(created))
         new_zones = {}
         hashes: dict[bytes, int] = {}
-        for content_id, fields in merged.items():
+        for content_id, fields in created.items():
             zone = {f: fields.pop(f) for f in ZONE_FIELDS if f in fields}
             if content_id in used:
                 raise WriteError(f"content {content_id} exists or was deleted: a content is created "
@@ -612,7 +612,7 @@ class _CommitBuilder:
                 state = {'kind': fields.get('kind') or KIND_IMAGE, 'hash': h.hex()}
             else:
                 new_zones[content_id] = self._new_zone(content_id, zone)
-                state = {'kind': KIND_IMAGE, 'hash': None}   # both set from its parent below
+                state = {'kind': KIND_IMAGE, 'hash': None}   # its hash is set from its parent below
             self.after[(CONTENTS, content_id)] = state
             self.created.add((CONTENTS, content_id))
         self._load(CONTENTS, [z['parent_id'] for z in new_zones.values()])
@@ -621,7 +621,6 @@ class _CommitBuilder:
             parent_id = zone['parent_id']
             self._check_parent(content_id, parent_id, new_zones)
             parent = self.alive_after(CONTENTS, parent_id)
-            self.after[(CONTENTS, content_id)]['kind'] = parent.get('kind') or KIND_IMAGE
             if parent_id not in by_id:
                 by_id[parent_id] = parent['hash']
             h = codec.zone_hash(by_id[parent_id], [zone[c] for c in _RECT_COORDS], zone['polygon'])
@@ -629,7 +628,7 @@ class _CommitBuilder:
             self.after[(CONTENTS, content_id)]['hash'] = h.hex()
         for h, holder in registered(self.cur, list(hashes)).items():
             raise ContentHashTaken(h, holder)
-        for content_id in merged:
+        for content_id in created:
             self._log(CONTENTS, content_id, 0, 0, OP_CREATE, changes=self.after[(CONTENTS, content_id)])
         self.cur.executemany(
             "INSERT INTO content_zones (content_id, parent_id, info, x0, y0, x1, y1, polygon) "
@@ -702,7 +701,7 @@ class _CommitBuilder:
             return self._memo[key]
         state = self.stored(table_id, row_id)
         if state is None and self.restores:   # perhaps hidden by an owner that this commit restores
-            fields, alive = self._logged(table_id, [row_id]).get(row_id, (None, False))
+            fields, alive = logged_objects(self.cur, table_id, [row_id]).get(row_id, (None, False))
             state = fields if alive else None
         if state is not None and self._dead_owner(table_id, row_id, state) is not None:
             state = None
@@ -720,20 +719,6 @@ class _CommitBuilder:
                 return name, target, i
         return None
 
-    def _logged(self, table_id: int, ids) -> dict[int, tuple]:
-        """`{id: (fields, alive)}` of objects by their own log, whatever their owners (`fold_object`)."""
-        info, out = TABLES[table_id], {}
-        rows = self.cur.execute(
-            "SELECT e.k1, e.op, e.value, e.changes FROM json_each(?) j CROSS JOIN entity_log e ON e.table_id = ? "
-            "AND e.k1 = j.value AND e.k2 = 0 AND e.k3 = 0 CROSS JOIN commits c ON c.id = e.commit_id "
-            "WHERE c.active = 1 ORDER BY e.k1, e.commit_id", (json.dumps(sorted(ids)), table_id))
-        for i, group in groupby(rows, key=itemgetter(0)):
-            fields, alive = fold_object(info, [r[1:] for r in group])
-            if table_id == CONTENTS and fields is not None:
-                fields['hash'] = bytes.fromhex(fields['hash'])
-            out[i] = fields, alive
-        return out
-
     # --- deletes and restores
 
     def _delete(self, keys) -> None:
@@ -750,7 +735,7 @@ class _CommitBuilder:
         for table_id, ids in _by_table(keys).items():
             self._check_known(table_id, ids, "restore")
             self._load(table_id, ids)
-            logged = self._logged(table_id, ids)
+            logged = logged_objects(self.cur, table_id, ids)
             for i in ids:
                 fields = logged.get(i, (None, False))[0]
                 if fields is None:
@@ -1040,7 +1025,7 @@ class _CommitBuilder:
                 self._load(CONTENTS, row_ids)   # for their zones
                 for r in row_ids:
                     if self.zone(r) is not None:
-                        raise WriteError(f"property {pid}: {prop['name']!r} is of a whole image, content {r} "
+                        raise WriteError(f"property {pid}: {prop['name']!r} is of a whole file, content {r} "
                                          "is a subcontent")
             for row_id, tags in sorted(edits.items()):
                 for tag_id in sorted(tags):

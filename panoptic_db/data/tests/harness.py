@@ -97,14 +97,6 @@ class AppWriter(Writer):
         return self.set_commit_active(redo[0], True) if redo else []
 
 
-def leftovers(conn, fn):
-    """Run `compaction._vacuum` or `_erase_dead_cells` alone, as an erase does."""
-    with compaction._transaction(conn) as cur:
-        out = fn(cur)
-        compaction._reset(cur)
-    return out
-
-
 def remove(writer, author=None, instances=(), files=(), folders=(), sources=(), contents=()):
     """Delete objects in one commit. Returns the commit and the ids of everything deleted with them."""
     tables = {'instances': INSTANCES, 'files': FILES, 'folders': FOLDERS, 'sources': FILE_SOURCES,
@@ -122,7 +114,7 @@ class Db:
     """A data.db with, made by one setup commit with no author:
 
     - instance properties NUM, TEXT, TAGS (multi_tags: A1, A2, A3) and MONO (tag: M1, M2, M3);
-    - file properties DATE, IMG_TAGS (multi_tags) and IMG_MONO (tag), both on the list I1, I2;
+    - content properties DATE, IMG_TAGS (multi_tags) and IMG_MONO (tag), both on the list I1, I2;
     - contents 1..8 and instances 1..8 (instance i on content i, with no file).
     """
 

@@ -6,7 +6,7 @@ import pytest
 
 from harness import Db, ids
 from panoptic_db.data.table_ids import INSTANCES, INSTANCE_VALUES, PROPERTIES, TAGS
-from panoptic_db.data.writer import Create, Update, Value
+from panoptic_db.data.writer import Create, Value
 
 
 @pytest.fixture

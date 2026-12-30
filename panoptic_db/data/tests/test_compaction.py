@@ -17,7 +17,7 @@ from panoptic_db.data import codec
 from panoptic_db.data.table_ids import (
     FILES, CONTENTS, INSTANCES, PROPERTIES, TAGS, TAG_LISTS, FOLDERS, FILE_SOURCES, PROPERTY_GROUPS, TABLES,
 )
-from panoptic_db.data.writer import Delete, Create, Update, Value
+from panoptic_db.data.writer import Create, Delete, Restore, Update, Value
 from test_structure import _random_structural_write
 from test_writer import _random_write
 
@@ -48,20 +48,6 @@ def history(db):
     undone = db.set_num(5, instance=6)
     db.undo()  # undone value: gone
     return p, undone
-
-
-def test_compaction_removes_the_hidden_rows_of_dead_tags(db):
-    """A tag that comes back after the compaction gets its cells back from the log."""
-    db.set_tags([db.A1, db.A2], instance=1)
-    db.delete(TAGS, db.A1)  # below the horizon
-    h = db.commit_ids()[-1]
-    db.delete(TAGS, db.A2, author='u2')  # above it
-    assert one(db, "SELECT count(*) FROM instance_tag_values") == 2  # hidden
-    compaction.compact(db.conn, h)
-    assert one(db, "SELECT count(*) FROM instance_tag_values") == 0
-    assert db.tags(1) == []
-    db.undo('u2')
-    assert db.tags(1) == [db.A2]
 
 
 def test_compaction_folds_into_the_baseline_and_keeps_the_state(db):
@@ -716,37 +702,34 @@ def test_erasing_a_compacted_undone_import_strips_its_contents_from_later_instan
     _assert_never_back(db, gone, contents=ids['contents'])
 
 
-def test_an_erase_that_changes_alive_rows_takes_a_sequence_and_resets(db):
-    """An erase that changes live rows takes a sequence; an erase of dead rows takes none. Both make
-    older clients stale."""
+def test_every_client_reloads_after_a_compaction_or_an_erase(db):
+    """One that does nothing asks for nothing."""
     r = Reader(db.conn)
+
+    def reload_asked(action, *args) -> bool:
+        seq = r.sequence()
+        action(db.conn, *args)
+        assert r.changes_since(r.sequence()) is not None
+        assert r.sequence() == r.erasure() if r.sequence() > seq else r.changes_since(seq) is not None
+        return r.changes_since(seq) is None
+
+    assert not reload_asked(compaction.erase)
     db.commit(Delete(INSTANCES, 3))
-    seq = r.sequence()
-    assert compaction.erase(db.conn).count == 1
-    assert r.erasure() == (seq, 1) and r.sequence() == seq
-    assert r.changes_since(seq - 1) is None and r.changes_since(seq) is not None
-    group = db.commit(Create(PROPERTY_GROUPS, -1, {'name': 'g'})).new_ids[(PROPERTY_GROUPS, -1)]
-    db.commit(Update(PROPERTIES, db.NUM, {'property_group_id': group}))
-    db.commit(Delete(PROPERTY_GROUPS, group))
-    seq = r.sequence()
-    assert compaction.erase(db.conn).count == 1  # the property stays, without its group
-    assert r.erasure() == (seq + 1, 2) and r.sequence() == seq + 1
-    assert r.changes_since(seq) is None and r.changes_since(seq + 1) is not None
-
-
-def test_erasure_count_moves_on_every_erase_and_not_on_a_no_op(db):
-    """A call that erases or folds nothing leaves `erasure.count`."""
-    r = Reader(db.conn)
-    assert compaction.erase(db.conn).count == 0 and r.erasure()[1] == 0
-    db.delete(INSTANCES, 3)
-    assert compaction.erase(db.conn).count == 1 and r.erasure()[1] == 1
-    assert compaction.erase(db.conn).count == 0 and r.erasure()[1] == 1
+    assert reload_asked(compaction.erase) and not reload_asked(compaction.erase)
     top = db.set_num(2)
-    assert compaction.compact(db.conn, top.id) is not None
-    folded = r.erasure()[1]
-    assert folded > 1
-    assert compaction.compact(db.conn, top.id) is None and r.erasure()[1] == folded
+    assert reload_asked(compaction.compact, top.id) and not reload_asked(compaction.compact, top.id)
     db.check()
+
+
+def test_a_client_older_than_a_compaction_never_keeps_an_undone_value(db):
+    """The tag is deleted, then its value undone and compacted: the tag comes back, not the value."""
+    value = db.commit(Value(db.MONO, 1, db.M1))
+    seen = db.seq()
+    gone = db.commit(Delete(TAGS, db.M1))
+    db.flip(value.id, False)
+    compaction.compact(db.conn, value.id)
+    db.flip(gone.id, False)
+    assert db.mono() is None and Reader(db.conn).changes_since(seen) is None
 
 
 # erased tags and `tag` cells
@@ -772,3 +755,23 @@ def test_erasing_a_tag_whose_creation_is_off_clears_its_cells(db):
     db.flip(made, False)
     assert compaction.erase(db.conn).count == 1
     assert db.value(db.MONO, 1) is None and tag not in db.tag_ids()
+
+
+def test_a_compaction_leaves_no_empty_commit(db):
+    """A restore of an object whose creation is compacted while off does nothing: it goes, with its commit."""
+    made = db.commit(Create(PROPERTY_GROUPS, -1, {'name': 'g'}))
+    group = made.new_ids[(PROPERTY_GROUPS, -1)]
+    gone = db.commit(Delete(PROPERTY_GROUPS, group))
+    back = db.commit(Restore(PROPERTY_GROUPS, group))
+    db.flip(made.id, False)
+    compaction.compact(db.conn, gone.id)
+    assert back.id not in db.commit_ids()
+    db.check()
+
+
+def test_a_compacted_commit_leaves_its_group(db):
+    first = db.set_num(1)
+    db.commit(Create(PROPERTY_GROUPS, -1, {'name': 'g'}), group_id=first.id)
+    compaction.compact(db.conn, db.commit_ids()[-1])
+    groups = db.conn.execute("SELECT group_id FROM commits WHERE id > 0").fetchall()
+    assert groups and set(groups) == {(None,)}

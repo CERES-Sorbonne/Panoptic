@@ -32,14 +32,22 @@ The small images are:
 4. **The size and format of a type are set once**, at its creation. Only its name and `at_import` can change.
 5. **The name of a type is unique.** **Its id is never given twice**, even after it is deleted.
 6. **A large image belongs to a type.** Deleting a type hides its images at once, and frees its name. They stay in
-   the file until `clean` removes them. Deleting one that is already deleted is accepted.
-7. **Removing a content removes all of it:** its small images and its large images, those of deleted types included. Removing one that has nothing is accepted.
-8. **A write with any invalid data is refused as a whole.** It then writes nothing. Invalid: a large image for a type that does
-   not exist, an empty image, an incomplete set of small images, a 16 px image that is not 768 bytes, a colour that is not
-   3 bytes, the same image twice in one write. Values are checked, never converted. The images are not decoded: their
-   real size and format are not checked.
+   the file until `clean` removes them. Deleting one that is already deleted, or never existed, is accepted.
+7. **Removing a content removes all of it:** its small images and its large images, those of deleted types included.
+   Removing one that has nothing is accepted.
+8. **A write with any invalid data is refused as a whole.** It then writes nothing. Values are checked, never converted.
+   Invalid:
+   - an id that is not a whole number from 1. A read refuses it too;
+   - an incomplete set of small images, a 16 px image that is not 768 bytes, a colour that is not 3 bytes, an empty image, the
+     same image twice in one write;
+   - a type that does not exist, for a large image or a change;
+   - an empty or taken name, an unknown format, a maximum that is not a whole number from 1, an `at_import` that is not true
+     or false.
+
+   The images are not decoded: their real size and format are not checked.
 9. **The number of large images of each type is stored**, and written in the same transaction as the images. No trigger.
 10. **Only this code writes the file**, and it reads no other file.
+11. **One connection is used by one thread at a time.** Any number of connections can read while one writes.
 
 ## 3. Operations
 
@@ -48,7 +56,7 @@ The small images are:
 | `add_type(name, format, max_width, max_height, at_import)` | a new large image type; returns its id |
 | `update_type(id, name, at_import)` | changes its name and `at_import` |
 | `delete_type(id)` | deletes a type and hides its images (rule 6) |
-| `clean(n)` | removes up to `n` images of deleted types, and says if some are left |
+| `clean()` | maintenance: removes the images of deleted types and gives the free space back to the disk, by rewriting the file. Every other write waits, and it needs free disk space, up to twice the size of what is kept |
 | `put_small(images)` | writes the small images of contents: the 16, 64 and 256 px ones of each, and its mean colour |
 | `put_large(images)` | writes large images, each with its type and content |
 | `remove_contents(contents)` | removes all that belongs to these contents (rule 7) |

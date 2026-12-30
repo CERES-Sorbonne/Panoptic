@@ -1,7 +1,7 @@
 """The tables of media.db (`TABLES`) and how the file is opened or created."""
 import sqlite3
 
-from panoptic_db.sqlite import CREATE, READ_ONLY, READ_WRITE, UserVersion, open_conn, table_file
+from panoptic_db.sqlite import CREATE, READ_ONLY, READ_WRITE, FileVersionError, UserVersion, open_conn, table_file
 
 # The versions 1 to 4 were those of an older format, which this code does not open.
 LAYOUT_VERSION = 5
@@ -54,8 +54,16 @@ CREATE TABLE IF NOT EXISTS large_images (
 ) STRICT""",
 }
 
+
+def _refuse(path, version: int, has_objects: bool) -> FileVersionError:
+    if not has_objects:
+        return FileVersionError(f"{path}: it is empty and was opened without create")
+    return FileVersionError(f"{path}: its format is not the one of this code (version {LAYOUT_VERSION}), "
+                            "and is not upgraded here")
+
+
 # There is no upgrade step: a file of another version is refused.
-MEDIA_FILE = table_file('media.db', UserVersion(LAYOUT_VERSION), TABLES, page_size=PAGE_SIZE)
+MEDIA_FILE = table_file('media.db', UserVersion(LAYOUT_VERSION, _refuse), TABLES, page_size=PAGE_SIZE)
 
 
 def open_media_db(path, *, create: bool = True, readonly: bool = False, check: bool = False,

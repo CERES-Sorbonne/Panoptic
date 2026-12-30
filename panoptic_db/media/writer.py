@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from typing import Iterable
 
 from panoptic_db.media.errors import WriteError
-from panoptic_db.media.reader import ids_json
+from panoptic_db.media.reader import ids_json, is_whole_number
 from panoptic_db.media.schema import COLOR_BLOCK
 from panoptic_db.sqlite import write_transaction
 
@@ -43,11 +43,11 @@ class Writer:
                  at_import: bool) -> int:
         """A new large image type; returns its id."""
         _check_type(name, at_import)
-        if format not in FORMATS:
+        if not isinstance(format, str) or format not in FORMATS:
             raise WriteError(f"format: expected one of {', '.join(sorted(FORMATS))}, got {format!r}")
         for what, size in (('max_width', max_width), ('max_height', max_height)):
             if size is not None:
-                _check_int(size, what, 1)
+                _check_int(size, what)
         with write_transaction(self.conn) as tx:
             _check_name_free(tx, name)
             return tx.execute(
@@ -57,7 +57,7 @@ class Writer:
 
     def update_type(self, type_id: int, name: str, at_import: bool) -> None:
         """Set what can change in a type. Its images were made with the rest."""
-        _check_int(type_id, 'image type', 1)
+        _check_int(type_id, 'image type')
         _check_type(name, at_import)
         with write_transaction(self.conn) as tx:
             _check_types_exist(tx, {type_id})
@@ -68,26 +68,29 @@ class Writer:
     def delete_type(self, type_id: int) -> None:
         """Delete a type. Its images are hidden at once; `clean` removes them. Accepted when it is
         already deleted."""
-        _check_int(type_id, 'image type', 1)
+        _check_int(type_id, 'image type')
         with write_transaction(self.conn) as tx:
             tx.execute("DELETE FROM large_types WHERE id = ?", (type_id,))
 
-    def clean(self, n: int) -> bool:
-        """Remove up to `n` images of deleted types. True when some are left."""
-        _check_int(n, 'number of images', 1)
+    def clean(self) -> None:
+        """Remove the images of deleted types, then rewrite the file without its free space.
+
+        Maintenance: every other write waits until the end. It needs free disk space, up to twice
+        the size of what is kept. If it stops, nothing kept is lost; call it again."""
         with write_transaction(self.conn) as tx:
             known = {r[0] for r in tx.execute("SELECT id FROM large_types")}
             for type_id in _types_with_images(tx):
-                if type_id in known:
-                    continue
-                if n == 0:
-                    return True
-                n -= tx.execute(
-                    "DELETE FROM large_images WHERE rowid IN "
-                    "(SELECT rowid FROM large_images WHERE type_id = ? LIMIT ?)", (type_id, n)).rowcount
-                if tx.execute("SELECT 1 FROM large_images WHERE type_id = ? LIMIT 1", (type_id,)).fetchone():
-                    return True
-        return False
+                if type_id not in known:
+                    tx.execute("DELETE FROM large_images WHERE type_id = ?", (type_id,))
+        # VACUUM makes a temporary copy, which `temp_store = MEMORY` would keep in memory
+        temp_store = self.conn.execute("PRAGMA temp_store").fetchone()[0]
+        self.conn.execute("PRAGMA temp_store = FILE")
+        try:
+            self.conn.execute("VACUUM")
+        finally:
+            self.conn.execute(f"PRAGMA temp_store = {temp_store}")
+        # the new content is in the -wal file: move it, so that the space is given back now
+        self.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
 
     # Images
 
@@ -95,7 +98,7 @@ class Writer:
         """Write the small images of contents. Those already there are replaced."""
         by_content: dict[int, SmallImages] = {}
         for image in images:
-            _check_int(image.content_id, 'content', 1)
+            _check_int(image.content_id, 'content')
             what = f"of content {image.content_id}"
             _check_data(image.color, f"color {what}", 3)
             _check_data(image.px16, f"16 px image {what}", 768)
@@ -118,8 +121,8 @@ class Writer:
         """Write large images. One that is already there is replaced."""
         by_type: dict[int, dict[int, bytes]] = {}
         for image in images:
-            _check_int(image.type_id, 'image type', 1)
-            _check_int(image.content_id, 'content', 1)
+            _check_int(image.type_id, 'image type')
+            _check_int(image.content_id, 'content')
             _check_data(image.data, f"image of content {image.content_id}")
             of_type = by_type.setdefault(image.type_id, {})
             if image.content_id in of_type:
@@ -144,7 +147,7 @@ class Writer:
         """Remove the small and large images of these contents. Those that have none are accepted."""
         content_ids = list(content_ids)
         for content_id in content_ids:
-            _check_int(content_id, 'content', 1)
+            _check_int(content_id, 'content')
         content_ids = set(content_ids)
         if not content_ids:
             return
@@ -208,13 +211,17 @@ def _check_name_free(tx, name: str, own_id: int | None = None) -> None:
 def _check_type(name, at_import) -> None:
     if not isinstance(name, str) or not name:
         raise WriteError(f"name: expected a text that is not empty, got {name!r}")
+    try:
+        name.encode()
+    except UnicodeEncodeError:
+        raise WriteError(f"name: {name!r} is not valid text") from None
     if not isinstance(at_import, bool):
         raise WriteError(f"at_import: expected true or false, got {at_import!r}")
 
 
-def _check_int(value, what: str, least: int) -> None:
-    if type(value) is not int or not least <= value < 2 ** 63:
-        raise WriteError(f"{what}: expected a whole number from {least}, got {value!r}")
+def _check_int(value, what: str) -> None:
+    if not is_whole_number(value):
+        raise WriteError(f"{what}: expected a whole number from 1, got {value!r}")
 
 
 def _check_data(data, what: str, size: int | None = None) -> None:

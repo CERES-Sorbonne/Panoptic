@@ -3,13 +3,12 @@ import itertools
 import json
 import random
 from fractions import Fraction
-from types import SimpleNamespace
 
 import pytest
 
 from harness import Db, add_structure, result_rows
 from test_stress import Front, loaded
-from panoptic_db.data import codec, compaction, resolver
+from panoptic_db.data import compaction, resolver
 from panoptic_db.data.codec import ValueTypeError
 from panoptic_db.data.errors import WriteError
 from panoptic_db.data.reader import Reader
@@ -391,7 +390,7 @@ def test_sets_and_tag_edits_follow_the_commit_order(tmp_path, monkeypatch, seed)
         return write, (kind, (pid, row), value)
 
     for _ in range(120):
-        step = rng.choices(['values', 'delete', 'flip', 'compact', 'erase', 'vacuum'], [30, 8, 30, 3, 5, 5])[0]
+        step = rng.choices(['values', 'delete', 'flip', 'compact', 'erase', 'dead cells'], [30, 8, 30, 3, 5, 5])[0]
         gone = deleted()
         alive_tags = [t for t in tags if (TAGS, t) not in gone]
         alive_rows = [i for i in rows if (INSTANCES, i) not in gone]
@@ -428,7 +427,7 @@ def test_sets_and_tag_edits_follow_the_commit_order(tmp_path, monkeypatch, seed)
                 new = db.writer.reserve_ids('tags', 1)[0]
                 db.commit(Create(TAGS, new, {'list_id': db.LIST_A, 'value': 'new'}))
                 tags.append(new)
-        elif step == 'vacuum':
+        elif step == 'dead cells':
             compaction.erase(db.conn, [])   # only what no reader sees
         for pid in (db.TAGS, weighted):
             for row in rows:
@@ -472,13 +471,13 @@ def test_numpy_integers_are_refused(db):
         db.writer.set_commit_active(np.int64(1), False)
 
 
-def test_two_creates_of_a_content_in_one_commit_must_be_the_same(db):
-    """An import can find one image twice; two hashes for one id are a mistake."""
-    i = db.writer.reserve_ids('contents', 1)[0]
-    refused(db, Create(CONTENTS, i, {'hash': b'\x01ab'}), Create(CONTENTS, i, {'hash': b'\x01cd'}), match='twice')
-    same = Create(CONTENTS, i, {'hash': b'\x01ab'})
-    db.commit(same, same)
-    assert db.conn.execute("SELECT hash FROM contents WHERE id = ?", (i,)).fetchone() == (b'\x01ab',)
+def test_an_object_is_created_once_in_a_commit(db):
+    """The same for every object: it is for the caller to find that two files hold one content."""
+    for same in (Create(CONTENTS, 900, {'hash': b'\x01ab'}), Create(INSTANCES, 900, {'contents': [1]}),
+                 Create(TAGS, 900, {'list_id': db.LIST_A, 'value': 'x'})):
+        refused(db, same, same)
+    one = db.writer.register_contents([b'\x01ab', b'\x01ab'])   # which is how
+    assert len(one) == 1
 
 
 def test_no_zone_in_a_content_deleted_by_the_same_commit(db):

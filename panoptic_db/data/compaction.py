@@ -5,20 +5,17 @@ It only shortens the history: a deleted object, or one whose creation is switche
 its id and its name or hash stay taken.
 `erase` removes the rows and log rows of deleted objects for good, outside any commit."""
 import json
-from contextlib import contextmanager
 from dataclasses import dataclass
 from itertools import groupby
 
 from panoptic_db.data import codec
 from panoptic_db.data.errors import WriteError
-from panoptic_db.data.resolver import PROPERTY_ROW_TABLES, ROW_OWNER, _to_column, fold, fold_object, kind_matches
+from panoptic_db.data.resolver import PROPERTY_ROW_TABLES, _to_column, fold, fold_object
 from panoptic_db.data.schema import plain_transaction
 from panoptic_db.data.table_ids import (
     FILES, FILE_SOURCES, FOLDERS, CONTENTS, CONTENT_TAG_VALUES,
     CONTENT_VALUES, INSTANCES, INSTANCE_TAG_VALUES, INSTANCE_VALUES, LogKind, OP_CREATE, OP_DELETE, OP_RESTORE,
-    OP_UPDATE,
     PROPERTIES, PROPERTY_GROUPS, TABLES, TAGS, TAG_LISTS, TAG_TABLE_IDS, VALUE_TABLE_IDS,
-    hidden_cells,
 )
 
 # Owned rows first, then their owners.
@@ -35,56 +32,12 @@ _BATCH_DDL = _KEYS_DDL.replace('compact_keys', 'compact_batch')
 _DEAD_DDL = "CREATE TEMP TABLE IF NOT EXISTS compact_dead (id INTEGER PRIMARY KEY)"
 # The keys of the objects an erase removes, and of what they own: every log row of theirs is erased.
 _GONE_DDL = _KEYS_DDL.replace('compact_keys', 'compact_gone')
-# What a delta can no longer tell a client after an erase (read by `_reset`), one row per case:
-# - NULL: a row readers see was removed or rewritten, so every older client must reload;
-# - S: a dead row stamped S was removed, so only the clients below S must reload.
-_VISIBLE_DDL = "CREATE TEMP TABLE IF NOT EXISTS erase_visible (sequence INTEGER)"
 
 
-@contextmanager
-def _transaction(conn):
-    """A write transaction that takes no sequence (`_reset` takes one if readers see a change)."""
-    conn.execute(_VISIBLE_DDL)
-    with plain_transaction(conn) as cur:
-        cur.execute("DELETE FROM temp.erase_visible")
-        yield cur
-
-
-def _visible(cur) -> None:
-    """Record that a row readers see was removed or rewritten."""
-    cur.execute(_VISIBLE_DDL)
-    cur.execute("INSERT INTO temp.erase_visible VALUES (NULL)")
-
-
-def _unseen(cur, sequence: int | None) -> None:
-    """Record that the trace of a delete stamped `sequence` was removed."""
-    if sequence is not None:
-        cur.execute(_VISIBLE_DDL)
-        cur.execute("INSERT INTO temp.erase_visible VALUES (?)", (sequence,))
-
-
-def _reset(cur) -> int | None:
-    """Raise `erasure.horizon` to what the delta can no longer tell (`_VISIBLE_DDL`).
-
-    Must run in the erase's transaction, else a client could catch up past the erase without
-    reloading. Returns the sequence taken when readers see a change, else None."""
-    cur.execute(_VISIBLE_DDL)
-    rows, visible, dead = cur.execute(
-        "SELECT COUNT(*), COUNT(*) - COUNT(sequence), MAX(sequence) FROM temp.erase_visible").fetchone()
-    if not rows:
-        return None
-    cur.execute("DELETE FROM temp.erase_visible")
-    if not visible:
-        cur.execute("UPDATE erasure SET horizon = MAX(horizon, ?)", (dead,))
-        return None
+def _reload(cur) -> None:
+    """Every client must load everything again: none has to be told what a compaction or an erase changed."""
     seq = cur.execute("UPDATE sequence SET id = id + 1 RETURNING id").fetchall()[0][0]
-    cur.execute("UPDATE erasure SET horizon = MAX(horizon, ?)", (seq,))
-    return seq
-
-
-def _rewrote(cur) -> None:
-    """Record that `entity_log` or `commits` rows were removed or rewritten."""
-    cur.execute("UPDATE erasure SET count = count + 1")
+    cur.execute("UPDATE erasure SET horizon = ?", (seq,))
 
 
 def baseline(conn) -> int:
@@ -121,7 +74,7 @@ def compact(conn, horizon: int, batch_size: int = BATCH) -> int | None:
     It is one write transaction: an error rolls it all back."""
     for ddl in (_KEYS_DDL, _BATCH_DDL):
         conn.execute(ddl)
-    with _transaction(conn) as cur:
+    with plain_transaction(conn) as cur:
         base = baseline(cur)
         h = effective_horizon(conn, horizon)
         if h <= base:
@@ -135,9 +88,7 @@ def compact(conn, horizon: int, batch_size: int = BATCH) -> int | None:
             raise RuntimeError("compaction: log rows of inactive commits are left below the horizon")
         _end_window(cur, base, h)
         cur.execute("UPDATE baseline SET horizon = ?", (h,))
-        _vacuum(cur)
-        _rewrote(cur)
-        _reset(cur)
+        _reload(cur)
     return h
 
 
@@ -161,16 +112,13 @@ def _fold_all(conn, cur, h: int, base: int, active: dict, batch_size: int) -> No
     # Not in `compact_keys`: the entities whose only row up to H is an active create. That row stays where it
     # is, as their baseline row (`_end_window` freezes its commit). An empty cell is folded.
     # One pass of the log, in key order. A bare column of a group of one row is that row's.
-    values = ', '.join(str(t) for t in VALUE_TABLE_IDS)
     cur.execute("DELETE FROM temp.compact_keys")
     cur.execute(
         "INSERT INTO temp.compact_keys SELECT table_id, k1, k2, k3 FROM entity_log "
         f"WHERE commit_id <= ? AND NOT (table_id IN ({tag_tables}) AND k3 = 0) GROUP BY table_id, k1, k2, k3 "
         "HAVING (table_id, k1, k2) IN (SELECT table_id, k1, k2 FROM temp.compact_sets) "
         "OR (MAX(commit_id) > ? AND NOT (COUNT(*) = 1 AND op = ? "
-        f"AND (table_id NOT IN ({values}) OR value IS NOT NULL) "
         "AND (SELECT active FROM commits WHERE id = commit_id) = 1))", (h, base, OP_CREATE))
-    _complete_creates(cur, base, h)
     for table_id in FOLD_ORDER:
         after = (-1, -1, -1)   # keyset paging: `_fold` adds no key to `compact_keys`
         while True:
@@ -187,19 +135,6 @@ def _fold_all(conn, cur, h: int, base: int, active: dict, batch_size: int) -> No
 
 _SETS_DDL = ("CREATE TEMP TABLE IF NOT EXISTS compact_sets (table_id INTEGER NOT NULL, k1 INTEGER NOT NULL, "
              "k2 INTEGER NOT NULL, PRIMARY KEY (table_id, k1, k2)) WITHOUT ROWID")
-
-
-def _complete_creates(cur, base: int, h: int) -> None:
-    """Complete the object creates that stay in place to every logged field, as `_fold` would write them."""
-    for table_id, info in TABLES.items():
-        if info.log is LogKind.CHANGES:
-            # `->` and not `->>`: json_object then keeps a list as a list
-            state = "json_object(" + ", ".join(f"'{f}', changes -> '$.\"{f}\"'" for f in info.fields) + ")"
-            cur.execute(f"UPDATE entity_log AS e SET changes = {state} WHERE table_id = ? AND commit_id > ? "
-                        "AND commit_id <= ? AND NOT EXISTS (SELECT 1 FROM temp.compact_keys k WHERE "
-                        "k.table_id = e.table_id AND k.k1 = e.k1 AND k.k2 = e.k2 AND k.k3 = e.k3) "
-                        f"AND changes IS NOT {state}",
-                        (table_id, base, h))
 
 
 def _add_owned(conn, owners: dict) -> set[int]:
@@ -234,7 +169,6 @@ def _add_owned(conn, owners: dict) -> set[int]:
                 add("table_id = ? AND k1 = ? AND k2 IN (SELECT id FROM temp.compact_dead)", (t, pid))
 
     lists = [k[0] for k in owners.get(TAG_LISTS, ())]
-    mark(TAG_LISTS, [(i, 0, 0) for i in lists])
     tags = {k[0] for k in owners.get(TAGS, ())}
     if lists:   # any log row will do: a tag never changes list
         _fill_dead(conn, lists)
@@ -243,10 +177,9 @@ def _add_owned(conn, owners: dict) -> set[int]:
     mark(TAGS, [(i, 0, 0) for i in tags])
     if tags:
         _fill_dead(conn, tags)
-        add("k3 IN (SELECT id FROM temp.compact_dead) AND k3 > 0")   # `k3 > 0`: for the index entity_log_tag
-    props = [k for k in owners.get(PROPERTIES, ())]
-    mark(PROPERTIES, props)
-    for k in props:
+        for t in TAG_TABLE_IDS:
+            add("table_id = ? AND k3 IN (SELECT id FROM temp.compact_dead)", (t,))
+    for k in owners.get(PROPERTIES, ()):
         for t in PROPERTY_ROW_TABLES:
             add("table_id = ? AND k1 = ?", (t, k[0]))
     contents = set(k[0] for k in owners.get(CONTENTS, ()))
@@ -257,9 +190,7 @@ def _add_owned(conn, owners: dict) -> set[int]:
     mark(CONTENTS, [(i, 0, 0) for i in sorted(contents)])
     if contents:
         add_rows_of(contents, (CONTENT_VALUES, CONTENT_TAG_VALUES))
-    instances = list(owners.get(INSTANCES, ()))
-    mark(INSTANCES, instances)
-    add_rows_of([k[0] for k in instances], (INSTANCE_VALUES, INSTANCE_TAG_VALUES))
+    add_rows_of([k[0] for k in owners.get(INSTANCES, ())], (INSTANCE_VALUES, INSTANCE_TAG_VALUES))
     return tags
 
 
@@ -324,7 +255,7 @@ def _instance_holders(conn, contents) -> set[int]:
 
 
 def _log_rows(conn, table_id: int, k1: int) -> list[tuple]:
-    return conn.execute("SELECT commit_id, op, changes FROM entity_log WHERE table_id = ? AND k1 = ? "
+    return conn.execute("SELECT commit_id, changes FROM entity_log WHERE table_id = ? AND k1 = ? "
                         "AND k2 = 0 AND k3 = 0 ORDER BY commit_id", (table_id, k1)).fetchall()
 
 
@@ -350,16 +281,10 @@ def _strip_references(cur) -> None:
     - the zones of a `zones` cell: the labels of the erased tags leave them.
     - `instances.contents`: the erased contents leave every list."""
     gone = _gone_ids(cur)
-    emptied = set()   # commits that lost a log row
 
-    def write(table_id, i, cid, op, changes) -> None:
-        if op == OP_UPDATE and not changes:
-            cur.execute("DELETE FROM entity_log WHERE table_id = ? AND k1 = ? AND k2 = 0 AND k3 = 0 "
-                        "AND commit_id = ?", (table_id, i, cid))
-            emptied.add(cid)
-        else:
-            cur.execute("UPDATE entity_log SET changes = ? WHERE table_id = ? AND k1 = ? AND k2 = 0 "
-                        "AND k3 = 0 AND commit_id = ?", (codec.dump_json(changes), table_id, i, cid))
+    def write(table_id, i, cid, changes) -> None:
+        cur.execute("UPDATE entity_log SET changes = ? WHERE table_id = ? AND k1 = ? AND k2 = 0 "
+                    "AND k3 = 0 AND commit_id = ?", (codec.dump_json(changes), table_id, i, cid))
 
     for holder, field, target, rule in _REF_RULES:
         targets = gone[target]
@@ -367,17 +292,14 @@ def _strip_references(cur) -> None:
             continue
         table = TABLES[holder].table
         for i in sorted(_holders(cur, holder, field, targets) - gone[holder]):
-            rows = [(cid, op, json.loads(c)) for cid, op, c in _log_rows(cur, holder, i) if c]
-            for cid, op, c in rows:
+            rows = [(cid, json.loads(c)) for cid, c in _log_rows(cur, holder, i) if c]
+            for cid, c in rows:
                 if field not in c or c[field] not in targets:
                     continue
                 c[field] = None   # also in an update: without it, an older reference would come back
-                write(holder, i, cid, op, c)
-            if cur.execute(
-                    f"UPDATE {table} SET {field} = NULL WHERE id = ? AND {field} IN "
-                    "(SELECT value FROM json_each(?)) RETURNING deleted", (i, json.dumps(sorted(targets)))
-            ).fetchall() == [(0,)]:
-                _visible(cur)
+                write(holder, i, cid, c)
+            cur.execute(f"UPDATE {table} SET {field} = NULL WHERE id = ? AND {field} IN "
+                        "(SELECT value FROM json_each(?))", (i, json.dumps(sorted(targets))))
     if gone[TAGS]:
         tags, ref = gone[TAGS], json.dumps(sorted(gone[TAGS]))
         holders = {r[0] for r in cur.execute(
@@ -388,14 +310,12 @@ def _strip_references(cur) -> None:
             "WHERE e.table_id = ? AND e.changes IS NOT NULL AND j.value IN (SELECT value FROM json_each(?))",
             (TAGS, ref)))
         for i in sorted(holders - tags):
-            for cid, op, c in _log_rows(cur, TAGS, i):
+            for cid, c in _log_rows(cur, TAGS, i):
                 c = json.loads(c) if c else {}
                 if any(p in tags for p in c.get('parents') or ()):
-                    write(TAGS, i, cid, op, {**c, 'parents': [p for p in c['parents'] if p not in tags]})
-            row = cur.execute("SELECT parents, deleted FROM tags WHERE id = ?", (i,)).fetchone()
+                    write(TAGS, i, cid, {**c, 'parents': [p for p in c['parents'] if p not in tags]})
+            row = cur.execute("SELECT parents FROM tags WHERE id = ?  -- any row", (i,)).fetchone()
             if row and row[0]:
-                if row[1] == 0:
-                    _visible(cur)
                 cur.execute("UPDATE tags SET parents = ? WHERE id = ?",
                             (_to_column(TAGS, 'parents', [p for p in json.loads(row[0]) if p not in tags]), i))
         _strip_labels(cur, tags)
@@ -404,11 +324,10 @@ def _strip_references(cur) -> None:
         def strip(content_ids):
             return [c for c in content_ids if c not in contents]
         for i in sorted(_instance_holders(cur, contents) - gone[INSTANCES]):
-            for cid, op, c in _log_rows(cur, INSTANCES, i):
+            for cid, c in _log_rows(cur, INSTANCES, i):
                 c = json.loads(c) if c else {}
                 if c.get('contents') and strip(c['contents']) != c['contents']:
-                    write(INSTANCES, i, cid, op, {**c, 'contents': strip(c['contents'])})
-    _drop_empty_commits(cur, emptied)
+                    write(INSTANCES, i, cid, {**c, 'contents': strip(c['contents'])})
 
 
 def _strip_labels(cur, tags: set) -> None:
@@ -445,18 +364,6 @@ def _tag_cell_properties(conn) -> list[int]:
         f"json_extract(changes, '$.tag_list_id') IN ({lists})  -- any row")]
 
 
-def _forgotten_cells(cur, table_id: int, keys) -> None:
-    """The log forgets these cells. If a dead property, row or tag of theirs comes back, the delta
-    cannot tell that the cell is empty: the clients that did not see it die must reload."""
-    mode_table = ROW_OWNER[table_id]
-    for owner, ids in ((PROPERTIES, {k[0] for k in keys}), (mode_table, {k[1] for k in keys}),
-                       (TAGS, {k[2] for k in keys if k[2]})):
-        if ids:
-            _unseen(cur, cur.execute(
-                f"SELECT MAX(sequence) FROM {TABLES[owner].table} WHERE deleted = 1 AND id IN "
-                "(SELECT value FROM json_each(?))  -- any row", (json.dumps(sorted(ids)),)).fetchone()[0])
-
-
 def _fill_dead(conn, ids) -> None:
     conn.execute("DELETE FROM temp.compact_dead")
     conn.executemany("INSERT OR IGNORE INTO temp.compact_dead VALUES (?)", [(i,) for i in ids])
@@ -468,7 +375,7 @@ def _fold(cur, table_id: int, keys, h: int, active: dict) -> None:
     leaves nothing.
 
     A restore above H of an object whose creation is off at H is removed: it can do nothing any more, and
-    must not bring back the marker. Its commit stays."""
+    must not bring back the marker. Its commit goes too if nothing else is in it."""
     info = TABLES[table_id]
     cur.execute("DELETE FROM temp.compact_batch")
     cur.executemany("INSERT INTO temp.compact_batch VALUES (?, ?, ?, ?)", [(table_id, *k) for k in keys])
@@ -503,12 +410,10 @@ def _fold(cur, table_id: int, keys, h: int, active: dict) -> None:
     cur.execute("DELETE FROM entity_log WHERE (table_id, k1, k2, k3) IN "
                 "(SELECT table_id, k1, k2, k3 FROM temp.compact_batch) AND commit_id <= ?", (h,))
     if never:
-        cur.execute("DELETE FROM entity_log WHERE table_id = ? AND k1 IN (SELECT value FROM json_each(?)) "
-                    "AND commit_id > ? AND op = ?", (table_id, json.dumps(never), h, OP_RESTORE))
-    if table_id in VALUE_TABLE_IDS or table_id in TAG_TABLE_IDS:
-        dropped = set(keys) - {k for k, _op, _s in out}
-        _drop_hidden(cur, table_id, dropped)
-        _forgotten_cells(cur, table_id, dropped)
+        restores = cur.execute(
+            "DELETE FROM entity_log WHERE table_id = ? AND k1 IN (SELECT value FROM json_each(?)) "
+            "AND commit_id > ? AND op = ? RETURNING commit_id", (table_id, json.dumps(never), h, OP_RESTORE)).fetchall()
+        _drop_empty_commits(cur, {r[0] for r in restores})
     cur.executemany("INSERT INTO entity_log (table_id, k1, k2, k3, commit_id, op, value, changes) "
                     "VALUES (?, ?, ?, ?, ?, ?, ?, ?)", [_baseline_row(table_id, info, *r) for r in out])
 
@@ -528,37 +433,13 @@ def _drop_empty_commits(cur, commits) -> None:
         [(c, c) for c in commits])
 
 
-def _drop_hidden(cur, table_id: int, erased) -> None:
-    """Remove the hidden rows (of a dead tag) of the cells the fold erased: with no log row left,
-    they must not show again if their tag comes back. Visible rows stay."""
-    if not erased:
-        return
-    info = TABLES[table_id]
-    where = ' AND '.join(f"{c} = ?" for c in info.keys)
-    n = len(info.keys)
-    tag_col = 'tag_id' if table_id in TAG_TABLE_IDS else 'value'
-    if table_id in TAG_TABLE_IDS:
-        hidden, keys = hidden_cells(table_id, None), [k[:n] for k in erased]
-    else:
-        tag_pids = {r[0] for r in cur.execute("SELECT id FROM properties WHERE dtype = ?  -- any row",
-                                              (codec.TAG,))}
-        hidden, keys = hidden_cells(table_id, codec.TAG), [k[:n] for k in erased if k[0] in tag_pids]
-    # like a vacuum: the resolver rebuilds the rows of a tag in `vacuumed_tags` when it comes back
-    for key in keys:
-        row = cur.execute(f"DELETE FROM {info.table} WHERE {where} AND {hidden} RETURNING {tag_col}",
-                          key).fetchone()
-        if row is not None:
-            cur.execute("INSERT OR IGNORE INTO vacuumed_tags (tag_id) VALUES (?)", row)
-
-
 def erase(conn, objects=None) -> Erased:
     """Erase the objects whose row is deleted, with what they own and what refers to them
     (`_REF_RULES`). An object that is not deleted always stays. It is not a commit and cannot be switched off. A `tag`
     cell that held an erased tag is cleared.
 
     `objects`: the `(table_id, id)` to erase, default every deleted object; those that are not
-    deleted are ignored. The leftovers no reader sees are removed too, whatever `objects` says: `_vacuum`,
-    `_erase_dead_cells`.
+    deleted are ignored. The dead cells are removed too, whatever `objects` says.
     With `objects`, `Erased.count` does not include what was erased along with them."""
     if objects is not None:
         objects = [tuple(o) if isinstance(o, (list, tuple)) else o for o in objects]
@@ -567,7 +448,7 @@ def erase(conn, objects=None) -> Erased:
                 raise WriteError(f"erase: expected (table id, object id), got {o!r}")
     for ddl in (_DEAD_DDL, _GONE_DDL):
         conn.execute(ddl)
-    with _transaction(conn) as cur:
+    with plain_transaction(conn) as cur:
         markers = _deleted_objects(cur)
         if objects is not None:
             wanted = {(*o, 0, 0) for o in objects}
@@ -575,10 +456,8 @@ def erase(conn, objects=None) -> Erased:
         content_ids = []
         if markers:
             content_ids = _erase_objects(cur, markers)
-            _rewrote(cur)
-        _vacuum(cur)
-        _erase_dead_cells(cur)
-        _reset(cur)
+        if _erase_dead_cells(cur) or markers:
+            _reload(cur)
     return Erased(len(markers), tuple(content_ids))
 
 
@@ -593,12 +472,11 @@ def _erase_objects(cur, objects) -> list[int]:
     """Erase `objects`, what they own and what refers to them: log rows, rows, and the references left
     in the survivors. Returns the ids of the contents erased, sorted."""
     cur.execute("DELETE FROM temp.compact_gone")
-    cur.executemany("INSERT OR IGNORE INTO temp.compact_gone VALUES (?, ?, ?, ?)", objects)
     owners = {}
     for t, *k in objects:
         owners.setdefault(t, []).append(tuple(k))
     tags = _add_gone(cur, owners)
-    erased_files = [r[0] for r in cur.execute(
+    contents = [r[0] for r in cur.execute(
         f"SELECT k1 FROM temp.compact_gone WHERE table_id = {CONTENTS}")]
     cleared = set()   # commits that lost a log row
     if tags:   # clear the `tag` cells holding them; below the horizon a cleared cell has no row
@@ -622,7 +500,7 @@ def _erase_objects(cur, objects) -> list[int]:
         cur.execute(f"DELETE {gone_rows}")
     _drop_empty_commits(cur, cleared.union(commits))
     _remove_erased(cur)
-    return sorted(set(erased_files))
+    return sorted(contents)
 
 
 # Above this many owners, their rows are found with one pass per table instead of one probe each.
@@ -680,106 +558,35 @@ _HANGING = {
                  ('content_tag_values', 'property_id'), ('instance_tag_values', 'property_id'),
                  ('zone_labels', 'property_id')),
     TAGS: (('content_tag_values', 'tag_id'), ('instance_tag_values', 'tag_id'),
-           ('vacuumed_tags', 'tag_id'), ('zone_labels', 'tag_id')),
+           ('zone_labels', 'tag_id')),
 }
 
 
-def _remove_rows(cur, table_id: int, ids) -> list[int]:
+def _remove_rows(cur, table_id: int, ids) -> None:
     """Remove the rows `ids` of an object table and what hangs on
     them. Their unique keys are free; their ids are never given again, as the table's AUTOINCREMENT
-    counter stays above them. Returns the ids removed."""
+    counter stays above them."""
     info = TABLES[table_id]
-    rows = cur.execute(
-        f"DELETE FROM {info.table} WHERE id IN (SELECT value FROM json_each(?)) "
-        "RETURNING id, deleted, sequence",
-        (json.dumps(sorted(ids)),)).fetchall()
-    removed = [r[0] for r in rows]
-    if not removed:
-        return removed
-    if any(r[1] == 0 for r in rows):
-        _visible(cur)
-    _unseen(cur, max((r[2] for r in rows if r[1] == 1), default=None))
-    gone = json.dumps(removed)
+    gone = json.dumps(sorted(ids))
+    cur.execute(f"DELETE FROM {info.table} WHERE id IN (SELECT value FROM json_each(?))", (gone,))
     for table, col in _HANGING.get(table_id, ()):
         cur.execute(f"DELETE FROM {table} WHERE {col} IN (SELECT value FROM json_each(?))", (gone,))
     if table_id == TAGS:   # without the tag's row, nothing hides the `tag` cells holding it
         for t in VALUE_TABLE_IDS:
-            rows = cur.execute(f"DELETE FROM {TABLES[t].table} WHERE property_id IN "
-                               "(SELECT id FROM properties WHERE dtype = ?) AND value IN "
-                               "(SELECT value FROM json_each(?)) RETURNING sequence  -- any row",
-                               (codec.TAG, gone)).fetchall()
-            _unseen(cur, max((r[0] for r in rows), default=None))
+            cur.execute(f"DELETE FROM {TABLES[t].table} WHERE property_id IN "
+                        "(SELECT id FROM properties WHERE dtype = ?) AND value IN "
+                        "(SELECT value FROM json_each(?))  -- any row", (codec.TAG, gone))
     cur.execute("DELETE FROM hidden_links WHERE table_id = ? AND id IN (SELECT value FROM json_each(?))",
                 (table_id, gone))
     cur.execute("DELETE FROM hidden_links WHERE owner_table = ? AND owner_id IN (SELECT value FROM json_each(?))",
                 (table_id, gone))
-    top = max(removed)
-    if not cur.execute("UPDATE sqlite_sequence SET seq = MAX(seq, ?) WHERE name = ?",
-                       (top, info.table)).rowcount:
-        cur.execute("INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)", (info.table, top))
-    return removed
-
-
-# --- leftovers no reader sees
-
-def _vacuum(cur) -> tuple[int, int]:
-    """Remove the hidden cells of every dead tag. Returns the number of tags and of cells.
-
-    A deleted tag keeps its cells, hidden, so that deleting it or switching that off writes no cell. The
-    tags cleaned here are put in `vacuumed_tags`: if one comes back, its cells are rebuilt from the log."""
-    props = cur.execute("SELECT id, dtype, mode FROM properties  -- any row").fetchall()
-    dead: set[int] = set()
-    for table_id in TAG_TABLE_IDS:
-        hidden = hidden_cells(table_id, None).lstrip('+')   # drop the `+`: the tag index is wanted here
-        dead.update(r[0] for r in cur.execute(
-            f"SELECT DISTINCT tag_id FROM {TABLES[table_id].table} WHERE {hidden} AND deleted = 0"))
-    tag_cells = [(table_id, pid) for table_id in VALUE_TABLE_IDS for pid, dtype, mode in props
-                 if dtype == codec.TAG and kind_matches(table_id, dtype, mode)]
-    for table_id, pid in tag_cells:
-        dead.update(r[0] for r in cur.execute(
-            f"SELECT DISTINCT value FROM {TABLES[table_id].table} WHERE property_id = ? "
-            f"AND {hidden_cells(table_id, codec.TAG)} AND deleted = 0", (pid,)))
-    if not dead:
-        return 0, 0
-    ids = json.dumps(sorted(dead))
-    # a client that did not see these rows change holds an older cell, and nothing will correct it
-    for table_id in TAG_TABLE_IDS:
-        for state in (0, 1):   # one statement each: the indexes are on `deleted = 0` or `deleted = 1`
-            _unseen(cur, cur.execute(
-                f"SELECT MAX(sequence) FROM {TABLES[table_id].table} WHERE deleted = {state} AND "
-                f"{'+' if state else ''}tag_id IN (SELECT value FROM json_each(?))", (ids,)).fetchone()[0])
-    for table_id, pid in tag_cells:
-        _unseen(cur, cur.execute(
-            f"SELECT MAX(sequence) FROM {TABLES[table_id].table} WHERE property_id = ? AND value IN "
-            "(SELECT value FROM json_each(?))  -- any row", (pid, ids)).fetchone()[0])
-    rows = 0
-    for table_id in TAG_TABLE_IDS:
-        table = TABLES[table_id].table
-        # by property first: following the primary key is much faster than the tag index (`+` keeps
-        # SQLite off it). Then what is left, through the index
-        for pid, dtype, mode in props:
-            if kind_matches(table_id, dtype, mode):
-                rows += cur.execute(f"DELETE FROM {table} WHERE property_id = ? AND +tag_id IN "
-                                    "(SELECT value FROM json_each(?))", (pid, ids)).rowcount
-        rows += cur.execute(f"DELETE FROM {table} WHERE tag_id IN (SELECT value FROM json_each(?)) "
-                            "AND deleted = 0",   # the tag index only covers these rows
-                            (ids,)).rowcount
-    for table_id, pid in tag_cells:
-        rows += cur.execute(f"DELETE FROM {TABLES[table_id].table} WHERE property_id = ? AND "
-                            "value IN (SELECT value FROM json_each(?))", (pid, ids)).rowcount
-    cur.executemany("INSERT OR IGNORE INTO vacuumed_tags (tag_id) VALUES (?)", [(t,) for t in dead])
-    return len(dead), rows
 
 
 def _erase_dead_cells(cur) -> int:
     """Remove the dead cells: a cleared cell keeps its row only to tell the clients. Returns how many.
-    The clients that did not see them die must reload. Dead objects stay: they hold their ids."""
-    n = 0
-    for table_id in (*VALUE_TABLE_IDS, *TAG_TABLE_IDS):
-        table = TABLES[table_id].table
-        _unseen(cur, cur.execute(f"SELECT MAX(sequence) FROM {table} WHERE deleted = 1").fetchone()[0])
-        n += cur.execute(f"DELETE FROM {table} WHERE deleted = 1").rowcount
-    return n
+    Dead objects stay: they hold their ids."""
+    return sum(cur.execute(f"DELETE FROM {TABLES[t].table} WHERE deleted = 1").rowcount
+               for t in (*VALUE_TABLE_IDS, *TAG_TABLE_IDS))
 
 
 # The tables of objects: a compaction keeps the deleted ones as markers (`_fold`).

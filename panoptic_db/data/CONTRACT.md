@@ -7,19 +7,19 @@ What is still open, and where the code does not follow this page yet, is in [TOD
 
 ## 1. What it stores
 
-The data that describes a collection of images. It must be true on every computer.
+The data that describes a collection of contents: images first, other types of files perhaps later. It must be true on every computer.
 Never in it: what a scan finds on a disk or its result (`sync_status`), thumbnails, vectors,
 interface state. A source's `root_url` is its path or address.
 
 | Object | What it is |
 |---|---|
-| content | an image. Everything points to its id; its hash is unique and tells at import whether the image is already there. Fields: kind (1: image, the only one for now; it is there for other types of files to come), hash |
-| subcontent | a content that is a part of another one, its parent. The parent is never a subcontent itself. It has a zone: a box and an optional outline inside it. Its hash is made of its parent's hash and of its box and outline. It can have an `info`, a free JSON object that says where it comes from, such as a label and a confidence. It is written at its creation and never changes |
-| instance | one entry of the collection: an ordered list of contents, subcontents included.  |
+| content | what a file holds, whatever its name and its place. Everything points to its id; its hash is unique and tells at import whether the content is already there. Fields: kind (1: image, the only one for now), hash |
+| subcontent | a content that is a part of another one, its parent. The parent is never a subcontent itself. A subcontent is always an image. It has a zone: a box and an optional outline inside it. Its hash is made of its parent's hash and of its box and outline. It can have an `info`, a free JSON object that says where it comes from, such as a label and a confidence. It is written at its creation and never changes |
+| instance | one entry of the collection: an ordered list of contents, subcontents included. |
 | source, folder, file | where contents come from. They only organise. A source has a type (`local` or `iiif`), a name and a `root_url`, which is never empty. A file is a name in a folder and points to one content. It has a date, or none when it is unknown |
 | property | a column: name, type, level, group and writer |
 | property group | a named group of properties |
-| tag list, tag | the tags of a property. A tag has a name, a color and optionally parent tags |
+| tag list, tag | the tags of a property. A tag has a name, a color and optionally parent tags. The parents of a tag are in the same list |
 | value | one cell: a property and a row |
 | commit | one change: its author, source, date, group, and whether it is active |
 
@@ -41,7 +41,7 @@ optional outline inside it, and labels, each a tag with a weight from 0 to 1.
   it is a copy, and neither depends on the other.
 
 **Built-in properties:** `width`, `height`, `format`, `size` (bytes), on contents, written at import. Ids 1 to 100
-are reserved for them, and no commit can create, change or delete one. They describe a whole image: a subcontent has none.
+are reserved for them, and no commit can create, change or delete one. They describe a whole file: a subcontent has none.
 
 Ids, the hash of a content, and the name, folder, path and date of a file are not properties: they are fields, read
 with their object. A content can have several files, or none. The path is the original path or URL, made of the
@@ -50,13 +50,15 @@ source, the folders and the name. It can be read without the original files.
 ## 2. Rules
 
 1. **Every data write is a commit.** Nothing is written without being logged. One exception: the
-   zone of a subcontent. It is written once with its creation, never changes, and goes only when the
-   subcontent is erased, so it is not in the history.
+   zone and the `info` of a subcontent. They are immutable: written once with its creation, they go only when
+   the subcontent is erased. So their table is both the history and the result.
 2. **The state is the active commits, applied in order.** Applying them again from zero gives
    the same tables. This is the main test of the core.
 3. **A commit with any invalid data is refused as a whole.** It then writes nothing. Using an object that is
    deleted or unknown is invalid. Clearing a cell or removing a tag counts as using it.
-   Nothing can use what the same commit deletes. Creates and updates apply before values.
+   Nothing can use what the same commit deletes. On the same object, a commit does only one of these: create or
+   update it, delete it, restore it. What it restores can be used by its values. Creates and updates apply
+   before values.
    Deleting an object that is already deleted is accepted, and counts: the object comes back only when both
    deletes are undone.
 4. **A commit can be switched off or on**, whatever was built on it, until it is compacted. A switch is
@@ -74,16 +76,17 @@ source, the folders and the name. It can be read without the original files.
    the tags of a list and the properties that use it, the values of a property and the cells of a tag.
    Deleting a property group deletes no property.
    **Contents and instances never go by themselves.** A content stays, with its values, when its last
-   file is deleted: an image can be known without its file. An instance stays, with its values, when
+   file is deleted: a content can be known without its file. An instance stays, with its values, when
    its contents are deleted: its list no longer shows them. The same holds for an erase.
 7. **Values are checked, never converted.** `"12"` is refused for a number. A checkbox is true or false. A color is
    a 64-bit integer. A number is a 64-bit integer or a finite decimal. Only a date is converted: `YYYY-MM-DD`, with
-   an optional time (`T10:30:00`), is stored in milliseconds.
+   an optional time (`T10:30:00`, or a space instead of `T`, then optionally `.123` and `Z`), is stored in
+   milliseconds. It is always read as UTC; another time zone is refused.
    A list never names the same tag, parent or content twice.
 8. **Every change to the data gets the next sequence number**, so a reader can ask what changed since N. After
-   an erase, the answer can be that everything must be loaded again.
+   a compaction or an erase that did something, everything must be loaded again.
 9. **Folders and files are created or deleted, never changed.** A renamed or moved one is a new one. A source
-   can change its name and its `root_url`, not its type. An image edited in place is not detected.
+   can change its name and its `root_url`, not its type. A file edited in place is not detected.
    A content never changes. A property never changes type or level. A file points to a root content. A folder and
    its parent are in the same source.
 10. **Unique:** a content's hash (so one zone exists once in its parent), a file's name in its folder, a folder's name in its parent, the
@@ -98,7 +101,8 @@ source, the folders and the name. It can be read without the original files.
       the loop is gone.
 12. **Tag lists stand on their own.** A list and its tags can exist before any property, and stay when a
     property that used them is deleted. Several properties can share a list.
-    - A property of a tag type has exactly one list, given at its creation, for good. Other types have none.
+    - A property of type `tag`, `multi_tags`, `weighted_multi_tags` or `zones` has exactly one list, given at its
+      creation, for good. Other types have none.
     - A tag belongs to exactly one list, for good.
     - Deleting a list deletes its tags and every property that uses it (rule 6).
 13. **A property can have one writer.** Its values are then only written by commits of that source. By default
@@ -118,8 +122,8 @@ Example, tags A and B merged into A (one commit: A set on B's cells, B deleted):
 | `set_commit_active(commit, on)` | switches a commit, with its group. Does nothing if the commit is unknown or compacted |
 | `reserve_ids(table, n)` | gives ids for objects about to be created |
 | `register_contents(hashes)` | the same for contents: the existing id when the hash is known. It creates nothing. A known hash can be that of a deleted content |
-| `compact(commit)` | merges the history up to a commit, which can then no longer be switched. It only shortens the history: no object is changed or removed. Never splits a group |
-| `erase(objects)` | permanently removes deleted objects and what belongs to them, whatever hid them (rule 5). Without objects, erases everything that is deleted. What is not deleted stays. It also removes the leftovers no reader sees. A commit left with nothing is removed from the history, and can no longer be switched. Cannot be undone |
+| `compact(commit)` | a rare maintenance action: merges the history up to a commit, which can then no longer be switched. It only shortens the history: no object is changed or removed. Never splits a group |
+| `erase(objects)` | permanently removes deleted objects and what belongs to them, whatever hid them (rule 5). Without objects, erases everything that is deleted. What is not deleted stays. It also removes the cleared cells. A commit left with nothing is removed from the history, and can no longer be switched. Cannot be undone |
 
 The changes of a commit:
 
@@ -128,13 +132,14 @@ The changes of a commit:
 | `Create(table, id, fields)` | a new object. Its id is one given by `reserve_ids`, or any free id chosen by the caller, so that instances can keep the ids of the user |
 | `Update(table, id, fields)` | sets some fields. A list is replaced as a whole, hidden members included |
 | `Delete(table, id)` | deletes an object |
-| `Restore(table, id)` | brings back a deleted object, with what belongs to it. It wins over all older deletes. Refused if the creation of the object is switched off |
+| `Restore(table, id)` | brings back a deleted object, with what belongs to it. It wins over all older deletes. Refused if the creation of the object is switched off, or if what it belongs to stays deleted |
 | `Value(property, row, value)` | sets or clears a cell. It wins over all that older commits did to the cell, whatever is switched or comes back later. Clearing a multi-tag cell that was never written does nothing |
 | `TagRow(property, row, tag, add, weight)` | adds or removes one tag of a multi-tag cell, and leaves the others, hidden ones included. Adding to weighted tags needs a weight, and replaces the one the tag had |
 
 The value changes of one commit apply in the order given, and each one must be valid.
 
-Reads: objects by id, one column of values, the zones that have a tag, the deleted objects of a table, the history, and what changed since a sequence.
+Reads: objects by id, one column of values, the number of cells of each tag of a `tag`, `multi_tags` or
+`weighted_multi_tags` property, the zones that have a tag, the deleted objects of a table, the history, and what changed since a sequence.
 
 ## 4. Not in the core
 

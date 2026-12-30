@@ -11,11 +11,11 @@ from panoptic_db.data.writer import _REFERENCES, Create, Delete, TagRow, Update,
 
 
 class DeadContentError(WriteError):
-    """The write names, by its hash, a deleted content. Only undo or redo brings it back."""
+    """The write names, by its hash, a deleted content. Only a switch or a restore brings it back."""
 
     def __init__(self, hashes):
         self.hashes = sorted(bytes(h) for h in hashes)
-        super().__init__("these pictures were deleted in Panoptic (only switching a commit brings them "
+        super().__init__("these contents were deleted (only a switch or a restore brings them "
                          f"back): {', '.join(h.hex() for h in self.hashes)}")
 
 

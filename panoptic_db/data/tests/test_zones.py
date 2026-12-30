@@ -7,7 +7,7 @@ from panoptic_db.data.codec import ValueTypeError
 from panoptic_db.data.errors import WriteError
 from panoptic_db.data.reader import Reader
 from panoptic_db.data.table_ids import CONTENT_VALUES, CONTENTS, PROPERTIES, TAG_LISTS, TAGS
-from panoptic_db.data.writer import Create, Delete, TagRow, Value
+from panoptic_db.data.writer import Create, Delete, Restore, TagRow, Value
 
 BOX, BOX2 = (0, 0, 100, 200), (5, 5, 50, 50)
 
@@ -105,6 +105,7 @@ def test_an_erased_tag_leaves_every_list(db, compacted):
         compaction.compact(db.conn, last.id - 1)
     compaction.erase(db.conn)
     assert zones(db) == [[*BOX2, None, []]]       # the zone stays
+    assert db.I1 not in [r[2] for r in labels(db)]
     db.commit(Create(TAGS, db.I1, {'list_id': db.LIST_I, 'value': 'new'}))
     db.writer.set_commit_active(last.id, False)
     assert zones(db) == [[*BOX, None, [[db.I2, .6]]]]   # the new tag gets nothing of the old one
@@ -123,6 +124,14 @@ def test_zones_follow_their_owners(db, table, name):
     compaction.erase(db.conn)
     assert labels(db) == [] and db.conn.execute(
         "SELECT count(*) FROM entity_log WHERE table_id = ? AND k1 = ?", (CONTENT_VALUES, db.Z)).fetchone() == (0,)
+
+
+def test_a_tag_that_comes_back_does_not_send_the_cells_of_a_deleted_property(db):
+    db.commit(Value(db.Z, 1, [[*BOX, None, [[db.I1, .5]]]]))
+    db.commit(Delete(PROPERTIES, db.Z), Delete(TAGS, db.I1))
+    seq = Reader(db.conn).sequence()
+    db.commit(Restore(TAGS, db.I1))
+    assert Reader(db.conn).changes_since(seq).values[CONTENT_VALUES] == []
 
 
 def test_the_text_that_is_stored(db):

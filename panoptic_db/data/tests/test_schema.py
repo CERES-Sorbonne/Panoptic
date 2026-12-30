@@ -19,7 +19,7 @@ TABLES = {
     'contents', 'files', 'instances', 'instance_contents', 'content_zones', 'file_sources', 'folders',
     'property_groups', 'properties', 'tag_lists', 'tags', 'commits',
     'entity_log', 'sequence', 'baseline', 'erasure', 'content_values', 'instance_values',
-    'content_tag_values', 'instance_tag_values', 'vacuumed_tags', 'zone_labels',
+    'content_tag_values', 'instance_tag_values', 'zone_labels',
     'hidden_links',
 }
 WITHOUT_ROWID = {
@@ -42,7 +42,6 @@ INDEXES = {  # name: (table, columns, unique, partial)
     'folders_root': ('folders', ['source_id'], True, True),
     'folders_seq': ('folders', ['sequence'], False, False),
     'entity_log_commit': ('entity_log', ['commit_id'], False, False),
-    'entity_log_tag': ('entity_log', ['k3'], False, True),
     'content_values_seq': ('content_values', ['sequence'], False, True),
     'content_values_dead': ('content_values', ['sequence'], False, True),
     'instance_values_seq': ('instance_values', ['sequence'], False, True),
@@ -121,7 +120,7 @@ def test_seed_rows(conn):
     # the system rows took sequence 1
     assert conn.execute("SELECT id FROM sequence").fetchall() == [(1,)]
     assert conn.execute("SELECT horizon FROM baseline").fetchall() == [(0,)]
-    assert conn.execute("SELECT horizon, count FROM erasure").fetchall() == [(0, 0)]
+    assert conn.execute("SELECT horizon FROM erasure").fetchall() == [(0,)]
     rows = conn.execute("SELECT id, group_id, source, active, author, "
                         "typeof(timestamp) FROM commits").fetchall()
     assert rows == [(0, None, 'baseline', 1, None, 'integer')]
@@ -162,7 +161,7 @@ NOT_LOGGED = {
 def test_table_ids_match_the_schema(conn):
     assert set(table_ids.TABLES) == {1, 2, 4, 5, 10, 11, 12, 13, 14, 20, 21, 22, 23}
     assert {t.table for t in table_ids.TABLES.values()} == TABLES - {
-        'instance_contents', 'commits', 'entity_log', 'sequence', 'baseline', 'erasure', 'vacuumed_tags',
+        'instance_contents', 'commits', 'entity_log', 'sequence', 'baseline', 'erasure',
         'hidden_links', 'content_zones', 'zone_labels'}
     for info in table_ids.TABLES.values():
         cols = {r[1] for r in conn.execute(f"PRAGMA table_info({info.table})")} - {'deleted'}
@@ -247,8 +246,8 @@ def test_system_rows_resolve(conn):
 
 def test_ddl_statements_split():
     stmts = schema.ddl_statements()
-    assert len(stmts) == 56  # 23 tables, 31 indexes, 3 first rows
-    assert sum(s.lstrip("-").find("CREATE TABLE") >= 0 for s in stmts) == 23
+    assert len(stmts) == 54  # 22 tables, 29 indexes, 3 first rows
+    assert sum(s.lstrip("-").find("CREATE TABLE") >= 0 for s in stmts) == 22
     with pytest.raises(ValueError):
         schema.ddl_statements("CREATE TABLE x (a INTEGER")
 
@@ -264,6 +263,7 @@ def test_file_and_connection_settings(conn, db_path):
     assert pragma(conn, 'journal_mode') == 'wal'
     assert pragma(conn, 'user_version') == 11
     assert pragma(conn, 'synchronous') == 1   # NORMAL
+    assert pragma(conn, 'wal_autocheckpoint') == 8192
     assert pragma(conn, 'busy_timeout') == 30000
     assert pragma(conn, 'mmap_size') == 1073741824
     assert pragma(conn, 'temp_store') == 2    # MEMORY
