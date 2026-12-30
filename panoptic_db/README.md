@@ -6,17 +6,17 @@ The databases of a Panoptic project. A project is a folder with four SQLite file
 |---|---|---|
 | `data.db` | the data that describes the collection, and its history | [data/](data/CONTRACT.md) |
 | `media.db` | small images and mean colors for the interface, and optional large images | [media/](media/CONTRACT.md) |
-| `vectors.db` | vectors | [vectors/](vectors/CONTRACT.md) |
-| `project.db` | project settings, flags and interface state | [project/](project/README.md) |
+| `vectors.db` | vectors, and the maps and trees computed from them | [vectors/](vectors/CONTRACT.md) |
+| `project.db` | the project's name, settings, tabs, access to the sources and scans | [project/](project/CONTRACT.md) |
 
 ## Who depends on whom
 
 - `data.db` depends on nothing. Its code knows none of the three others.
 - `media.db` and `vectors.db` key their rows by the content ids of `data.db`.
-- `project.db` has columns for the source, folder, file and content ids of `data.db`.
+- `project.db` keys the access and the scans of a source, and its missing files, by their ids in `data.db`.
 - Only ids are shared. There is no foreign key between files.
 - When contents are erased from `data.db`, the application removes their rows from `media.db`
-  and `vectors.db`.
+  and `vectors.db`. When sources or files are, it removes them from `project.db`.
 
 ## State of the code
 
@@ -33,7 +33,7 @@ and `panoptic_back/panoptic/core/databases/`.
 - `data/schema.py`: the only definition of its tables.
 - [data/BENCHMARKS.md](data/BENCHMARKS.md): its measurements.
 - `media/`, `vectors/` and `project/` have the same: [media/CONTRACT.md](media/CONTRACT.md), [vectors/CONTRACT.md](vectors/CONTRACT.md),
-  [project/CONTRACT.md](project/CONTRACT.md), each with its `TODO.md`. That of `project/` is a draft.
+  [project/CONTRACT.md](project/CONTRACT.md), each with its `TODO.md`.
 - [LATER.md](LATER.md): ideas put aside.
 
 ## Tests

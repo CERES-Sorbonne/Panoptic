@@ -32,7 +32,7 @@ def replay(conn, active: set[int] | None = None, hidden: bool = False) -> dict[s
         if table_id == PROPERTIES:
             group = list(group)
             kinds[k1] = next(c for c in (json.loads(r[6]) for r in group if r[6]) if 'dtype' in c)
-        state = fold(TABLES[table_id], [(op, v, c) for _, _, _, cid, op, v, c in group if cid in active])
+        state = fold(TABLES[table_id], [(op, v, c, cid in active) for _, _, _, cid, op, v, c in group])
         if state is None:
             continue
         if table_id in TAG_TABLE_IDS:

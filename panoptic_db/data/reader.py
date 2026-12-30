@@ -12,7 +12,7 @@ from panoptic_db.data.resolver import logged_objects
 from panoptic_db.data.schema import read_transaction
 from panoptic_db.data.table_ids import (
     FILE_SOURCES, CONTENT_TAG_VALUES, CONTENT_VALUES, INSTANCE_TAG_VALUES, INSTANCE_VALUES,
-    FILES, FOLDERS, CONTENTS, INSTANCES, MODE_CONTENT, LogKind, OP_CREATE, OP_DELETE, PROPERTIES,
+    FILES, FOLDERS, CONTENTS, INSTANCES, MODE_CONTENT, LogKind, PROPERTIES,
     PROPERTY_GROUPS, TABLES, TABLE_MODE, TAG_TABLE_IDS, TAGS, TAG_LISTS, VALUE_TABLE_IDS, hidden_cells,
     value_table_id, visible_cells,
 )
@@ -180,7 +180,7 @@ class Reader:
     def deleted(self, table_id: int, before: int | None = None, limit: int = 100) -> list[dict]:
         """The last `limit` deleted objects of a table that a `Restore` can bring back, by id, highest first, those
         below the id `before` if given. Each has its `id` and its fields as they were written, and a subcontent its
-        parent, zone and `info`. Not those whose creation is switched off, nor those hidden because what they
+        parent, zone and `info`. Not those hidden because what they
         belong to is."""
         info = TABLES.get(table_id)
         if info is None or info.log is not LogKind.CHANGES:
@@ -188,10 +188,8 @@ class Reader:
         with self.snapshot():
             ids = [r[0] for r in self.conn.execute(
                 f"SELECT t.id FROM {info.table} t WHERE t.deleted = 1 AND (?1 IS NULL OR t.id < ?1) "
-                f"{_OWNERS_ALIVE.get(table_id, '')} AND EXISTS (SELECT 1 FROM entity_log e CROSS JOIN commits c "
-                "ON c.id = e.commit_id WHERE e.table_id = ?2 AND e.k1 = t.id AND e.k2 = 0 AND c.active = 1 "
-                "AND (e.op = ?3 OR (e.op = ?4 AND e.changes IS NOT NULL))) ORDER BY t.id DESC LIMIT ?5",
-                (before, table_id, OP_CREATE, OP_DELETE, limit))]
+                f"{_OWNERS_ALIVE.get(table_id, '')} ORDER BY t.id DESC LIMIT ?2",
+                (before, limit))]
             logged = logged_objects(self.conn, table_id, ids)
             zones = self._zones(ids) if table_id == CONTENTS else {}
         return [{'id': i, **logged[i][0], **zones.get(i, {})} for i in ids]

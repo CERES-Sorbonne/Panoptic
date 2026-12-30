@@ -11,7 +11,7 @@ import pytest
 
 from panoptic_db.vectors.reader import Reader
 from panoptic_db.vectors.schema import LAYOUT_VERSION, PAGE_SIZE, TABLES, open_vectors_db
-from panoptic_db.vectors.writer import Writer, WriteError
+from panoptic_db.vectors.writer import PART_SIZE, Array, Writer, WriteError
 from panoptic_db.sqlite import DamagedFileError, FileVersionError
 
 ROOT = Path(__file__).parents[3]
@@ -240,6 +240,100 @@ def test_replaced_moves_only_when_a_vector_is_replaced_or_removed(w, r, t):
     assert r.types()[other].replaced == alone
 
 
+# Maps
+
+def i32(*values):
+    return Array('int32', array('i', values).tobytes())
+
+
+POINTS = {'ids': i32(4, 9), 'x': Array('float32', f32(0.5, -1)), 'y': Array('float32', f32(3, 2))}
+
+
+def test_maps(conn, w, r):
+    a = w.add_map('points', 'umap', {'on': 'contents'}, POINTS)
+    b = w.add_map('tree', 'umap', {}, {'left': Array('int32', b'')})   # the same name, and an array with no number
+    maps = r.maps()
+    assert list(maps) == [a, b]
+    assert (maps[a].kind, maps[a].name, maps[a].info) == ('points', 'umap', {'on': 'contents'})
+    assert maps[a].arrays == {'ids': ('int32', 2), 'x': ('float32', 2), 'y': ('float32', 2)}
+    assert (maps[a].type_id, maps[a].out_of_date) == (None, None)
+    assert {n: r.map_array(a, n) for n in POINTS} == {n: v.data for n, v in POINTS.items()}
+    assert r.map_array(b, 'left') == b'' and r.map_array(b, 'x') is None and r.map_array(99, 'x') is None
+    w.delete_map(b)
+    w.delete_map(b)
+    assert list(r.maps()) == [a] and r.map_array(b, 'left') is None
+    assert w.add_map('tree', 't', {}, POINTS) > b   # an id is never given again
+    w.delete_map(a)
+    assert {row[0] for t in ('map_arrays', 'map_parts') for row in conn.execute(f"SELECT map_id FROM {t}")} == {b + 1}
+
+
+def test_an_array_in_several_parts(conn, w, r):
+    data = np.arange(2 * PART_SIZE // 4 + 5, dtype='<i4').tobytes()
+    exact = data[:PART_SIZE]
+    m = w.add_map('tree', 't', {}, {'a': Array('int32', data), 'b': Array('int32', exact)})
+    assert r.map_array(m, 'a') == data and r.map_array(m, 'b') == exact
+    assert conn.execute("SELECT name, count(*) FROM map_parts GROUP BY 1").fetchall() == [('a', 3), ('b', 1)]
+
+
+def test_a_map_says_when_it_is_out_of_date(w, r, t):
+    other = w.add_type('ml', {})
+    w.put_vectors(t, {1: f32(1), 2: f32(2)})
+    m = w.add_map('points', 'm', {}, POINTS, t, r.sequence())
+    alone = w.add_map('points', 'm', {}, POINTS, other, r.sequence())
+    out = lambda i: r.maps()[i].out_of_date
+    w.put_vectors(t, {3: f32(3)})   # a new vector does not count
+    assert out(m) is False
+    w.put_vectors(t, {1: f32(9)})
+    assert out(m) is True and out(alone) is False
+    assert out(w.add_map('points', 'm', {}, POINTS, t, r.sequence())) is False   # read just after the change
+    at = r.sequence()
+    w.remove_contents([2])          # during the computation
+    late = w.add_map('points', 'm', {}, POINTS, t, at)
+    assert out(late) is True
+    now = w.add_map('points', 'm', {}, POINTS, t, r.sequence())
+    assert out(now) is False
+    w.delete_type(t)
+    w.clean()
+    assert out(now) is True and r.maps()[now].type_id == t and r.map_array(now, 'ids') == POINTS['ids'].data
+
+
+@pytest.mark.parametrize('args', [
+    ('', 'n', {}, POINTS), (None, 'n', {}, POINTS), ('k', '', {}, POINTS), ('k', '\ud800', {}, POINTS), ('k', 'n', [], POINTS),
+    ('k', 'n', {'a': (1,)}, POINTS), ('k', 'n', {}, {}), ('k', 'n', {}, {'': i32(1)}), ('k', 'n', {}, {'a': b'1234'}),
+    ('k', 'n', {}, {'ok': i32(1), 'a': Array('int64', bytes(8))}), ('k', 'n', {}, {'a': Array('int32', b'123')}),
+    ('k', 'n', {}, {'a': Array('int32', bytearray(4))}), ('k', 'n', {}, {'a': Array('float32', f32(1, float('nan')))}),
+    ('k', 'n', {}, {'a': Array('float32', f32(float('inf')))}), ('k', 'n', {}, POINTS, 1), ('k', 'n', {}, POINTS, None, 1),
+    ('k', 'n', {}, POINTS, 99, 1), ('k', 'n', {}, POINTS, True, 1), ('k', 'n', {}, POINTS, 1, 0), ('k', 'n', {}, POINTS, 1, 2)])
+def test_refused_maps(conn, w, t, args):
+    before = dump(conn)   # the type t is 1, and so is the sequence
+    with pytest.raises(WriteError):
+        w.add_map(*args)
+    assert dump(conn) == before
+
+
+@pytest.mark.parametrize('bad', [0, 1.0, '1', True, None, 2 ** 63, np.int64(1)])
+def test_a_bad_map_id_is_refused(conn, w, r, bad):
+    w.add_map('k', 'n', {}, POINTS)
+    before = dump(conn)
+    with pytest.raises(WriteError):
+        w.delete_map(bad)
+    with pytest.raises(ValueError):
+        r.map_array(bad, 'x')
+    assert dump(conn) == before
+
+
+def test_maps_and_vectors_do_not_touch_each_other(conn, w, r, t):
+    w.put_vectors(t, {4: f32(1)})
+    types, s = r.types(), r.sequence()
+    m = w.add_map('points', 'm', {}, POINTS)
+    assert r.types() == types and r.sequence() == s + 1
+    w.delete_map(m)
+    assert r.types() == types and r.sequence() == s + 2
+    m = w.add_map('points', 'm', {}, POINTS)
+    w.remove_contents([4])
+    assert r.map_array(m, 'ids') == POINTS['ids'].data   # a map never changes
+
+
 # Deleted types
 
 def test_the_vectors_of_a_deleted_type_are_hidden_then_cleaned(conn, w, r, t):
@@ -267,10 +361,11 @@ def test_clean_gives_the_space_back(path, conn, w, r, t):
     for g in gone:
         w.put_vectors(g, {c: f32(*[1] * 512) for c in range(1, 1001)})
         w.delete_type(g)
+    w.delete_map(w.add_map('tree', 't', {}, {'a': Array('int32', bytes(4_000_000))}))
     conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
     size = path.stat().st_size
     w.clean()
-    assert size > 4_000_000 and path.stat().st_size < 1_000_000
+    assert size > 8_000_000 and path.stat().st_size < 1_000_000
     assert Path(f"{path}-wal").stat().st_size == 0
     assert r.vectors(t, [1]) == {1: f32(1, 2)} and w.add_type('ml', {}) > max(gone)
     assert conn.execute("PRAGMA temp_store").fetchone() == (2,)
@@ -297,9 +392,12 @@ def test_a_failure_in_clean_leaves_everything(conn, w, t):
     ('UPDATE OF replaced ON main.vector_types', lambda w, t: w.put_vectors(t, {1: f32(9)})),
     ('UPDATE ON main.vector_types', lambda w, t: w.remove_contents([1])),
     ('DELETE ON main.vector_types', lambda w, t: w.delete_type(t)),
-    ('INSERT ON main.vector_types', lambda w, t: w.add_type('ml', {}))])
+    ('INSERT ON main.vector_types', lambda w, t: w.add_type('ml', {})),
+    ("INSERT ON main.map_parts WHEN NEW.name = 'y'", lambda w, t: w.add_map('k', 'n', {}, POINTS)),
+    ('DELETE ON main.maps', lambda w, t: w.delete_map(1))])
 def test_a_failure_in_the_middle_leaves_nothing(conn, w, t, event, write):
     w.put_vectors(t, {1: f32(1)})
+    w.add_map('k', 'n', {}, POINTS)
     before = dump(conn)
     conn.execute(f"CREATE TEMP TRIGGER stop BEFORE {event} BEGIN SELECT RAISE(ABORT, 'stop'); END")
     with pytest.raises(sqlite3.IntegrityError):
@@ -372,6 +470,8 @@ def test_reads_go_straight_to_their_rows(conn, w, r, t):
         conn.set_trace_callback(None)
         return ' / '.join(row[3] for row in conn.execute(f"EXPLAIN QUERY PLAN {seen[0]}"))
     assert '(type_id=? AND content_id=?)' in plan(lambda: r.vectors(t, [1]))
+    assert plan(lambda: r.map_array(1, 'x')).count('SEARCH') == 2 and 'SCAN' not in plan(lambda: r.map_array(1, 'x'))
+    assert 'map_parts' not in plan(r.maps)
     whole, ids = plan(lambda: r.matrix(t)), plan(lambda: r.vector_ids(t))
     assert 'COVERING INDEX' in ids and 'COVERING INDEX' in plan(r.content_ids)
     for p in (whole, ids):

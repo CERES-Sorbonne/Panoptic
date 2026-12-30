@@ -79,7 +79,7 @@ def encode_value(dtype: str, value):
             raise ValueTypeError(dtype, value, "expected a string")
         if not is_utf8(value):
             raise ValueTypeError(dtype, value, "expected valid text (a lone surrogate)")
-        return str(value)
+        return str.__str__(value)   # not `str(value)`: it gives the name of a text enum
     if dtype == TAG:
         return encode_tag_id(value, dtype)
     if dtype == ZONES:

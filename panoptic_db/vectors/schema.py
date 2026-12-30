@@ -3,8 +3,8 @@ import sqlite3
 
 from panoptic_db.sqlite import CREATE, READ_ONLY, READ_WRITE, FileVersionError, UserVersion, open_conn, table_file
 
-# The version 1 was that of an older format, which this code does not open.
-LAYOUT_VERSION = 2
+# The versions 1 and 2 were those of older formats, which this code does not open.
+LAYOUT_VERSION = 3
 
 # Large: a vector is 2 to 5 KB, and whole types are read at once.
 PAGE_SIZE = 65536
@@ -34,6 +34,34 @@ CREATE TABLE IF NOT EXISTS vectors (
   content_id INTEGER NOT NULL,        -- given by the caller
   data BLOB NOT NULL,                 -- float32, little-endian
   PRIMARY KEY (type_id, content_id)
+) STRICT""",
+    'maps': """\
+-- Maps and trees. AUTOINCREMENT: an id is never handed out twice.
+CREATE TABLE IF NOT EXISTS maps (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind TEXT NOT NULL,                 -- given by the caller
+  name TEXT NOT NULL,
+  info TEXT NOT NULL,                 -- JSON object
+  type_id INTEGER,                    -- the vector type it was computed from. NULL: none
+  read_at INTEGER,                    -- the sequence before its vectors were read. NULL: no type
+  CHECK ((type_id IS NULL) = (read_at IS NULL))
+) STRICT""",
+    'map_arrays': """\
+CREATE TABLE IF NOT EXISTS map_arrays (
+  map_id INTEGER NOT NULL,            -- → maps.id
+  name TEXT NOT NULL,
+  type TEXT NOT NULL,                 -- int32 or float32
+  length INTEGER NOT NULL,            -- how many numbers
+  PRIMARY KEY (map_id, name)
+) STRICT""",
+    'map_parts': """\
+-- The numbers of an array, cut into parts: SQLite refuses a value over 1 GB.
+CREATE TABLE IF NOT EXISTS map_parts (
+  map_id INTEGER NOT NULL,            -- → maps.id
+  name TEXT NOT NULL,                 -- → map_arrays.name
+  part INTEGER NOT NULL,              -- from 0
+  data BLOB NOT NULL,                 -- little-endian
+  PRIMARY KEY (map_id, name, part)
 ) STRICT""",
 }
 

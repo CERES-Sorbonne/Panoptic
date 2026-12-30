@@ -172,7 +172,7 @@ CREATE TABLE commits (
   author TEXT                         -- the user
 ) STRICT;
 
--- One row per row a commit touched. All the tables above and below that hold data are the result of
+-- One row per object or cell a commit touched. All the tables above and below that hold data are the result of
 -- the active commits of this log, but for content_zones.
 CREATE TABLE entity_log (
   table_id  INTEGER NOT NULL,         -- table_ids.TABLES, which gives the meaning of k1, k2

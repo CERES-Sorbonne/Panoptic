@@ -489,7 +489,7 @@ def test_a_create_is_refused_on_an_id_ever_used(db):
     with pytest.raises(WriteError, match='already exists'):
         db.commit(Create(TAGS, tag, {'list_id': db.LIST_A, 'value': 'again'}))
     db.delete(TAGS, tag)
-    with pytest.raises(WriteError, match='deleted'):  # only undo brings it back
+    with pytest.raises(WriteError, match='deleted'):  # a create does not bring it back
         db.commit(Create(TAGS, tag, {'list_id': db.LIST_A, 'value': 'again'}))
     db.undo()
     _c, new = db.add_tag('n')

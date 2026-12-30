@@ -154,8 +154,8 @@ class Delete:
 
 @dataclass(frozen=True)
 class Restore:
-    """Bring back the object `id`, whatever older commits deleted it. Refused if its creation is switched
-    off, or if what it belongs to is not alive."""
+    """Bring back the object `id`, whatever older commits deleted it, and if its creation is switched off.
+    Refused if what it belongs to is not alive."""
     table_id: int
     id: int
 
@@ -272,7 +272,7 @@ class Writer:
     def _join_group(cur, commit_id: int, member_id: int) -> int:
         row = cur.execute("SELECT id, group_id, active FROM commits WHERE id = ?",
                           (member_id,)).fetchone()
-        if row is None or row[0] == 0:
+        if row is None or row[0] in (0, commit_id):   # the new commit is already in the table
             raise WriteError(f"group_id {member_id}: no such commit")
         if not row[2]:
             raise WriteError(f"group_id {member_id}: the commit is switched off")
@@ -495,7 +495,7 @@ class _CommitBuilder:
         self.cur = cur
         self.source = source   # of the commit
         self.log: list[tuple] = []
-        self.after: dict[tuple[int, int], dict | None] = {}   # rows this commit writes, None when deleted
+        self.after: dict[tuple[int, int], dict] = {}   # the objects this commit writes or restores
         self._stored: dict[tuple[int, int], dict | None] = {}
         self._zones: dict[int, dict | None] = {}     # content id -> its zone, None for a root
         self.created: set[tuple[int, int]] = set()
@@ -671,41 +671,41 @@ class _CommitBuilder:
             self._check_known(table_id, ids, "delete")
             for i in ids:
                 self._log_row(table_id, i, OP_DELETE)
-                self.after[(table_id, i)] = None
 
     def _restore(self, keys) -> None:
         """Log each restore, even of an object that is alive: an older delete switched on again does nothing."""
         for table_id, ids in _by_table(keys).items():
             self._check_known(table_id, ids, "restore")
-            logged = logged_objects(self.cur, table_id, ids)
-            for i in ids:
-                fields = logged.get(i, (None, False))[0]
-                if fields is None:
-                    raise WriteError(f"{TABLES[table_id].table} {i}: its creation is switched off, switch it on "
-                                     "to bring it back")
+            for i, (fields, _alive) in logged_objects(self.cur, table_id, ids).items():
                 self._log_row(table_id, i, OP_RESTORE)
                 self.after[(table_id, i)] = fields
         owners = {(table_id, i): self._owners(table_id, i, state) for (table_id, i), state in self.after.items()}
         for table_id, ids in _by_table((t, i) for found in owners.values() for _name, t, i in found).items():
             self._load(table_id, dict.fromkeys(ids))
-        shown: dict = {}
+        shown: set = set()
         for (table_id, i), found in owners.items():
             for name, target, owner in found:
                 if not self._comes_back(target, owner, shown):
                     raise WriteError(f"{TABLES[table_id].table} {i}: {name} {owner} is not an alive "
                                      f"{TABLES[target].table} row")
 
-    def _comes_back(self, table_id: int, row_id, shown: dict) -> bool:
-        """Whether the object is alive after this commit of restores. `shown`: the answers so far."""
-        key = (table_id, row_id)
-        if key not in shown:
-            state = self.after.get(key) or self.stored(table_id, row_id)
+    def _comes_back(self, table_id: int, row_id, shown: set) -> bool:
+        """Whether the object is alive after this commit of restores: it is, and so is all it belongs to.
+        `shown`: those already looked at."""
+        todo = [(table_id, row_id)]
+        while todo:
+            key = todo.pop()
+            if key in shown:
+                continue
+            state = self.after.get(key) or self.stored(*key)
             if state is None:   # perhaps hidden by an owner that this commit restores
-                fields, alive = logged_objects(self.cur, table_id, [row_id]).get(row_id, (None, False))
-                state = fields if alive else None
-            shown[key] = state is not None and all(
-                self._comes_back(t, i, shown) for _name, t, i in self._owners(table_id, row_id, state))
-        return shown[key]
+                fields, alive = logged_objects(self.cur, key[0], [key[1]])[key[1]]
+                if not alive:
+                    return False
+                state = fields
+            shown.add(key)
+            todo += [(t, i) for _name, t, i in self._owners(*key, state)]
+        return True
 
     def _check_known(self, table_id: int, ids, what: str) -> None:
         """The objects exist, alive or deleted."""
@@ -734,8 +734,8 @@ class _CommitBuilder:
         for table_id, ids in _by_table(creates).items():
             used = _used_ids(self.cur, table_id, ids)
             if used:
-                raise WriteError(f"{TABLES[table_id].table} {min(used)} already exists: alive, deleted, or its creation "
-                                 "switched off; a create takes a new id")
+                raise WriteError(f"{TABLES[table_id].table} {min(used)} already exists, alive or deleted: a create "
+                                 "takes a new id")
             _take_id(self.cur, TABLES[table_id].table, max(ids))
         for table_id, ids in _by_table(updates).items():
             self._load(table_id, ids)

@@ -1,8 +1,7 @@
 """Compaction and erases of data.db.
 
 `compact` folds the log up to a horizon H into at most one row per entity; no entity changes state.
-It only shortens the history: a deleted object, or one whose creation is switched off, stays hidden and
-its id and its name or hash stay taken.
+It only shortens the history: a deleted object stays hidden, and its id and its name or hash stay taken.
 `erase` removes the rows and log rows of deleted objects for good, outside any commit."""
 import json
 from dataclasses import dataclass
@@ -14,7 +13,7 @@ from panoptic_db.data.resolver import PROPERTY_ROW_TABLES, _to_column, fold, fol
 from panoptic_db.data.schema import plain_transaction
 from panoptic_db.data.table_ids import (
     FILES, FILE_SOURCES, FOLDERS, CONTENTS, CONTENT_TAG_VALUES,
-    CONTENT_VALUES, INSTANCES, INSTANCE_TAG_VALUES, INSTANCE_VALUES, LogKind, OP_CREATE, OP_DELETE, OP_RESTORE,
+    CONTENT_VALUES, INSTANCES, INSTANCE_TAG_VALUES, INSTANCE_VALUES, LogKind, OP_CREATE, OP_DELETE,
     PROPERTIES, PROPERTY_GROUPS, TABLES, TAGS, TAG_LISTS, TAG_TABLE_IDS, VALUE_TABLE_IDS,
 )
 
@@ -155,7 +154,6 @@ def _add_owned(conn, owners: dict) -> set[int]:
                 add("table_id = ? AND k1 = ? AND k2 IN (SELECT id FROM temp.compact_dead)", (t, pid))
 
     tags = {k[0] for k in owners.get(TAGS, ())}
-    mark(TAGS, [(i, 0) for i in tags])
     for k in owners.get(PROPERTIES, ()):
         for t in PROPERTY_ROW_TABLES:
             add("table_id = ? AND k1 = ?", (t, k[0]))
@@ -369,10 +367,7 @@ def _fill_dead(conn, ids) -> None:
 def _fold(cur, table_id: int, keys, h: int, active: dict) -> None:
     """Replace the log rows of `keys` at or below H by at most one row in commit 0: a create holding
     the state, or for an object not alive a delete holding its last state (its marker). An empty cell
-    leaves nothing.
-
-    A restore above H of an object whose creation is off at H is removed: it can do nothing any more, and
-    must not bring back the marker. Its commit goes too if nothing else is in it."""
+    leaves nothing."""
     info = TABLES[table_id]
     cur.execute("DELETE FROM temp.compact_batch")
     cur.executemany("INSERT INTO temp.compact_batch VALUES (?, ?, ?)", [(table_id, *k) for k in keys])
@@ -381,27 +376,17 @@ def _fold(cur, table_id: int, keys, h: int, active: dict) -> None:
         "CROSS JOIN entity_log e ON e.table_id = b.table_id AND e.k1 = b.k1 AND e.k2 = b.k2 "
         "WHERE e.commit_id <= ? ORDER BY b.k1, b.k2, e.commit_id", (h,)).fetchall()
     out = []   # (key, op, state)
-    never = []   # the ids of the objects whose creation is switched off
     for key, group in groupby(rows, key=lambda r: r[:2]):
-        group = [(active.get(cid), (op, v, c)) for _k1, _k2, cid, op, v, c in group]
-        rows_on = [row for on, row in group if on]
+        group = [(op, v, c, active.get(cid)) for _k1, _k2, cid, op, v, c in group]
         if info.log is LogKind.CHANGES:
-            fields, alive = fold_object(info, rows_on)
-            if fields is None:   # its fields as if every commit were on
-                never.append(key[0])
-                fields, _alive = fold_object(info, [row for _on, row in group])
+            fields, alive = fold_object(info, group)
             out.append((key, OP_CREATE if alive else OP_DELETE, fields))
         else:
-            state = fold(info, rows_on)
+            state = fold(info, group)
             if state is not None:
                 out.append((key, OP_CREATE, state))
     cur.execute("DELETE FROM entity_log WHERE (table_id, k1, k2) IN "
                 "(SELECT table_id, k1, k2 FROM temp.compact_batch) AND commit_id <= ?", (h,))
-    if never:
-        restores = cur.execute(
-            "DELETE FROM entity_log WHERE table_id = ? AND k1 IN (SELECT value FROM json_each(?)) "
-            "AND commit_id > ? AND op = ? RETURNING commit_id", (table_id, json.dumps(never), h, OP_RESTORE)).fetchall()
-        _drop_empty_commits(cur, {r[0] for r in restores})
     cur.executemany("INSERT INTO entity_log (table_id, k1, k2, commit_id, op, value, changes) "
                     "VALUES (?, ?, ?, ?, ?, ?, ?)", [_baseline_row(table_id, info, *r) for r in out])
 
@@ -423,8 +408,8 @@ def _drop_empty_commits(cur, commits) -> None:
 
 def erase(conn, objects=None) -> Erased:
     """Erase the objects whose row is deleted, with what they own and what refers to them
-    (`_REF_RULES`). An object that is not deleted always stays. It is not a commit and cannot be switched off. A `tag`
-    cell that held an erased tag is cleared.
+    (`_REF_RULES`). An object that is not deleted always stays. It is not a commit and cannot be switched off. An erased
+    tag leaves the cells that held it, the zones and the parents of other tags.
 
     `objects`: the `(table_id, id)` to erase, default every deleted object; those that are not
     deleted are ignored. The dead cells are removed too, whatever `objects` says.

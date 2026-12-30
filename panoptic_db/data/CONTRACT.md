@@ -62,14 +62,13 @@ source, the folders and the name. When the name of a file is itself a URL, it is
    it creates can be used in it.
 4. **A commit can be switched off or on**, whatever was built on it, until it is compacted. A switch is
    never refused for a conflict. Commits of one group switch together.
-5. **Deleted means hidden, not erased.** Deleting keeps track of what must stay out of the project;
-   erasing forgets it. A deleted object is still there, and it blocks what an active one
-   blocks: its id, its hash and its name in its folder stay taken. An object whose creation
-   is switched off is deleted in the same way: only what brings it back differs, switching off the
-   commit that deleted it, or switching on the one that created it.
-   Once its deletion is compacted, only a `Restore` brings an object back. Once erased, nothing does.
-   Only once it is erased can a create name its id again: it is then a new object, with nothing of the
-   old one. Ids given automatically are always new.
+5. **An object is alive or deleted.** It is deleted when a commit deletes it, or when the commit that created it is
+   switched off. The last active create, delete or restore decides. `Restore` brings back any deleted object until
+   it is erased. A restored object has the fields of its creation, even switched off,
+   and of its active updates.
+   **Deleted means hidden, not erased.** A deleted object is still there, and it blocks what an alive one blocks: its
+   id, its hash and its name in its folder stay taken. Only once it is erased can a create name its id again: it is
+   then a new object, with nothing of the old one. Ids given automatically are always new.
 6. **What belongs to a deleted object is hidden with it**, and comes back with it: the folders of a
    source, the subfolders and files of a folder, the files, values and subcontents of a content, the values of an instance,
    the tags of a list and the properties that use it, the values of a property and the cells of a tag.
@@ -120,7 +119,7 @@ Example, tags A and B merged into A (two commits of one group: A put on B's cell
 | `set_commit_active(commit, on)` | switches a commit, with its group. Does nothing if the commit is unknown or compacted |
 | `reserve_ids(table, n)` | gives ids for objects about to be created |
 | `register_contents(hashes)` | the same for contents: the existing id when the hash is known. It creates nothing |
-| `compact(commit)` | a rare maintenance action: merges the history up to a commit, which can then no longer be switched. It only shortens the history: no object is changed or removed. Never splits a group. An object whose creation is switched off becomes a deleted object, which a new `Restore` can bring back. Its older `Restore`s are removed from the history, and so is a commit left with nothing |
+| `compact(commit)` | a rare maintenance action: merges the history up to a commit, which can then no longer be switched. It only shortens the history: no object is changed or removed. Never splits a group. A commit left with nothing is removed from the history |
 | `erase(objects)` | permanently removes deleted objects and what belongs to them, whatever hid them (rule 5). Without objects, erases everything that is deleted. What is not deleted stays. It also removes the cleared cells. A commit left with nothing is removed from the history, and can no longer be switched. Cannot be undone |
 
 The changes of a commit:
@@ -130,7 +129,7 @@ The changes of a commit:
 | `Create(table, id, fields)` | a new object. Its id is one given by `reserve_ids`, or any free id chosen by the caller, so that instances can keep the ids of the user |
 | `Update(table, id, fields)` | sets some fields. One that never changes (rules 9 and 12) cannot be in it. A list is replaced as a whole, hidden members included |
 | `Delete(table, id)` | deletes an object |
-| `Restore(table, id)` | brings back a deleted object, with what belongs to it. It wins over all older deletes. Refused if the creation of the object is switched off, or if what it belongs to stays deleted |
+| `Restore(table, id)` | brings back a deleted object, with what belongs to it. It wins over all older deletes, and over the switch of its creation. Refused if what it belongs to stays deleted |
 | `Value(property, row, value)` | sets or clears a cell. It wins over all that older commits did to the cell, whatever is switched or comes back later. |
 | `AddTags(property, row, tags)` | adds tags to a multi-tag cell, and leaves the others, hidden ones included. For weighted tags, each comes with its weight, as in `Value`, and replaces the one the tag had |
 | `RemoveTags(property, row, tags)` | removes tags from a multi-tag cell, and leaves the others, hidden ones included |

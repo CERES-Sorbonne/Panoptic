@@ -67,38 +67,114 @@ contracts, `media.db` needs nothing new for it. Not built, not tested.
 - The old code (`export_keys.py`, and its use in `project_media.py`): it adds tables to `media.db` and `vectors.db` that the new
   contracts do not have.
 
-## Maps and trees
+## Working on a local copy, then merging it into the server
 
-Put aside on 2026-12-30. They were in `vectors.db`, and are out of it: it holds only vectors. **They have no place in the new
-cores yet**; the application still uses the old code.
+Explored on 2026-12-30, under discussion. Prototypes only, outside the project.
 
-- **map:** a named projection, a point (x, y) for each content or instance.
-- **tree:** the clustering behind the cluster map.
+**Goal:** a project lives on a server. Someone takes a copy, works without the network or its latency, and later merges
+their changes into the server, where others have worked meanwhile.
 
-Both are a result computed from the vectors of a set of images: a tree is a kind of map. So they are stored the same way.
+### Preferred idea: send the net change
 
-### Preferred idea: one file for each, in a folder of the project
+As git does: three states are compared, value by value. The **base** (the server when the copy was taken, a file kept
+untouched), the **copy**, and the **server** now.
 
-| Map of 5M points | Write | Read | Size |
-|---|---|---|---|
-| one file (`.npz`) | 0.04 s | 0.02 s | 80 MB |
-| rows in SQLite | 7.6 s | 3.6 s | 155 MB |
+| Since the base | Result |
+|---|---|
+| only one side changed it | that change is kept |
+| both made the same change | nothing to do |
+| both changed it differently | conflict |
+| deleted on one side, used on the other (a tag, a property, a list...) | conflict |
 
-A tree takes about 180 bytes per content (measured up to 200,000), so about 900 MB for 5M. SQLite refuses a value over 1 GB.
+- The tags of a cell are compared one by one: two people adding different tags to one cell is not a conflict. Neither is a
+  rename and a new color of the same tag.
+- **A conflict without a choice keeps the server's version.** The user chooses "mine" or "server", one by one or all at once.
+- A send makes ordinary commits, in one group: it is checked like any write, and one undo removes it.
+- What is lost: the separate steps made on the copy, their dates and their undo. The server sees the result, at the date of
+  the send.
 
-### What to keep in mind
+### The steps
 
-- **One difference:** a tree can be dropped at any time and computed again. A map has a name, and computing it again can move the
-  points: only the user deletes it.
-- **Out of date or not:** each vector type gives `replaced`, the number of the last write that replaced or removed one of its
-  vectors. Read it **before** the vectors, and keep it with the result: if it has changed, the result is out of date. The same if
-  the type no longer exists. A new vector does not change it.
-- If `vectors.db` is replaced by another file, the numbers can match by chance: drop the trees.
+1. The copy gets the server's current state.
+2. It merges **locally**. The user sees the result and settles the conflicts there, with no time limit.
+3. It writes a small file, `data-diff.db`: for each change, the value **expected** on the server, and the new one.
+4. The server checks the expected values and writes, with no other write in between. If all are right, it applies
+   everything. If not, it writes nothing and returns those that differ: back to 1, keeping the choices already made.
+5. The copy takes the server's new state as its base. The old copy is kept until then.
+
+- The server compares only **what the send touches**, not its sequence number: on a busy server, a send took 1.2 tries on
+  average instead of 10.8 (at most 3 instead of 49).
+- A change whose new value is already there counts as done, so the same file can be sent twice after a lost reply.
+
+### Ids of the objects made on the copy
+
+They need their own ids, as the server gives the same numbers to other objects. Before the send, the copy asks the server
+for real ids (`reserve_ids`) and writes them in the diff file, so that a second send creates nothing twice.
+
+| Local ids | |
+|---|---|
+| negative | clear, but `data.db` refuses them today, and the interface uses negative ids for things that are not stored |
+| very large, from 10^12 | same idea, nothing to change in `data.db`: `reserve_ids` moves the counter once, on the copy. To check in the interface and the plugins |
+| a range for each copy, kept on the server | no: the first large id received moves the server's own counter there |
+
+### What can be done on the copy
+
+Decided by David on 2026-12-30: **importing is done on the server only.** The copy adds and changes the rest.
+
+| On the copy | |
+|---|---|
+| properties, groups, tag lists, tags, values of cells (zones included) | yes: create, change, delete |
+| sources, folders, files, imported contents | no, on the server only |
+| new instances made of existing contents | to decide. Nothing prevents it: an instance is only an id and a list |
+| new subcontents | to decide. They are contents: matched by hash, and their images and vectors must be made again or sent |
+
+So nothing is sent for `media.db` and `vectors.db`, which keep the same ids, and no original file has to reach the server.
+Images are seen from the copy's `media.db`. What the server imported meanwhile comes with its new state: its
+new contents need their images from the server's `media.db`, and their vectors.
+
+Later, merging often in the background while online would also remove the latency: it is the same mechanism.
+
+### What it would need
+
+- `data.db`: nothing strictly. The server application must let no other write in during step 4. A crash in the
+  middle leaves a part of the send, which sending again completes. Several commits in one transaction would avoid it.
+- The server application: give a copy, receive a diff, know who sends it (the author is set by the server, not by the file).
+- The interface: the list of conflicts.
+- `project.db` is not copied: it holds the passwords. The user's tabs can be, with the new ids.
+- A property with a writer is sent as a commit of that source: the server must decide if it trusts it.
+
+### Limits
+
+- No `erase` on the copy. On the server, an erased object counts as deleted. One danger: an instance id chosen by a user, erased,
+  then used again for something else.
+- A server restored from a backup can give the same ids to other objects. The copy must be able to tell and refuse: a random
+  mark for each copy, stored in the server's `data.db`, would do it.
+- A plugin run on both sides makes many conflicts: "all mine" or "all server" for a whole property is needed.
+- Someone who has the copy has everything, the deleted objects and the history included.
+
+### Other ideas
+
+| Idea | Why not |
+|---|---|
+| Send the history of the copy, replayed after the server's | keeps every step, author and undo, but surprises: a cell set to 7 then back to 5 overrides the server's 9; deletes and lists win in silence |
+| Order all the commits by date | changes the past of the server, and trusts the clocks |
+| Every copy equal, without a server (CRDT) | needs unique random keys and other rules everywhere, for a case with a server |
+| Write the local changes directly in `data-diff.db` | every read would have to join two files |
+| The server merges, then asks for the choices | works, but the server must keep an unfinished merge, and others go on writing while the user decides |
+
+### Measured
+
+- Results other than expected, 420 random histories of annotations changed on both sides: 163 by replaying the history, 15 by net change.
+  Those examined were all "deleted on one side, used on the other", now a conflict. 180 of these histories had compactions and
+  erases on the server.
+- The steps above: 600 sends, with lost replies and others writing: nothing lost or doubled. Only numbers and tags were tried.
+- 150,000 images: `data.db` to download, 92 MB, 31 MB compressed. Net change of 10,000 tags added: found in 0.04 s, 43 KB.
+
+Not tested: a real server and interface, zones and weighted tags in the diff file, millions of images, tabs, images and vectors.
 
 ### To decide then
 
-- Where the list of maps is kept (name, source, vector type): in each file, or in `project.db`.
-- Are the points on contents, on instances, or both?
-- What happens to a map when its vector type is deleted, when it is out of date, and when a content on it is erased.
-- How many trees are kept.
-- Plugins write maps today, with the key `sha1`: how they do it then, and how the old maps are converted.
+- Can the copy make instances, and subcontents?
+- Is it fine to lose the separate steps and dates of the copy?
+- Deleted on the server but used on the copy: are the lost changes shown, and for how long are they kept?
+- Large or negative local ids?

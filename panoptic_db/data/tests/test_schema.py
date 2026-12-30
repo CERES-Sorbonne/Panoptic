@@ -240,7 +240,7 @@ def test_system_rows_resolve(conn):
     info = table_ids.TABLES[table_ids.PROPERTIES]
     cols = ', '.join(info.fields)
     for (row_id, *stored) in conn.execute(f"SELECT id, {cols} FROM {info.table}").fetchall():
-        log = conn.execute("SELECT op, value, changes FROM entity_log WHERE table_id = ? "
+        log = conn.execute("SELECT op, value, changes, 1 FROM entity_log WHERE table_id = ? "
                            "AND k1 = ? ORDER BY commit_id", (info.id, row_id)).fetchall()
         assert fold(info, log) == from_stored(info, tuple(stored))
 

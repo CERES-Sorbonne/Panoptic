@@ -760,15 +760,19 @@ def test_erasing_a_tag_whose_creation_is_off_clears_its_cells(db):
     assert db.value(db.MONO, 1) is None and tag not in db.tag_ids()
 
 
-def test_a_compaction_leaves_no_empty_commit(db):
-    """A restore of an object whose creation is compacted while off does nothing: it goes, with its commit."""
+def test_a_compaction_keeps_a_later_restore(db):
+    """The creation is compacted while off: the restore still decides, before and after."""
     made = db.commit(Create(PROPERTY_GROUPS, -1, {'name': 'g'}))
     group = made.new_ids[(PROPERTY_GROUPS, -1)]
     gone = db.commit(Delete(PROPERTY_GROUPS, group))
     back = db.commit(Restore(PROPERTY_GROUPS, group))
     db.flip(made.id, False)
+    shown = lambda: group in Reader(db.conn).property_groups()
+    assert shown()
     compaction.compact(db.conn, gone.id)
-    assert back.id not in db.commit_ids()
+    assert shown()
+    db.flip(back, False)
+    assert not shown()
     db.check()
 
 

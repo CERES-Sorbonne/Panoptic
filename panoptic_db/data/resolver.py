@@ -11,7 +11,7 @@ from operator import itemgetter
 from panoptic_db.data import codec
 from panoptic_db.data.errors import WriteError
 from panoptic_db.data.table_ids import (
-    KIND_IMAGE, FILES, FILE_SOURCES, FOLDERS, CONTENTS, CONTENT_TAG_VALUES, CONTENT_VALUES,
+    FILES, FILE_SOURCES, FOLDERS, CONTENTS, CONTENT_TAG_VALUES, CONTENT_VALUES,
     INSTANCES, INSTANCE_TAG_VALUES, INSTANCE_VALUES, LogKind, MODE_CONTENT, MODE_INSTANCE, OP_CREATE, OP_DELETE,
     OP_ADD, OP_UPDATE, PROPERTIES, PROPERTY_GROUPS, TABLES, TAGS, TAG_LISTS, TABLE_MODE, TAG_TABLE_IDS,
     TableInfo, value_table_id,
@@ -51,10 +51,10 @@ IDS_TABLE = 'temp.resolve_ids'
 JSON_FIELDS = {(TAGS, 'parents'), (INSTANCES, 'contents')}
 
 
-# --- fold: one entity's state from its active log rows
+# --- fold: one entity's state from its log rows
 
 def fold(info: TableInfo, rows):
-    """Fold the active log rows `(op, value, changes)` of one entity, in commit id order.
+    """Fold the log rows `(op, value, changes, active)` of one entity, in commit id order.
 
     Returns None when it is not alive or empty, else its value, the `{tag: weight}` of a multi-tag cell, or a
     dict of its fields.
@@ -64,12 +64,14 @@ def fold(info: TableInfo, rows):
         return fields if alive else None
     if info.log is LogKind.TAGS:
         tags = {}
-        for op, value, _changes in rows:
-            tags = fold_tags(tags, op, codec.load_tags(value))
+        for op, value, _changes, active in rows:
+            if active:
+                tags = fold_tags(tags, op, codec.load_tags(value))
         return tags or None
     state = None
-    for op, value, _changes in rows:   # the last one decides
-        state = None if op == OP_DELETE else value
+    for op, value, _changes, active in rows:   # the last active one decides
+        if active:
+            state = None if op == OP_DELETE else value
     return state
 
 
@@ -85,36 +87,35 @@ def fold_tags(tags: dict, op, given: dict) -> dict:
 
 
 def fold_object(info: TableInfo, rows) -> tuple:
-    """`(fields, alive)` of an object after its active log rows. `fields` is None when its creation is
-    switched off. A deleted object keeps its fields, for a restore."""
+    """`(fields, alive)` of an object after its log rows, as in `fold`. The last active create, delete or restore
+    decides whether it is alive. Its fields are those of its creation, switched off or not, with the active updates."""
     fields, alive = None, False
-    for op, _value, changes in rows:
-        if op == OP_CREATE or (op == OP_DELETE and changes is not None):   # a compacted delete holds the fields
-            fields = {**dict.fromkeys(info.fields), **_logged_fields(info, changes)}
-        elif op == OP_UPDATE and fields is not None:
-            fields = {**fields, **_logged_fields(info, changes)}
-        alive = fields is not None and (op != OP_DELETE if op != OP_UPDATE else alive)
+    for op, _value, changes, active in rows:
+        if op == OP_UPDATE:
+            if active:
+                fields = {**fields, **json.loads(changes)}
+            continue
+        if changes is not None:   # its creation, or its delete once compacted
+            fields = {**dict.fromkeys(info.fields), **json.loads(changes)}
+        if active:
+            alive = op != OP_DELETE
     return fields, alive
 
 
 def logged_objects(cur, table_id: int, ids) -> dict[int, tuple]:
-    """`{id: (fields, alive)}` of objects by their own active log rows, whatever their owners (`fold_object`).
-    One with no active row is left out. A content's hash is bytes."""
+    """`{id: (fields, alive)}` of objects by their own log rows, whatever their owners (`fold_object`). A
+    content's hash is bytes."""
     info, out = TABLES[table_id], {}
     rows = cur.execute(
-        "SELECT e.k1, e.op, e.value, e.changes FROM json_each(?) j CROSS JOIN entity_log e ON e.table_id = ? "
+        "SELECT e.k1, e.op, e.value, e.changes, c.active FROM json_each(?) j CROSS JOIN entity_log e ON e.table_id = ? "
         "AND e.k1 = j.value AND e.k2 = 0 CROSS JOIN commits c ON c.id = e.commit_id "
-        "WHERE c.active = 1 ORDER BY e.k1, e.commit_id", (json.dumps(sorted(ids)), table_id))
+        "ORDER BY e.k1, e.commit_id", (json.dumps(sorted(ids)), table_id))
     for i, group in groupby(rows, key=lambda r: r[0]):
         fields, alive = fold_object(info, [r[1:] for r in group])
-        if table_id == CONTENTS and fields is not None:
+        if table_id == CONTENTS:
             fields['hash'] = bytes.fromhex(fields['hash'])
         out[i] = fields, alive
     return out
-
-
-def _logged_fields(info: TableInfo, changes) -> dict:
-    return {f: v for f, v in json.loads(changes).items() if f in info.fields}
 
 
 # --- stored form of a state: the columns of its result row, without key and sequence
@@ -331,7 +332,7 @@ _ADJUST = {INSTANCES: _instance_adjust}
 
 
 def _cell_owner_dead(owners, key) -> bool:
-    """Whether a cell that goes away is covered by a dead owner: it is then removed, not marked dead."""
+    """Whether the instance or content of an empty cell is dead: clients are then not told that the cell is empty."""
     # not its property nor its tag: a cell cleared while one is dead must tell readers it is empty when it
     # comes back
     return not owners.row_alive(key[1])
@@ -504,7 +505,7 @@ class Resolver:
             return
         logged = {}   # id -> state, None when deleted
         for content_id, group in groupby(rows, key=lambda r: r[0]):
-            logged[content_id] = fold(info, [(op, None, changes) for _i, changes, active, op in group if active])
+            logged[content_id] = fold(info, [(op, None, changes, active) for _i, changes, active, op in group])
         self._fill_ids(logged)
         stored = {r[0] for r in self.cur.execute(
             f"SELECT i.id FROM {IDS_TABLE} t CROSS JOIN contents i ON i.id = t.id "
@@ -519,7 +520,7 @@ class Resolver:
 
         logged = {i: (s if s is not None and alive(i) else None) for i, s in logged.items()}
         died = [i for i, state in logged.items() if state is None and i in stored]
-        born = [(i, s['hash'], s.get('kind', KIND_IMAGE))
+        born = [(i, s['hash'], s['kind'])
                 for i, s in logged.items() if s is not None and i not in stored]
         if died:
             self.cur.executemany("UPDATE contents SET deleted = 1, sequence = ? WHERE id = ?",
@@ -655,11 +656,12 @@ class Resolver:
             f"SELECT p.k1, p.k2, e.op, e.value, e.changes, c.active FROM {PENDING_TABLE} p "
             "CROSS JOIN entity_log e ON e.table_id = p.table_id AND e.k1 = p.k1 AND e.k2 = p.k2 "
             "CROSS JOIN commits c ON c.id = e.commit_id "
-            # `_tell_empty` needs the keys without an active row too
-            f"WHERE p.table_id = ?{'' if self._reborn else ' AND c.active = 1'}{_not_in('p.k1', ranges)} "
+            # objects: their fields are in their creation, also switched off. Cells: `_tell_empty` needs the keys
+            # without an active row too
+            f"WHERE p.table_id = ?{'' if self._reborn or info.log is LogKind.CHANGES else ' AND c.active = 1'}{_not_in('p.k1', ranges)} "
             "ORDER BY p.k1, p.k2, e.commit_id", (info.id,))
         if info.log is LogKind.CHANGES:
-            return {(*key, 0): fold(info, [r[2:5] for r in group if r[5]])
+            return {(*key, 0): fold(info, [r[2:] for r in group])
                     for key, group in groupby(rows, key=itemgetter(0, 1))}
         states = {}
         if info.log is LogKind.TAGS:
@@ -723,7 +725,7 @@ class Resolver:
             if info.log is LogKind.TAGS:
                 states = _tag_states(r[1:] for r in rows)
             else:
-                states = ((0, fold(info, [(op, value, None) for _k2, op, value, active in rows if active])),)
+                states = ((0, fold(info, [(op, value, None, active) for _k2, op, value, active in rows])),)
             for tag, state in states:
                 yield (k1, k2, tag), state, old.get(tag)
 

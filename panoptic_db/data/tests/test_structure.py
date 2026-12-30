@@ -633,8 +633,8 @@ def test_a_subcontent_of_an_undone_commit_stays_dead_while_its_parent_is_deleted
     db.check()
 
 
-def test_a_deleted_content_is_refused_until_its_delete_is_off(db):
-    """Only switching the delete off brings it back, with its value."""
+def test_a_deleted_content_is_refused_until_it_is_back(db):
+    """Switching the delete off brings it back, with its value."""
     c, ids = import_tree(db, author='u1')
     img, hsh = ids['contents'][1], one(db, "SELECT hash FROM contents WHERE deleted = 0 AND id = ?", ids['contents'][1])
     db.commit(Value(db.DATE, img, '2024-02-02'), author='u1')

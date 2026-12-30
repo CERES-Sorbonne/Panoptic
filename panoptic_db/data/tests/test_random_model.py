@@ -39,14 +39,14 @@ class Model:
         self.horizon = 0
 
     def _by_log(self) -> dict:
-        """`{object: alive}` of the objects whose creation is on, whatever their owners."""
+        """`{object: alive}` of every object, whatever its owners: the last active change decides."""
         out = {}
         for _id, (on, changes) in sorted(self.commits.items()):
-            for kind, *what in changes if on else ():
+            for kind, *what in changes:
                 key = tuple(what[:2])
                 if kind == 'create':
-                    out[key] = True
-                elif kind in ('delete', 'restore') and key in out:
+                    out[key] = bool(on)
+                elif kind in ('delete', 'restore') and on:
                     out[key] = kind == 'restore'
         return out
 
@@ -65,9 +65,6 @@ class Model:
         """The deleted objects a restore brings back."""
         by_log = self._by_log()
         return {k for k, on in by_log.items() if not on and by_log.get(self._owner(k), self._owner(k) is None)}
-
-    def undone(self) -> set:
-        return self.fields.keys() - self._by_log().keys()
 
     def row_table(self, pid) -> int:
         return INSTANCES if self.fields[PROPERTIES, pid]['mode'] == 'instance' else CONTENTS
@@ -105,16 +102,6 @@ class Model:
             if value not in (None, []):
                 out[pid, row] = value
         return out
-
-    def compact(self, horizon) -> None:
-        """An undone creation becomes a deleted object: a later restore brings it back, those already logged do not."""
-        undone = {k for k in self.undone()
-                  if any(i <= horizon and ('create', *k) in changes for i, (_on, changes) in self.commits.items())}
-        for c in self.commits.values():
-            c[1] = [x for x in c[1] if x[0] not in ('create', 'delete', 'restore') or x[1:] not in undone]
-        self.commits.setdefault(0, [True, []])[1].extend(
-            (kind, *k) for k in sorted(undone) for kind in ('create', 'delete'))
-        self.horizon = horizon
 
     def erase(self, objects) -> set:
         """Forget `objects` and what belongs to them. Returns them all."""
@@ -275,7 +262,7 @@ class Run:
             if open_:
                 horizon = compaction.compact(self.conn, rng.choice(open_), batch_size=rng.choice([1, 3, 5000]))
                 if horizon:
-                    model.compact(horizon)
+                    model.horizon = horizon   # nothing else changes
         elif action == 'dead cells':
             compaction.erase(self.conn, [])
         elif action.startswith('erase'):
@@ -292,9 +279,6 @@ class Run:
 
     def restore(self, alive) -> None:
         rng, model = self.rng, self.model
-        undone = sorted(model.undone())
-        if undone and rng.random() < .3:
-            self.refused(Restore(*rng.choice(undone)))
         pool = sorted(model.restorable() | (alive if rng.random() < .1 else set()))
         if not pool:
             return

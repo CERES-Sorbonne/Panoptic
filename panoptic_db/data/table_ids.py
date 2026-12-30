@@ -27,7 +27,7 @@ OP_CREATE = 1
 OP_UPDATE = 2
 OP_DELETE = 3
 OP_ADD = 4   # tag tables: tags are added to the cell, or get another weight
-OP_RESTORE = 5   # objects: the deletes of older commits do not count
+OP_RESTORE = 5   # objects: older deletes do not count, nor whether the creation is switched off
 OP_REMOVE = 6   # tag tables: tags are removed from the cell
 
 
@@ -123,22 +123,20 @@ def value_table_id(mode: str, dtype: str) -> int:
     return (_TAG_TABLE if dtype in ROW_DTYPES else _VALUE_TABLE)[mode]
 
 
-def hidden_cells(table_id: int, dtype: str | None, alias: str = '') -> str | None:
+def hidden_cells(table_id: int, dtype: str | None) -> str | None:
     """SQL condition true on the cells hidden by a dead tag, or None when the table has none.
 
-    A dead tag keeps its cells, so that it can come back with them. `dtype` is the property's type;
-    `alias` is the table's alias with its dot. The `+` keeps SQLite on the primary key: readers rely on
-    its order."""
+    A dead tag keeps its cells, so that it can come back with them. `dtype` is the property's type.
+    The `+` keeps SQLite on the primary key: readers rely on its order."""
     dead = "IN (SELECT id FROM tags WHERE deleted = 1)"
     if table_id in TAG_TABLE_IDS:
-        return f"+{alias}tag_id {dead}"
+        return f"+tag_id {dead}"
     if dtype == 'tag':   # a value that cannot be a tag id is invalid, not hidden
-        return (f"(typeof({alias}value) = 'integer' AND {alias}value >= 1 "
-                f"AND +{alias}value {dead})")
+        return f"(typeof(value) = 'integer' AND value >= 1 AND +value {dead})"
     return None
 
 
-def visible_cells(table_id: int, dtype: str | None, alias: str = '') -> str:
+def visible_cells(table_id: int, dtype: str | None) -> str:
     """SQL (' AND NOT ...', or '') keeping the cells a reader sees."""
-    hidden = hidden_cells(table_id, dtype, alias)
+    hidden = hidden_cells(table_id, dtype)
     return '' if hidden is None else f" AND NOT {hidden}"

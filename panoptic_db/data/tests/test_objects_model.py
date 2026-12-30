@@ -34,9 +34,11 @@ class Model:
         s.held = {}   # the fields of every object created, deleted or not
         for cid in sorted(s.commits):
             on, chs = s.commits[cid]
-            if on:
-                for c in chs:
+            for c in chs:
+                if on:
                     s.app(o, v, s.held, c)
+                elif c[0] == 'create':   # deleted, with its fields
+                    o[c[1:3]], s.held[c[1:3]] = None, dict(c[3])
         for c in extra:
             s.app(o, v, s.held, c)
         return (o, v)
@@ -209,7 +211,6 @@ def validate(m, chs, source):
         raise Bad('changed twice')
     before, al0, cut0 = m.view()
     o0, _ = m.raw()
-    held0 = m.held
     known = set(o0) | {c[1:3] for _, cs in m.commits.values() for c in cs if c[0] != 'value'}
     objs = [c for c in chs if c[0] != 'value']
     after, al, cut = m.view(objs)
@@ -234,8 +235,6 @@ def validate(m, chs, source):
     for k in rest:
         if k not in known:
             raise Bad('restore unknown')
-        if k not in held0:
-            raise Bad('creation off')
         if k not in al:
             raise Bad('restored in something deleted')
 
@@ -349,7 +348,6 @@ def run(folder, monkeypatch, seed, steps):
     m.commits[d.setup] = [1, o]
     fast, late = (Front(d.conn), Front(d.conn))
     base = 0
-    folded = set()   # objects compacted with their creation off: the twin still knows it, the file does not
     uniq = [0]
     ids = collections.defaultdict(list)
     for c in o:
@@ -442,9 +440,9 @@ def run(folder, monkeypatch, seed, steps):
             t = rng.choices(OBJ, [1, 3, 3, 4, 3, 0.4, 4, 1, 0.7])[0]
             return ('delete', t, P(t, 0.15) if rng.random() < 0.98 else 10 ** 6)
         if k == 'back':
-            dead = sorted((t, i) for t in OBJ for i in ids[t] if (t, i) not in al and (t, i) not in folded)
+            dead = sorted((t, i) for t in OBJ for i in ids[t] if (t, i) not in al)
             x = rng.choice(dead) if dead and rng.random() < 0.8 else (TAGS, P(TAGS))
-            return ('restore' if x not in folded else 'delete', *x)
+            return ('restore', *x)
         cand = [i for i in ids[PROPERTIES] if o.get((PROPERTIES, i)) and o[PROPERTIES, i]['dtype'] in ('number', 'tag')]
         fresh = [c for c in new if c[0] == 'create' and c[1] == PROPERTIES]
         if fresh and rng.random() < 0.5:
@@ -542,8 +540,6 @@ def run(folder, monkeypatch, seed, steps):
                     h = compaction.compact(other.conn, rng.choice(c), batch_size=rng.choice([1, 3, 5000]))
                     if h:
                         base = h
-                        folded |= {c[1:3] for i, (on, cs) in m.commits.items() if i <= h and not on
-                                   for c in cs if c[0] == 'create'}
             elif kind == 'vac':
                 compaction.erase(d.conn, [])
             else:
@@ -566,7 +562,6 @@ def run(folder, monkeypatch, seed, steps):
                     for db in (d, twin):
                         compaction.erase(db.conn, keys)
                     m.erase(gone)
-                    folded -= gone
                     for t, i in gone:
                         ids[t] = [x for x in ids[t] if x != i]
                         freed[t].add(i)
@@ -587,8 +582,6 @@ def run(folder, monkeypatch, seed, steps):
                     while page := Reader(db.conn).deleted(t, before, 3):
                         listed += page
                         before = page[-1]['id']
-                    if db is d:
-                        listed = [x for x in listed if (t, x['id']) not in folded]
                     assert [x['id'] for x in listed] == sorted(back, reverse=True), ('deleted', name, t)
                     for x in listed:
                         f = m.held[t, x['id']]

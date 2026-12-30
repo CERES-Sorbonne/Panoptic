@@ -1,7 +1,10 @@
 """The tables of project.db (`TABLES`) and how the file is opened or created."""
+import secrets
 import sqlite3
+from dataclasses import replace
 
-from panoptic_db.sqlite import CREATE, READ_ONLY, READ_WRITE, UserVersion, open_conn, table_file
+from panoptic_db.project.writer import check_project
+from panoptic_db.sqlite import CREATE, READ_ONLY, READ_WRITE, FileVersionError, UserVersion, open_conn, table_file
 
 # The versions 1 to 3 were those of an older format, which this code does not open.
 LAYOUT_VERSION = 4
@@ -9,71 +12,112 @@ LAYOUT_VERSION = 4
 # The only definition of the tables.
 TABLES = {
     'project': """\
--- One row, made with the file.
+-- One row, made with the file (`create_project_db`).
 CREATE TABLE IF NOT EXISTS project (
   id   TEXT NOT NULL,                 -- random, never changed
-  name TEXT,
-  description TEXT
-) STRICT;
-INSERT INTO project (id) SELECT lower(hex(randomblob(16))) WHERE NOT EXISTS (SELECT 1 FROM project)""",
-    'flags': """\
--- Work still to do. A row: the flag is on.
-CREATE TABLE IF NOT EXISTS flags (name TEXT PRIMARY KEY NOT NULL) STRICT, WITHOUT ROWID""",
-    'tabs': """\
-CREATE TABLE IF NOT EXISTS tabs (
-  id TEXT PRIMARY KEY NOT NULL,       -- chosen by the interface
-  user_id TEXT NOT NULL,              -- → users.id of panoptic.db
-  state TEXT NOT NULL,                -- JSON
-  selection TEXT                      -- JSON. NULL: none
-) STRICT;
-CREATE INDEX IF NOT EXISTS tabs_user ON tabs(user_id)""",
+  name TEXT NOT NULL,                 -- not blank
+  description TEXT NOT NULL           -- can be ''
+) STRICT""",
     'settings': """\
 CREATE TABLE IF NOT EXISTS settings (
-  owner TEXT NOT NULL,                -- a user id, 'plugin.<name>' or 'system'
+  owner TEXT NOT NULL,                -- given by the caller
   key   TEXT NOT NULL,
   value TEXT NOT NULL,                -- JSON
   PRIMARY KEY (owner, key)
 ) STRICT""",
+    'tabs': """\
+CREATE TABLE IF NOT EXISTS tabs (
+  number INTEGER PRIMARY KEY,         -- the order they were made
+  id TEXT NOT NULL UNIQUE,            -- given by the caller
+  user_id TEXT NOT NULL,              -- given by the caller
+  state TEXT NOT NULL                 -- JSON
+) STRICT;
+CREATE INDEX IF NOT EXISTS tabs_user ON tabs(user_id)""",
+    'selections': """\
+-- Apart from the tabs: a selection can be large, and is not written again with the state.
+CREATE TABLE IF NOT EXISTS selections (
+  tab_id TEXT PRIMARY KEY NOT NULL,   -- → tabs.id
+  selection TEXT NOT NULL             -- JSON
+) STRICT""",
     'source_access': """\
--- How to reach a source that needs it. The secrets are in clear.
+-- How to reach a source. The secrets are in clear.
 CREATE TABLE IF NOT EXISTS source_access (
-  source_id INTEGER PRIMARY KEY,      -- → file_sources.id of data.db
+  source_id INTEGER PRIMARY KEY,      -- given by the caller
   host     TEXT NOT NULL,             -- the server these credentials were given for
-  auth     TEXT,                      -- JSON object: type, token, or username and password. NULL: none
-  headers  TEXT,                      -- JSON object: extra headers, which can hold a key too
-  settings TEXT                       -- JSON object: what is not secret: delay, SSL check, proxy...
+  auth     TEXT,                      -- JSON object, secret. NULL: none
+  headers  TEXT,                      -- JSON object, secret. NULL: none
+  settings TEXT                       -- JSON object, not secret. NULL: none
 ) STRICT""",
     'scans': """\
+-- AUTOINCREMENT: an id is never handed out twice.
 CREATE TABLE IF NOT EXISTS scans (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  source_id INTEGER NOT NULL,         -- → file_sources.id of data.db
+  source_id INTEGER NOT NULL,         -- given by the caller
   started_at  INTEGER NOT NULL,       -- unix ms
   finished_at INTEGER,                -- unix ms. NULL: running, or interrupted
-  error TEXT,                         -- why the scan failed. NULL: it did not
-  -- files. NULL: not known
-  found    INTEGER,                   -- new ones to import
-  imported INTEGER,
-  failed   INTEGER,
-  missing  INTEGER,                   -- in data.db, no longer on the disk
-  skipped  INTEGER,                   -- left out: deleted in Panoptic
-  unread_folders INTEGER
+  result TEXT,                        -- JSON object. NULL: not finished, or failed
+  error  TEXT                         -- why it failed. NULL: it did not
 ) STRICT;
 CREATE INDEX IF NOT EXISTS scans_source ON scans(source_id)""",
+    'missing_files': """\
+-- The files missing now. One found again has no row.
+CREATE TABLE IF NOT EXISTS missing_files (
+  source_id INTEGER NOT NULL,         -- given by the caller
+  file_id   INTEGER NOT NULL,         -- given by the caller
+  PRIMARY KEY (source_id, file_id)
+) STRICT, WITHOUT ROWID""",
 }
 
-# There is no upgrade step: a file of another version is refused.
-PROJECT_FILE = table_file('project.db', UserVersion(LAYOUT_VERSION), TABLES)
+
+def _refuse(path, version: int, has_objects: bool) -> FileVersionError:
+    if not has_objects:
+        return FileVersionError(f"{path}: it is empty and was opened without create")
+    return FileVersionError(f"{path}: its format is not the one of this code (version {LAYOUT_VERSION}), "
+                            "and is not upgraded here")
 
 
-def open_project_db(path, *, create: bool = True, readonly: bool = False, check: bool = False,
+def _file(tables: dict[str, str]):
+    # There is no upgrade step: a file of another version is refused.
+    return table_file('project.db', UserVersion(LAYOUT_VERSION, _refuse), tables,
+                      # a removed secret is overwritten, not only forgotten
+                      connection_pragmas=("PRAGMA secure_delete = ON",))
+
+
+PROJECT_FILE = _file(TABLES)
+
+
+def create_project_db(path, name: str, description: str = '', *, check_same_thread: bool = False) -> sqlite3.Connection:
+    """Make a new project.db, whole or not at all, and open it.
+
+    Raises `WriteError` for an invalid name or description, `FileExistsError` for a file that is already a project."""
+    check_project(name, description)
+    project_id = secrets.token_hex(16)
+
+    def create(conn):
+        # a temporary table carries the values into the script that makes the tables, in its transaction
+        conn.execute("CREATE TEMP TABLE new_project (id, name, description)")
+        conn.execute("INSERT INTO new_project VALUES (?, ?, ?)", (project_id, name, description))
+        tables.create(conn)
+        conn.execute("DROP TABLE new_project")
+
+    insert = ("INSERT INTO project SELECT * FROM temp.new_project "
+              "WHERE NOT EXISTS (SELECT 1 FROM project)")   # another connection may have made the file meanwhile
+    tables = _file({**TABLES, 'project': f"{TABLES['project']};\n{insert}"})
+    conn = open_conn(replace(tables, create=create), path, CREATE, check_same_thread=check_same_thread)
+    if conn.execute("SELECT id FROM project").fetchone() != (project_id,):
+        conn.close()
+        raise FileExistsError(f"{path}: it is already a project")
+    return conn
+
+
+def open_project_db(path, *, readonly: bool = False, check: bool = False,
                     check_same_thread: bool = False) -> sqlite3.Connection:
-    """Open project.db, creating it when it is new.
+    """Open project.db. It never makes a file: see `create_project_db`.
 
-    - `create=False`: never makes a file.
     - `readonly=True`: the connection cannot write.
     - `check=True`: runs `quick_check` first, a full read of the file.
 
-    Raises `FileVersionError` for a file of another version, `DamagedFileError` for a file that is
-    corrupt or lacks a table."""
-    mode = READ_ONLY if readonly else CREATE if create else READ_WRITE
-    return open_conn(PROJECT_FILE, path, mode, check=check, check_same_thread=check_same_thread)
+    Raises `FileVersionError` for a file of another version, `DamagedFileError` for a file that lacks
+    a table, or that `check` finds corrupt. A file that SQLite cannot read at all raises `sqlite3.DatabaseError`."""
+    return open_conn(PROJECT_FILE, path, READ_ONLY if readonly else READ_WRITE, check=check,
+                     check_same_thread=check_same_thread)

@@ -6,13 +6,24 @@ import json
 import math
 from array import array
 from contextlib import contextmanager
+from dataclasses import dataclass
 from typing import Iterable, Mapping
 
 from panoptic_db.sqlite import write_transaction
 from panoptic_db.vectors.errors import WriteError
 from panoptic_db.vectors.reader import ids_json, is_whole_number
 
-__all__ = ['Writer', 'WriteError']
+__all__ = ['Array', 'Writer', 'WriteError']
+
+# bytes in one row of map_parts
+PART_SIZE = 4 << 20
+
+
+@dataclass(frozen=True)
+class Array:
+    """A list of numbers of a map, as bytes."""
+    type: str                # int32 or float32
+    data: bytes              # little-endian
 
 
 class Writer:
@@ -41,14 +52,15 @@ class Writer:
                               "VALUES (?, ?, ?, ?)", (source, text, seq, seq)).lastrowid
 
     def delete_type(self, type_id: int) -> None:
-        """Delete a type. Its vectors are hidden at once; `clean` removes them. Accepted when it is
-        already deleted."""
+        """Delete a type. Its vectors are hidden at once; `clean` removes them. Its maps stay, out of
+        date. Accepted when it is already deleted."""
         _check_id(type_id, 'vector type')
         with self._write() as (tx, _seq):
             tx.execute("DELETE FROM vector_types WHERE id = ?", (type_id,))
 
     def clean(self) -> None:
-        """Remove the vectors of deleted types, then rewrite the file without its free space.
+        """Remove the vectors of deleted types, then rewrite the file without its free space, that of
+        deleted maps included.
 
         Maintenance: every other write waits, and fails after 30 seconds. It needs free disk space,
         up to twice the size of the file. If it stops, nothing kept is lost; call it again. No read
@@ -117,6 +129,54 @@ class Writer:
                                "replaced = ? WHERE id = ?", (removed, seq, seq, type_id))
 
 
+    # Maps
+
+    def add_map(self, kind: str, name: str, info: dict, arrays: Mapping[str, Array],
+                type_id: int | None = None, read_at: int | None = None) -> int:
+        """Write a map or a tree; returns its id.
+
+        When it was computed from a vector type, `read_at` is the `Reader.sequence()` read before its
+        vectors: a change made during the computation is then seen."""
+        _check_text(kind, 'kind')
+        _check_text(name, 'name')
+        if not isinstance(info, dict):
+            raise WriteError(f"info: expected a dict, got {info!r}")
+        text = _json(info, 'info')
+        if not arrays:
+            raise WriteError("a map has at least one array")
+        for array_name, values in arrays.items():
+            _check_text(array_name, 'array')
+            _check_array(values, array_name)
+        if (type_id is None) != (read_at is None):
+            raise WriteError("give both type_id and read_at, or none")
+        if type_id is not None:
+            _check_id(type_id, 'vector type')
+            _check_id(read_at, 'read_at')
+        with self._write() as (tx, seq):
+            if type_id is not None:
+                if tx.execute("SELECT 1 FROM vector_types WHERE id = ?", (type_id,)).fetchone() is None:
+                    raise WriteError(f"no such vector type: {type_id}")
+                if read_at >= seq:
+                    raise WriteError(f"read_at: {read_at} is not a number already given")
+            map_id = tx.execute("INSERT INTO maps (kind, name, info, type_id, read_at) VALUES (?, ?, ?, ?, ?)",
+                                (kind, name, text, type_id, read_at)).lastrowid
+            for array_name, values in arrays.items():
+                tx.execute("INSERT INTO map_arrays (map_id, name, type, length) VALUES (?, ?, ?, ?)",
+                           (map_id, array_name, values.type, len(values.data) // 4))
+                view = memoryview(values.data)
+                tx.executemany("INSERT INTO map_parts (map_id, name, part, data) VALUES (?, ?, ?, ?)",
+                               ((map_id, array_name, part, view[start:start + PART_SIZE])
+                                for part, start in enumerate(range(0, len(view), PART_SIZE))))
+            return map_id
+
+    def delete_map(self, map_id: int) -> None:
+        """Delete a map and its arrays. Accepted when it is already deleted. `clean` gives the space back."""
+        _check_id(map_id, 'map')
+        with self._write() as (tx, _seq):
+            for table, key in (('map_parts', 'map_id'), ('map_arrays', 'map_id'), ('maps', 'id')):
+                tx.execute(f"DELETE FROM {table} WHERE {key} = ?", (map_id,))
+
+
 def _types_with_vectors(tx) -> list[int]:
     """The types that have rows in vectors, deleted ones included. One step in the index each."""
     found, last = [], 0
@@ -149,9 +209,22 @@ def _json(value, what: str) -> str:
 def _check_vector(data, content_id: int) -> None:
     if not isinstance(data, bytes) or not data or len(data) % 4:
         raise WriteError(f"vector of content {content_id}: expected bytes of float32, not empty")
-    # a sum of finite float32 is finite, and one NaN or infinity makes it NaN or infinite
-    if not math.isfinite(sum(array('f', data))):
+    if not _is_finite(data):
         raise WriteError(f"vector of content {content_id}: a value is not a finite number")
+
+
+def _check_array(values, name: str) -> None:
+    if not isinstance(values, Array) or values.type not in ('int32', 'float32'):
+        raise WriteError(f"array {name}: expected an Array of int32 or float32")
+    if not isinstance(values.data, bytes) or len(values.data) % 4:
+        raise WriteError(f"array {name}: expected bytes, 4 for each number")
+    if values.type == 'float32' and not _is_finite(values.data):
+        raise WriteError(f"array {name}: a value is not a finite number")
+
+
+def _is_finite(data: bytes) -> bool:
+    # a sum of finite float32 is finite, and one NaN or infinity makes it NaN or infinite
+    return math.isfinite(sum(array('f', data)))
 
 
 def _check_text(value, what: str) -> None:

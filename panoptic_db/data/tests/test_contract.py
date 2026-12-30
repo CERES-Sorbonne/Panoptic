@@ -1,4 +1,6 @@
 """One test per rule of the contract that nothing else checks, and per wrong write that must be refused."""
+import enum
+import itertools
 import random
 from fractions import Fraction
 
@@ -303,6 +305,13 @@ def test_deleting_twice_is_accepted_and_deleting_the_unknown_refused(db):
     db.commit(*again)
     for table in (TAGS, INSTANCES, CONTENTS, PROPERTIES, FILES):
         refused(db, Delete(INSTANCES, 5), Delete(table, 10 ** 6), match='does not exist')
+
+
+def test_a_text_enum_is_stored_as_its_text(db):
+    class Kind(str, enum.Enum):
+        A = 'a'
+    db.commit(Value(db.TEXT, 1, Kind.A))
+    assert db.value(db.TEXT, 1) == 'a'
 
 
 def test_wrong_values_give_a_clear_error(db):
@@ -740,6 +749,12 @@ def test_a_deleted_group_or_parent_is_not_shown_and_cannot_be_sent(db):
     refused(db, Update(TAGS, db.A3, {'parents': [db.A1]}), match='alive')
 
 
+def test_a_commit_is_not_its_own_group(db):
+    following = db.conn.execute("SELECT seq + 1 FROM sqlite_sequence WHERE name = 'commits'").fetchone()[0]
+    with pytest.raises(WriteError, match='no such commit'):
+        db.commit(Value(db.NUM, 1, 2), group_id=following)
+
+
 def test_a_compacted_commit_takes_no_group(db):
     a = db.set_num(1)
     compaction.compact(db.conn, a.id)
@@ -835,18 +850,37 @@ def test_a_folder_hidden_by_its_parent_is_not_in_the_deleted_ones(db):
     db.check()
 
 
-def test_an_undone_creation_is_not_restored(db):
-    c, tag = db.add_tag()
+def test_an_undone_creation_is_restored_like_a_delete(db):
+    """Two contents imported together: one comes back alone, with the updates and values it had."""
+    c = db.commit(Create(TAGS, 900, {'list_id': db.LIST_A, 'value': 'a'}), Create(TAGS, 901, {'list_id': db.LIST_A}),
+                  Create(CONTENTS, 900, {'hash': b'\x01ab'}), Create(CONTENTS, 901, {'hash': b'\x01ac'}))
+    db.commit(Update(TAGS, 900, {'color': 7}), Value(db.TAGS, 1, [900, 901]), Value(db.DATE, 900, '2024-01-01'))
     db.flip(c, False)
-    refused(db, Restore(INSTANCES, 1), Restore(TAGS, tag), match='creation is switched off')
-    assert Reader(db.conn).deleted(TAGS) == []
+    assert {t['id'] for t in Reader(db.conn).deleted(TAGS)} == {900, 901}
+    refused(db, Create(CONTENTS, 902, {'hash': b'\x01ab'}))
+    back = db.commit(Restore(TAGS, 900), Restore(CONTENTS, 900))
+    tag = Reader(db.conn).tags()[900]
+    assert (tag['value'], tag['color']) == ('a', 7) and db.tags() == [900] and db.value(db.DATE, 900) is not None
+    assert db.conn.execute("SELECT id FROM contents WHERE deleted = 0 AND id >= 900").fetchall() == [(900,)]
+    db.flip(c, True)
+    assert db.tags() == [900, 901]
+    db.flip(c, False)
+    db.flip(back, False)
+    assert db.tags() == []
 
 
-def test_an_undone_creation_with_an_update_is_not_restored(db):
-    c, tag = db.add_tag()
-    db.commit(Update(TAGS, tag, {'value': 'x'}))
-    db.flip(c, False)
-    refused(db, Restore(TAGS, tag), match='creation is switched off')
+def test_the_last_active_create_delete_or_restore_decides(db):
+    c = db.commit(Create(TAGS, 900, {'list_id': db.LIST_A}))
+    d, r = db.delete(TAGS, 900), db.commit(Restore(TAGS, 900))
+    steps = {c.id: True, d.id: True, r.id: True}
+    for on in itertools.product((True, False), repeat=3):
+        for commit, active in zip((c, d, r), on):
+            if steps[commit.id] != active:
+                db.flip(commit, active)
+                steps[commit.id] = active
+        last = next((kind for kind, active in reversed([*zip('cdr', on)]) if active), None)
+        assert (900 in Reader(db.conn).tags()) == (last in ('c', 'r')), on
+        db.check()
 
 
 def test_an_empty_update_writes_nothing(db):
@@ -855,21 +889,29 @@ def test_an_empty_update_writes_nothing(db):
     refused(db, Update(TAGS, db.A1, {}), match='not alive')
 
 
-def test_compaction_does_not_bring_back_an_undone_creation(db):
-    """Its creation is switched off below the horizon, a restore stays above it."""
+def test_compaction_keeps_an_undone_creation_deleted(db):
     c, tag = db.add_tag()
-    d = db.delete(TAGS, tag)
-    r = db.commit(Restore(TAGS, tag), Restore(INSTANCES, 1))
     db.flip(c, False)
-    compaction.compact(db.conn, d.id)
-    assert db.row('tags', tag) is None
-    db.check()
-    db.flip(r, False)
-    db.flip(r, True)
-    assert db.row('tags', tag) is None
-    db.commit(Restore(TAGS, tag))   # its creation is no longer known as switched off
+    compaction.compact(db.conn, c.id)
+    assert db.row('tags', tag) is None and [t['id'] for t in Reader(db.conn).deleted(TAGS)] == [tag]
+    db.commit(Restore(TAGS, tag))
     assert db.row('tags', tag) is not None
-    db.check()
+
+
+def test_compaction_does_not_bring_back_an_undone_update(db):
+    """Its creation is off at the horizon: once restored, it has the updates that were on, not the others."""
+    c = db.commit(Create(TAGS, 900, {'list_id': db.LIST_A, 'value': 'created'}),
+                  Create(PROPERTY_GROUPS, 900, {'name': 'created'}))
+    db.commit(Update(TAGS, 900, {'color': 7}))
+    undone = db.commit(Update(TAGS, 900, {'value': 'undone', 'parents': [db.A1]}),
+                       Update(PROPERTY_GROUPS, 900, {'name': 'undone'}))
+    db.flip(undone, False)
+    db.flip(c, False)
+    compaction.compact(db.conn, undone.id)
+    db.commit(Restore(TAGS, 900), Restore(PROPERTY_GROUPS, 900))
+    tag = Reader(db.conn).tags()[900]
+    assert (tag['value'], tag['color'], tag['parents']) == ('created', 7, [])
+    assert Reader(db.conn).property_groups()[900]['name'] == 'created'
 
 
 def test_what_a_restore_refuses(db):
@@ -883,6 +925,25 @@ def test_what_a_restore_refuses(db):
     db.commit(Value(db.TAGS, 1, [db.A1, db.A2]))
     assert db.tags() == [db.A1, db.A2]
     db.check()
+
+
+def test_a_restore_looks_at_all_that_the_object_belongs_to(db):
+    """The folder of the file is not deleted itself: it is hidden with its source."""
+    source, folder, file = 900, 900, 900
+    db.commit(Create(FILE_SOURCES, source, {'dtype': 'local', 'root_url': '/x'}),
+              Create(FOLDERS, folder, {'source_id': source, 'name': ''}),
+              Create(FILES, file, {'folder_id': folder, 'content_id': 1, 'name': 'a'}))
+    db.delete(FILES, file)
+    db.delete(FILE_SOURCES, source)
+    refused(db, Restore(FILES, file), match='not an alive folders')
+    db.commit(Restore(FILES, file), Restore(FILE_SOURCES, source))
+    assert [f['id'] for f in Reader(db.conn).files(ids=[file])] == [file]
+
+
+def test_the_hash_of_a_deleted_content_is_bytes(db):
+    db.commit(Create(CONTENTS, 900, {'hash': b'\x01ab'}))
+    db.delete(CONTENTS, 900)
+    assert Reader(db.conn).deleted(CONTENTS)[0]['hash'] == b'\x01ab'
 
 
 def test_a_restored_content_can_be_the_parent_of_a_new_subcontent(db):
@@ -902,6 +963,16 @@ def test_a_restore_that_makes_a_loop_of_tags_is_accepted_and_the_loop_broken(db)
     db.commit(Update(TAGS, db.A2, {'parents': [db.A3]}))
     db.commit(Restore(TAGS, db.A1))   # A1 > A2 > A3 > A1
     assert [parents(db)[t] for t in (db.A1, db.A2, db.A3)] == [[db.A2], [db.A3], []]
+
+
+def test_a_restore_in_a_very_deep_folder(db):
+    c = db.commit(Create(FILE_SOURCES, -1, {'dtype': 'local', 'root_url': '/deep'}))
+    source, first, last = c.new_ids[(FILE_SOURCES, -1)], 5000, 6200
+    db.commit(Create(FOLDERS, first, {'source_id': source, 'name': ''}),
+              *[Create(FOLDERS, i, {'source_id': source, 'parent': i - 1, 'name': 'a'}) for i in range(first + 1, last)])
+    c = db.commit(Delete(FOLDERS, last - 1))
+    db.commit(Restore(FOLDERS, last - 1))
+    assert last - 1 in Reader(db.conn).folders()
 
 
 def test_an_empty_root_url_or_writer_is_refused(db):

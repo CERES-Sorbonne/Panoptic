@@ -1,6 +1,6 @@
-"""Reads of vectors.db: vector types and vectors.
+"""Reads of vectors.db: vector types, vectors and maps.
 
-Vectors come out as stored: bytes of little-endian float32, for `numpy.frombuffer(data, '<f4')`."""
+Vectors and arrays come out as stored: bytes of little-endian numbers, for `numpy.frombuffer(data, '<f4')`."""
 import json
 from array import array
 from dataclasses import dataclass
@@ -22,6 +22,18 @@ class Matrix:
     """Every vector of a type: the k-th one is that of the content `ids[k]`, ids ascending."""
     ids: array               # int64
     data: bytearray          # len(ids) x dim float32
+
+
+@dataclass(frozen=True)
+class Map:
+    """A map or a tree. Its arrays are read apart: `Reader.map_array`."""
+    id: int
+    kind: str
+    name: str
+    info: dict
+    type_id: int | None      # the vector type it was computed from
+    out_of_date: bool | None  # its type is deleted, or vectors were replaced or removed since. None: no type
+    arrays: dict[str, tuple[str, int]]   # name → (type, how many numbers)
 
 
 def is_whole_number(value) -> bool:
@@ -91,3 +103,27 @@ class Reader:
         """Every content that has a vector, sorted."""
         return [r[0] for r in self.conn.execute(
             f"SELECT DISTINCT content_id FROM vectors WHERE {_NOT_DELETED} ORDER BY 1")]
+
+    # Maps
+
+    def maps(self) -> dict[int, Map]:
+        """The maps by id. No array is read."""
+        found = {}
+        for map_id, kind, name, info, type_id, out, array_name, array_type, length in self.conn.execute(
+                "SELECT m.id, m.kind, m.name, m.info, m.type_id, "
+                "CASE WHEN m.type_id IS NOT NULL THEN t.id IS NULL OR t.replaced > m.read_at END, "
+                "a.name, a.type, a.length FROM maps m LEFT JOIN vector_types t ON t.id = m.type_id "
+                "JOIN map_arrays a ON a.map_id = m.id ORDER BY m.id, a.name"):
+            if map_id not in found:
+                found[map_id] = Map(map_id, kind, name, json.loads(info), type_id, None if out is None else bool(out), {})
+            found[map_id].arrays[array_name] = (array_type, length)
+        return found
+
+    def map_array(self, map_id: int, name: str) -> bytes | None:
+        """One array of a map, None when it does not exist."""
+        _check_id(map_id)
+        # an array with no number has no part: the join gives it one empty row
+        parts = [r[0] for r in self.conn.execute(
+            "SELECT p.data FROM map_arrays a LEFT JOIN map_parts p ON p.map_id = a.map_id AND p.name = a.name "
+            "WHERE a.map_id = ? AND a.name = ? ORDER BY p.part", (map_id, name))]
+        return b''.join(p for p in parts if p is not None) if parts else None

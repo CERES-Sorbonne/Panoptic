@@ -33,3 +33,14 @@ Two types of 200,000 vectors, 902 MB. `delete_type`: 0.2 ms. `clean`: 2.0 s, and
 
 Before `vectors.db`, with 1.44M vectors of 512 floats in a `media.db` of 102 GB: reading them all took 34 s uncached and
 10.7 s cached. In a file of their own with 64 KB pages: 0.9 to 1.0 s, partly cached.
+
+## Maps and trees
+
+5M images, checks included, median of 4, in the disk cache. The parts are of 4 MB.
+
+| | Write | Read all the arrays |
+|---|---|---|
+| map, 60 MB | 0.22 s | 0.02 s |
+| tree, 80 MB | 0.21 s | 0.02 s |
+
+The list of 8 maps takes 0.3 ms, deleting a tree 0.02 s. One row per point, as before: 7.6 s to write, 3.6 s to read.
