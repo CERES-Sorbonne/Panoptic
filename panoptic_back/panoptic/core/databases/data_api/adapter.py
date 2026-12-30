@@ -11,9 +11,9 @@ import os
 from datetime import datetime, timezone
 
 from panoptic.core.databases.data_api import types
-from panoptic_db.data import codec
-from panoptic_db.data.reader import Reader
-from panoptic_db.data.table_ids import (
+from panoptic_databases.data import codec
+from panoptic_databases.data.reader import Reader
+from panoptic_databases.data.table_ids import (
     CONTENT_TAG_VALUES, CONTENT_VALUES, KIND_IMAGE, INSTANCE_TAG_VALUES, INSTANCE_VALUES, MODE_FILE, MODE_INSTANCE, PROPERTIES, PROPERTY_GROUPS,
     ROW_SYSTEM_KEYS, SYSTEM_PROPERTY_IDS, TAGS,
 )

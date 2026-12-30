@@ -8,10 +8,10 @@ import pytest
 from harness import SHA, AppWriter, add_structure, commit
 from panoptic.core.databases.data_api.adapter import Adapter, FileModeError, commit_timestamp, local_datetime
 from panoptic.core.databases.data_api.types import SYSTEM_PROPERTIES
-from panoptic_db.data import codec
-from panoptic_db.data.schema import open_data_db, write_transaction
-from panoptic_db.data.table_ids import INSTANCES, PROPERTIES, SYSTEM_PROPERTY_IDS, TAG_LISTS, TAGS
-from panoptic_db.data.writer import Create, Update, Value
+from panoptic_databases.data import codec
+from panoptic_databases.data.schema import open_data_db, write_transaction
+from panoptic_databases.data.table_ids import INSTANCES, PROPERTIES, SYSTEM_PROPERTY_IDS, TAG_LISTS, TAGS
+from panoptic_databases.data.writer import Create, Update, Value
 
 TS_RE = re.compile(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}')
 
