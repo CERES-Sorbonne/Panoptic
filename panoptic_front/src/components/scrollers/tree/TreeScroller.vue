@@ -115,7 +115,7 @@ const pileHeaderProperty = computed<Property | undefined>(() => {
     if (!level) return undefined
     return useDataStore().properties[level.propertyId]
 })
-const visiblePropertiesCluster = computed(() => props.properties.filter(p => p.mode == PropertyMode.sha1 && p.id !== pileHeaderProperty.value?.id))
+const visiblePropertiesCluster = computed(() => props.properties.filter(p => p.mode == PropertyMode.content && p.id !== pileHeaderProperty.value?.id))
 const visiblePropertiesClusterNb = computed(() => visiblePropertiesCluster.value.length)
 
 // ── Layout ──────────────────────────────────────────────────────────────────

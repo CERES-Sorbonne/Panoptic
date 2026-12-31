@@ -1,12 +1,12 @@
 <script setup lang="ts">
-// History button in the toolbar. The popup lists recent edits (commits) with undo and
-// redo arrows. It can show only this user's commits or the commits of all users.
+// History button in the toolbar: this user's changes with undo and redo arrows, or the last
+// commits of the whole project, whoever made them.
 import { computed, ref, watch } from 'vue'
 import Dropdown from './Dropdown.vue'
 import { useDataStore } from '@/data/stores/dataStore'
 import { usePanopticStore } from '@/data/stores/panopticStore'
-import { apiGetHistory } from '@/data/api/projectApi'
-import { CommitHistory, CommitStat } from '@/data/models'
+import { apiGetCommits } from '@/data/api/projectApi'
+import { CommitInfo } from '@/data/models'
 import wTT from '@/components/tooltips/withToolTip.vue'
 
 const data = useDataStore()
@@ -14,26 +14,23 @@ const panoptic = usePanopticStore()
 const flash = ref(false)
 
 const maxShow = 5
+const maxCommits = 20
 
-// 'own' shows this user's undo and redo stacks from the store. Ctrl+Z works on these.
-// 'all' loads the commits of every author from the server. These are only shown:
-// the server still runs undo and redo per user.
+// 'own': the undo and redo lists of this user, the ones Ctrl+Z works on.
+// 'all': the commits of the project, only shown here.
 const scope = ref<'own' | 'all'>('own')
-const allHistory = ref<CommitHistory>({ undo: [], redo: [] })
+const commits = ref<CommitInfo[]>([])
 const loading = ref(false)
-
-const history = computed(() => scope.value === 'all' ? allHistory.value : data.history)
 
 // Set a background only while flashing. Any inline background, even `transparent`,
 // would win over the :hover rule in the CSS.
 const buttonStyle = computed(() => flash.value ? { backgroundColor: '#89b0cd' } : {})
 
-// Show at most maxShow commits on each side. The top of each stack is shown next to the
-// arrows: the newest undo is first in its list, and the next redo is last in its list.
-const undos = computed(() => [...history.value.undo].reverse().slice(0, maxShow))
-const redos = computed(() => history.value.redo.slice(Math.max(history.value.redo.length - maxShow, 0)))
+// Show at most maxShow changes on each side. The next one of each list is its last: it is shown
+// next to the arrows.
+const undos = computed(() => [...data.history.undo].reverse().slice(0, maxShow))
+const redos = computed(() => data.history.redo.slice(-maxShow))
 
-// The arrows always use this user's stacks, even when the list shows all users.
 const canUndo = computed(() => data.history.undo.length > 0)
 const canRedo = computed(() => data.history.redo.length > 0)
 
@@ -43,11 +40,9 @@ const userNames = computed(() => {
     return res
 })
 
-// Label for a commit from someone else. Returns the other user's name. If the commit has
-// no author (import, plugin, file source, system), returns its source instead.
-function authorName(commit: CommitStat) {
-    if (commit.own) return undefined
-    if (!commit.author) return commit.source
+// Who made a commit: a user, else what did (import, plugin, system).
+function authorName(commit: CommitInfo) {
+    if (commit.source !== 'user' || !commit.author) return commit.source
     return userNames.value[commit.author] ?? commit.author
 }
 
@@ -56,7 +51,7 @@ async function loadAll() {
     try {
         // The user names are needed for the author labels. Some start paths do not load them.
         if (!panoptic.users.length) await panoptic.fetchUsers()
-        allHistory.value = await apiGetHistory('all')
+        commits.value = await apiGetCommits(maxCommits)
     } finally {
         loading.value = false
     }
@@ -71,19 +66,17 @@ function onShow() {
     if (scope.value === 'all') loadAll()
 }
 
-watch(() => data.historyRewritten, () => {
+watch(() => data.historyChanged, () => {
     if (scope.value === 'all') loadAll()
 })
 
-function formatTime(ts: string) {
+function formatTime(ts: number) {
     return new Date(ts).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
 }
 
 watch(() => data.onUndo, () => {
     flash.value = true
     setTimeout(() => flash.value = false, 100)
-    // A stack changed, so reload the list when it shows all users.
-    if (scope.value === 'all') loadAll()
 })
 </script>
 
@@ -107,20 +100,23 @@ watch(() => data.onUndo, () => {
                     </div>
                 </div>
 
-                <div v-if="loading" class="placeholder">…</div>
-                <template v-else>
-                    <div v-if="!history.undo.length && !history.redo.length" class="placeholder">
-                        {{ $t('dropdown.history.empty') }}
-                    </div>
-
-                    <div v-if="history.redo.length > maxShow" class="more num">
-                        + {{ history.redo.length - maxShow }}
-                    </div>
-                    <div v-for="commit in redos" :key="commit.id" class="entry undone">
+                <div v-if="loading" class="empty">…</div>
+                <template v-else-if="scope === 'all'">
+                    <div v-if="!commits.length" class="empty">{{ $t('dropdown.history.empty') }}</div>
+                    <div v-for="commit in commits" :key="commit.id" class="entry" :class="{ undone: !commit.active }">
                         <span class="time num">{{ formatTime(commit.timestamp) }}</span>
-                        <span v-if="commit.tags"><span class="num">{{ commit.tags }}</span> {{ $t('dropdown.history.tags') }}</span>
-                        <span v-if="commit.values"><span class="num">{{ commit.values }}</span> {{ $t('dropdown.history.values') }}</span>
-                        <span v-if="authorName(commit)" class="author">{{ authorName(commit) }}</span>
+                        <span class="author">{{ authorName(commit) }}</span>
+                    </div>
+                </template>
+                <template v-else>
+                    <div v-if="!canUndo && !canRedo" class="empty">{{ $t('dropdown.history.empty') }}</div>
+
+                    <div v-if="data.history.redo.length > maxShow" class="more num">
+                        + {{ data.history.redo.length - maxShow }}
+                    </div>
+                    <div v-for="change in redos" :key="change.id" class="entry undone">
+                        <span class="time num">{{ formatTime(change.timestamp) }}</span>
+                        <span><span class="num">{{ change.changes }}</span> {{ $t('dropdown.history.changes') }}</span>
                     </div>
 
                     <div class="arrows">
@@ -134,14 +130,12 @@ watch(() => data.onUndo, () => {
                         <div v-else class="arrow-btn disabled bi bi-arrow-up"></div>
                     </div>
 
-                    <div v-for="commit in undos" :key="commit.id" class="entry">
-                        <span class="time num">{{ formatTime(commit.timestamp) }}</span>
-                        <span v-if="commit.tags"><span class="num">{{ commit.tags }}</span> {{ $t('dropdown.history.tags') }}</span>
-                        <span v-if="commit.values"><span class="num">{{ commit.values }}</span> {{ $t('dropdown.history.values') }}</span>
-                        <span v-if="authorName(commit)" class="author">{{ authorName(commit) }}</span>
+                    <div v-for="change in undos" :key="change.id" class="entry">
+                        <span class="time num">{{ formatTime(change.timestamp) }}</span>
+                        <span><span class="num">{{ change.changes }}</span> {{ $t('dropdown.history.changes') }}</span>
                     </div>
-                    <div v-if="history.undo.length > maxShow" class="more num">
-                        + {{ history.undo.length - maxShow }}
+                    <div v-if="data.history.undo.length > maxShow" class="more num">
+                        + {{ data.history.undo.length - maxShow }}
                     </div>
                 </template>
             </div>
@@ -190,7 +184,7 @@ watch(() => data.onUndo, () => {
     box-shadow: var(--shadow-sm);
 }
 
-.placeholder {
+.empty {
     padding: 6px;
     text-align: center;
     color: var(--text-secondary);

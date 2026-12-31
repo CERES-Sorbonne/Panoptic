@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref } from 'vue'
-import { Property, PropertyID, PropertyType } from '@/data/models'
+import { Property, FieldId, PropertyType } from '@/data/models'
 import Dropdown from '../dropdowns/Dropdown.vue'
 import PropertySelection from '../inputs/PropertySelection.vue'
 import PropertyIcon from './PropertyIcon.vue'
@@ -53,7 +53,7 @@ function select(propId: number): void {
                 <PropertySelection 
                     :model-value="props.modelValue" 
                     @select="select" 
-                    :ignore-ids="[PropertyID.folders]"
+                    :ignore-ids="[FieldId.folder]"
                     :acceptable-types="props.acceptableTypes" 
                 />
             </div>

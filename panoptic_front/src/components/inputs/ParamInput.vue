@@ -4,7 +4,7 @@ import { ref, watch, onMounted, computed } from 'vue';
 import wTT from '@/components/tooltips/withToolTip.vue'
 import PropertyDropdown from '../properties/PropertyDropdown.vue';
 import { useDataStore } from '@/data/stores/dataStore';
-import { ParamDescription, VectorType } from '@/data/models';
+import { ParamDescription } from '@/data/models';
 import VectorTypeDropdown from '../dropdowns/VectorTypeDropdown.vue';
 import PathInput from './PathInput.vue';
 
@@ -39,10 +39,6 @@ const innerWidth = computed(() => props.maxWidth ? props.maxWidth - 6 : undefine
 
 function initValues() {
     localValue.value = props.input.defaultValue
-}
-
-function vectorName(vectorType: VectorType) {
-    return '' + vectorType.id + ' ' + vectorType.source + '.' + Object.keys(vectorType.params).filter(k => vectorType.params[k]).map(k => k + '_' + vectorType.params[k]).join('_')
 }
 
 function setFile(event: Event) {
@@ -99,17 +95,10 @@ onMounted(initValues)
         </div>
         <div v-if="props.input.type == 'vector_type'">
             <VectorTypeDropdown v-model="localValue" :width="innerWidth" />
-            <!-- <select v-model="localValue" style="max-width: 200px;">
-                <option v-for="v in data.vectorTypes" :value="v">{{ vectorName(v) }}</option>
-            </select> -->
         </div>
 
         <div v-if="props.input.type == 'own_vector_type'">
             <VectorTypeDropdown v-model="localValue" :source="props.source" :width="innerWidth" />
-            <!-- <select v-model="localValue" style="max-width: 200px;">
-                <option v-for="v in data.vectorTypes.filter(v => v.source == props.source)" :value="v">{{
-                    vectorName(v) }}</option>
-            </select> -->
         </div>
 
         <div v-if="props.input.type == 'input_file'">

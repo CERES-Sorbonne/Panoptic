@@ -95,22 +95,8 @@
                 "connecting": "Connexion au backend Panoptic…",
                 "failed": "Impossible de joindre le backend Panoptic. Nouvelle tentative…"
             },
-            "convert": {
-                "outdated": "Créé avec une ancienne version de Panoptic",
-                "incompatible": "Ne peut pas être ouvert par cette version de Panoptic",
-                "missing": "Dossier du projet introuvable",
-                "running": "Conversion…",
-                "confirm": "Convertir « {name} » au format actuel ?\n\nUne sauvegarde des anciennes données est conservée dans le dossier du projet. L'historique d'annulation n'est pas conservé."
-            },
-            "legacy": {
-                "section": "Projets d'une ancienne version",
-                "banner_button": "Convertir",
-                "confirm": "Convertir « {name} » ?\n\nUne copie convertie sera créée dans :\n{dest}\n\nLe projet d'origine n'est pas modifié.",
-                "failed": "Échec de la conversion",
-                "retry": "Réessayer",
-                "done": "Converti"
-            },
-            "no_projects": "Aucun projet pour l'instant"
+            "no_projects": "Aucun projet pour l'instant",
+            "missing_folder": "Dossier du projet introuvable"
         },
         "status": {
             "no_project": "Aucun projet Panoptic ouvert"
@@ -138,10 +124,10 @@
                 "del": "Retirer",
                 "del_alert": "Retirer la source supprimera toutes les instances associées aux images contenues dans cette source.",
                 "sync": {
-                    "counts": "{folders} dossiers · {files} images",
                     "lastSynced": "Dernière synchro {date}",
                     "neverSynced": "Pas encore synchronisé",
-                    "resync": "Resynchroniser"
+                    "resync": "Resynchroniser",
+                    "missing": "{count} fichiers manquants"
                 }
             },
             "tasks": {
@@ -163,17 +149,6 @@
                 "delete_property": "Supprimer",
                 "open_tags": "Ouvrir modal des tags",
                 "set_group": "Vers Dossier"
-            },
-            "computed": {
-                "title": "Propriétés Panoptic",
-                "computed_tooltip": "Des propriétés non modifiables générées par panoptic",
-                "1_tooltip": "L'identifiant unique dans panoptic",
-                "2_tooltip": "Une signature unique, deux images parfaitement identiques auront le même sha1",
-                "3_tooltip": "Une signature moyenne, deux images très proches visuellement auront le même ahash",
-                "4_tooltip": "Dossier contenant l'image source",
-                "5_tooltip": "Largeur de l'image",
-                "6_tooltip": "Hauteur de l'image",
-                "7_tooltip": "Le chemin de l'image sur le disque"
             }
         },
         "dendro": {
@@ -281,11 +256,6 @@
             "reco_tooltip": "Passer en vue recommandations",
             "cluster_tooltip": "Passer en vue groupes",
             "image_size_tooltip": "Taille des images",
-            "all_images": "Images",
-            "sha1_images": "Instances",
-            "image_mode": "Mode images uniques",
-            "image_mode_tooltip": "Activer le mode image unique, seules les propriétés communes à toutes les instances d'une image seront affichées.",
-            "instance_mode_tooltip": "Activer le mode instance, toutes les instances d'une image seront affichées.",
             "selected_images": "image(s)",
             "tag_selection": "Tagger ",
             "remove_selection_tooltip": "Annuler la sélection",
@@ -401,23 +371,22 @@
         "rows": {
             "instances": "Instances",
             "stacked": "Instances image unique",
-            "files": "Fichiers",
-            "subimages": "Sous-images",
+            "contents": "Images",
             "create_instances": "Créer {count} instances",
-            "create_instances_tooltip": "Créer une instance par fichier sélectionné (le fichier est son image). Annulable.",
-            "instance_only_view": "Cette vue travaille sur les instances. Passez la collection en Instances, ou créez des instances depuis les fichiers.",
-            "map_parent_file": "Les sous-images sont placées à la position de leur fichier.",
+            "create_instances_tooltip": "Créer une instance par image sélectionnée. Annulable.",
             "level_view_unavailable": "Cette vue ne fonctionne pas à ce niveau.",
-            "file_tab": "Fichier",
-            "instances_of_file": "Instances de ce fichier",
-            "no_instance_of_file": "Aucune instance n'utilise ce fichier.",
             "file_paths": "Chemins",
-            "parent_file": "Fichier parent",
-            "open_parent_file": "Ouvrir le fichier parent",
-            "subimage_title": "Sous-image {id}",
-            "subimage_of": "Sous-image du fichier {id}",
-            "file_title": "Fichier {id}",
-            "export_subimages_unavailable": "Les sous-images ne peuvent pas encore être exportées."
+            "subcontents": "Parties d'images",
+            "map_parent_content": "Les parties d'images sont placées à la position de leur image.",
+            "content_tab": "Image",
+            "content_title": "Image {id}",
+            "instances_of_content": "Instances de cette image",
+            "no_instance_of_content": "Aucune instance n'utilise cette image.",
+            "parent_content": "Image entière",
+            "open_parent_content": "Ouvrir l'image entière",
+            "subcontent_title": "Partie {id}",
+            "subcontent_of": "Partie de l'image {id}",
+            "export_subcontents_unavailable": "Les parties d'images ne peuvent pas encore être exportées."
         },
         "loading": {
             "opening": "Ouverture de",
@@ -432,10 +401,6 @@
             "step": {
                 "wait": "Attente de la fermeture du projet",
                 "check": "Vérification du projet",
-                "project_db": "Lecture des réglages du projet",
-                "migrate": "Migration des données vers le nouveau format",
-                "upkeep": "Nettoyage du fichier de données",
-                "media": "Ouverture de la base d'images",
                 "setup": "Préparation du projet",
                 "watchers": "Démarrage des mises à jour en direct",
                 "tasks": "Arrêt des tâches",
@@ -452,32 +417,10 @@
                 "vectors": "Types de vecteurs",
                 "wait_open": "Attente de la fin de l'ouverture"
             },
-            "detail": {
-                "read": "lecture de l'ancien fichier",
-                "backup": "copie de sauvegarde",
-                "verify": "vérification",
-                "replace": "remplacement du fichier",
-                "upgrade": "mise à jour",
-                "build": {
-                    "commits": "commits",
-                    "prepare_schema": "préparation du schéma",
-                    "structure": "dossiers et fichiers",
-                    "decide_text_properties": "propriétés texte",
-                    "write_schema": "écriture du schéma",
-                    "write_values": "écriture des valeurs",
-                    "content_system_values": "valeurs des images",
-                    "flush": "enregistrement",
-                    "write_contents": "images",
-                    "log_contents": "historique des images",
-                    "resolve": "calcul de l'état courant",
-                    "write_observed": "dates des fichiers",
-                    "sequences": "compteurs"
-                }
-            },
             "rows_title": {
-                "instance": "Chargement des images",
-                "file": "Chargement des fichiers",
-                "subimage": "Chargement des sous-images"
+                "instance": "Chargement des instances",
+                "content": "Chargement des images",
+                "subcontent": "Chargement des parties d'images"
             },
             "column_title": "Chargement des valeurs de",
             "phase": {
@@ -490,9 +433,7 @@
                 "remaining": "encore {time} environ"
             }
         },
-        "notif": {
-            "integrity_damaged": "Le fichier de données (data.db) est endommagé : la vérification a trouvé {count} problèmes. Faites une copie du dossier du projet avant de continuer."
-        }
+        "notif": {}
     },
     "modals": {
         "fs": {
@@ -615,22 +556,16 @@
         },
         "export": {
             "title": "Exporter les données",
-            "images": "Uniquement les images de l'onglet",
             "properties": "Uniquement les propriétés visibles",
             "export": "Exporter",
             "name": "Nom de dossier",
             "name_placeholder": "Optionel",
-            "mode_label": "Mode",
-            "mode_image": "Image",
-            "mode_instance": "Instance",
             "selection_label": "Selection",
             "selection_all": "Toutes",
             "selection_selected": "Selectionnées",
             "selection_filtered": "Filtrées",
             "properties_label": "Propriétés",
             "properties_all": "Toutes",
-            "properties_visible": "Visible",
-            "properties_none": "Aucune",
             "export_images": "Inclure les images",
             "key_label": "Identifiant",
             "id": "ID",
@@ -638,10 +573,10 @@
             "global_path": "Chemin absolu",
             "level_label": "Lignes",
             "level_instance": "Instances",
-            "level_file": "Fichiers",
-            "file_id_column": "Ajouter la colonne d'id de fichier",
-            "file_id_column_tooltip": "Ajoute une colonne file_id après la clé : l'id de stockage du fichier image de chaque instance.",
-            "file_level_key": "Les fichiers sont identifiés par leur id de fichier (file_id)."
+            "level_content": "Images",
+            "content_level_key": "Les images sont identifiées par leur id de contenu (content_id).",
+            "content_id_column": "Ajouter la colonne d'id de contenu",
+            "content_id_column_tooltip": "Ajoute une colonne content_id après la clé : l'id de l'image de chaque instance."
         },
         "settings": {
             "title": "Paramètres",
@@ -667,51 +602,42 @@
                     "title": "Actions",
                     "deleteAll": {
                         "label": "Supprimer toutes les instances",
-                        "info": "Retire toutes les images du projet en un seul commit. Annulable.",
+                        "info": "Retire toutes les instances en un seul commit. Les images restent. Annulable.",
                         "button": "Tout supprimer",
                         "confirm": "Supprimer toutes les instances ?",
-                        "done": "{count} instances supprimées en {time}"
+                        "done": "Supprimées en {time}"
                     },
                     "eraseDeleted": {
                         "label": "Effacer les éléments supprimés",
-                        "info": "Efface définitivement tout ce qui a été supprimé (instances, fichiers, tags, propriétés…) et ses miniatures. Non annulable.",
+                        "info": "Efface définitivement tout ce qui a été supprimé (instances, images, tags, propriétés…), avec ses miniatures et ses vecteurs. Non annulable.",
                         "button": "Effacer",
                         "confirm": "Effacer définitivement ? Non annulable.",
                         "done": "{count} éléments effacés en {time}"
                     },
-                    "vacuum": {
-                        "label": "Libérer l'espace des tags morts",
-                        "info": "Retire les lignes cachées laissées par les tags supprimés. Rien ne change à l'écran et l'annulation reste possible.",
+                    "clean": {
+                        "label": "Libérer l'espace disque",
+                        "info": "Rend au disque l'espace des images et vecteurs effacés. Rien ne change à l'écran.",
                         "button": "Libérer",
                         "confirm": "",
-                        "done": "{count} lignes libérées en {time}"
+                        "done": "Terminé en {time}"
                     },
                     "failed": "Échec :",
-                    "reloading": "Rechargement…",
-                    "step": {
-                        "list": "Lecture des instances",
-                        "delete": "Suppression (un seul commit)",
-                        "find": "Recherche des éléments supprimés",
-                        "erase": "Effacement des lignes et de l'historique",
-                        "vacuum": "Libération des lignes de tags morts",
-                        "media": "Suppression des miniatures et vecteurs",
-                        "integrity": "Vérification de chaque table",
-                        "exportMedia": "Écriture du sha1 de chaque contenu"
-                    },
-                    "exportMedia": {
-                        "label": "Rendre vignettes et vecteurs exportables",
-                        "info": "Écrit le sha1 de chaque contenu dans media.db et vectors.db. Un autre projet qui reçoit ces fichiers garde les vignettes et vecteurs des images qu'il possède (retrouvées par sha1) au lieu de les recalculer. À relancer avant de copier : les ajouts ultérieurs ne sont pas couverts.",
-                        "button": "Rendre exportable",
-                        "confirm": "",
-                        "done": "{count} contenus indexés en {time}"
-                    },
                     "integrity": {
-                        "label": "Vérifier le fichier de données",
-                        "info": "Relit tout data.db et contrôle sa structure (quick_check de SQLite). À lancer en cas de doute, par exemple après avoir débranché le disque. Ne modifie rien.",
+                        "label": "Vérifier les fichiers du projet",
+                        "info": "Relit les fichiers de données, d'images, de vecteurs et de réglages du projet et contrôle leur structure. À lancer en cas de doute, par exemple après avoir débranché le disque. Ne modifie rien.",
                         "button": "Vérifier",
                         "confirm": "",
-                        "done": "Fichier sain, vérifié en {time}",
+                        "done": "Fichiers sains, vérifiés en {time}",
                         "damaged": "{count} problèmes trouvés ({time}) :"
+                    },
+                    "step": {
+                        "compact": "Compactage de l'historique",
+                        "erase": "Effacement",
+                        "clean": "Libération de l'espace disque",
+                        "data": "Vérification des données",
+                        "media": "Vérification des images",
+                        "vectors": "Vérification des vecteurs",
+                        "project": "Vérification des réglages du projet"
                     }
                 }
             },
@@ -768,7 +694,6 @@
         },
         "import": {
             "data": "Données",
-            "upload_file": "Selectionez un Fichier",
             "target_property": "Propriété cible",
             "import_tags": "Importer les tags",
             "tags": "Tags",
@@ -787,15 +712,14 @@
                 "8": "Tableau d'équivalence des propriétés:",
                 "9": "Nom dans panoptic",
                 "10": "Nom à l'import / export",
-                "11": "file_id: un id de fichier (une ligne par fichier, propriétés de fichier seulement). Avec une clé id, une colonne file_id donne le fichier d'une nouvelle instance, comme path"
+                "11": "content_id: l'id d'une image (une ligne par image, propriétés d'image seulement). Avec une clé id, une colonne content_id donne l'image d'une nouvelle instance, comme path"
             },
             "not_found": "Ligne(s) ne correspondent a aucune instance d'image dans la DB. Veuillez confirmer l'import afin de continuer.",
             "row": "Ligne",
             "ignore_empty": "Garder les valeurs des cellules vides",
-            "ignore_empty_tooltip": "Avec une clé id ou file_id, une cellule vide efface la valeur. Activer pour garder la valeur telle quelle.",
+            "ignore_empty_tooltip": "Avec une clé id ou content_id, une cellule vide efface la valeur. Activer pour garder la valeur telle quelle.",
             "preview_title": "Modifications",
             "preview_updated": "{count} instance(s) modifiée(s)",
-            "preview_updated_files": "{count} fichier(s) modifié(s)",
             "preview_created": "{count} instance(s) créée(s)",
             "preview_attached": "{count} image(s) en plus ajoutée(s) aux nouvelles instances",
             "preview_written": "{count} valeur(s) écrite(s)",
@@ -809,11 +733,10 @@
                 "path_not_found": "aucun fichier à ce chemin",
                 "invalid_id": "id invalide",
                 "deleted": "cette instance a été supprimée",
-                "no_path": "nouvel id sans chemin",
-                "duplicate": "même nouvel id qu'une ligne précédente, sans fichier",
-                "file_twice": "ce fichier est déjà une image de cette nouvelle instance",
-                "key_taken": "id utilisé comme clé d'une autre instance",
-                "file_not_found": "aucun fichier avec cet id"
+                "duplicate": "même nouvel id qu'une ligne précédente, sans image",
+                "content_not_found": "aucune image avec cet id",
+                "no_content": "nouvel id sans image",
+                "content_twice": "cette image est déjà dans cette nouvelle instance"
             },
             "key": "Identifiant",
             "reparse": "Verifier",
@@ -844,7 +767,8 @@
                 "name": "nom du tag",
                 "color": "indice de couleur de 0 à 11 (optionnel, aléatoire si vide)",
                 "parents": "noms des tags parents, séparés par des virgules (optionnel)"
-            }
+            },
+            "preview_updated_contents": "{count} image(s) modifiée(s)"
         },
         "first": {
             "introduction": "Bienvenue sur Panoptic, logiciel proposant d'explorer de grands corpus d'images en les manipulant par leurs propriétés et à l'aide d'outils de machine learning. Ces derniers ne sont pas installés de base pour limiter la taille de panoptic dans le cas où ils ne vous intéresseraient pas. Il est cependant recommandé de les installer pour profiter des pleines fonctionnalités de Panoptic.",
@@ -893,40 +817,6 @@
             "error_import": "Échec de l'import",
             "add_source": "Ajouter une source d'images"
         },
-        "legacy": {
-            "title": "Convertir d'anciens projets Panoptic",
-            "safety": "La conversion crée une copie du projet original.",
-            "registry": "{count} projet(s) listés (format {shape}) dans",
-            "shape": "Format",
-            "images": "{count} images",
-            "plugins": "Plugins utilisés : {plugins} (rien n'est installé automatiquement)",
-            "destination": "Dossier de destination de la copie convertie",
-            "migrate": "Convertir",
-            "unavailable": "Non convertible",
-            "ignore": "Ignorer",
-            "already": "Déjà converti dans",
-            "previous_failed": "Une tentative précédente a échoué",
-            "dismiss_all": "Ne plus me demander",
-            "later": "Plus tard",
-            "done": "Conversion terminée",
-            "failed": "La conversion a échoué",
-            "failed_hint": "Le projet d'origine est intact. Supprimez le dossier de destination partiel avant de réessayer.",
-            "warnings": "Logs",
-            "report": "Ouvrir le rapport",
-            "stages": {
-                "read-legacy": "Lecture de l'ancien projet",
-                "write-data-db": "Écriture de la base de données",
-                "write-media-db": "Écriture de la base des médias",
-                "write-project-db": "Écriture de la base du projet",
-                "check": "Vérification",
-                "register-project": "Enregistrement du projet"
-            },
-            "losses": {
-                "title": "Attention",
-                "tabs": "Les onglets ne sont pas préservés.",
-                "vectors": "Les vecteurs doivent être recalculés (PanopticML)."
-            }
-        },
         "rename_tag": {
             "title": "Renommer le tag",
             "placeholder": "Nom du tag",
@@ -934,6 +824,9 @@
             "exists": "Nom déjà pris par",
             "merge_question": "Fusionner dedans ?",
             "merge": "Fusionner"
+        },
+        "project": {
+            "moved": "Ce projet est déjà connu dans un autre dossier :\n{folder}\n\nA-t-il été déplacé ?"
         }
     },
     "tutorial": {
@@ -973,28 +866,21 @@
         "no_result": "la fonction n’a renvoyé aucun résultat"
     },
     "action": {
-        "find_similar": "Similaire",
         "group": "Créer des clusters",
         "execute": "Executer",
-        "filter": "Filtrer",
-        "action_images": "Action Images",
-        "action_group": "Action Groupes",
-        "import": "Importer",
-        "export": "Exporter",
-        "default": "par default"
+        "map": "Créer une carte",
+        "similar": "Similaire"
     },
     "tmp": "Tooltip to be written",
     "dropdown": {
         "history": {
             "info": "Historique des modifications",
-            "button": "Historique",
-            "values": "valeur(s) modifiée(s)",
-            "tags": "tag(s) modifié(s)",
             "undo": "Annuler",
             "redo": "Refaire",
             "mine": "Mes modifications",
             "all": "Tous les utilisateurs",
-            "empty": "Aucune modification"
+            "empty": "Aucune modification",
+            "changes": "modification(s)"
         },
         "action": {
             "execute": "Execute une fonction plugin sur les instances",
@@ -1006,21 +892,19 @@
             "add": "ajouter",
             "set": "remplacer",
             "del": "retirer",
-            "paint_group": "Appliquer des proprietées au group",
-            "paint_selection": "Appliquer des proprietées à la selection"
+            "paint_group": "Appliquer des propriétés au groupe",
+            "paint_selection": "Appliquer des propriétés à la sélection"
         },
         "property": {
-            "select": "Selectionez une propriété"
+            "select": "Sélectionnez une propriété"
         },
         "tasks": {
-            "title": "Tâches",
             "info": "Tâches en cours et récentes",
             "running": "En cours",
             "pending": "En attente",
             "past": "Terminées",
             "failed": "{count} échec(s)",
             "workers": "{count} workers",
-            "rate": "{rate}/s",
             "eta": "{time} restant",
             "waiting": "En attente de démarrage",
             "done": "Terminé",
@@ -1036,14 +920,12 @@
             "names": {
                 "LoadPluginTask": "Chargement des plugins",
                 "ImportSourceTask": "Import des images",
-                "ComputeVectorsTask": "Calculs des vecteurs d'images",
-                "GenerateAtlasTask": "Création d'atlas d'image",
-                "ImportCsvTask": "Import du CSV"
+                "ImportCsvTask": "Import du CSV",
+                "GenerateThumbnailsTask": "Création des images d'une nouvelle taille"
             },
             "steps": {
                 "Loading plugin": "Chargement du plugin",
                 "Scanning folder structure": "Analyse des dossiers",
-                "Reconciling removed files": "Vérification des fichiers supprimés",
                 "Importing files": "Import des fichiers",
                 "Importing values": "Import des valeurs",
                 "Loading vectors": "Chargement des vecteurs",
@@ -1069,11 +951,6 @@
         }
     },
     "btn": {
-        "reload": {
-            "auto": "Actualisation Automatique\nCliquez pour désactiver la mise à jour automatique",
-            "valid": "Données à jour\nCliquez pour activer la mise à jour automatique",
-            "dirty": "Actualisation nécessaire\nCliquez pour actualiser"
-        },
         "close-clusters": "Retirer les clusters",
         "clear-all-clusters": "Retirer tous les clusters",
         "save-clusters": "Sauvegarde les clusters dans une propriétés tag",
@@ -1098,9 +975,7 @@
             "default": "Projet",
             "metadata": "Métadonnées",
             "instance": "Propriétés de l'instance",
-            "instances": "Propriété des instances",
             "image": "Propriétés d'image",
-            "file": "Propriétés du fichier",
             "delete": "Voulez vous vraiment supprimer la propriété"
         }
     },
@@ -1118,13 +993,6 @@
         "create": "Créer",
         "no_map": "Aucune carte",
         "no_map_help": "Cliquez sur « Créer » dans la barre du haut pour créer une carte à partir des images.",
-        "no_action": "Aucune fonction de creation de carte a été trouvé.",
-        "color_prop": "Colorier par propriété",
-        "color_cluster": "Colorier par clustering",
-        "action_cluster": "Creer des clusters",
-        "main_menu": "Visualisation",
-        "data": "Données",
-        "show_image": "Afficher les images",
         "show_points": "Afficher les points",
         "grid_layout": "Disposition en grille",
         "timeline_layout": "Disposition chronologique",
@@ -1142,7 +1010,6 @@
         },
         "grid_density": "Cases vides entre les groupes",
         "spread": "Écarter les images",
-        "show_boxes": "Afficher les boites",
         "pan": "Déplacer",
         "cell_select": "Sélection par cases",
         "cell_select_hint": "Ctrl + molette : taille · Shift : rectangle · Clic droit : retirer · Espace : déplacer",
@@ -1153,9 +1020,6 @@
         "paint_no_property": "Aucune propriété de tags modifiable",
         "lasso": "Lasso (clic droit : retirer)",
         "delete_map": "Supprimer la carte",
-        "display": "Affichage",
-        "group_property": "Groupes",
-        "group_cluster": "Clusters",
         "groups": "Groupes",
         "cluster_all": "Clusteriser les images",
         "group_search": "Rechercher des groupes",
@@ -1175,27 +1039,13 @@
         "score_threshold": "Score de similarité minimum",
         "hover_scale": "Taille au survol",
         "point_size": "Taille des points",
-        "atlas": "Atlas de vignettes",
-        "atlas_none": "La carte a besoin d'un atlas pour afficher les images.",
         "no_match_title": "Aucune image ne correspond aux filtres",
         "no_match": "Modifiez ou retirez les filtres pour afficher des images sur la carte.",
-        "atlas_generate": "Générer l'atlas",
-        "atlas_regenerate": "Régénérer l'atlas",
-        "atlas_generating": "Génération…",
-        "atlas_images": "Images dans l'atlas",
-        "atlas_missing": "Absentes de l'atlas",
-        "atlas_map_missing": "Non affichées sur cette carte",
-        "atlas_loading": "Chargement des planches",
-        "atlas_loaded": "Planches chargées",
-        "atlas_failed": "Planches en échec",
-        "atlas_none_title": "Aucun atlas de vignettes",
-        "atlas_empty": "L'atlas ne contient aucune image de ce projet",
-        "atlas_deferred_title": "Carte non chargée",
-        "atlas_deferred": "Ce projet contient {count} images : charger la carte peut figer l'interface un moment.",
         "prep_loading": "Préparation de la carte",
         "prep_loading_text": "Positions et tailles des images",
         "prep_building": "Construction de la carte…",
-        "atlas_load": "Charger la carte"
+        "images_loading": "Chargement des images de la carte",
+        "images_failed": "Des images de la carte n'ont pas pu être chargées"
     },
     "none": "Vide...",
     "tag_menu_hint": "Ajoutez ou créez des tags",

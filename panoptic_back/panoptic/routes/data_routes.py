@@ -1,127 +1,111 @@
-"""The data of a project over HTTP — prefixed /projects/{project_id}.
+"""The data of a project over HTTP, prefixed /projects/{project_id}.
 
-Read: `GET /state` (the structure), `/rows/{level}` and `/rows/{level}/column/{property}` (the rows
-and values of a level, streamed), then `GET /delta` at each `changed` event of the `data` store.
-Write: `POST /commit`, and nothing else. `POST /undo`, `/redo` and `/set_commit_active` switch
-commits off and on; `/history` and `/commits` list them.
-
-A level is `instance`, `file` (a picture, one per hash) or `subimage`.
-"""
-from __future__ import annotations
-
+Read: `GET /state`, then the rows and the columns, streamed, then `GET /delta` at each `changed` event of the
+`data` store. Write: `POST /commit`. `/undo`, `/redo` and `/commits/active` switch commits off and on.
+The shapes are in `core/project/views.py`, the payload of a commit in `core/project/user_commit.py`."""
 from typing import Annotated, Any, Iterator, Literal
 
 import orjson
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, ConfigDict
-from starlette.responses import Response, StreamingResponse
+from starlette.responses import StreamingResponse
 
-from panoptic.core.databases.datadb import levels, state
-from panoptic.core.databases.datadb.api import Adapter
+from panoptic.core.project import views
 from panoptic.core.project.project import Project
-from panoptic.routes.deps import MAX_INT, ClientSession, Int, OpenProject, UserId, json_response
+from panoptic.core.project.user_commit import TABLE_OF
+from panoptic.panoptic_databases.data.reader import Reader
+from panoptic.routes.deps import Int, OpenProject, UserId, json_response
 
 data_router = APIRouter(prefix='/projects/{project_id}')
 
-Level = Literal['instance', 'file', 'subimage']
+Kind = Literal['instance', 'content', 'subcontent', 'file']
+Part = Literal['instances', 'contents', 'properties', 'property_groups', 'tags', 'tag_lists', 'files', 'folders',
+               'sources']
 
 
-# ---------------------------------------------------------------------------
-# Reads
-# ---------------------------------------------------------------------------
+# --- Reads
 
 @data_router.get('/state')
-def get_state(project: OpenProject, session: ClientSession):
-    """The structure of the project and its sequence (`state.project_state`)."""
-    with project._data_reader() as reader:
-        answer = state.project_state(reader)
-    if session:
-        project.client_caught_up(session.id, answer['sequence'])
-    return json_response(answer)
+def get_state(project: OpenProject):
+    with project.data.reader() as reader:
+        return json_response(views.state(reader))
 
 
 @data_router.get('/delta')
-def get_delta(project: OpenProject, session: ClientSession, since: Int,
-              level: Annotated[list[Level], Query()] = [],
-              property_id: Annotated[list[Int] | None, Query()] = None):
-    """What a client at sequence `since` must change (`state.delta`): the structure, and the rows
-    and values of each `level`. `property_id`: the only properties whose values are sent.
-
-    Asking `since=S` tells that the client applied everything up to S: the dead cells it has seen
-    may be erased (layout §7 readers rule 4). Behind an erase, the answer is `{"reset": true}`:
-    the client loads again."""
-    with project._data_reader() as reader:
-        answer = state.delta(reader, since, dict.fromkeys(level), property_id)
-    if session:
-        project.client_caught_up(session.id, since)
-    return json_response(answer)
+def get_delta(project: OpenProject, since: Annotated[Int, Query(ge=0)]):
+    """What a client at the sequence `since` must change. `reset`: it must load everything again."""
+    with project.data.reader() as reader:
+        return json_response(views.delta(reader, since))
 
 
 def _stream(project: Project, lines) -> StreamingResponse:
-    """`lines(reader)` as NDJSON. On a connection of its own: a streamed response may go on in
-    another thread. The first line is read before the answer starts, for its errors."""
+    """`lines(reader)` as NDJSON, on a connection of its own: the answer can go on in another thread. The first line
+    is read before the answer starts, for its errors."""
     def generate() -> Iterator[bytes]:
-        with project.conns.data_readonly() as conn:
-            for line in lines(Adapter(conn)):
-                yield orjson.dumps(line, option=orjson.OPT_SERIALIZE_NUMPY) + b'\n'
+        with project.conns.readonly_data() as conn:
+            for line in lines(Reader(conn)):
+                yield orjson.dumps(line) + b'\n'
 
     chunks = generate()
     first = next(chunks)
 
-    def all_chunks():
+    def every():
         try:
             yield first
             yield from chunks
         finally:
             chunks.close()
-    return StreamingResponse(all_chunks(), media_type='application/x-ndjson')
+    return StreamingResponse(every(), media_type='application/x-ndjson')
 
 
-@data_router.get('/rows/{level}')
-def stream_rows(level: Level, project: OpenProject):
-    """Every row of a level (`levels.rows_base_lines`)."""
-    return _stream(project, lambda reader: levels.rows_base_lines(reader, level))
+@data_router.get('/rows/{kind}')
+def stream_rows(kind: Kind, project: OpenProject):
+    return _stream(project, lambda reader: views.row_lines(reader, kind))
 
 
-class RowIds(BaseModel):
+class IdsIn(BaseModel):
     ids: list[Int]
 
 
-@data_router.post('/rows/{level}')
-def read_rows(level: Level, req: RowIds, project: OpenProject):
-    """Some rows of a level, as one line of `GET /rows/{level}`. Unknown ids are left out."""
-    with project._data_reader() as reader:
-        return json_response(levels.level_rows(reader, level, set(req.ids)))
+@data_router.post('/rows/{kind}')
+def read_rows(kind: Kind, req: IdsIn, project: OpenProject):
+    """Some rows. An unknown id is left out."""
+    with project.data.reader() as reader:
+        return json_response(views.rows(reader, kind, req.ids))
 
 
-@data_router.get('/rows/{level}/column/{property_id}')
-def stream_column(level: Level, property_id: Int, project: OpenProject):
-    """The values of a property at a level, every row that has one (`levels.rows_column_lines`).
-    400: the property has no values at this level."""
-    try:
-        return _stream(project, lambda reader: levels.rows_column_lines(reader, level, property_id))
-    except KeyError:
-        raise HTTPException(404, f'property {property_id} not found')
-    except levels.LevelError as e:
-        raise HTTPException(400, str(e))
+@data_router.get('/columns/{property_id}')
+def stream_column(property_id: Int, project: OpenProject):
+    return _stream(project, lambda reader: views.column_lines(reader, property_id))
 
 
-class CellIds(BaseModel):
+class CellsIn(BaseModel):
     ids: list[Int]
     property_ids: list[Int]
 
 
-@data_router.post('/rows/{level}/values')
-def read_values(level: Level, req: CellIds, project: OpenProject):
-    """`{row_id: {property_id: value}}` of some rows, for a level too large to load by columns. A
-    property without values at the level is skipped, a row without a value left out."""
-    with project._data_reader() as reader:
-        return json_response(levels.level_values(reader, level, req.ids, req.property_ids))
+@data_router.post('/values')
+def read_values(req: CellsIn, project: OpenProject):
+    """The cells of some rows, for a project too large to load whole columns."""
+    with project.data.reader() as reader:
+        return json_response(views.values(reader, req.property_ids, req.ids))
 
 
-# ---------------------------------------------------------------------------
-# The write
-# ---------------------------------------------------------------------------
+@data_router.get('/deleted/{part}')
+def get_deleted(part: Part, project: OpenProject, before: Int | None = None,
+                limit: Annotated[int, Query(ge=1, le=1000)] = 100):
+    """What a `restore` can bring back, the highest ids first."""
+    with project.data.reader() as reader:
+        return json_response(reader.deleted(TABLE_OF[part], before, limit))
+
+
+@data_router.get('/sources/{source_id}')
+def get_source(source_id: Int, project: OpenProject):
+    """How a source is reached, without its secrets, its missing files and its last scan."""
+    return json_response(project.interface.source_status(source_id))
+
+
+# --- Writes
 
 class _Part(BaseModel):
     model_config = ConfigDict(extra='forbid')
@@ -138,6 +122,7 @@ class PropertyIn(_Part):
     dtype: str | None = None
     mode: str | None = None
     property_group_id: Int | None = None
+    tag_list_id: Int | None = None
 
 
 class TagIn(_Part):
@@ -150,23 +135,25 @@ class TagIn(_Part):
 
 class InstanceIn(_Part):
     id: Int
-    file_ids: list[Int]
+    contents: list[Int]
+
+
+class SourceIn(_Part):
+    id: Int
+    name: str | None = None
+    root_url: str | None = None
 
 
 class ValuesIn(_Part):
     property_id: Int
-    level: Level
     ids: list[Int]
     values: list[Any]
 
 
-class DeleteIn(_Part):
-    instances: list[Int] | Literal['all'] = []
-    properties: list[Int] = []
-    tags: list[Int] = []
-    property_groups: list[Int] = []
-    folders: list[Int] = []
-    file_sources: list[Int] = []
+class CellTagsIn(_Part):
+    property_id: Int
+    ids: list[Int]
+    tags: list[Any]
 
 
 class CommitIn(_Part):
@@ -174,58 +161,50 @@ class CommitIn(_Part):
     properties: list[PropertyIn] = []
     tags: list[TagIn] = []
     instances: list[InstanceIn] = []
+    sources: list[SourceIn] = []
     values: list[ValuesIn] = []
+    add_tags: list[CellTagsIn] = []
+    remove_tags: list[CellTagsIn] = []
     merge_tags: list[Int] = []
-    delete: DeleteIn = DeleteIn()
+    delete: dict[Part, list[Int] | Literal['all']] = {}
+    restore: dict[Part, list[Int]] = {}
 
 
 @data_router.post('/commit')
 def commit(req: CommitIn, project: OpenProject, user_id: UserId):
-    """The write of a user: one undoable commit, all of it or nothing. The payload, its rules and
-    its answer `{commit_id, sequence, ids}`: `panoptic_datadb.user_commit`."""
-    return json_response(project.commit(req.model_dump(exclude_unset=True), author=user_id))
+    """The change of a user, undone in one step, all or nothing. `{commit_id, sequence, ids}`."""
+    return json_response(project.user_commit(req.model_dump(exclude_unset=True), user_id))
 
-
-# ---------------------------------------------------------------------------
-# Commits
-# ---------------------------------------------------------------------------
 
 @data_router.post('/undo')
 def undo(project: OpenProject, user_id: UserId):
-    """Undo the caller's last change, never someone else's (layout §7 rule 6). 409 when the
-    result would break the structure, or while that change is still being written."""
-    done = project.undo(author=user_id)
+    """Undo the last change of the user, never that of someone else."""
+    done = project.data.undo(user_id)
     if done is None:
         raise HTTPException(400, 'Nothing to undo')
-    return _commit_info(project, done)
+    return done
 
 
 @data_router.post('/redo')
 def redo(project: OpenProject, user_id: UserId):
-    """Redo the caller's last undone change. A new change ends what could be redone."""
-    done = project.redo(author=user_id)
+    done = project.data.redo(user_id)
     if done is None:
         raise HTTPException(400, 'Nothing to redo')
-    return _commit_info(project, done)
-
-
-def _commit_info(project: Project, done) -> Response:
-    with project._data_reader() as reader:
-        return json_response(reader.commit_info(done))
+    return done
 
 
 @data_router.get('/history')
-def get_history(project: OpenProject, user_id: UserId, scope: Literal['own', 'all'] = 'own'):
-    """`{undo, redo}`, each `[{id, timestamp, author, source, own, tags, values}]`, oldest first:
-    the caller's stacks, or everyone's to show them (only `own` ones can be undone)."""
-    return json_response(project.data.history(user_id, scope))
+def get_history(project: OpenProject, user_id: UserId):
+    """`{undo, redo}`: what the user can undo and redo, the next one to switch last."""
+    return project.data.undo_lists.view(user_id)
 
 
 @data_router.get('/commits')
-def get_commits(project: OpenProject, limit: Annotated[int, Query(ge=1, le=MAX_INT)] = 500):
-    """The commits, newest first."""
-    with project._data_reader() as reader:
-        return json_response(reader.commits(limit))
+def get_commits(project: OpenProject, before: Int | None = None,
+                limit: Annotated[int, Query(ge=1, le=10_000)] = 500):
+    """The commits of everyone, newest first."""
+    with project.data.reader() as reader:
+        return json_response(reader.commits(before, limit))
 
 
 class CommitActive(BaseModel):
@@ -233,8 +212,7 @@ class CommitActive(BaseModel):
     active: bool
 
 
-@data_router.post('/set_commit_active')
+@data_router.post('/commits/active')
 def set_commit_active(req: CommitActive, project: OpenProject):
-    """Switch any commit off or on. 409 when the result would break the structure."""
-    project.set_commit_active(req.id, req.active)
-    return {'ok': True}
+    """Switch a commit of the history off or on, with its group. `{switched: [commit id]}`."""
+    return {'switched': project.data.set_commit_active(req.id, req.active)}

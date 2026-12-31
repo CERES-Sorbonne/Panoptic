@@ -341,10 +341,10 @@ flowchart TB
 - Backend compose / channels: `panoptic_back/panoptic/main.py`
 - Socket events + broadcasts: `core/server/panoptic_server.py`
 - REST surface: `routes/{data,job,project,panoptic}_routes.py`; who asks: `routes/deps.py`
-- Read/write facade: `core/project/project.py`, `core/project/project_data.py`, `core/databases/datadb/{state,levels}.py`
-- The write of a user and its rules: `panoptic_datadb/panoptic_datadb/user_commit.py`
-- data.db change follower: `core/project/data_follower.py`
-- Ingestion / atlas: `core/task/{import_source_task,generate_atlas_task,generate_thumbnails_task,task_manager}.py`
+- Read/write facade: `core/project/project.py`, `core/project/{project_data,views}.py`
+- The write of a user and its rules: `core/project/user_commit.py`
+- data.db change follower: `core/project/followers.py`
+- Ingestion: `core/task/{import_source_task,generate_thumbnails_task,task_manager}.py`
 - Plugin sandbox: `core/plugin/plugin_interface.py`
 - Frontend API: `src/data/api/projectApi.ts`
 - Realtime client: `src/data/stores/socketStore.ts`

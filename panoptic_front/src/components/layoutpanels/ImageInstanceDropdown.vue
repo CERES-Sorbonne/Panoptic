@@ -14,36 +14,36 @@ const props = defineProps<{
 const data = useDataStore()
 const collection = computed(() => props.collection ?? props.tab.collection)
 const kind = computed(() => collection.value.rowKind)
-const isFiles = computed(() => kind.value === 'file')
-const isSubimages = computed(() => kind.value === 'subimage')
+const isFiles = computed(() => kind.value === 'content')
+const isSubcontents = computed(() => kind.value === 'subcontent')
 // Totals per level (`/counts`); null until loaded.
 const counts = computed(() => data.levelCounts)
 
-async function updateSha1Mode(value: boolean) {
+async function updateStacked(value: boolean) {
     if (kind.value !== 'instance') await collection.value.setRowKind('instance')
-    collection.value.setSha1Mode(value, true)
+    collection.value.setStacked(value, true)
 }
 
 function showFiles() {
-    collection.value.setRowKind('file')
+    collection.value.setRowKind('content')
 }
 
-function showSubimages() {
-    collection.value.setRowKind('subimage')
+function showSubcontents() {
+    collection.value.setRowKind('subcontent')
 }
 
-// Subimages are made by plugins: the level is offered once the project has some (or while a
+// Subcontents are made by plugins: the level is offered once the project has some (or while a
 // collection still shows them).
-const hasSubimages = computed(() => (counts.value?.subimages ?? 0) > 0 || isSubimages.value)
+const hasSubcontents = computed(() => (counts.value?.subcontents ?? 0) > 0 || isSubcontents.value)
 
 const icon = computed(() => isFiles.value ? 'bi bi-file-earmark-image'
-    : isSubimages.value ? 'bi bi-crop'
-    : collection.value.sha1Mode ? 'bi bi-images' : 'bi bi-image')
+    : isSubcontents.value ? 'bi bi-crop'
+    : collection.value.stacked ? 'bi bi-images' : 'bi bi-image')
 
 // The current mode's name, next to its icon.
-const label = computed(() => isFiles.value ? 'main.rows.files'
-    : isSubimages.value ? 'main.rows.subimages'
-    : collection.value.sha1Mode ? 'main.rows.stacked' : 'main.rows.instances')
+const label = computed(() => isFiles.value ? 'main.rows.contents'
+    : isSubcontents.value ? 'main.rows.subcontents'
+    : collection.value.stacked ? 'main.rows.stacked' : 'main.rows.instances')
 </script>
 
 <template>
@@ -59,16 +59,16 @@ const label = computed(() => isFiles.value ? 'main.rows.files'
             <div class="mode-menu">
                 <div
                     class="mode-option"
-                    :class="{ selected: kind === 'instance' && !collection.sha1Mode }"
-                    @click="updateSha1Mode(false); hide()"
+                    :class="{ selected: kind === 'instance' && !collection.stacked }"
+                    @click="updateStacked(false); hide()"
                 >
                     <i class="bi bi-image"></i><span>{{ $t('main.rows.instances') }}</span>
                     <span v-if="counts" class="num count">{{ counts.instances.toLocaleString() }}</span>
                 </div>
                 <div
                     class="mode-option"
-                    :class="{ selected: kind === 'instance' && collection.sha1Mode }"
-                    @click="updateSha1Mode(true); hide()"
+                    :class="{ selected: kind === 'instance' && collection.stacked }"
+                    @click="updateStacked(true); hide()"
                 >
                     <i class="bi bi-images"></i><span>{{ $t('main.rows.stacked') }}</span>
                 </div>
@@ -77,17 +77,17 @@ const label = computed(() => isFiles.value ? 'main.rows.files'
                     :class="{ selected: isFiles }"
                     @click="showFiles(); hide()"
                 >
-                    <i class="bi bi-file-earmark-image"></i><span>{{ $t('main.rows.files') }}</span>
-                    <span v-if="counts" class="num count">{{ counts.files.toLocaleString() }}</span>
+                    <i class="bi bi-file-earmark-image"></i><span>{{ $t('main.rows.contents') }}</span>
+                    <span v-if="counts" class="num count">{{ counts.contents.toLocaleString() }}</span>
                 </div>
                 <div
-                    v-if="hasSubimages"
+                    v-if="hasSubcontents"
                     class="mode-option"
-                    :class="{ selected: isSubimages }"
-                    @click="showSubimages(); hide()"
+                    :class="{ selected: isSubcontents }"
+                    @click="showSubcontents(); hide()"
                 >
-                    <i class="bi bi-crop"></i><span>{{ $t('main.rows.subimages') }}</span>
-                    <span v-if="counts" class="num count">{{ (counts.subimages ?? 0).toLocaleString() }}</span>
+                    <i class="bi bi-crop"></i><span>{{ $t('main.rows.subcontents') }}</span>
+                    <span v-if="counts" class="num count">{{ (counts.subcontents ?? 0).toLocaleString() }}</span>
                 </div>
             </div>
         </template>

@@ -20,8 +20,6 @@ export function propertyIconClass(type: PropertyType): string {
         case PropertyType.multi_tags: return 'bi bi-tags-fill'
         case PropertyType._folders: return 'bi bi-folder'
         case PropertyType._id: return ''
-        case PropertyType._width: return 'bi bi-arrows'
-        case PropertyType._height: return 'bi bi-arrows-vertical'
         default: return 'bi bi-hash'
     }
 }

@@ -1,8 +1,9 @@
 // Progress of one dendro tree load: the front's own steps (sending the list, receiving and
-// reading the tree) around the server's (polled from /dendro/progress), with a cancel.
+// reading the tree) around those of the backend's job, with a cancel.
 
 import { reactive } from 'vue'
-import { apiCancelDendro, apiGetDendroProgress } from '@/data/api/projectApi'
+import { apiStopJob } from '@/data/api/projectApi'
+import type { Job } from '@/data/models'
 
 export type StepStatus = 'pending' | 'running' | 'done' | 'skipped' | 'failed'
 
@@ -16,12 +17,12 @@ export interface JobStep {
     startedAt?: number
 }
 
-// the server's steps, until its first answer (same order as dendro/jobs.py STEPS)
+// the server's steps, until its first answer (same order as core_actions.py DENDRO_STEPS)
 const SERVER_STEPS = ['vectors', 'cache', 'load', 'pca', 'kmeans', 'tree', 'order', 'coords', 'save']
-const POLL_MS = 250
 
 export interface DendroJob {
-    id: string
+    /** The job of the backend, once started. */
+    serverId: string | null
     count: number
     startedAt: number
     status: 'running' | 'done' | 'failed' | 'cancelled'
@@ -35,7 +36,7 @@ function step(key: string): JobStep {
 
 export function newJob(count: number): DendroJob {
     return reactive({
-        id: Math.random().toString(36).slice(2) + Date.now().toString(36),
+        serverId: null,
         count,
         startedAt: performance.now(),
         status: 'running',
@@ -81,10 +82,11 @@ export function endJob(job: DendroJob, status: DendroJob['status']) {
 }
 
 /** Copy the server's steps in (their own times, not ours: the server clock runs them). */
-function applyServer(job: DendroJob, snap: any) {
-    if (!snap?.steps) return
+export function applyServer(job: DendroJob, server: Job) {
+    job.serverId = server.id
+    if (job.status !== 'running') return
     const now = performance.now()
-    for (const ss of snap.steps) {
+    for (const ss of server.steps) {
         const s = job.steps.find(x => x.key === ss.key)
         if (!s) continue
         if (ss.status === 'running') {
@@ -101,26 +103,12 @@ function applyServer(job: DendroJob, snap: any) {
     }
 }
 
-/** Poll the server's steps while `job` runs; returns the stop function. */
-export function pollJob(job: DendroJob): () => void {
-    let stopped = false
-    const tick = async () => {
-        if (stopped || job.status !== 'running') return
-        try {
-            const snap = await apiGetDendroProgress(job.id)
-            if (!stopped && job.status === 'running') applyServer(job, snap)
-        } catch { /* the next tick tries again */ }
-    }
-    const timer = setInterval(tick, POLL_MS)
-    return () => { stopped = true; clearInterval(timer) }
-}
-
 /** Stop the job: the request is aborted and the server stops at its next batch. */
 export function cancelJob(job: DendroJob) {
     if (job.status !== 'running') return
     endJob(job, 'cancelled')
     job.controller.abort()
-    apiCancelDendro(job.id).catch(() => { /* already ended */ })
+    if (job.serverId) apiStopJob(job.serverId).catch(() => { /* already ended */ })
 }
 
 /** Rough time left of a running step from its fraction, null when too early to tell. */

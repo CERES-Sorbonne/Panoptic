@@ -8,18 +8,18 @@ import { useProjectStore } from '@/data/stores/projectStore'
 import Dropdown from '@/components/dropdowns/Dropdown.vue'
 import wTT from '@/components/tooltips/withToolTip.vue'
 import NumText from '@/components/utils/NumText.vue'
-import type { TaskState } from '@/data/models'
+import { isJobActive, type Job } from '@/data/models'
 
 const project = useProjectStore()
 const { t: $t, te } = useI18n()
 
-const tasks = computed<TaskState[]>(() => project.state?.tasks ?? [])
-const running = computed(() => tasks.value.filter(t => t.running))
-const pending = computed(() => tasks.value.filter(t => !t.running && !t.finished))
-const finished = computed(() => tasks.value.filter(t => t.finished && !t.running))
+const tasks = computed<Job[]>(() => project.jobs)
+const running = computed(() => tasks.value.filter(t => t.status === 'running' || t.status === 'stopping'))
+const pending = computed(() => tasks.value.filter(t => t.status === 'queued'))
+const finished = computed(() => tasks.value.filter(t => !isJobActive(t)))
 
 const activePrimary = computed(() => running.value[0] ?? null)
-const remainingCount = computed(() => tasks.value.filter(t => !t.finished).length - (activePrimary.value ? 1 : 0))
+const remainingCount = computed(() => tasks.value.filter(isJobActive).length - (activePrimary.value ? 1 : 0))
 
 const primaryPct = computed(() => {
     const t = activePrimary.value
@@ -29,7 +29,7 @@ const primaryPct = computed(() => {
 
 const showAny = computed(() => tasks.value.length > 0)
 
-function taskPct(t: TaskState) {
+function taskPct(t: Job) {
     if (!t.total) return 0
     return Math.min(100, Math.round((t.done / t.total) * 100))
 }
@@ -37,7 +37,7 @@ function taskPct(t: TaskState) {
 // The backend sends task keys and step names in English. Show the translated
 // label when one exists. Otherwise show the raw value (for example, plugin
 // tasks have no translation).
-function taskLabel(t: TaskState) {
+function taskLabel(t: Job) {
     const key = `dropdown.tasks.names.${t.key}`
     return te(key) ? $t(key) : t.name
 }
@@ -48,7 +48,7 @@ function stepLabel(step: string) {
 }
 
 // Progress text from the backend: the current step, then the detail if there is one.
-function taskMessage(t: TaskState) {
+function taskMessage(t: Job) {
     if (!t.step) return ''
     const step = stepLabel(t.step)
     return t.detail ? `${step}: ${t.detail}` : step
@@ -58,24 +58,24 @@ function taskMessage(t: TaskState) {
 // numbers (rendered by NumText so the numbers get the number font).
 type SubtitlePart = string | { keypath: string, values: Record<string, string | number> }
 
-function taskSubtitle(t: TaskState): SubtitlePart[] {
-    if (t.cancelled) return [$t('dropdown.tasks.stopping')]
+function taskSubtitle(t: Job): SubtitlePart[] {
+    if (t.status === 'stopping') return [$t('dropdown.tasks.stopping')]
     const parts: SubtitlePart[] = []
     const message = taskMessage(t)
     if (message) parts.push(message)
     if (t.workers) parts.push({ keypath: 'dropdown.tasks.workers', values: { count: t.workers } })
-    if (t.rate) parts.push({ keypath: 'dropdown.tasks.rate', values: { rate: t.rate.toFixed(1) } })
     if (t.etaSeconds) parts.push({ keypath: 'dropdown.tasks.eta', values: { time: formatEta(t.etaSeconds) } })
     return parts
 }
 
-function finishedMessage(t: TaskState) {
-    if (t.cancelled) return $t('dropdown.tasks.stopped')
+function finishedMessage(t: Job) {
+    if (t.status === 'cancelled') return $t('dropdown.tasks.stopped')
+    if (t.error) return t.error.message
     return taskMessage(t) || $t('dropdown.tasks.done')
 }
 
-function stop(t: TaskState) {
-    if (!t.cancelled) project.stopTask(t.id)
+function stop(t: Job) {
+    if (t.status !== 'stopping') project.stopJob(t.id)
 }
 
 function formatEta(seconds: number) {
@@ -109,10 +109,10 @@ function formatEta(seconds: number) {
                         <span class="task-row-name">{{ taskLabel(t) }}</span>
                         <span class="task-row-counts num">{{ t.done }}/{{ t.total }}</span>
                         <span v-if="t.failed > 0" class="task-row-failed"><NumText keypath="dropdown.tasks.failed" :values="{ count: t.failed }" /></span>
-                        <wTT v-if="!t.cancelled" message="dropdown.tasks.stop">
+                        <wTT v-if="t.stoppable && t.status !== 'stopping'" message="dropdown.tasks.stop">
                             <i class="bi bi-stop-circle task-row-action" @click.stop="stop(t)" />
                         </wTT>
-                        <span v-else class="spinner-border task-row-spinner" />
+                        <span v-else-if="t.status === 'stopping'" class="spinner-border task-row-spinner" />
                     </div>
                     <div v-if="taskSubtitle(t).length" class="task-row-subtitle">
                         <template v-for="(part, i) in taskSubtitle(t)" :key="i">
@@ -153,17 +153,18 @@ function formatEta(seconds: number) {
                 <div v-if="finished.length > 0" class="task-section-label task-section-label--row"
                     :class="{ 'task-section-label--past': running.length > 0 || pending.length > 0 }">
                     <span>{{ $t('dropdown.tasks.past') }}</span>
-                    <span class="task-clear" @click.stop="project.dismissFinishedTasks()">{{ $t('dropdown.tasks.clear') }}</span>
+                    <span class="task-clear" @click.stop="project.dismissFinishedJobs()">{{ $t('dropdown.tasks.clear') }}</span>
                 </div>
                 <div v-for="t in finished" :key="t.id" class="task-row task-row--done">
                     <div class="task-row-header">
-                        <i v-if="t.cancelled" class="bi bi-stop-circle-fill task-done-icon" />
+                        <i v-if="t.status === 'cancelled'" class="bi bi-stop-circle-fill task-done-icon" />
+                        <i v-else-if="t.status === 'failed'" class="bi bi-exclamation-circle-fill task-done-icon text-danger" />
                         <i v-else class="bi bi-check-circle-fill task-done-icon" />
                         <span class="task-row-name">{{ taskLabel(t) }}</span>
                         <span class="task-row-counts num">{{ t.done }}/{{ t.total }}</span>
                         <span v-if="t.failed > 0" class="task-row-failed"><NumText keypath="dropdown.tasks.failed" :values="{ count: t.failed }" /></span>
                         <wTT message="dropdown.tasks.dismiss">
-                            <i class="bi bi-x task-row-action" @click.stop="project.dismissTask(t.id)" />
+                            <i class="bi bi-x task-row-action" @click.stop="project.dismissJob(t.id)" />
                         </wTT>
                     </div>
                     <div class="task-row-subtitle">{{ finishedMessage(t) }}</div>

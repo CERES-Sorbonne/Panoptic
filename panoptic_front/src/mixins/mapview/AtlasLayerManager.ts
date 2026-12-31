@@ -1,60 +1,63 @@
 import * as THREE from 'three'
 import { AtlasLayer } from './AtlasLayer'
 import { ImageAtlas, PointData, ZoomParams } from '@/data/models'
+import { apiGetSmallImages } from '@/data/api/projectApi'
 
-// Sheets downloading and decoding at the same time. Chromium decodes ImageBitmaps off the main
-// thread and in parallel, so a load no longer costs the sum of every sheet's decode.
+// Side of a sheet and of its cells, in px. The cells hold the 64 px stored images.
+const SHEET_SIZE = 2048
+export const CELL_SIZE = 64
+const SHEET_COLS = SHEET_SIZE / CELL_SIZE
+const SHEET_CELLS = SHEET_COLS * SHEET_COLS
+// Sheets read and decoded at the same time.
 const SHEET_CONCURRENCY = 4
+// Cell of an image that has no stored small image, so its point still shows.
+const EMPTY_CELL = '#cccccc'
 
-const BITMAP_OPTIONS: ImageBitmapOptions = {
-    // WebGL ignores UNPACK_FLIP_Y for bitmaps, so flip while decoding instead
-    imageOrientation: 'flipY',
-    // what three.js uploads an <img> sRGB texture with: straight alpha, no colour conversion
-    premultiplyAlpha: 'none',
-    colorSpaceConversion: 'none',
+/** Gives a cell to each content. `contentIds`: without duplicates. */
+function makeAtlas(contentIds: number[]): ImageAtlas {
+    const mapping: ImageAtlas['mapping'] = {}
+    contentIds.forEach((id, i) => { mapping[id] = [Math.floor(i / SHEET_CELLS), i % SHEET_CELLS] })
+    return {
+        atlasNb: Math.ceil(contentIds.length / SHEET_CELLS),
+        width: SHEET_SIZE, height: SHEET_SIZE, cellWidth: CELL_SIZE, cellHeight: CELL_SIZE,
+        mapping,
+    }
 }
 
-async function loadSheet(url: string): Promise<THREE.Texture> {
-    const res = await fetch(url)
-    if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`)
-    const blob = await res.blob()
+/** Draws the small images of one sheet's contents, in cell order. */
+async function drawSheet(contentIds: number[], signal: AbortSignal): Promise<THREE.Texture> {
+    const { ids, images } = await apiGetSmallImages(64, contentIds, signal)
+    const bitmaps = await Promise.all(images.map(bytes => createImageBitmap(new Blob([bytes as BlobPart])).catch(() => null)))
+    const canvas = document.createElement('canvas')
+    canvas.width = canvas.height = SHEET_SIZE
+    const ctx = canvas.getContext('2d')!
+    const cellOf = new Map(contentIds.map((id, i) => [id, i]))
+    const at = (cell: number) => [(cell % SHEET_COLS) * CELL_SIZE, Math.floor(cell / SHEET_COLS) * CELL_SIZE] as const
 
-    let texture: THREE.Texture
-    try {
-        const bitmap = await createImageBitmap(blob, BITMAP_OPTIONS)
-        texture = new THREE.Texture(bitmap)
-        texture.flipY = false
-        // The bitmap pins the decoded sheet (16 MB) in memory: free it once it is on the GPU.
-        texture.onUpdate = () => bitmap.close()
-    } catch {
-        // Browsers without createImageBitmap options. Uploading an <img> decodes it on the
-        // main thread, so this path is slower.
-        const objectUrl = URL.createObjectURL(blob)
-        try {
-            texture = await new THREE.TextureLoader().loadAsync(objectUrl)
-        } finally {
-            URL.revokeObjectURL(objectUrl)
-        }
-    }
+    ctx.fillStyle = EMPTY_CELL
+    contentIds.forEach((_, cell) => ctx.fillRect(...at(cell), CELL_SIZE, CELL_SIZE))
+    bitmaps.forEach((bitmap, i) => {
+        if (!bitmap) return
+        ctx.drawImage(bitmap, ...at(cellOf.get(ids[i])!), CELL_SIZE, CELL_SIZE)
+        bitmap.close()
+    })
+
+    const texture = new THREE.CanvasTexture(canvas)
     texture.colorSpace = THREE.SRGBColorSpace
     texture.generateMipmaps = true
     texture.minFilter = THREE.LinearMipmapLinearFilter
-    texture.needsUpdate = true
+    // The canvas keeps the sheet's pixels (16 MB) in memory: free them once they are on the GPU.
+    texture.onUpdate = () => { canvas.width = canvas.height = 0 }
     return texture
 }
 
-function freeTexture(texture: THREE.Texture) {
-    texture.dispose()
-    // a bitmap that never reached the GPU is still holding its pixels
-    if (typeof ImageBitmap !== 'undefined' && texture.image instanceof ImageBitmap) texture.image.close()
-}
-
-export interface AtlasLoadProgress {
+export interface SheetProgress {
     loaded: number
     failed: number
     total: number
 }
 
+/** The layers drawing a map's images, from sheets of small images made in the browser. */
 export class AtlasLayerManager {
     private scene: THREE.Scene
     private layers: AtlasLayer[] = []
@@ -67,17 +70,13 @@ export class AtlasLayerManager {
     private _fill = false
     private _pointSize = 1
     
-    // Loaded sheet textures, keyed by atlas id, version and sheet index. They belong to this
-    // manager's renderer: their pixels are freed once uploaded, so another WebGL context could
-    // not upload them again.
-    private textureCache = new Map<string, THREE.Texture>()
-    // Sheets still downloading, under the same keys. A newer loadLayers() call (map switch,
-    // regrouping) reuses them instead of starting a second download.
-    private pendingTextures = new Map<string, Promise<THREE.Texture>>()
-    // Atlas versions fully loaded at least once this session (see wasAtlasLoaded).
-    private static loadedAtlases = new Set<string>()
-    private currentAtlasId: number | null = null
-    private currentAtlasVersion: number | undefined = undefined
+    // The contents that have a cell (sorted), the cells, and the sheets drawn or being drawn. Kept
+    // while the contents are the same: a filter, a regrouping or another map of the same images
+    // draws nothing again.
+    private contentIds: number[] = []
+    private atlas: ImageAtlas = makeAtlas([])
+    private sheets = new Map<number, Promise<THREE.Texture>>()
+    private sheetLoads = new AbortController()
     // Guards against a second loadLayers() call starting before a first one's per-sheet texture
     // loads finish: disposeLayers() only clears whatever is in `this.layers` at the moment it
     // runs, it can't stop an older, already-in-flight call from later pushing its own (stale)
@@ -89,66 +88,36 @@ export class AtlasLayerManager {
 
     // Sheet-load progress of the current loadLayers() call, reported once when it starts and after
     // every sheet. A superseded call stops reporting, so the numbers always describe the newest load.
-    public onProgress: ((progress: AtlasLoadProgress) => void) | null = null
+    public onProgress: ((progress: SheetProgress) => void) | null = null
 
     constructor(scene: THREE.Scene) {
         this.scene = scene
     }
 
     /**
-     * Generates a cache key for a specific atlas sheet
+     * Draws `points`. `contentIds`: every content of the map, drawn now or not, so a point keeps
+     * its cell whatever the filters.
      */
-    private getCacheKey(atlas: ImageAtlas, sheetIndex: number): string {
-        return `${atlas.id}_${atlas.version ?? 0}_${sheetIndex}`
-    }
-
-    /**
-     * Loads textures and creates layers for the given atlas and points.
-     * Reuses cached textures if the atlas ID matches the previous one.
-     */
-    public async loadLayers(
-        atlas: ImageAtlas,
-        points: PointData[],
-        baseUrl: string,
-        zoomUniform: { value: number },
-        showAsPoint: boolean
-    ) {
+    public async loadLayers(contentIds: number[], points: PointData[], zoomUniform: { value: number }, showAsPoint: boolean) {
         const token = ++this.loadToken
         this._showAsPoint = showAsPoint
-
-        // Only dispose layers, not textures (they're cached)
         this.disposeLayers()
+        this.setContents(contentIds)
+        const atlas = this.atlas
 
-        // Textures are cached per (atlas id, version, sheet). Re-importing a source rewrites
-        // atlas id 0's sheets on disk, so the previous version's textures are now garbage —
-        // free them instead of letting them leak. Different ids stay cached to support quick
-        // switching between multiple atlases.
-        if (this.currentAtlasId === atlas.id && this.currentAtlasVersion !== atlas.version) {
-            this.clearAtlasFromCache(atlas.id, this.currentAtlasVersion)
-        }
+        const sheetPoints: PointData[][] = Array.from({ length: atlas.atlasNb }, () => [])
+        for (const p of points) sheetPoints[atlas.mapping[p.contentId][0]].push(p)
 
-        this.currentAtlasId = atlas.id
-        this.currentAtlasVersion = atlas.version
-
-        // Group points by sheet index
-        const sheetPointsMap: PointData[][] = Array.from({ length: atlas.atlasNb }, () => [])
-        for (let p of points) {
-            if (!atlas.mapping[p.contentId]) continue
-            let sheetIndex = atlas.mapping[p.contentId][0]
-            sheetPointsMap[sheetIndex].push(p)
-        }
-
-        const maxPerSheet = Math.max(...sheetPointsMap.map(v => v.length))
+        // Order for instanced rendering, set up front: sheets finish loading in any order.
+        const maxPerSheet = sheetPoints.reduce((max, list) => Math.max(max, list.length), 0)
         const sheets: number[] = []
-        sheetPointsMap.forEach((sheetPoints, s) => {
-            if (sheetPoints.length === 0) return
+        sheetPoints.forEach((list, s) => {
+            if (!list.length) return
             sheets.push(s)
-            // Assign order for instanced rendering. Done for every sheet up front, since sheets
-            // finish loading in any order.
-            sheetPoints.forEach((p, i) => p.order = (s * maxPerSheet) + i)
+            list.forEach((p, i) => p.order = (s * maxPerSheet) + i)
         })
 
-        const progress: AtlasLoadProgress = { loaded: 0, failed: 0, total: sheets.length }
+        const progress: SheetProgress = { loaded: 0, failed: 0, total: sheets.length }
         const report = () => { if (token === this.loadToken) this.onProgress?.({ ...progress }) }
         report()
 
@@ -160,56 +129,56 @@ export class AtlasLayerManager {
                 if (token !== this.loadToken) return
                 const s = sheets[next++]
                 try {
-                    const texture = await this.sheetTexture(atlas, s, baseUrl)
+                    const texture = await this.sheetTexture(s)
                     // Re-check right after the await too: this is the actual window where a newer
                     // call is most likely to have started and finished its own disposeLayers().
                     if (token !== this.loadToken) return
-                    this.addLayer(atlas, texture, sheetPointsMap[s], s, zoomUniform)
+                    this.addLayer(atlas, texture, sheetPoints[s], s, zoomUniform)
                     progress.loaded++
                 } catch (error) {
                     if (token !== this.loadToken) return
-                    console.error(`Failed to load atlas sheet ${s}:`, error)
+                    console.error(`map: could not load the images of sheet ${s}`, error)
                     progress.failed++
                 }
                 report()
             }
         }
         await Promise.all(Array.from({ length: Math.min(SHEET_CONCURRENCY, sheets.length) }, loadNext))
-
-        if (token === this.loadToken && progress.failed === 0) {
-            AtlasLayerManager.loadedAtlases.add(`${atlas.id}_${atlas.version ?? 0}`)
-        }
     }
 
-    /**
-     * The texture of one sheet: from the cache, from a download already running, or downloaded.
-     */
-    private sheetTexture(atlas: ImageAtlas, sheetIndex: number, baseUrl: string): Promise<THREE.Texture> {
-        const key = this.getCacheKey(atlas, sheetIndex)
-        const cached = this.textureCache.get(key)
-        if (cached) return Promise.resolve(cached)
-        const running = this.pendingTextures.get(key)
-        if (running) return running
+    private setContents(contentIds: number[]) {
+        const sorted = [...new Set(contentIds)].sort((a, b) => a - b)
+        if (sorted.length === this.contentIds.length && sorted.every((id, i) => id === this.contentIds[i])) return
+        this.dropSheets()
+        this.contentIds = sorted
+        this.atlas = makeAtlas(sorted)
+    }
 
-        // The version query param busts the browser's HTTP cache: the sheet path is
-        // identical across rebuilds, so without it we can be served the old PNG.
-        const url = `${baseUrl}atlas_sheet/${atlas.id}/${sheetIndex}`
-            + (atlas.version !== undefined ? `?v=${atlas.version}` : '')
-        const promise: Promise<THREE.Texture> = loadSheet(url).then(texture => {
-            // Dropped while downloading (rebuilt atlas, unmounted view): nothing will use it.
-            if (this.pendingTextures.get(key) !== promise) {
-                freeTexture(texture)
-                throw new Error(`atlas sheet ${key} dropped`)
-            }
-            this.pendingTextures.delete(key)
-            this.textureCache.set(key, texture)
-            return texture
-        }, error => {
-            if (this.pendingTextures.get(key) === promise) this.pendingTextures.delete(key)
-            throw error
-        })
-        this.pendingTextures.set(key, promise)
-        return promise
+    private sheetTexture(sheet: number): Promise<THREE.Texture> {
+        let texture = this.sheets.get(sheet)
+        if (!texture) {
+            const { signal } = this.sheetLoads
+            const contents = this.contentIds.slice(sheet * SHEET_CELLS, (sheet + 1) * SHEET_CELLS)
+            texture = drawSheet(contents, signal).then(t => {
+                if (signal.aborted) {
+                    t.dispose()
+                    throw new Error('sheet dropped')
+                }
+                return t
+            })
+            this.sheets.set(sheet, texture)
+            // A failed sheet is read again by the next load.
+            const { sheets } = this
+            texture.catch(() => { if (sheets.get(sheet) === texture) sheets.delete(sheet) })
+        }
+        return texture
+    }
+
+    private dropSheets() {
+        this.sheetLoads.abort()
+        this.sheetLoads = new AbortController()
+        this.sheets.forEach(sheet => sheet.then(t => t.dispose(), () => {}))
+        this.sheets = new Map()
     }
 
     private addLayer(atlas: ImageAtlas, texture: THREE.Texture, points: PointData[], sheetIndex: number, zoomUniform: { value: number }) {
@@ -238,7 +207,7 @@ export class AtlasLayerManager {
     }
 
     /**
-     * Disposes only the layers (meshes, geometries, materials) but keeps textures cached
+     * Disposes only the layers (meshes, geometries, materials) but keeps the sheets
      */
     private disposeLayers() {
         this.layers.forEach(l => {
@@ -255,34 +224,7 @@ export class AtlasLayerManager {
         // stops any running loadLayers() call
         this.loadToken++
         this.disposeLayers()
-        this.textureCache.forEach(freeTexture)
-        this.textureCache.clear()
-        // running downloads free their texture when they land
-        this.pendingTextures.clear()
-    }
-
-    /**
-     * Whether this atlas version was fully loaded before in this session, by any map view.
-     * Loading it again skips the download (browser cache) and decodes off the main thread.
-     */
-    public static wasAtlasLoaded(atlas: ImageAtlas): boolean {
-        return AtlasLayerManager.loadedAtlases.has(`${atlas.id}_${atlas.version ?? 0}`)
-    }
-
-    /**
-     * Clears textures for a specific atlas from the cache. Pass a version to only drop that
-     * one generation's sheets, or omit it to drop every generation of the atlas.
-     */
-    private clearAtlasFromCache(atlasId: number, version?: number) {
-        const prefix = version !== undefined ? `${atlasId}_${version}_` : `${atlasId}_`
-        for (const [key, texture] of [...this.textureCache]) {
-            if (!key.startsWith(prefix)) continue
-            freeTexture(texture)
-            this.textureCache.delete(key)
-        }
-        for (const key of [...this.pendingTextures.keys()]) {
-            if (key.startsWith(prefix)) this.pendingTextures.delete(key)
-        }
+        this.dropSheets()
     }
 
     public setZoomParams(params: ZoomParams) {

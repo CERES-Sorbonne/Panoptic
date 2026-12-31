@@ -1,71 +1,46 @@
-/**
- * Main Store for Panoptic
- * Keeps all the raw data loaded from the Backend as a global truth
- * Main interface to modify data
- */
-
 import { defineStore } from "pinia";
-import { computed, nextTick, reactive, ref } from "vue";
-import { ExecuteActionPayload, PluginDescription, ProjectSettings, ScoreInterval, StatusUpdate, UIDataKeys, UiState, ProjectState, TaskState } from "../models";
-import { apiUploadPropFile, apiGetPluginsInfo, apiSetPluginParams, apiStartPlugin, apiStopPlugin, apiStopTask, apiDismissTask, apiDismissFinishedTasks, apiGetActions, apiCallActions, apiSetSettings, apiGetUIData, apiSetUIData, apiGetProjectState } from "../api/projectApi";
+import { ref } from "vue";
+import { useI18n } from 'vue-i18n';
+import { ActionResult, ExecuteActionPayload, Job, PluginDescription, ScoreInterval, UIDataKeys, UiState } from "../models";
+import {
+    JobError, apiDismissFinishedJobs, apiDismissJob, apiGetJobs, apiGetPluginsInfo, apiGetUIData, apiRunAction,
+    apiSetPluginParams, apiSetUIData, apiStartPlugin, apiStopJob, apiStopPlugin,
+} from "../api/projectApi";
 import { deepCopy } from "@/utils/utils";
+import { NotifType } from "../models";
+import { useActionStore } from "./actionStore";
 import { useDataStore } from "./dataStore";
 import { useMediaStore } from "./mediaStore";
 import { usePanopticStore } from "./panopticStore";
-import { useTabStore } from "./tabStore";
-import { useI18n } from 'vue-i18n';
-import { useActionStore } from "./actionStore";
-import { useUiStore } from "./uiStore";
 import { useProjectLoadStore } from "./projectLoadStore";
+import { useTabStore } from "./tabStore";
+import { useUiStore } from "./uiStore";
 
-console.log('[projectStore] Module loaded')
-
-export const softwareUiVersion = 2
-
+/** The open project: opening it, its jobs, its plugins and the preferences of the user in it. */
 export const useProjectStore = defineStore('projectStore', () => {
     const dataStore = useDataStore()
-    const mediaStore = useMediaStore()
     const tabStore = useTabStore()
     const actionStore = useActionStore()
     const { locale } = useI18n();
 
     const loaded = ref(false)
     const showTutorial = ref(false)
-    const state = ref<ProjectState>()
+    const jobs = ref<Job[]>([])
+    const plugins = ref<PluginDescription[]>([])
     const uiState = ref<UiState>()
 
-    const isImportingImages = computed(() => {
-        if (!state.value.tasks) return false
-        return state.value.tasks.some(t => t.id.includes('ImportImageTask'))
-    })
-
-    // =======================
-    // =======Functions=======
-    // =======================
-
     async function init() {
-        if (loaded.value) {
-            console.log('[projectStore] Already loaded, skipping init')
-            return
-        }
-        console.log('[projectStore] init starting')
-
+        if (loaded.value) return
         const panoptic = usePanopticStore()
-        if (!panoptic.isProjectLoaded) {
-            console.log('[projectStore] Project not loaded, skipping init')
-            return
-        }
-        const projectId = panoptic.connectionState?.connectedProject
-        if (!projectId) {
-            console.log('[projectStore] No projectId, skipping init')
-            return
-        }
-        console.log('[projectStore] projectId:', projectId)
+        if (!panoptic.isProjectLoaded) return
+
         // each step shows on the loading screen; a failure is shown there too
         const progress = useProjectLoadStore()
         progress.planFront('state', 'ui_state', 'data', 'vectors', 'interface', 'tabs', 'tree', 'history', 'actions')
         try {
-            state.value = await progress.track('state', () => apiGetProjectState())
+            await progress.track('state', async () => {
+                [jobs.value, plugins.value] = await Promise.all([apiGetJobs(), apiGetPluginsInfo()])
+            })
             await progress.track('ui_state', () => loadUiState())
 
             if (localStorage.getItem('tutorialFinished') != 'true') {
@@ -73,104 +48,105 @@ export const useProjectStore = defineStore('projectStore', () => {
             }
 
             loaded.value = true
-            const uiStore = useUiStore()
             await Promise.all([
                 dataStore.init(),
-                progress.track('vectors', () => mediaStore.init()),
-                progress.track('interface', () => uiStore.init()),
+                progress.track('vectors', () => useMediaStore().init()),
+                progress.track('interface', () => useUiStore().init()),
             ])
             await progress.track('actions', () => actionStore.init())
         } catch (e: any) {
-            console.error('[projectStore] Error during store init:', e)
+            console.error('[projectStore] the project did not open', e)
             progress.fail(e?.response?.data?.message || e?.message || String(e))
             return
         }
         progress.reset()
-
-        // usePanopticStore().showModal(ModalId.TAG, {})
-    }
-
-    function importState(st: ProjectState) {
-        state.value = st
-        console.log('import state', st)
-        if (state.value) {
-            actionStore.init()
-        }
-
     }
 
     function clear() {
         loaded.value = false
-        state.value = undefined
+        jobs.value = []
+        plugins.value = []
         uiState.value = undefined
 
-
         dataStore.clear()
-        mediaStore.clear()
+        useMediaStore().clear()
         tabStore.clear()
         actionStore.clear()
-
+        useUiStore().reset()
     }
 
-    async function reload() {
-        await nextTick()
-        init()
+    // ── Actions and jobs ────────────────────────────────────────────────────
+
+    /** Run an action to its end. Undefined when it failed or was stopped: the user is told why. */
+    async function call(req: ExecuteActionPayload): Promise<ActionResult | undefined> {
+        const panoptic = usePanopticStore()
+        try {
+            const { job, result } = await apiRunAction(req)
+            if (job.notifs?.length) panoptic.notify(job.notifs)
+            if (result.kind === 'done' && result.message) {
+                panoptic.notify({ type: NotifType.INFO, name: result.name ?? req.function, message: result.message })
+            }
+            // what it wrote is there once this resolves
+            await dataStore.sync()
+            return result
+        } catch (e) {
+            // a refused request was already told
+            if (!(e instanceof JobError)) return undefined
+            if (e.job.notifs?.length) panoptic.notify(e.job.notifs)
+            else if (!e.cancelled) panoptic.notify({ type: NotifType.ERROR, name: req.function, message: e.message })
+            return undefined
+        }
     }
 
-    async function uploadPropFile(file: any) {
-        const res = await apiUploadPropFile(file)
-        init()
-        return res
+    /** Every listed job of the project, pushed by the backend. */
+    function importJobs(list: Job[]) {
+        jobs.value = list
     }
+
+    function getJob(id: string): Job | null {
+        return jobs.value.find(j => j.id === id) ?? null
+    }
+
+    // What these change comes back in `importJobs`.
+    async function stopJob(id: string) {
+        await apiStopJob(id)
+    }
+
+    async function dismissJob(id: string) {
+        await apiDismissJob(id)
+    }
+
+    async function dismissFinishedJobs() {
+        await apiDismissFinishedJobs()
+    }
+
+    // ── Plugins ─────────────────────────────────────────────────────────────
 
     async function setPluginParams(plugin: string, params: any) {
-        state.value.plugins = await apiSetPluginParams(plugin, params)
+        plugins.value = await apiSetPluginParams(plugin, params)
     }
 
-    async function call(req: ExecuteActionPayload) {
-        const res = await apiCallActions(req)
-        if (!res) return
-        if (res.notifs) {
-            const panoptic = usePanopticStore()
-            panoptic.notify(res.notifs)
-        }
-        if (res.commit) {
-            dataStore.applyCommit(res.commit)
-            if (res.commit.properties) {
-                // TODO: see if need fix
-                // res.commit.properties.forEach(p => getTab().visibleProperties[p.id] = true)
-            }
-        }
-        return res
+    /** The plugins changed: they and their actions are read again. */
+    async function fetchPluginsInfo() {
+        if (!loaded.value) return
+        plugins.value = await apiGetPluginsInfo()
+        await actionStore.reload()
     }
 
-    async function updateSettings(settings: ProjectSettings) {
-        const res = await apiSetSettings(settings)
+    async function stopPlugin(name: string) {
+        plugins.value = await apiStopPlugin(name)
     }
+
+    async function startPlugin(name: string) {
+        plugins.value = await apiStartPlugin(name)
+    }
+
+    // ── Preferences ─────────────────────────────────────────────────────────
 
     async function loadUiState() {
-        const res = await apiGetUIData(UIDataKeys.STATE)
-        if (res) {
-            uiState.value = res
-
-            if (uiState.value.lang) {
-                locale.value = uiState.value.lang
-            }
-        }
-
-        correctUiState()
-    }
-
-    function correctUiState() {
-        if (!uiState.value) {
-            uiState.value = { similarityIntervals: {}, similarityImageSize: 0 }
-        }
-        if (!uiState.value.similarityIntervals) {
-            uiState.value.similarityIntervals = {}
-        }
-        if (!uiState.value.similarityImageSize) {
-            uiState.value.similarityImageSize = 70
-        }
+        const saved: Partial<UiState> = (await apiGetUIData())[UIDataKeys.STATE] ?? {}
+        if (saved.lang) locale.value = saved.lang
+        uiState.value = { ...saved, similarityIntervals: saved.similarityIntervals ?? {}, similarityImageSize: saved.similarityImageSize || 70 }
     }
 
     async function setLang(lang: string) {
@@ -179,7 +155,7 @@ export const useProjectStore = defineStore('projectStore', () => {
     }
 
     async function saveUiState() {
-        await apiSetUIData(UIDataKeys.STATE, uiState.value)
+        await apiSetUIData({ [UIDataKeys.STATE]: uiState.value })
     }
 
     async function updateScoreInterval(funcId: string, interval: ScoreInterval) {
@@ -187,75 +163,11 @@ export const useProjectStore = defineStore('projectStore', () => {
         await saveUiState()
     }
 
-    function getTask(id: string): TaskState | null {
-        return state.value?.tasks?.find(t => t.id === id) ?? null
-    }
-
-    let _wasImporting = false
-    function importTasks(tasks: TaskState[]) {
-        if (!state.value) return
-        state.value.tasks = tasks
-
-        // Folders are structural (not delta-synced). Refresh the folder tree + counts on
-        // both edges of an import: at the start to surface the newly created folders, and
-        // at the end to update their (now complete) instance counts.
-        const importing = tasks.some(t => t.id.includes('Import') && t.running)
-        if (importing !== _wasImporting) {
-            _wasImporting = importing
-            dataStore.reloadFolders()
-        }
-    }
-
-    function importSettings(settings: ProjectSettings) {
-        state.value.settings = settings
-    }
-
-    async function fetchPluginsInfo() {
-        if (!state.value) return
-        state.value.plugins = await apiGetPluginsInfo()
-        await actionStore.reload()
-    }
-
-    // The backend sends `plugins_info` once the plugin is stopped or loaded,
-    // which refetches the plugins and their actions.
-    async function stopPlugin(name: string) {
-        state.value.plugins = await apiStopPlugin(name)
-    }
-
-    async function startPlugin(name: string) {
-        state.value.plugins = await apiStartPlugin(name)
-    }
-
-    // Task changes come back through the `tasks` socket event.
-    async function stopTask(id: string) {
-        await apiStopTask(id)
-    }
-
-    async function dismissTask(id: string) {
-        await apiDismissTask(id)
-    }
-
-    async function dismissFinishedTasks() {
-        await apiDismissFinishedTasks()
-    }
-
     return {
-        // variables
-        state, uiState,
-        // computed
-        isImportingImages,
-        // functions
-        init, clear, importState, importSettings,
-        updateSettings,
-        uploadPropFile,
-        setPluginParams, saveUiState,
-        call, importTasks, getTask,
-        fetchPluginsInfo, stopPlugin, startPlugin,
-        stopTask, dismissTask, dismissFinishedTasks,
-        updateScoreInterval,
-        // setActionFunctions, hasGroupFunction, hasSimilaryFunction,
-        reload,
-        showTutorial, setLang, loaded
+        loaded, jobs, plugins, uiState, showTutorial,
+        init, clear,
+        call, importJobs, getJob, stopJob, dismissJob, dismissFinishedJobs,
+        setPluginParams, fetchPluginsInfo, stopPlugin, startPlugin,
+        saveUiState, setLang, updateScoreInterval,
     }
-
 })

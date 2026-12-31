@@ -20,18 +20,17 @@ import { isNoValue } from '@/core/group/valueParser'
 import { CollectionManager } from '@/core/CollectionManager'
 import { TabManager } from '@/core/TabManager'
 import {
-    ActionResult, ImagePropertyValue, Instance, InstancePropertyValue,
-    PropertyMode, PropertyType, PropertyValue as PropertyValueModel, RecoOptions,
+    ActionResult, Instance, PropertyMode, PropertyType, PropertyValue as PropertyValueModel, PropertyValues, RecoOptions,
 } from '@/data/models'
 import { useActionStore } from '@/data/stores/actionStore'
 import { useDataStore } from '@/data/stores/dataStore'
 import { convertSearchGroupResult, levelContext, sortGroupByScore } from '@/core/group/convertGroupResult'
-import { apiGetUIData, apiSetUIData } from '@/data/api/projectApi'
+import { apiGetUIData, apiSetUIData, resultGroups } from '@/data/api/projectApi'
 
 const data = useDataStore()
 const actions = useActionStore()
 const col = useRowColumnStore()
-// Rows of the collection's level: instance, file or subimage.
+// Rows of the collection's level: instances, images or zones.
 // Ids below are of that level; the view is rebuilt when the level changes.
 const rowKind = useRowKind()
 const entries = useRowEntryStore()
@@ -145,13 +144,13 @@ function blacklistKey() {
 async function loadBlacklist() {
     blacklist.clear()
     if (!group.value) return
-    const saved = await apiGetUIData(blacklistKey()) as number[] | null
+    const saved = (await apiGetUIData())[blacklistKey()]
     if (Array.isArray(saved)) saved.forEach(id => blacklist.add(id))
 }
 
 function persistBlacklist() {
     if (!group.value) return
-    apiSetUIData(blacklistKey(), Array.from(blacklist)) // fire-and-forget
+    apiSetUIData({ [blacklistKey()]: Array.from(blacklist) }) // fire-and-forget
 }
 
 // ---- Recommendations ---------------------------------------------------------
@@ -161,9 +160,7 @@ function persistBlacklist() {
 const groupInstances = computed<Instance[]>(() => toInstances(groupIds.value))
 
 async function applySimilarResult(res: ActionResult) {
-    if (!res || !res.groups) return
-
-    let searchGroup = convertSearchGroupResult(res.groups, rowKind)[0]
+    const searchGroup = convertSearchGroupResult(resultGroups(res), rowKind)[0]
     if (!searchGroup) return
 
     const ids = col.instanceIds()
@@ -196,7 +193,7 @@ async function getReco() {
 
     const func = actions.defaultActions['similar']
     // An empty list means "the whole project" to the backend, which then ignores
-    // every sha1 and returns nothing — never call with an empty context.
+    // the images and returns nothing — never call with an empty context.
     if (!groupIds.value.length) return
     const ctx = levelContext(rowKind, groupIds.value, actions.getContext(func))
     const res = await actions.getSimilarImages(ctx)
@@ -211,66 +208,38 @@ async function onSimilarCall(res: ActionResult) {
 }
 
 // Instance data lives in the column store (the Instance object only carries
-// id / imageUrl), so its content and property values are read through the slot.
-function contentOf(image: Instance): number | null {
-    const slot = col.slotMap.get(image.id)
-    return slot !== undefined ? col.contentOf(slot) : null
-}
-
+// id / imageUrl), so its property values are read through the slot.
 function valueOf(image: Instance, propertyId: number): any {
     const slot = col.slotMap.get(image.id)
     return slot !== undefined ? col.readSlot(propertyId, slot) : undefined
 }
 
-// Writes of accept / remove. Instance rows: instance values and by-content file values. File and
-// subimage rows: the rows' own values (`instanceId` is then a file / subimage id); an
-// instance property does not apply there and is skipped.
-async function writeValues(instanceValues: InstancePropertyValue[], imageValues: ImagePropertyValue[]) {
-    if (rowKind === 'instance') return data.setPropertyValues(instanceValues, imageValues)
-    const byProp = new Map<number, { ids: number[], values: any[] }>()
-    for (const v of instanceValues) {
-        if (data.properties[v.propertyId]?.mode == PropertyMode.id) continue
-        if (!byProp.has(v.propertyId)) byProp.set(v.propertyId, { ids: [], values: [] })
-        byProp.get(v.propertyId)!.ids.push(v.instanceId)
-        byProp.get(v.propertyId)!.values.push(v.value)
+// One value per image and property of the group, in one change. An instance property does not
+// apply to images and zones: it is skipped there. `next` gives undefined to leave a value as is.
+async function writeValues(images: Instance[], values: PropertyValueModel[], next: (type: PropertyType, current: any, value: any) => any) {
+    const cells: PropertyValues[] = []
+    for (const v of values) {
+        const prop = data.properties[v.propertyId]
+        if (v.value == undefined || (prop.mode == PropertyMode.instance && rowKind !== 'instance')) continue
+        const cell: PropertyValues = { propertyId: prop.id, ids: [], values: [] }
+        for (const image of images) {
+            const value = next(prop.type, valueOf(image, prop.id), v.value)
+            if (value === undefined) continue
+            cell.ids.push(image.id)
+            cell.values.push(value)
+        }
+        if (cell.ids.length) cells.push(cell)
     }
-    for (const [pid, { ids, values }] of byProp) {
-        if (rowKind === 'file') await data.setFileValues(pid, ids, values)
-        else await data.setSubimageValues(pid, ids, values)
-    }
+    if (cells.length) await data.setValues(rowKind, cells)
 }
 
 async function acceptRecommend(images: Instance[]) {
     if (!images.length) return
-    const imageValues: ImagePropertyValue[] = []
-    const instanceValues: InstancePropertyValue[] = []
-    // Images of the same content write a file value only once
-    const writtenContent = new Set<string>()
-
-    images.forEach(image => {
-        propertyValues.forEach(v => {
-            if (v.value == undefined) return
-            const prop = data.properties[v.propertyId]
-            let value = v.value
-            if (prop.type == PropertyType.multi_tags) {
-                const current = valueOf(image, v.propertyId) ?? []
-                if (current.includes(v.value)) return
-                value = [...current, v.value]
-            } else if (prop.type == PropertyType.tag) {
-                value = [value]
-            }
-            if (prop.mode == PropertyMode.id || rowKind !== 'instance') {
-                instanceValues.push({ instanceId: image.id, propertyId: prop.id, value })
-            } else {
-                const contentId = contentOf(image)
-                const key = prop.id + ':' + contentId
-                if (contentId === null || writtenContent.has(key)) return
-                writtenContent.add(key)
-                imageValues.push({ propertyId: prop.id, contentId, value })
-            }
-        })
+    await writeValues(images, propertyValues, (type, current, value) => {
+        if (type == PropertyType.tag) return [value]
+        if (type != PropertyType.multi_tags) return value
+        return (current ?? []).includes(value) ? undefined : [...(current ?? []), value]
     })
-    if (instanceValues.length || imageValues.length) await writeValues(instanceValues, imageValues)
     // The images now match the group; keep them out of the queue without
     // blacklisting them (they belong to the group now).
     images.forEach(image => matchingIds(image).forEach(id => accepted.add(id)))
@@ -279,10 +248,10 @@ async function acceptRecommend(images: Instance[]) {
 // Ids to hide for a recommendation. For a group by content every instance sharing the
 // image's content is included (they are the same picture).
 function matchingIds(image: Instance): number[] {
-    if (searchResult.value?.isSha1Group) {
+    if (searchResult.value?.isContentGroup) {
         const ids = col.instanceIds()
         const contents = col.contentIds()
-        const c = contentOf(image)
+        const c = contents[col.slotMap.get(image.id)]
         return Array.from(searchResult.value.slots)
             .filter(s => contents[s] === c)
             .map(s => ids[s])
@@ -306,27 +275,8 @@ function toggleFilter() {
 // pulled out of the image's list; other types are cleared to null.
 async function removeFromGroup(images: Instance[]) {
     if (!group.value || !images.length) return
-    const defining = group.value.meta.propertyValues ?? []
-    const imageValues: ImagePropertyValue[] = []
-    const instanceValues: InstancePropertyValue[] = []
-    images.forEach(image => {
-        defining.forEach(v => {
-            if (v.value == undefined) return
-            const prop = data.properties[v.propertyId]
-            let value: any = null
-            if (prop.type == PropertyType.multi_tags) {
-                const cur = valueOf(image, v.propertyId) ?? []
-                value = cur.filter((t: any) => t !== v.value)
-            }
-            if (prop.mode == PropertyMode.id || rowKind !== 'instance') {
-                instanceValues.push({ instanceId: image.id, propertyId: prop.id, value })
-            } else {
-                const contentId = contentOf(image)
-                if (contentId !== null) imageValues.push({ propertyId: prop.id, contentId, value })
-            }
-        })
-    })
-    await writeValues(instanceValues, imageValues)
+    await writeValues(images, group.value.meta.propertyValues ?? [], (type, current, value) =>
+        type == PropertyType.multi_tags ? (current ?? []).filter((t: any) => t !== value) : null)
 }
 
 function selectedInstances(ns: string): Instance[] {

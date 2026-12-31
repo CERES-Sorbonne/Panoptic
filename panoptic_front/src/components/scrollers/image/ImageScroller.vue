@@ -47,7 +47,7 @@ const props = defineProps<{
     // Instance ids to highlight as the target of a pending action (paint preview).
     preview?: Record<number, boolean>,
     // Deduplicated lists: maps a displayed instance id to every instance id it stands for
-    // (e.g. all instances sharing a sha1). Drives the count badge, and makes selecting a
+    // (e.g. all instances sharing an image). Drives the count badge, and makes selecting a
     // cell select the whole pile. Absent => each cell is exactly one instance.
     piles?: Record<number, number[]>,
     // A cell's image was clicked. Declared as a prop (not an emit) so the scroller can tell
@@ -234,7 +234,7 @@ function computeLines(anchor: 'pixels' | 'scale' = 'pixels') {
 
 // ── Selection (namespaced, via columnStore — same mechanism as the tree cell) ─────────
 // A cell standing for a pile selects/reports its whole pile, so a deduplicated list behaves
-// like the tree scroller's sha1 piles.
+// like the tree scroller's image piles.
 function idsFor(id: number): number[] {
     return props.piles?.[id] ?? [id]
 }

@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 
 import requests
 
-from panoptic.core.databases.panoptic.models import PluginKey
+from panoptic.panoptic_databases.panoptic.reader import Plugin
 
 
 SOURCE_PIP  = 'pip'
@@ -161,24 +161,24 @@ class PluginInstaller:
     # Reinstall
     # ------------------------------------------------------------------
 
-    def reinstall(self, plugin: PluginKey) -> str:
+    def reinstall(self, plugin: Plugin) -> str:
         """Re-run the appropriate install for a registered plugin."""
-        if plugin.source_type == SOURCE_PIP:
-            return self.install_from_pip(plugin.source_path)
-        if plugin.source_type == SOURCE_GIT:
-            return self.install_from_git(plugin.source_path, name=plugin.id)
-        if plugin.source_type == SOURCE_PATH:
-            return self.install_from_path(plugin.source_path)
-        raise ValueError(f"Unknown source_type {plugin.source_type!r}")
+        if plugin.kind == SOURCE_PIP:
+            return self.install_from_pip(plugin.location)
+        if plugin.kind == SOURCE_GIT:
+            return self.install_from_git(plugin.location, name=plugin.name)
+        if plugin.kind == SOURCE_PATH:
+            return self.install_from_path(plugin.location)
+        raise ValueError(f"Unknown source_type {plugin.kind!r}")
 
     # ------------------------------------------------------------------
     # Remove
     # ------------------------------------------------------------------
 
-    def uninstall_files(self, plugin: PluginKey) -> None:
+    def uninstall_files(self, plugin: Plugin) -> None:
         """Remove cloned git directories. pip installs are left in the Python env."""
-        if plugin.source_type == SOURCE_GIT:
-            p = Path(plugin.install_path)
+        if plugin.kind == SOURCE_GIT:
+            p = Path(plugin.folder)
             if p.exists():
                 shutil.rmtree(p)
 

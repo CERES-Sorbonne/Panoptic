@@ -204,9 +204,9 @@ If you want to contribute to Panoptic's development or test the latest unpublish
 To test and modify the backend, we provide a pre-built frontend in the backend's `html` folder.
 * Navigate to the `panoptic_back` folder.
 * To install dependencies:
-    - `pip3 install ../panoptic_datadb .` to simply use Panoptic.
-    - `pip3 install -e ../panoptic_datadb -e .` (or `pip3 install -r requirements.txt`) for development.
-    - with [uv](https://docs.astral.sh/uv/), `uv sync` installs both, plus the PanopticML dependencies.
+    - `pip3 install .` to simply use Panoptic.
+    - `pip3 install -e .` (or `pip3 install -r requirements.txt`) for development.
+    - with [uv](https://docs.astral.sh/uv/), `uv sync` installs it, plus the PanopticML dependencies.
 * Run the backend with `python panoptic/main.py`.
 
 #### 2.4.2 Frontend and Backend Development

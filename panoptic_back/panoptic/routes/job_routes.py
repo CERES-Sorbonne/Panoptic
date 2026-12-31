@@ -47,28 +47,25 @@ def _job(project: Project, job_id: str) -> Task:
 class ContextIn(BaseModel):
     """What an action was started on, and the inputs the user gave it."""
     instance_ids: list[Int] | None = None
-    file_ids: list[Int] | None = None   # contents, selected at the file level
-    subimage_ids: list[Int] | None = None   # subimages selected at the subimage level
+    content_ids: list[Int] | None = None      # images selected themselves
+    subcontent_ids: list[Int] | None = None
     group_name: str | None = None
     ui_inputs: dict = {}
 
 
 def _context(project: Project, req: ContextIn) -> ActionContext:
-    """The context of the action. Its `file_ids`, when not sent: the parent files of the selected
-    subimages, else the cover files of the selected instances; its `sha1s`: their hex sha1, same
-    order, files of another hash left out."""
-    from panoptic.core.databases.datadb.levels import subimage_files
-    from panoptic_datadb import plugin_api
+    """The context of the action. Its `content_ids`, when not sent: the images of the selected subcontents, else the
+    first image of the selected instances."""
     ctx = ActionContext(**req.model_dump())
-    if not ctx.file_ids and not ctx.instance_ids and not ctx.subimage_ids:
-        return ctx
-    with project._data_reader() as a:
-        if not ctx.file_ids and ctx.subimage_ids:
-            ctx.file_ids = subimage_files(a, ctx.subimage_ids)
-        elif not ctx.file_ids:
-            ctx.file_ids = plugin_api.cover_contents(a.reader, list(dict.fromkeys(ctx.instance_ids)))
-        hashes = a.reader.content_hashes(ctx.file_ids)
-    ctx.sha1s = [hashes[f] for f in ctx.file_ids if f in hashes]
+    if not ctx.content_ids and (ctx.subcontent_ids or ctx.instance_ids):
+        with project.data.reader() as reader:
+            if ctx.subcontent_ids:
+                parents = {r['id']: r['parent_id'] for r in reader.subcontents(ids=ctx.subcontent_ids)}
+                found = [parents.get(i) for i in ctx.subcontent_ids]
+            else:
+                lists = reader.instance_contents(ctx.instance_ids).lists()
+                found = [lists[i][0] for i in ctx.instance_ids if i in lists]
+        ctx.content_ids = list(dict.fromkeys(c for c in found if c is not None))
     return ctx
 
 
@@ -133,7 +130,7 @@ def get_job_result(job_id: str, project: OpenProject):
 @job_router.post('/jobs/{job_id}/stop')
 def stop_job(job_id: str, project: OpenProject):
     job = _job(project, job_id)
-    if not project.stop_task(job_id):
+    if not project.task_manager.stop_task(job_id):
         what = 'is not queued or running' if job.state.finished else 'cannot be stopped'
         raise HTTPException(409, f'{job.state.name} {what}')
     return {'ok': True}
@@ -143,7 +140,7 @@ def stop_job(job_id: str, project: OpenProject):
 def delete_finished_jobs(project: OpenProject):
     """Take every finished job off the list. A result no client took stays, for the one that
     asks for it by its job."""
-    project.dismiss_finished_tasks()
+    project.task_manager.dismiss_finished()
     return {'ok': True}
 
 

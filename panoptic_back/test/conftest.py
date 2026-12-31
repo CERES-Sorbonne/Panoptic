@@ -1,6 +1,7 @@
 import pytest
 
 from panoptic import config
+from panoptic.core.project.project import Project, create_project
 
 
 @pytest.fixture(autouse=True)
@@ -11,3 +12,11 @@ def isolated_config(tmp_path, monkeypatch):
     config.set_config(None)
     yield
     config.set_config(None)
+
+
+@pytest.fixture
+def project(tmp_path):
+    """A new project, open."""
+    create_project(tmp_path / 'proj', 'Test')
+    with Project(tmp_path / 'proj') as p:
+        yield p

@@ -7,10 +7,8 @@ import { useColumnStore } from '@/data/stores/columnStore';
 import { useDataStore } from '@/data/stores/dataStore';
 import EditableTag from '../tags/EditableTag.vue';
 import { useInstanceStore } from '@/data/stores/instanceStore';
-import { usePanopticStore } from '@/data/stores/panopticStore';
 
 const instanceStore = useInstanceStore()
-const panoptic = usePanopticStore()
 const columnStore = useColumnStore()
 const data = useDataStore()
 const uid = String(getCurrentInstance()!.uid)
@@ -32,8 +30,7 @@ const instanceIds = computed(() => {
 })
 
 watch(instanceIds, (ids) => {
-    const projectId = panoptic.connectionState?.connectedProject ?? ''
-    instanceStore.register(uid, ids, [], projectId)
+    instanceStore.register(uid, ids, [])
 }, { immediate: true })
 
 onUnmounted(() => instanceStore.unregister(uid))
@@ -44,7 +41,7 @@ const instances = computed<Instance[]>(() => {
     for (const id of instanceIds.value) {
         const slot = columnStore.slotMap.get(id)
         if (slot === undefined) continue
-        list.push({ id, imageUrl: data.baseImgUrl + 'by_size/' + columnStore.contentOf(slot) })
+        list.push({ id, imageUrl: data.baseImgUrl + columnStore.contentOf(slot) })
     }
     return list
 })

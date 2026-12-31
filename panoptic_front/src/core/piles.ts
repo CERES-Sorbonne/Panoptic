@@ -1,7 +1,7 @@
 /**
  * Piles: the cards of a group level drawn as cards (GroupState.cards).
  *
- * The card level is not built as Group objects: one Group per sha1 does not scale. A leaf's
+ * The card level is not built as Group objects: one Group per image does not scale. A leaf's
  * slots stay a flat array, and the cards are a permutation (`order`) plus per-card boundaries
  * (`bounds`). A card is a run of slots that share the same key.
  *
@@ -35,10 +35,10 @@ export interface PileOptions {
  * Returns undefined only for an empty leaf. A leaf where every key differs still gets a layout
  * of single-slot piles, so every leaf of a card level renders through the same pile path.
  */
-export function computePiles(slots: number[], keyOf: (slot: number) => string | null, opts: PileOptions = {}): PileData | undefined {
+export function computePiles(slots: number[], keyOf: (slot: number) => string | number | null, opts: PileOptions = {}): PileData | undefined {
     if (slots.length === 0) return undefined
 
-    const bucketOf = new Map<string, number[]>()
+    const bucketOf = new Map<string | number, number[]>()
     const piles: number[][] = []
     for (const s of slots) {
         const key = keyOf(s)
@@ -73,27 +73,9 @@ export function computePiles(slots: number[], keyOf: (slot: number) => string | 
     return { order, bounds }
 }
 
-/**
- * Piles keyed by sha1. A slot with no sha1 is an invariant breach (sha1 is written at instance
- * creation). It is piled alone and reported once per call with console.warn, not thrown: this
- * runs inside synchronous structural edits that would otherwise be left half-applied.
- */
-export function computeSha1Piles(slots: number[], sha1s: (string | null)[], instanceIds?: Int32Array, opts?: PileOptions): PileData | undefined {
-    let missing = 0
-    let firstMissing = -1
-    const pile = computePiles(slots, s => {
-        const sha1 = sha1s[s]
-        if (sha1) return sha1
-        missing++
-        if (firstMissing < 0) firstMissing = s
-        return null
-    }, opts)
-    if (missing > 0) {
-        const who = instanceIds ? ` (instance ${instanceIds[firstMissing]})` : ''
-        console.warn(`sha1 pile: ${missing}/${slots.length} slot(s) have no sha1, `
-            + `e.g. slot ${firstMissing}${who}; each is piled alone`)
-    }
-    return pile
+/** Piles of the rows showing the same image. A row with no image (`contentIds` ≤ 0) is alone. */
+export function computeContentPiles(slots: number[], contentIds: ArrayLike<number>, opts?: PileOptions): PileData | undefined {
+    return computePiles(slots, s => contentIds[s] > 0 ? contentIds[s] : null, opts)
 }
 
 /**

@@ -1,6 +1,7 @@
 import * as THREE from 'three'
 import { PointData, ZoomParams } from '@/data/models'
 import { HDImageMaterial } from './HDImageMaterial'
+import { CELL_SIZE } from './AtlasLayerManager'
 import { IMAGE_RADIUS } from './InstancedImageMaterial'
 
 const sharedPlaneGeo = new THREE.PlaneGeometry(1, 1)
@@ -19,9 +20,9 @@ const MIN_UPSCALE = 1.25
 const DEFAULT_SIZES = [128, 256, 512, 1024, 2048]
 
 // Longest side of each stored image type, so requests match a stored thumbnail instead of making
-// the server send the original. A type without width and height is full size: Infinity.
-export function imageTypeSizes(types: { width: number | null, height: number | null }[]): number[] {
-    const sizes = new Set(types.map(t => Math.max(t.width ?? 0, t.height ?? 0) || Infinity))
+// the server send the original. A type without limits is full size: Infinity.
+export function imageTypeSizes(types: { maxWidth: number | null, maxHeight: number | null }[]): number[] {
+    const sizes = new Set(types.map(t => Math.max(t.maxWidth ?? 0, t.maxHeight ?? 0) || Infinity))
     return [...sizes].sort((a, b) => a - b)
 }
 const MAX_PARALLEL_LOADS = 6
@@ -58,8 +59,6 @@ export class DetailLayer {
     private zoomRef: { value: number } = { value: 1.0 }
     private zoomParams: ZoomParams = { h: 1.0, z1: 0.1, z2: 0.11 }
     private fill = false
-    // Side of an atlas cell, in px.
-    private atlasCellSize = 64
 
     // Points to draw, closest to the screen centre first, and the size to load them at.
     private view: PointData[] = []
@@ -100,15 +99,14 @@ export class DetailLayer {
     }
 
     // New map: its points are new objects, so every tile goes. Loaded textures stay cached.
-    public setMap(atlasCellSize: number) {
-        this.atlasCellSize = atlasCellSize
+    public setMap() {
         this.setView([], 0)
         this.clearTiles()
     }
 
     // Whether thumbnails drawn `pixelSize` device px wide are worth replacing.
     public wantsDetail(pixelSize: number) {
-        return pixelSize > this.atlasCellSize * MIN_UPSCALE
+        return pixelSize > CELL_SIZE * MIN_UPSCALE
     }
 
     // `points` closest to the screen centre first; `pixelSize` is their longest side on screen.
@@ -274,7 +272,7 @@ export class DetailLayer {
         try {
             // No size for a full-size type: the server then sends its largest stored image.
             const query = Number.isFinite(size) ? `?size=${size}` : ''
-            const res = await fetch(`${this.baseImgUrl}by_size/${contentId}${query}`, { signal: controller.signal })
+            const res = await fetch(`${this.baseImgUrl}${contentId}${query}`, { signal: controller.signal })
             if (!res.ok) throw new Error(`${res.status}`)
             const bitmap = await downscale(await createImageBitmap(await res.blob()), size)
             if (this.disposed) {

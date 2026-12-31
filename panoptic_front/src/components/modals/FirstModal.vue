@@ -9,13 +9,13 @@ const panoptic = usePanopticStore()
 
 const isLoadingPlugin = ref(false)
 
-const hasPanopticMlPlugin = computed(() => panoptic.plugins.some(p => p.sourcePath && p.sourcePath.includes('panopticml')))
+const hasPanopticMlPlugin = computed(() => panoptic.plugins.some(p => p.location.toLowerCase().includes('panopticml')))
 
 
 async function installPlugin() {
     isLoadingPlugin.value = true
     await nextTick()
-    const plugin: PluginAddPayload = { name: 'PanopticML', source: 'panopticml', type: PluginType.PIP }
+    const plugin: PluginAddPayload = { name: 'PanopticML', kind: PluginType.PIP, location: 'panopticml' }
     await panoptic.addPlugin(plugin)
     isLoadingPlugin.value = false
 }

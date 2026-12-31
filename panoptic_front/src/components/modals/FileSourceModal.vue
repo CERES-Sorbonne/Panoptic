@@ -6,7 +6,8 @@ import PageWindow from '../utils/PageWindow.vue';
 import FileExplorer from './FileExplorer.vue';
 import { useDataStore } from '@/data/stores/dataStore';
 import { usePanopticStore } from '@/data/stores/panopticStore';
-import { projectApi } from '@/data/api/projectApi';
+import { apiRunAction, apiStartAction } from '@/data/api/projectApi';
+import { keysToCamel } from '@/utils/utils';
 import { t } from '@/locales/i18n';
 
 const data = useDataStore()
@@ -58,79 +59,51 @@ async function selectLocalFolder(path: string) {
     close()
 }
 
-// Test IIIF connection — fetch manifest metadata with optional auth
+// The inputs of `iiif.test` and `import.iiif`. Throws when the headers are not JSON.
+function iiifInputs(): Record<string, any> {
+    const inputs: Record<string, any> = { url: iiifUrl.value.trim() }
+    if (iiifAuthType.value !== 'none') {
+        inputs.auth = {
+            type: iiifAuthType.value,
+            token: iiifAuthToken.value,
+            username: iiifAuthUsername.value,
+            password: iiifAuthPassword.value,
+        }
+    }
+    if (iiifCustomHeaders.value.trim()) {
+        try {
+            inputs.headers = JSON.parse(iiifCustomHeaders.value)
+        } catch {
+            throw new Error(t('modals.filesource.error_invalid_headers'))
+        }
+    }
+    return inputs
+}
+
+const errorText = (error: any, otherwise: string) => error?.response?.data?.message || error?.message || t(otherwise)
+
 async function testIiifConnection() {
-    const url = iiifUrl.value.trim()
-    if (!url || iiifTesting.value) return
+    if (!iiifUrl.value.trim() || iiifTesting.value) return
     iiifTesting.value = true
     iiifTestResult.value = null
     try {
-        const config: any = { url }
-
-        // Add auth config if provided
-        if (iiifAuthType.value !== 'none') {
-            config.auth = {
-                type: iiifAuthType.value,
-                token: iiifAuthToken.value,
-                username: iiifAuthUsername.value,
-                password: iiifAuthPassword.value,
-            }
-        }
-
-        // Add custom headers if provided
-        if (iiifCustomHeaders.value.trim()) {
-            try {
-                config.headers = JSON.parse(iiifCustomHeaders.value)
-            } catch {
-                iiifTestResult.value = {
-                    success: false,
-                    error: t('modals.filesource.error_invalid_headers'),
-                }
-                iiifTesting.value = false
-                return
-            }
-        }
-
-        const response = await projectApi.post('/iiif/test', config)
-        iiifTestResult.value = response.data
+        const { result } = await apiRunAction({ function: 'iiif.test', context: { uiInputs: iiifInputs() } })
+        iiifTestResult.value = keysToCamel((result as any).value)
     } catch (error: any) {
-        iiifTestResult.value = {
-            success: false,
-            error: error?.response?.data?.error || error?.message || t('modals.filesource.error_network'),
-        }
+        iiifTestResult.value = { success: false, error: errorText(error, 'modals.filesource.error_network') }
     } finally {
         iiifTesting.value = false
     }
 }
 
-// IIIF import — send the manifest/collection URL with optional auth to the backend.
 async function importIiif() {
-    const url = iiifUrl.value.trim()
-    if (!url || iiifSubmitting.value || !iiifTestResult.value?.success) return
+    if (!iiifUrl.value.trim() || iiifSubmitting.value || !iiifTestResult.value?.success) return
     iiifSubmitting.value = true
     try {
-        const config: any = { url }
-
-        // Add auth config if provided
-        if (iiifAuthType.value !== 'none') {
-            config.auth = {
-                type: iiifAuthType.value,
-                token: iiifAuthToken.value,
-                username: iiifAuthUsername.value,
-                password: iiifAuthPassword.value,
-            }
-        }
-
-        // Add custom headers if provided
-        if (iiifCustomHeaders.value.trim()) {
-            config.headers = JSON.parse(iiifCustomHeaders.value)
-        }
-
-        // Use the config for import
-        await projectApi.post('/import/iiif', config)
+        await apiStartAction('import.iiif', iiifInputs())
         close()
     } catch (error: any) {
-        alert(error?.response?.data?.detail || error?.message || t('modals.filesource.error_import'))
+        alert(errorText(error, 'modals.filesource.error_import'))
     } finally {
         iiifSubmitting.value = false
     }

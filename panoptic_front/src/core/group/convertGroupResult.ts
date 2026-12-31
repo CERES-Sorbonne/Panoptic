@@ -5,20 +5,19 @@ import { buildGroup } from "./builders"
 import { ClusterParam, Group, GroupType } from "./types"
 
 /**
- * The action context of rows of one level: instance rows send
- * instance ids, file rows file ids, subimage rows subimage ids (the backend fills the files
- * and their contents). `rowKind` stays in the front: it tells which store the result ids belong to.
+ * The action context of rows of one kind: instances, contents or subcontents (the backend
+ * finds the contents of the others). `rowKind` stays in the front: it tells which store the result ids belong to.
  */
 export function levelContext(kind: RowKind, ids: number[], base: ActionContext = {}): ActionContext {
-    if (kind === 'file') return { ...base, rowKind: kind, instanceIds: [], fileIds: ids, subimageIds: undefined }
-    if (kind === 'subimage') return { ...base, rowKind: kind, instanceIds: [], fileIds: undefined, subimageIds: ids }
-    return { ...base, rowKind: 'instance', instanceIds: ids, fileIds: undefined, subimageIds: undefined }
+    if (kind === 'content') return { ...base, rowKind: kind, instanceIds: [], contentIds: ids, subcontentIds: undefined }
+    if (kind === 'subcontent') return { ...base, rowKind: kind, instanceIds: [], contentIds: undefined, subcontentIds: ids }
+    return { ...base, rowKind: 'instance', instanceIds: ids, contentIds: undefined, subcontentIds: undefined }
 }
 
 /** The row ids a context was built on, at its level. */
 export function contextIds(ctx: ActionContext): number[] {
     const kind = ctx.rowKind ?? 'instance'
-    return (kind === 'file' ? ctx.fileIds : kind === 'subimage' ? ctx.subimageIds : ctx.instanceIds) ?? []
+    return (kind === 'content' ? ctx.contentIds : kind === 'subcontent' ? ctx.subcontentIds : ctx.instanceIds) ?? []
 }
 
 function _idsToSlots(col: RowStore, ids: number[]): number[] {
@@ -31,17 +30,16 @@ function _idsToSlots(col: RowStore, ids: number[]): number[] {
 }
 
 export function convertClusterGroupResult(groups: GroupResult[], ctx: ActionContext, funcInfo?: { function: string, inputs: ClusterParam[] }) {
-    // Results by content map back to the context's rows of the same content: a subimage row
-    // has its file's content, so the subimages of one file land in the same group.
+    // Results by content map back to the context's rows showing it. A subcontent also answers
+    // to the content it is in, so the parts of one image land in the same group.
     const col = rowSource(ctx.rowKind ?? 'instance').rows
     const contentIndex: ContentToInstances = {}
     for (const id of contextIds(ctx)) {
         const slot = col.slotMap.get(id)
         if (slot === undefined) continue
-        const c = col.contentOf(slot)
-        if (c === null) continue
-        if (!contentIndex[c]) contentIndex[c] = []
-        contentIndex[c].push(id)
+        for (const c of [col.contentOf(slot), col.parentOf(slot)]) {
+            if (c !== null) (contentIndex[c] ??= []).push(id)
+        }
     }
 
     return groups.map((group) => {
@@ -58,7 +56,7 @@ export function convertClusterGroupResult(groups: GroupResult[], ctx: ActionCont
             res.meta.clusterInputs = funcInfo.inputs
         }
         res.name = group.name
-        res.isSha1Group = group.ids ? false : true
+        res.isContentGroup = group.ids ? false : true
         res.score = group.score
         res.scores = convertScoreListToGroupScoreList(group, contentIndex)
         return res
@@ -83,7 +81,7 @@ export function convertSearchGroupResult(groups: GroupResult[], kind: RowKind = 
         const res = buildGroup(0, _idsToSlots(col, ids), GroupType.Cluster)
         res.meta.score = Math.round(group.score?.value)
         res.name = group.name
-        res.isSha1Group = !group.ids
+        res.isContentGroup = !group.ids
         res.score = group.score
         res.scores = convertScoreListToGroupScoreList(group, contentIndex)
         return res

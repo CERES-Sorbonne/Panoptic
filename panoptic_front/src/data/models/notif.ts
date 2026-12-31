@@ -1,5 +1,4 @@
 import { ActionContext, ExecuteActionPayload } from "./plugin"
-import { Property } from "./property"
 
 export enum NotifType {
     DEBUG = 'debug',
@@ -39,25 +38,31 @@ export interface Notif {
     request?: ApiRequestDescription
 }
 
-export enum UploadError {
-    no_key = 'no_key',
-    invalid_type = 'invalid_type'
+/** An uploaded CSV (`POST /uploads`). A column is known by its place in the file. */
+export interface Upload {
+    uploadId: string
+    /** What names a row: its first column. */
+    key: 'id' | 'path' | 'content_id'
+    columns: Record<number, CsvColumn>
+    errors: Record<number, string>
+    /** read-only columns, not imported: place -> name */
+    ignored: Record<number, string>
 }
 
-export interface UploadConfirm {
-    key: string
-    colToProperty: { [key: number]: Property }
-    errors: { [key: number]: UploadError }
-    /** read-only columns (system properties), not imported: column index → name */
-    ignored?: { [key: number]: string }
+/** Where a column goes. A negative id is a new property. */
+export interface CsvColumn {
+    id: number
+    name: string
+    dtype: string
+    mode: string
 }
 
-/** What a key id import changes (verify step) */
+/** What the import would change. */
 export interface ImportPreview {
     updated: number
     created: number
-    /** Images of the new instances after their first (rows repeating a new id) */
-    attached?: number
+    /** Images added to the new instances after their first (rows repeating a new id) */
+    attached: number
     written: number
     cleared: number
     failed: number
@@ -65,7 +70,7 @@ export interface ImportPreview {
     conflicts: [number, string][]
 }
 
-export interface ImportVerify {
+export interface ImportCheck {
     /** [row, key, reason] */
     missingRows: [number, string, string][]
     preview?: ImportPreview

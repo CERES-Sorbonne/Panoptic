@@ -9,7 +9,7 @@ import { GroupManager } from '@/core/GroupManager'
 import { GroupType, Group } from '@/core/group/types'
 import { buildGroup, buildRoot } from '@/core/group/builders'
 import { PropertyType } from '@/data/models'
-import { columnStub, setSlots, setColumn, setSha1s } from './stubs/columnStore'
+import { columnStub, setSlots, setColumn, setHashes } from './stubs/columnStore'
 import { resetData, setProperty } from './stubs/dataStore'
 import { resetAction } from './stubs/actionStore'
 import { resetConsole, invariantBreaches } from './console'
@@ -48,11 +48,11 @@ export async function ungrouped(n: number, present?: number[]): Promise<GroupMan
 /**
  * A hand-built property tree — root over 12 slots, split into three 4-slot buckets A/B/C —
  * for the structural tests that are about the cluster layer rather than about bucketing.
- * `sha1s` seeds the slot table so sha1Mode has duplicates to pile.
+ * `hashes` seeds the slot table so stacked has duplicates to pile.
  */
-export function handTree(sha1s: (string | null)[] = DEFAULT_SHA1S) {
+export function handTree(hashes: (string | null)[] = DEFAULT_SHA1S) {
     reset()
-    setSha1s(sha1s)
+    setHashes(hashes)
     const m = new GroupManager()
     const root = buildRoot([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11])
     m.result.root = root

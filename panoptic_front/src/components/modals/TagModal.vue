@@ -123,8 +123,8 @@ async function addChild(tag: Tag) {
     if (parentSet.size === new Set(tag.parents).size) return
     const update = deepCopy(tag)
     update.parents = Array.from(parentSet)
-    const commit = { tags: [update] }
-    await data.sendCommit(commit)
+    const change = { tags: [update] }
+    await data.commit(change)
 }
 
 async function addParent(tag: Tag) {
@@ -134,8 +134,8 @@ async function addParent(tag: Tag) {
         .map(deepCopy)
     if (!toUpdate.length) return
     toUpdate.forEach(t => t.parents.push(tag.id))
-    const commit = { tags: toUpdate }
-    await data.sendCommit(commit)
+    const change = { tags: toUpdate }
+    await data.commit(change)
 
 }
 
@@ -151,8 +151,8 @@ async function deleteTag(t: Tag) {
 async function removeTagParent(tag: Tag) {
     const toUpdate = selectedTags.value.filter(t => t.parents.find(p => p == tag.id)).map(deepCopy)
     toUpdate.forEach(t => { t.parents = t.parents.filter(p => p != tag.id) })
-    const commit = { tags: toUpdate }
-    await data.sendCommit(commit)
+    const change = { tags: toUpdate }
+    await data.commit(change)
 }
 
 async function removeTagChild(tag: Tag) {
@@ -160,8 +160,8 @@ async function removeTagChild(tag: Tag) {
     selectedTags.value.forEach(t => parentSet.add(t.id))
     const update = deepCopy(tag)
     update.parents = tag.parents.filter(p => !parentSet.has(p))
-    const commit = { tags: [update] }
-    await data.sendCommit(commit)
+    const change = { tags: [update] }
+    await data.commit(change)
 }
 
 
@@ -194,14 +194,14 @@ async function createTagParent(name: string) {
     const newTag = buildTag(-1, propId.value, name)
     const update = selectedTags.value.map(deepCopy)
     update.forEach(t => { t.parents.push(newTag.id) })
-    const commit = { tags: [newTag, ...update] }
-    await data.sendCommit(commit)
+    const change = { tags: [newTag, ...update] }
+    await data.commit(change)
 }
 
 async function createTagChildren(name: string) {
     const newTag = buildTag(-1, propId.value, name, selectedTagIds.value)
-    const commit = { tags: [newTag] }
-    await data.sendCommit(commit)
+    const change = { tags: [newTag] }
+    await data.commit(change)
 }
 
 function onDragEnd() {

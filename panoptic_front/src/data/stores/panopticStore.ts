@@ -8,7 +8,6 @@ import {
     apiCreateUser,
     apiDelPlugin,
     apiDeleteProject,
-    apiConvertProject,
     apiDeleteUser,
     apiDisconnectUser,
     apiGetPlugins,
@@ -19,15 +18,11 @@ import {
     apiUpdatePlugin,
     apiGetPackagesInfo,
     apiUpdateProject,
-    apiGetLegacyProjects,
-    apiMigrateLegacyProject,
-    apiDismissLegacy,
-    apiGetLegacyReport,
-    SERVER_PREFIX
+    apiLoadProject
 } from "../api/panopticApi"
 import router from "@/router"
 import { useProjectStore } from "./projectStore"
-import { ConnectionState, LegacyMigrationRun, LegacyScan, ModalId, Notif, NotifType, PluginAddPayload, PluginKey, PluginType, ProjectRef, User } from "../models"
+import { ConnectionState, ModalId, Notif, NotifType, PluginAddPayload, PluginKey, ProjectRef, User } from "../models"
 import { i18n } from "@/locales/i18n"
 import { useModalStore } from "./modalStore"
 import { useSocketStore } from "./socketStore"
@@ -38,12 +33,6 @@ const LAST_USER_KEY = 'panoptic_last_user_id'
 const DEFAULT_USER_ID = 'default'
 
 let idCounter = 0
-
-export interface Project {
-    path: string
-    name: string
-}
-
 
 export const usePanopticStore = defineStore('panopticStore', () => {
     const project = useProjectStore()
@@ -56,12 +45,7 @@ export const usePanopticStore = defineStore('panopticStore', () => {
     const connectionState = ref<ConnectionState>()
     const projectsLoaded = ref(false)
 
-    // Migration des anciens projets (0.x)
-    const legacyScan = ref<LegacyScan>()
-    const legacyScanLoaded = ref(false)
-    const legacyMigration = ref<LegacyMigrationRun>()
-    // L'intro (legacy ou first) ne s'affiche qu'une fois par session: HomeView est
-    // démonté/remonté à chaque fermeture de projet, donc le drapeau vit dans le store.
+    // The intro shows once per session: HomeView is mounted again each time a project closes.
     const introShown = ref(false)
 
     // TODO: remove openModalId/modalData — use modalStore directly
@@ -76,24 +60,13 @@ export const usePanopticStore = defineStore('panopticStore', () => {
     const isUserValid = computed(() => isConnected.value)
     const isProjectLoaded = computed(() => isConnected.value && !!connectionState.value.connectedProject)
 
-    // Anciens projets encore proposables: lisibles, non migrés, non ignorés
-    const legacyProjects = computed(() => legacyScan.value?.projects ?? [])
-    const migratableLegacyProjects = computed(() => legacyProjects.value.filter(p => p.exists && p.shape && !p.migratedTo))
-    const hasLegacyProjects = computed(() => !legacyScan.value?.skipped && legacyProjects.value.length > 0)
-    const isMigrationRunning = computed(() => {
-        const status = legacyMigration.value?.status
-        return status == 'pending' || status == 'running'
-    })
-
     function init() {
-        console.log('[panopticStore] Initializing socket connection')
         const socket = useSocketStore()
         socket.init()
-        fetchLegacyProjects()
     }
 
     // ---------------------------------------------------------------
-    // Data fetches — called on socket trigger or after mutations
+    // Data fetches — called when connected, when told of a change and after mutations
     // ---------------------------------------------------------------
 
     async function fetchProjects() {
@@ -103,7 +76,6 @@ export const usePanopticStore = defineStore('panopticStore', () => {
 
     async function fetchPlugins() {
         plugins.value = await apiGetPlugins()
-        console.log(plugins.value)
     }
 
     async function fetchUsers() {
@@ -145,49 +117,6 @@ export const usePanopticStore = defineStore('panopticStore', () => {
         }
     }
 
-    // ---------------------------------------------------------------
-    // Migration des anciens projets (0.x)
-    // ---------------------------------------------------------------
-
-    async function fetchLegacyProjects(rescan = false) {
-        try {
-            legacyScan.value = await apiGetLegacyProjects(rescan)
-        } catch {
-            // backend sans support migration: on n'affiche simplement rien
-        } finally {
-            legacyScanLoaded.value = true
-        }
-    }
-
-    // Poussé par le socket (scan de démarrage et fin de migration)
-    function importLegacyScan(scan: LegacyScan) {
-        legacyScan.value = scan
-        legacyScanLoaded.value = true
-    }
-
-    // Poussé par le socket à chaque étape du pipeline
-    function importLegacyMigration(run: LegacyMigrationRun) {
-        legacyMigration.value = run
-    }
-
-    async function migrateLegacyProject(legacyPath: string, destPath: string, name?: string, load?: boolean) {
-        const run = await apiMigrateLegacyProject(legacyPath, destPath, name, load)
-        legacyMigration.value = run
-        return run
-    }
-
-    async function dismissLegacy(path?: string) {
-        legacyScan.value = await apiDismissLegacy(path)
-    }
-
-    async function getLegacyReport(runId: string) {
-        return apiGetLegacyReport(runId)
-    }
-
-    function getLegacyReportUrl(runId: string) {
-        return SERVER_PREFIX + '/legacy/report/' + runId
-    }
-
     async function fetchVersion() {
         const res = await apiGetVersion()
         if (res?.version) version.value = res.version
@@ -198,7 +127,6 @@ export const usePanopticStore = defineStore('panopticStore', () => {
     // ---------------------------------------------------------------
 
     function updateConnectionState(state: ConnectionState | undefined) {
-        console.log('[panopticStore] updateConnectionState called with:', state)
         const projectLoad = useProjectLoadStore()
         const projectId = state?.connectedProject ?? state?.loadingProject
         if (state && !projectId && projectLoad.active && projectLoad.awaitingServer) {
@@ -213,7 +141,7 @@ export const usePanopticStore = defineStore('panopticStore', () => {
             projectLoad.serverAcknowledged(projectId)
             // opened by the backend on its own (last project of the user): show its loading too
             if (!state.connectedProject && projectLoad.projectId !== projectId) {
-                projectLoad.begin(projectId, projects.value.find(p => String(p.id) === projectId)?.name)
+                projectLoad.begin(projectId, projects.value.find(p => p.id === projectId)?.name)
             }
             router.push('/view')
         } else if (state && projectLoad.error) {
@@ -229,17 +157,17 @@ export const usePanopticStore = defineStore('panopticStore', () => {
     // ---------------------------------------------------------------
 
     // Switches to the project view at once; the backend's steps fill its loading screen
-    function loadProject(projectId: string | number) {
-        const id = String(projectId)
+    function loadProject(id: string) {
         project.clear()
-        useProjectLoadStore().begin(id, projects.value.find(p => String(p.id) === id)?.name, true)
+        const progress = useProjectLoadStore()
+        progress.begin(id, projects.value.find(p => p.id === id)?.name, true)
         router.push('/view')
-        useSocketStore().emit('load_project', { id })
+        apiLoadProject(id).catch(e => progress.fail(e?.response?.data?.message || String(e)))
     }
 
     // Back to the home page at once (also from the loading screen); the backend closes the
     // project in the background and the home page shows its progress
-    function closeProject(projectId: string | number) {
+    function closeProject(projectId: string) {
         notifs.value = []
         project.clear()
         useProjectLoadStore().reset()
@@ -250,34 +178,22 @@ export const usePanopticStore = defineStore('panopticStore', () => {
         apiCloseProject(projectId).catch(() => { /* the api interceptor already notified */ })
     }
 
-    async function deleteProject(projectId: string | number) {
+    async function deleteProject(projectId: string) {
         const deleteFiles: boolean = window.confirm("Would you also like to delete the associated files?")
         await apiDeleteProject(projectId, deleteFiles)
         await fetchProjects()
     }
 
-    async function createProject(path: string, name: string) {
-        path = path.endsWith('\\') ? path : path + '/'
-        const projectPath = path + name
-        await apiCreateProject(projectPath, name)
+    /** Create a project in a new folder of `parent`, named after it, and open it. */
+    async function createProject(parent: string, name: string) {
+        const separator = parent.includes('\\') ? '\\' : '/'
+        const folder = parent.endsWith(separator) ? parent + name : parent + separator + name
+        await apiCreateProject(name, folder)
     }
 
-    // ids des projets en cours de conversion vers le format actuel
-    const convertingProjects = ref<(string | number)[]>([])
-
-    async function convertProject(projectId: string | number) {
-        if (convertingProjects.value.includes(projectId)) return
-        convertingProjects.value = [...convertingProjects.value, projectId]
-        try {
-            await apiConvertProject(projectId)
-            await fetchProjects()
-        } finally {
-            convertingProjects.value = convertingProjects.value.filter(id => id !== projectId)
-        }
-    }
-
-    async function importProject(path: string) {
-        await apiImportProject(path)
+    async function importProject(folder: string) {
+        if (await apiImportProject(folder)) return
+        if (confirm(i18n.global.t('modals.project.moved', { folder }))) await apiImportProject(folder, true)
     }
 
     async function updateProject(proj: ProjectRef) {
@@ -372,8 +288,12 @@ export const usePanopticStore = defineStore('panopticStore', () => {
     // Connection helpers (called by socketStore)
     // ---------------------------------------------------------------
 
+    /** The backend answers, for the first time or again: changes told meanwhile were missed. */
     function setConnect() {
         failedConnected.value = false
+        fetchProjects()
+        fetchPlugins()
+        fetchUsers()
     }
 
     function setFailedConnect() {
@@ -390,15 +310,11 @@ export const usePanopticStore = defineStore('panopticStore', () => {
         modalData, hideModal, showModal, openModalId, isUserValid,
         isProjectLoaded,
         loadProject, closeProject, deleteProject, createProject, importProject, updateProject,
-        convertingProjects, convertProject,
         fetchProjects, fetchPlugins, fetchUsers, createUser, deleteUser, connectUser, disconnectUser, tryReconnectUser,
         addPlugin, delPlugin, updatePlugin,
         notifs, clearNotif, notify, delNotif,
         getPackagesInfo,
-        legacyScan, legacyScanLoaded, legacyMigration, legacyProjects, migratableLegacyProjects, introShown,
-        hasLegacyProjects, isMigrationRunning,
-        fetchLegacyProjects, importLegacyScan, importLegacyMigration, migrateLegacyProject,
-        dismissLegacy, getLegacyReport, getLegacyReportUrl,
+        introShown,
         updateConnectionState, setConnect, setFailedConnect
     }
 })

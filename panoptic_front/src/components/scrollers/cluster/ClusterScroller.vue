@@ -192,7 +192,7 @@ type ClusterEntry = { group: Group, slot: number }
 // Collect the cards to show, following the tree view's open/close semantics rather than the
 // old leaves-only rule: an OPEN group with children is replaced by those children (so
 // sub-dividing turns one card into several), while a CLOSED one stands in for its whole
-// subtree as a single card that can be re-opened from its + button. sha1 piling is a leaf
+// subtree as a single card that can be re-opened from its + button. image piling is a leaf
 // overlay (pileIndex), not children, so a piled leaf still surfaces as one card here.
 // A closed pile that has been sub-clustered holds no slots of its own, so its representative
 // image is read from its leaves; only a group that shows no image at all is skipped.

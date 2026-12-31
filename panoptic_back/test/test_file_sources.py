@@ -13,23 +13,16 @@ import pytest
 from panoptic.core.actions.job import CANCELLED, DONE, FAILED, job_status
 from panoptic.core.file_source import iiif_reader
 from panoptic.core.file_source.base import ScanError
-from panoptic.core.file_source.iiif_config import IIIFAuth, IIIFSourceConfig, masked_metadata
+from panoptic.core.file_source.iiif_config import IIIFAuth, IIIFSourceConfig
 from panoptic.core.file_source.iiif_reader import IIIFFileSourceReader, IIIFHttp
 from panoptic.core.file_source.local_reader import LocalFileSourceReader
 from panoptic.core.project.project import Project
 from panoptic.core.task.import_source_task import ImportSourceTask
 from panoptic.core.task.task import Task, TaskCancelled
+from panoptic.panoptic_databases.project.reader import Reader as ProjectReader
 from route_client import ProjectClient
 
 PICTURES = sorted((Path(__file__).parent / 'data' / 'images').rglob('number_*.png'))
-
-
-@pytest.fixture
-def project(tmp_path):
-    p = Project(tmp_path / 'proj')
-    p.start()
-    yield p
-    p.close()
 
 
 @pytest.fixture
@@ -117,19 +110,41 @@ def ended(task):
     return job_status(task)
 
 
+def import_folder(project, root) -> Task:
+    return project.task_manager.add_task(project.import_task(LocalFileSourceReader(project, str(root))))
+
+
+def import_iiif(project, url, config=None) -> Task:
+    config = config if isinstance(config, IIIFSourceConfig) else IIIFSourceConfig.from_dict(config)
+    return project.task_manager.add_task(project.import_task(IIIFFileSourceReader(project, url, config)))
+
+
 def resync(project, source_id):
-    task, = project.resync_file_source(source_id)
+    task = project.task_manager.add_task(project.import_task(project.source_reader(source_id)))
     return task, ended(task)
 
 
-def source(project, dtype='iiif'):
-    return next(s for s in project.get_file_sources() if s.dtype == dtype and s.root_url)
+def source(project, dtype='iiif') -> int:
+    with project.data.reader() as r:
+        return next(i for i, s in r.file_sources().items() if s['dtype'] == dtype)
+
+
+def access(project, dtype='iiif') -> IIIFSourceConfig:
+    with project.conns.project() as conn:
+        kept = ProjectReader(conn).source_access(source(project))
+        return IIIFSourceConfig.from_access(kept, kept.host)
+
+
+def last_scan(project, dtype='local') -> dict:
+    return project.interface.source_status(source(project, dtype))['last_scan']
 
 
 def statuses(project) -> dict[str, int]:
     """File name → 0 present, 1 missing."""
-    with project._data_reader() as r:
-        return {n.rsplit('/', 1)[-1]: s for n, s in r.conn.execute("SELECT name, status FROM files")}
+    with project.data.reader() as r:
+        files, sources = r.files(), list(r.file_sources())
+    missing = {f for s in sources for f in project.interface.source_status(s)['missing']}
+    return {f['name'].rsplit('/', 1)[-1]: int(f['id'] in missing) for f in files}
 
 
 def pictures(root: Path, layout: dict[str, list[int]]) -> Path:
@@ -142,49 +157,45 @@ def pictures(root: Path, layout: dict[str, list[int]]) -> Path:
 
 # --- a source that cannot be read ----------------------------------------------------------------
 
-def test_resync_of_a_missing_folder_fails_and_marks_missing(project, tmp_path):
+def test_resync_of_a_missing_folder_fails(project, tmp_path):
     root = pictures(tmp_path / 'imgs', {'.': [0], 'sub': [1]})
-    assert ended(project.import_folder(str(root))) == DONE
-    before = source(project, 'local').sync_status
+    assert ended(import_folder(project, root)) == DONE
     shutil.move(root, tmp_path / 'unplugged')
 
-    task, status = resync(project, source(project, 'local').id)
+    task, status = resync(project, source(project, 'local'))
     assert status == FAILED and str(root) in task.job.error.message
     assert task.state.detail == task.job.error.message
-    assert statuses(project) == {'0.png': 1, '1.png': 1}
-    sync = source(project, 'local').sync_status
-    assert sync['status'] == 'failed' and sync['removed_count'] == 2 and str(root) in sync['error']
-    assert sync['last_synced_at'] == before['last_synced_at']
+    assert statuses(project) == {'0.png': 0, '1.png': 0}   # it says nothing of the files
+    assert str(root) in last_scan(project)['error'] and last_scan(project)['result'] is None
 
     shutil.move(tmp_path / 'unplugged', root)
-    _, status = resync(project, source(project, 'local').id)
+    _, status = resync(project, source(project, 'local'))
     assert status == DONE and statuses(project) == {'0.png': 0, '1.png': 0}
-    sync = source(project, 'local').sync_status
-    assert sync['status'] == 'success' and 'error' not in sync
+    assert last_scan(project)['error'] is None and last_scan(project)['result']['missing'] == 0
 
 
 def test_import_of_an_unknown_folder_fails_and_makes_nothing(project, tmp_path):
-    n = len(project.get_file_sources())
-    task = project.import_folder(str(tmp_path / 'nowhere'))
+    task = import_folder(project, tmp_path / 'nowhere')
     assert ended(task) == FAILED
-    assert len(project.get_file_sources()) == n and not project.get_folders()
+    with project.data.reader() as r:
+        assert not r.file_sources() and not r.folders()
 
 
 @pytest.mark.skipif(os.name == 'nt' or os.geteuid() == 0, reason='needs folder permissions')
 def test_unreadable_folders_are_not_missing(project, tmp_path):
     root = pictures(tmp_path / 'imgs', {'open': [0, 1], 'shut': [2], 'shut/deep': [3]})
-    assert ended(project.import_folder(str(root))) == DONE
+    assert ended(import_folder(project, root)) == DONE
     (root / 'open' / '1.png').unlink()
     os.chmod(root / 'shut', 0)
     try:
-        task, status = resync(project, source(project, 'local').id)
+        task, status = resync(project, source(project, 'local'))
         assert status == DONE and '1 folders could not be read' in task.state.detail
         assert statuses(project) == {'0.png': 0, '1.png': 1, '2.png': 0, '3.png': 0}
-        sync = source(project, 'local').sync_status
-        assert (sync['status'], sync['unread_count'], sync['removed_count']) == ('partial', 1, 1)
+        result = last_scan(project)['result']
+        assert (result['unread_folders'], result['missing']) == (1, 1)
 
         os.chmod(root, 0)   # the root itself
-        task, status = resync(project, source(project, 'local').id)
+        task, status = resync(project, source(project, 'local'))
         assert status == FAILED and statuses(project)['0.png'] == 0
     finally:
         os.chmod(root, 0o755)
@@ -193,23 +204,21 @@ def test_unreadable_folders_are_not_missing(project, tmp_path):
 
 def test_iiif_host_down_marks_nothing_missing(project, host):
     host.manifest('m', [0, 1])
-    assert ended(project.import_iiif_with_config(f'{host.url}/m', fast())) == DONE
+    assert ended(import_iiif(project, f'{host.url}/m', fast())) == DONE
     assert statuses(project) == {'0.png': 0, '1.png': 0}
     host.stop()
-    task, status = resync(project, source(project).id)
+    task, status = resync(project, source(project))
     assert status == FAILED and f'{host.url}/m' in task.job.error.message
     assert statuses(project) == {'0.png': 0, '1.png': 0}
-    s = source(project)
-    assert s.sync_status['status'] == 'failed' and s.sync_status['file_count'] == 2
-    assert s.metadata['import_history']['last_import_status'] == 'failed'
+    assert last_scan(project, 'iiif')['error']
 
 
 @pytest.mark.parametrize('answer', [{'error': 'maintenance'}, ['not', 'a', 'manifest']])
 def test_iiif_answer_that_is_no_manifest(project, host, answer):
     host.manifest('m', [0])
-    assert ended(project.import_iiif_with_config(f'{host.url}/m', fast())) == DONE
+    assert ended(import_iiif(project, f'{host.url}/m', fast())) == DONE
     host.docs['/m'] = answer
-    task, status = resync(project, source(project).id)
+    task, status = resync(project, source(project))
     assert status == FAILED and 'not a IIIF' in task.job.error.message
     assert statuses(project) == {'0.png': 0}
 
@@ -222,42 +231,49 @@ def test_iiif_unreadable_manifest_is_not_missing(project, host, label):
             host.manifest('c', [3], label='b' if label == 'b' else 'c')]
     refs[1]['label'] = {'en': [label]}
     url = host.collection('col', refs)
-    assert ended(project.import_iiif_with_config(url, fast())) == DONE
-    folders = {f.id for f in project.get_folders()}
+    assert ended(import_iiif(project, url, fast())) == DONE
+
+    def folders():
+        with project.data.reader() as r:
+            return set(r.folders())
+    before = folders()
 
     host.fail['/b'] = 500
     host.docs['/a']['items'].pop()   # 1.png left the manifest
-    task, status = resync(project, source(project).id)
+    task, status = resync(project, source(project))
     assert status == DONE and '1 folders could not be read' in task.state.detail
     if label == 'b':   # the label says which folder it is: nothing is made twice
-        assert {f.id for f in project.get_folders()} == folders
+        assert folders() == before
     assert statuses(project) == {'0.png': 0, '1.png': 1, '2.png': 0, '3.png': 0}
-    assert source(project).sync_status['status'] == 'partial'
+    assert last_scan(project, 'iiif')['result']['unread_folders'] == 1
 
 
 def test_stopping_a_scan_changes_nothing(project, tmp_path, host, monkeypatch):
     root = pictures(tmp_path / 'imgs', {'.': [0], 'sub': [1]})
-    assert ended(project.import_folder(str(root))) == DONE
+    assert ended(import_folder(project, root)) == DONE
     url = host.collection('col', [host.manifest('m', [2])])
-    assert ended(project.import_iiif_with_config(url, fast())) == DONE
-    known = (len(project.get_commits()), statuses(project))
+    assert ended(import_iiif(project, url, fast())) == DONE
+    def commits():
+        with project.data.reader() as r:
+            return len(r.commits())
+    known = (commits(), statuses(project))
 
     for reader in (LocalFileSourceReader(project, str(root)), IIIFFileSourceReader(project, url, fast())):
-        task = ImportSourceTask(project, reader, 'import')
+        task = ImportSourceTask(project, reader)
         task.stop()
         with pytest.raises(TaskCancelled):
             task.start()
-    assert (len(project.get_commits()), statuses(project)) == known
+    assert (commits(), statuses(project)) == known
 
     # through the queue, while the host makes it wait
     host.fail['/col'] = 503
     monkeypatch.setattr(iiif_reader, 'INIT_BACKOFF', 30)
-    task, = project.resync_file_source(source(project).id)
+    task = project.task_manager.add_task(project.import_task(project.source_reader(source(project))))
     while not task.state.running:
         time.sleep(0.01)
     time.sleep(0.2)
     t0 = time.monotonic()
-    project.stop_task(task.id)
+    project.task_manager.stop_task(task.id)
     assert ended(task) == CANCELLED and time.monotonic() - t0 < 5
     assert statuses(project) == known[1]
 
@@ -269,30 +285,30 @@ def test_iiif_reimport_uses_and_stores_new_credentials(project, host, tmp_path):
     url = f'{host.url}/m'
     host.token = 'old-token'
     auth = lambda token: {'auth': {'type': 'bearer', 'token': token}}
-    assert ended(project.import_iiif_with_config(url, {**auth('old-token'), 'rate_limit_ms': 1})) == DONE
+    assert ended(import_iiif(project, url, {**auth('old-token'), 'rate_limit_ms': 1})) == DONE
 
     host.token = 'new-token'
-    assert resync(project, source(project).id)[1] == FAILED
-    task = project.import_iiif_with_config(url, auth('wrong'))
+    assert resync(project, source(project))[1] == FAILED
+    task = import_iiif(project, url, auth('wrong'))
     assert ended(task) == FAILED and '401' in task.job.error.message
-    assert source(project).metadata['auth']['token'] == 'old-token'   # a refused one is not kept
+    assert access(project).auth.token == 'old-token'   # a refused one is not kept
 
-    assert ended(project.import_iiif_with_config(url, auth('new-token'))) == DONE
-    assert source(project).metadata['auth']['token'] == 'new-token'
-    assert source(project).metadata['rate_limit_ms'] == 1             # not given: kept
-    assert ended(project.import_iiif_with_config(url)) == DONE        # nothing given: the stored ones
+    assert ended(import_iiif(project, url, auth('new-token'))) == DONE
+    assert access(project).auth.token == 'new-token'
+    assert access(project).rate_limit_ms == 1             # not given: kept
+    assert ended(import_iiif(project, url)) == DONE        # nothing given: the stored ones
     assert statuses(project) == {'0.png': 0}
 
     project.close()
     again = Project(project.folder)
     again.start()
     try:
-        assert resync(again, source(again).id)[1] == DONE
+        assert resync(again, source(again))[1] == DONE
         ref = f'{host.url}/m/0.png'
-        assert again.get_file_source_reader(source(again).id).fetch_bytes(ref) == PICTURES[0].read_bytes()
+        assert again.source_reader(source(again)).fetch_bytes(ref) == PICTURES[0].read_bytes()
         host.token = None
-        assert ended(again.import_iiif_with_config(url, {'auth': {'type': 'none'}})) == DONE
-        assert source(again).metadata['auth']['token'] is None
+        assert ended(import_iiif(again, url, {'auth': {'type': 'none'}})) == DONE
+        assert access(again).auth.token is None
     finally:
         again.close()
 
@@ -305,15 +321,13 @@ def test_answers_never_give_the_credentials(project, client, host):
     assert probe['success'] and probe['itemCount'] == 1
     run = {'action': 'import.iiif', 'context': {'ui_inputs': body}, 'wait_ms': 30_000}
     answers = [client.post('/jobs', json=run) for _ in range(2)]
-    answers += [client.get(url) for url in ('/jobs', '/state', '/delta?since=0')]
+    answers += [client.get(url) for url in ('/jobs', '/state', '/delta?since=0', f'/sources/{source(project)}')]
     for r in answers:
         assert r.status_code == 200 and 's3cret' not in r.text and 'k3y' not in r.text
-    shown = next(s for s in client.ok('GET', '/state')['file_sources'] if s['dtype'] == 'iiif')['metadata']
-    assert shown['auth'] == {'type': 'basic', 'token': None, 'username': 'me', 'password': '***'}
-    assert shown['headers'] == {'X-Key': '***'}
-    stored = source(project).metadata
-    assert stored['auth']['password'] == 's3cret' and stored['headers'] == {'X-Key': 'k3y'}
-    assert masked_metadata({'proxy_url': 'http://u:p@proxy:3128/'}) == {'proxy_url': 'http://***@proxy:3128/'}
+    shown = client.ok('GET', f'/sources/{source(project)}')['access']
+    assert (shown['auth'], shown['username'], shown['headers']) == ('basic', 'me', ['X-Key'])
+    stored = access(project)
+    assert stored.auth.password == 's3cret' and stored.headers == {'X-Key': 'k3y'}
 
 
 @pytest.mark.parametrize('root, url, extra, trusted', [
@@ -410,12 +424,10 @@ def test_corrupt_local_image_is_failed_and_kept(project, tmp_path):
     (root / 'text.png').write_bytes(b'not an image')
     raw = PICTURES[2].read_bytes()
     (root / 'cut.png').write_bytes(raw[:len(raw) // 2])
-    task = project.import_folder(str(root))
+    task = import_folder(project, root)
     assert ended(task) == DONE
     assert (task.state.done, task.state.failed) == (4, 2)
     assert '2 unreadable images' in task.state.detail and 'text.png' in task.state.detail
-    sync = source(project, 'local').sync_status
-    assert (sync['status'], sync['imported_count'], sync['failed_count']) == ('partial', 2, 2)
     assert set(statuses(project)) == {'0.png', '1.png', 'text.png', 'cut.png'}
 
 
@@ -423,11 +435,11 @@ def test_iiif_error_page_is_not_an_image(project, host):
     """An answer that is no image is not kept: the next resync asks again."""
     host.manifest('m', [0, 1])
     good, host.images['/m/1.png'] = host.images['/m/1.png'], b'<html>quota exceeded</html>'
-    task = project.import_iiif_with_config(f'{host.url}/m', fast())
+    task = import_iiif(project, f'{host.url}/m', fast())
     assert ended(task) == DONE and task.state.failed == 1
     assert statuses(project) == {'0.png': 0}
     host.images['/m/1.png'] = good
-    assert resync(project, source(project).id)[1] == DONE
+    assert resync(project, source(project))[1] == DONE
     assert statuses(project) == {'0.png': 0, '1.png': 0}
 
 
@@ -435,8 +447,8 @@ def test_iiif_error_page_is_not_an_image(project, host):
 
 def test_one_resync_of_a_source_at_a_time(project, client, tmp_path):
     root = pictures(tmp_path / 'imgs', {'.': [0]})
-    assert ended(project.import_folder(str(root))) == DONE
-    sid = source(project, 'local').id
+    assert ended(import_folder(project, root)) == DONE
+    sid = source(project, 'local')
     gate = threading.Event()
 
     def resync_job(source_id):
@@ -446,7 +458,7 @@ def test_one_resync_of_a_source_at_a_time(project, client, tmp_path):
         def start(self):
             gate.wait(30)
 
-    project.add_task(Hold())
+    project.task_manager.add_task(Hold())
     try:
         for _ in range(3):
             assert resync_job(sid).status_code == 200

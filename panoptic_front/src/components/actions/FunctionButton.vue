@@ -1,17 +1,14 @@
 <script setup lang="ts">
 import { ref } from 'vue';
-import { ActionContext, ExecuteActionPayload } from '@/data/models';
+import { ActionContext } from '@/data/models';
 import { useProjectStore } from '@/data/stores/projectStore';
-import { usePanopticStore } from '@/data/stores/panopticStore';
 
 const project = useProjectStore()
-const panoptic = usePanopticStore()
 
 const props = defineProps<{
     fnc: string
     context: ActionContext
 }>()
-const emits = defineEmits(['instances', 'groups'])
 
 const loading = ref(false)
 
@@ -19,19 +16,7 @@ async function call() {
     if (loading.value) return
 
     loading.value = true
-    try {
-        const req: ExecuteActionPayload = { function: props.fnc, context: props.context }
-        const res = await project.call(req)
-
-        if (res.groups) {
-            emits('groups', res.groups)
-        }
-        if (res.instances) {
-            emits('instances', res.instances)
-        }
-    } catch (e) {
-
-    }
+    await project.call({ function: props.fnc, context: props.context })
     loading.value = false
 }
 </script>

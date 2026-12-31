@@ -209,8 +209,8 @@ export class TabManager {
         return this.state.visibleProperties[propId]
     }
 
-    getSha1Mode() {
-        return this.collection.sha1Mode
+    getStacked() {
+        return this.collection.stacked
     }
 
     getVisibleProperties() {
@@ -221,8 +221,8 @@ export class TabManager {
             .sort((a, b) => (order[a.id] ?? 0) - (order[b.id] ?? 0))
     }
 
-    getVisibleSha1Properties() {
-        return this.getVisibleProperties().filter(p => p.mode == PropertyMode.sha1)
+    getVisibleContentProperties() {
+        return this.getVisibleProperties().filter(p => p.mode == PropertyMode.content)
     }
 
     setViewType(viewIndex: number, type: ViewType) {

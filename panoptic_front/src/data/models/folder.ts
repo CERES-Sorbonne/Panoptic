@@ -1,19 +1,15 @@
-export interface FileSourceSyncStatus {
-    lastSyncedAt: string
-    status: 'success' | 'partial'
-    folderCount: number
-    fileCount: number
-    importedCount: number
-    failedCount: number
-}
-
 export interface FileSource {
     id: number
     dtype: string
     name: string | null
     rootUrl: string | null
-    metadata: Record<string, any> | null
-    syncStatus: FileSourceSyncStatus | null
+}
+
+/** The state of a source: `GET /sources/{id}`. */
+export interface FileSourceStatus {
+    missing: number[]
+    lastScan: { finishedAt: number | null, error: string | null } | null
+    [key: string]: any
 }
 
 export interface FileSourceIndex {
@@ -41,7 +37,7 @@ export interface Folder {
     name: string
     path: string
     parent: number
-    sourceId?: number // file source this root folder belongs to (camelCased from source_id)
+    sourceId?: number // file source this folder belongs to
     children: Array<Folder>
     show?: boolean // frontend variable to know if exanded in view or not
     selected?: boolean // frontend variable for smart folder filter

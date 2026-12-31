@@ -7,7 +7,7 @@ action. An action declares its result as its return annotation:
 
 An action that cannot do its work raises `ActionError`, shown to the user as an error.
 
-`level` says what the ids of a result are: 'file' (content ids), 'instance' or 'subimage' ids.
+`level` says what the ids of a result are: 'content', 'instance' or 'subcontent'.
 """
 from __future__ import annotations
 
@@ -15,14 +15,9 @@ import inspect
 import types
 import typing
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Callable
-
-import msgspec
+from typing import Any, Callable
 
 from panoptic.models.action_models import ActionResult, Group, Notif, NotifType, ScoreList
-
-if TYPE_CHECKING:
-    from panoptic.core.project.project import Project
 
 
 class ActionError(Exception):
@@ -43,10 +38,10 @@ class Result:
 
 @dataclass
 class Clusters(Result):
-    """Groups of images. A group holds `content_ids` at the file level, `ids` at the others."""
+    """Groups of images. A group holds `content_ids` at the content level, `ids` at the others."""
     kind: typing.ClassVar[str] = 'clusters'
     groups: list[Group]
-    level: str = 'file'
+    level: str = 'content'
 
 
 @dataclass
@@ -55,7 +50,7 @@ class Ranking(Result):
     kind: typing.ClassVar[str] = 'ranking'
     ids: list[int]
     scores: ScoreList | None = None
-    level: str = 'file'
+    level: str = 'content'
     name: str | None = None
 
 
@@ -163,27 +158,24 @@ def declared_results(fn: Callable, hooks: list[str] | None) -> list[str]:
 # ActionResult -> typed result
 # ---------------------------------------------------------------------------
 
-def typed_result(project: Project, returned: Any, hooks: list[str]) -> tuple[Result, list[Notif]]:
+def typed_result(returned: Any, hooks: list[str]) -> tuple[Result, list[Notif]]:
     """The typed result of what an action returned, and the notifications that came with it.
     Raises `ActionError` for an `ActionResult` that holds nothing but an error."""
     if isinstance(returned, Result):
-        if isinstance(returned, Clusters):
-            groups_by_content(project, returned.groups)
         return returned, []
     if returned is None:
         return Done(), []
     if not isinstance(returned, ActionResult):
-        return Value(_plain(returned)), []
+        return Value(returned), []
 
     r = returned
     notifs = list(r.notifs or [])
     if r.groups is not None:
-        groups_by_content(project, r.groups)
         if _is_ranking(r.groups, hooks):
             return _ranking(r.groups[0]), notifs
-        return Clusters(r.groups, level=_level(r.groups[0]) if r.groups else 'file'), notifs
+        return Clusters(r.groups, level=_level(r.groups[0]) if r.groups else 'content'), notifs
     if r.value is not None:
-        value = _plain(r.value)
+        value = r.value
         if isinstance(value, dict) and isinstance(value.get('id'), int):
             if 'map' in hooks:
                 return MapCreated(value['id']), notifs
@@ -202,21 +194,6 @@ def typed_result(project: Project, returned: Any, hooks: list[str]) -> tuple[Res
     return Done(), notifs
 
 
-def groups_by_content(project: Project, groups: list[Group]) -> None:
-    """The UI reads result groups by content id: a group a plugin gave by sha1 gets
-    `content_ids` (same order, hashes with no alive content left out) in place of `sha1s`."""
-    by_hash = [g for g in groups if g.sha1s and g.content_ids is None]
-    if not by_hash:
-        return
-    ids = project.content_ids(list({h for g in by_hash for h in g.sha1s}))
-    for g in by_hash:
-        keep = [i for i, h in enumerate(g.sha1s) if h in ids]
-        g.content_ids = [ids[g.sha1s[i]] for i in keep]
-        if g.scores is not None and len(keep) != len(g.sha1s):
-            g.scores.values = [g.scores.values[i] for i in keep]
-        g.sha1s = None
-
-
 def _is_ranking(groups: list[Group], hooks: list[str]) -> bool:
     """`ActionResult.groups` held clusters or one ranked list, told apart by the hook. An action
     of no such hook returns a ranking when its only group has a score per image and none of its own."""
@@ -230,15 +207,10 @@ def _is_ranking(groups: list[Group], hooks: list[str]) -> bool:
 
 
 def _level(group: Group) -> str:
-    return 'instance' if group.ids is not None else 'file'
+    return 'instance' if group.ids is not None else 'content'
 
 
 def _ranking(group: Group) -> Ranking:
     level = _level(group)
     ids = group.ids if level == 'instance' else group.content_ids
     return Ranking(ids=ids or [], scores=group.scores, level=level, name=group.name)
-
-
-def _plain(value: Any) -> Any:
-    """A msgspec struct as a dict: orjson does not write them."""
-    return msgspec.structs.asdict(value) if isinstance(value, msgspec.Struct) else value

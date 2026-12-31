@@ -1,11 +1,10 @@
-# The images only need panoptic_back, panoptic_datadb, README.md and docker/entrypoint.sh
+# The images only need panoptic_back, README.md and docker/entrypoint.sh
 .git
 .github
 .claude
 .opencode
 bench
 install
-opti
 panoptic_front
 panoptic_plugin_sdk
 target

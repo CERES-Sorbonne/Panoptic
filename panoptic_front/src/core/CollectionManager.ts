@@ -22,7 +22,8 @@ export interface RunCollectionState {
 }
 
 export function createCollectionState(): CollectionState {
-    return { autoReload: true }
+    // an import makes contents, and no instance
+    return { autoReload: true, rowKind: 'content' }
 }
 
 // Recompute entrypoints, most → least expensive. A state change maps to one of
@@ -68,8 +69,7 @@ export class CollectionManager implements GroupInspector {
     private stops: WatchStopHandle[] = []
     private boundUpdateInstances = this.updateInstances.bind(this)
 
-    // What the rows are: instances or files. Persisted in the
-    // CollectionState; missing = 'instance' (tabs saved before file rows).
+    // What the rows are. Persisted in the CollectionState.
     get rowKind(): RowKind { return this.state.rowKind ?? 'instance' }
     // The one place a collection resolves its rows.
     get source(): RowSource { return rowSource(this.rowKind) }
@@ -82,27 +82,27 @@ export class CollectionManager implements GroupInspector {
         this.groupManager.rowKind = kind
     }
 
-    // The change emitter of this collection's rows (sets of instance, file or subimage ids).
+    // The change emitter of this collection's rows (sets of their ids).
     private changeEmitter(): { addListener(f: Function): void, removeListener(f: Function): void } {
         const data = useDataStore()
-        if (this.rowKind === 'file') return data.onFileChange
-        if (this.rowKind === 'subimage') return data.onSubimageChange
+        if (this.rowKind === 'content') return data.onContentChange
+        if (this.rowKind === 'subcontent') return data.onSubcontentChange
         return data.onChange
     }
 
     /**
-     * Switch between instance, file and subimage rows. Slots and cluster piles belong to one row
+     * Switch between instance, content and subcontent rows. Slots and cluster piles belong to one row
      * store, so the result is computed again on the other store. The selection is carried over
-     * through the cover index (instances → cover files, files → their instances). Filters,
-     * sorts and groups are kept: on file rows those on an instance property are skipped.
+     * through the contents (instances → covers, contents → their instances). Filters, sorts
+     * and groups are kept: on content rows those on an instance property are skipped.
      */
     async setRowKind(kind: RowKind) {
         if (kind === this.rowKind) return
         this.changeEmitter().removeListener(this.boundUpdateInstances)
         convertSelection(this.rowKind, kind)
         this.groupManager.clearCustomGroups(false)
-        // "Image unique" piles instances that share a file; it does not carry over to other rows.
-        if (this.groupManager.sha1Mode) this.groupManager.setSha1Mode(false)
+        // "Image unique" piles instances that share an image; it does not carry over to other rows.
+        if (this.groupManager.stacked) this.groupManager.setStacked(false)
         this.state.rowKind = kind
         this.applyRowKind()
         this.changeEmitter().addListener(this.boundUpdateInstances)
@@ -124,7 +124,10 @@ export class CollectionManager implements GroupInspector {
 
     constructor(state?: CollectionState, filterState?: FilterState, sortState?: SortState, groupState?: GroupState) {
         const data = useDataStore()
-        const ctx: FilterContext = { properties: data.properties, tags: data.tags, folders: data.folders }
+        // read each time: the store replaces some of them
+        const ctx: FilterContext = {
+            get properties() { return data.properties }, get tags() { return data.tags }, get folders() { return data.folders },
+        }
         this.filterManager = new FilterManager(ctx, filterState)
         this.sortManager = new SortManager(sortState)
         // A similarity text search's scores sort first and are shown on each image.
@@ -134,7 +137,7 @@ export class CollectionManager implements GroupInspector {
         if (state) {
             this.state = state as CollectionState
         } else {
-            this.state = reactive({ autoReload: true })
+            this.state = reactive(createCollectionState())
         }
 
         this.runState = reactive({ isDirty: false, active: true })
@@ -154,8 +157,8 @@ export class CollectionManager implements GroupInspector {
         // (one slice) to all three managers. State mutations still go through the
         // managers' setters (which keep id/index bookkeeping); only the recompute
         // trigger moves here. The header levels are watched, not the raw groupBy: adding or
-        // removing a card level (the sha1 toggle) leaves the tree as it is and only re-piles it,
-        // inside setCards / setSha1Mode / delGroupOption.
+        // removing a card level (the image toggle) leaves the tree as it is and only re-piles it,
+        // inside setCards / setStacked / delGroupOption.
         this.stops.push(watch(() => this.filterManager.state,        () => this.requestReload('filter'),     { deep: true }))
         this.stops.push(watch(() => this.sortManager.state,          () => this.requestReload('sort'),       { deep: true }))
         this.stops.push(watch(() => this.groupManager.groupBy.join(','), () => this.requestReload('group')))
@@ -170,21 +173,6 @@ export class CollectionManager implements GroupInspector {
         ))
 
         this.readyStop = this.watchReady()
-
-        // A collection that never chose its rows opens on files when the project has files and
-        // no instance (a fresh scan creates none), so its images show at once.
-        if (this.state.rowKind === undefined) {
-            const inst = rowStore('instance'), files = rowStore('file')
-            let stop: WatchStopHandle | null = null
-            stop = watch(() => inst.isReady && files.isReady, (ready) => {
-                if (!ready) return
-                if (this.state.rowKind === undefined && inst.slotCount() === 0 && files.slotCount() > 0) {
-                    this.setRowKind('file')
-                }
-                stop?.()
-            }, { immediate: true })
-            this.stops.push(() => stop?.())
-        }
     }
 
     verifyState() {
@@ -218,10 +206,10 @@ export class CollectionManager implements GroupInspector {
     // Grouping state
     setGroupOption(...args: Parameters<GroupManager['setGroupOption']>) { return this.groupManager.setGroupOption(...args) }
     delGroupOption(...args: Parameters<GroupManager['delGroupOption']>) { return this.groupManager.delGroupOption(...args) }
-    setSha1Mode(value: boolean, emit?: boolean) { return this.groupManager.setSha1Mode(value, emit) }
+    setStacked(value: boolean, emit?: boolean) { return this.groupManager.setStacked(value, emit) }
     setCards(...args: Parameters<GroupManager['setCards']>) { return this.groupManager.setCards(...args) }
-    // Cards by sha1 (the old sha1 mode).
-    get sha1Mode(): boolean { return this.groupManager.sha1Mode }
+    // Cards by image.
+    get stacked(): boolean { return this.groupManager.stacked }
     get cardLevel() { return this.groupManager.cardLevel }
     sortGroups(emit?: boolean) { return this.groupManager.sortGroups(emit) }
 

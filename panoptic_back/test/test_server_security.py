@@ -121,7 +121,7 @@ def test_socket_origins(make_client):
 def broken_users(monkeypatch):
     def fail(self):
         raise RuntimeError('boom')
-    monkeypatch.setattr(Panoptic, 'get_users', fail)
+    monkeypatch.setattr(Panoptic, 'users', fail)
 
 
 def test_500_has_no_traceback(make_client, broken_users, caplog):

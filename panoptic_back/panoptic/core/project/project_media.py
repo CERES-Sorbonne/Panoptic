@@ -1,216 +1,188 @@
-"""ProjectMedia: a project's media.db (image types, stored images, atlases) and vectors.db
-(vector types, vectors, maps, trees).
+"""The images (media.db) and the vectors (vectors.db) of a project.
 
-Both are opened by `open` through the project's connections (`ProjectConns.open_media`,
-`open_vectors`) and closed with them. Export keys (`export_keys`) make the two files reusable
-by another project; a project opening files made exportable by another one remaps them.
-"""
-from __future__ import annotations
-
+A task can end after the content it worked on was erased, or its type deleted: `put_images` and `put_vectors`
+then leave that out, so that a new content never shows the image of an old one."""
 import logging
-from collections import Counter
-from io import BytesIO
-from typing import Callable, List
+from contextlib import contextmanager
+from typing import Callable, Iterable, Iterator, Mapping
 
-from panoptic.core.databases import export_keys
-from panoptic_datadb.errors import NotFoundError, WriteError
-from panoptic_datadb.reader import content_ids_by_hash
-from panoptic.core.databases.media.media_db import MediaDB
-from panoptic.core.databases.media.models import ImageAtlas, ImageType
-from panoptic.core.databases.vectors.vector_db import VectorDB
-from panoptic.core.project.media_upgrade import ProjectMediaUpgrade
+from panoptic.core.errors import NotFoundError
+from panoptic.core.project import data_queries
+from panoptic.core.project.gate import Gate
 from panoptic.core.project.project_conns import ProjectConns
+from panoptic.panoptic_databases.media import reader as media_reader
+from panoptic.panoptic_databases.media import writer as media_writer
+from panoptic.panoptic_databases.media.reader import LargeType
+from panoptic.panoptic_databases.media.writer import LargeImage, SmallImages
+from panoptic.panoptic_databases.vectors import reader as vectors_reader
+from panoptic.panoptic_databases.vectors import writer as vectors_writer
 
 logger = logging.getLogger(__name__)
 
-#: 0.x thumbnail sizes by name, used when a migrated type has no size and no stored image
-LEGACY_THUMBNAIL_SIZES = {'small': 128, 'medium': 256, 'large': 1024}
+#: the largest side of the biggest small image
+SMALL_SIZE = 256
+#: an image at least 1/UPSCALE_OK of the asked size is sent, rather than the original: that is a whole file to read
+UPSCALE_OK = 2
+#: the setting that says some contents have no small images
+THUMBNAILS_DIRTY = 'thumbnails_dirty'
 
 
 class ProjectMedia:
-    # A stored thumbnail at least 1/UPSCALE_OK of the asked size is served (slightly
-    # upscaled) rather than the original: an original is a full file read and decode per cell.
-    UPSCALE_OK = 2
-
-    def __init__(self, conns: ProjectConns):
+    def __init__(self, conns: ProjectConns, gate: Gate):
         self.conns = conns
-        self.media: MediaDB | None = None
-        self.vectors: VectorDB | None = None
-        # image types, read at open and after every change of them
-        self.image_types: list[ImageType] = []
-        # called after a change of the image types or the atlas, set by the server
-        self.on_changed: Callable[[], None] | None = None
+        self.gate = gate
+        self.types: dict[int, LargeType] = {}   # the image types, read again when one changes
+        self.on_changed: Callable[[], None] | None = None               # an image type changed, set by the server
+        self.on_vector_type_deleted: Callable[[int], None] | None = None
 
-    def open(self, project_id: str) -> None:
-        """Open vectors.db, then media.db (an old one is upgraded with data.db's content ids, its
-        vectors moved to vectors.db), and remap files made exportable by another project."""
-        self.vectors = self.conns.open_vectors()
-        self.media = self.conns.open_media(
-            ProjectMediaUpgrade(self.conns.data_db_path, self.vectors, self.conns.data_readonly))
-        self.conns.start_media()
-        self._adopt_foreign_media(project_id)
+    def open(self) -> None:
+        with self.images() as reader:
+            self.types = reader.types()
 
-    def setup_image_types(self) -> None:
-        """The default image types of a new project, or the sizes a 0.x migration left out."""
-        existing = self.media.get_image_types()
-        if not existing:   # a new project: media.db allocates their ids
-            self.media.add_image_type(
-                ImageType(id=-1, name='small', format='jpeg', width=256, height=256, auto_gen=True))
-            self.media.add_image_type(
-                ImageType(id=-1, name='large', format='jpeg', width=1024, height=1024, auto_gen=True))
-        else:
-            self._fill_legacy_image_type_sizes(existing)
-        self.image_types = self.media.get_image_types()
+    @contextmanager
+    def images(self) -> Iterator[media_reader.Reader]:
+        with self.conns.media() as conn:
+            yield media_reader.Reader(conn)
 
-    def closed(self) -> None:
-        """The connections were closed (`ProjectConns.close`)."""
-        self.media = None
-        self.vectors = None
+    @contextmanager
+    def vectors(self) -> Iterator[vectors_reader.Reader]:
+        with self.conns.vectors() as conn:
+            yield vectors_reader.Reader(conn)
 
-    def _fill_legacy_image_type_sizes(self, types: list[ImageType]):
-        """Give a size to the thumbnail types a 0.x migration left without one.
+    @contextmanager
+    def _image_writer(self) -> Iterator[media_writer.Writer]:
+        with self.gate.write(), self.conns.media() as conn:
+            yield media_writer.Writer(conn)
 
-        Legacy projects that did not record their thumbnail sizes are migrated with
-        `small`/`medium`/`large` types that have no width and no height. Without a
-        size, the image server cannot tell them apart (it always served `small`),
-        and new imports would store full-size images under these names. The size
-        is read from the stored thumbnails; the 0.x default is used when the type
-        has none. Types with other names are left alone: there, no size means
-        "full size" on purpose.
-        """
-        from PIL import Image as PilImage
+    @contextmanager
+    def _vector_writer(self) -> Iterator[vectors_writer.Writer]:
+        with self.gate.write(), self.conns.vectors() as conn:
+            yield vectors_writer.Writer(conn)
 
-        for t in types:
-            if t.width or t.height or t.name not in LEGACY_THUMBNAIL_SIZES:
-                continue
-            # Every image bigger than the thumbnail size comes out at exactly that size,
-            # so the most common long side is the size. Taking the max instead would be
-            # thrown off by the odd full-size image stored while the type had no size.
-            sides = Counter()
-            with self.conns.media_read() as conn:
-                rows = conn.execute(
-                    "SELECT data FROM images WHERE type_id=? LIMIT 200", (t.id,)).fetchall()
-            for (data,) in rows:
-                try:
-                    with PilImage.open(BytesIO(data)) as img:  # reads the header only
-                        sides[max(img.size)] += 1
-                except Exception:
-                    continue
-            size = sides.most_common(1)[0][0] if sides else LEGACY_THUMBNAIL_SIZES[t.name]
-            self.media.upsert_image_type(ImageType(
-                id=t.id, name=t.name, format=t.format, width=size, height=size,
-                auto_gen=t.auto_gen))
-            logger.info('Image type %r had no size, set to %dpx', t.name, size)
+    def _held(self, content_ids: Iterable[int]) -> set[int]:
+        """Those of these contents that data.db still has, deleted or not."""
+        with self.conns.data() as conn:
+            return data_queries.known(conn, 'contents', content_ids)
 
-    # ------------------------------------------------------------------
-    # Export keys
-    # ------------------------------------------------------------------
+    # --- Images
 
-    def _ids_by_sha1(self) -> dict[bytes, int]:
-        """20-byte sha1 -> content id of every content of data.db, alive or dead."""
-        with self.conns.data_readonly() as conn:
-            return {bytes.fromhex(h): c for h, c in content_ids_by_hash(conn).items()}
+    def put_images(self, small: list[SmallImages] = (), large: list[LargeImage] = ()) -> None:
+        with self._image_writer() as writer:
+            held = self._held({i.content_id for i in (*small, *large)})
+            writer.put_small([i for i in small if i.content_id in held])
+            types = media_reader.Reader(writer.conn).types()
+            try:
+                writer.put_large([i for i in large if i.content_id in held and i.type_id in types])
+            except media_writer.WriteError as e:
+                logger.warning('large images not written: %s', e)   # a type deleted at this moment
 
-    def make_exportable(self, project_id: str) -> dict:
-        """Write the export keys of media.db and vectors.db: their files can then be copied into
-        another project, which keeps what it has the contents of (matched by sha1) instead of
-        computing it again. A snapshot: rows added later have no key until the next run.
-        Returns `{'media': n, 'vectors': n}` (contents keyed)."""
-        sha1_of = {c: s for s, c in self._ids_by_sha1().items()}
-        out = {}
-        for name, db in (('media', self.media), ('vectors', self.vectors)):
-            keys = {c: sha1_of[c] for c in db.content_ids() if c in sha1_of}
-            out[name] = export_keys.write_keys(db, project_id, keys)
-        return out
+    def add_type(self, name: str, format: str, max_width: int | None, max_height: int | None,
+                 at_import: bool) -> LargeType:
+        with self._image_writer() as writer:
+            type_id = writer.add_type(name, format, max_width, max_height, at_import)
+        self._types_changed()
+        return self.types[type_id]
 
-    def _adopt_foreign_media(self, project_id: str) -> None:
-        """Remap media.db and vectors.db when they were made exportable by another project."""
-        ids = None
-        for name, db, fn in (('media.db', self.media, export_keys.remap_media),
-                             ('vectors.db', self.vectors, export_keys.remap_vectors)):
-            owner = export_keys.owner(db.conn)
-            if owner is None or owner == project_id:
-                continue
-            if ids is None:
-                ids = self._ids_by_sha1()
-            done = fn(db, project_id, ids)
-            logger.info(f"{name} from project {owner}: {done['kept']} contents kept, "
-                        f"{done['dropped']} dropped")
+    def update_type(self, type_id: int, name: str, at_import: bool) -> LargeType:
+        """Its size and format never change: another size is a new type."""
+        self.require_types([type_id])
+        with self._image_writer() as writer:
+            writer.update_type(type_id, name, at_import)
+        self._types_changed()
+        return self.types[type_id]
 
-    # ------------------------------------------------------------------
-    # Images
-    # ------------------------------------------------------------------
+    def delete_type(self, type_id: int) -> None:
+        self.require_types([type_id])
+        with self._image_writer() as writer:
+            writer.delete_type(type_id)
+        self._types_changed()
 
-    def get_image_types(self, **filters) -> List[ImageType]:
-        if not filters:
-            return self.image_types
-        return self.media.get_image_types(**filters)
+    def require_types(self, type_ids: Iterable[int]) -> None:
+        unknown = sorted(set(type_ids) - set(self.types))
+        if unknown:
+            raise NotFoundError('image type', unknown)
 
-    def _changed(self, types: bool = False) -> None:
-        if types:
-            self.image_types = self.media.get_image_types()
+    def _types_changed(self) -> None:
+        self.open()
         if self.on_changed is not None:
             self.on_changed()
 
-    def _image_type(self, image_type_id: int) -> ImageType:
-        found = next((t for t in self.image_types if t.id == image_type_id), None)
+    def colors(self) -> dict[int, int]:
+        """The mean colour of each content that has small images, as 0xRRGGBB."""
+        with self.images() as reader:
+            blocks = reader.colors()
+        return {first + k // 4: int.from_bytes(data[k:k + 3], 'big')
+                for first, data in blocks for k in range(0, len(data), 4) if data[k + 3]}
+
+    def image(self, content_id: int, size: int | None) -> tuple[bytes | None, bool]:
+        """The stored image to show at `size` px (None: the largest one), and whether it is big enough for it:
+        the smallest that covers the size, else the largest there is."""
+        with self.images() as reader:
+            if size is not None and size <= 64:
+                data = reader.small_images(64, [content_id]).get(content_id)
+                if data:
+                    return data, True
+            if size is not None and size <= SMALL_SIZE:
+                data = reader.small_images(256, [content_id]).get(content_id)
+                if data:
+                    return data, True
+            by_side = sorted(self.types.values(), key=_side)
+            order = [t for t in by_side if size is not None and _side(t) >= size]
+            order += [t for t in reversed(by_side) if t not in order]
+            for t in order:
+                data = reader.large_image(t.id, content_id)
+                if data:
+                    return data, size is None or _side(t) * UPSCALE_OK >= size
+            data = reader.small_images(256, [content_id]).get(content_id)
+            return data, size is None or SMALL_SIZE * UPSCALE_OK >= size
+
+    # --- Vectors and maps
+
+    def require_vector_type(self, type_id: int) -> vectors_reader.VectorType:
+        with self.vectors() as reader:
+            found = reader.types().get(type_id)
         if found is None:
-            raise NotFoundError('image type', [image_type_id])
+            raise NotFoundError('vector type', [type_id])
         return found
 
-    def add_image_type(self, image_type: ImageType) -> ImageType:
-        """A new image type, its id allocated by media.db."""
-        image_type = self.media.add_image_type(image_type)
-        self._changed(types=True)
-        return image_type
+    def add_vector_type(self, source: str, params: dict) -> int:
+        with self._vector_writer() as writer:
+            return writer.add_type(source, params)
 
-    def update_image_type(self, image_type: ImageType) -> None:
-        """Change the name of an image type, or whether imports make its images. Its size and
-        format never change: the images it has were made with them. Another size is a new type."""
-        old = self._image_type(image_type.id)
-        if any(getattr(old, f) != getattr(image_type, f) for f in ('format', 'width', 'height')):
-            raise WriteError(f'image type {old.id}: its size and format are set once, at creation')
-        self.media.upsert_image_type(image_type)
-        self._changed(types=True)
+    def delete_vector_type(self, type_id: int) -> None:
+        self.require_vector_type(type_id)
+        with self._vector_writer() as writer:
+            writer.delete_type(type_id)
+        if self.on_vector_type_deleted is not None:
+            self.on_vector_type_deleted(type_id)
 
-    def delete_image_type(self, image_type_id: int) -> None:
-        self._image_type(image_type_id)
-        self.media.delete_image_type(image_type_id)
-        self._changed(types=True)
+    def put_vectors(self, type_id: int, vectors: Mapping[int, bytes]) -> None:
+        """`{content id: float32 bytes}`. Raises when the type is deleted."""
+        with self._vector_writer() as writer:
+            held = self._held(vectors)
+            writer.put_vectors(type_id, {c: v for c, v in vectors.items() if c in held})
 
-    def upsert_image_atlas(self, atlas: ImageAtlas) -> None:
-        self.media.upsert_image_atlas(atlas)
-        self._changed()
+    def add_map(self, kind: str, name: str, info: dict, arrays: Mapping[str, vectors_writer.Array],
+                type_id: int | None = None, read_at: int | None = None) -> int:
+        with self._vector_writer() as writer:
+            return writer.add_map(kind, name, info, arrays, type_id, read_at)
 
-    def get_image_for_size(self, content_id: int, size: int | None) -> tuple[bytes | None, bool]:
-        """Thumbnail bytes of a content and whether the chosen type is at least `size` big.
+    def delete_map(self, map_id: int) -> None:
+        with self.vectors() as reader:
+            if map_id not in reader.maps():
+                raise NotFoundError('map', [map_id])
+        with self._vector_writer() as writer:
+            writer.delete_map(map_id)
 
-        size=None → largest stored type.
-        size=N   → smallest type whose max dimension >= N; falls back to largest (False).
-        """
-        type_id, covers = self._pick_image_type(size)
-        if type_id is None:
-            return None, False
-        with self.conns.media_read() as conn:
-            row = conn.execute(
-                "SELECT data FROM images WHERE type_id=? AND content_id=?", (type_id, content_id)
-            ).fetchone()
-        return (row[0] if row else None), covers
+    # --- Maintenance
 
-    def _pick_image_type(self, size: int | None) -> tuple[int | None, bool]:
-        """(type id, whether it reaches `size`, give or take UPSCALE_OK). A type with no
-        width and no height is full size, so it reaches any size."""
-        types = self.image_types
-        if not types:
-            return None, False
+    def clean(self) -> None:
+        """Give the space of what was deleted back to the disk. The caller holds the maintenance."""
+        with self.conns.media() as conn:
+            media_writer.Writer(conn).clean()
+        with self.conns.vectors() as conn:
+            vectors_writer.Writer(conn).clean()
 
-        def bound(t: ImageType) -> float:
-            return max(t.width or 0, t.height or 0) or float('inf')
 
-        if size is None:
-            return max(types, key=bound).id, True
-        candidates = [t for t in types if bound(t) >= size]
-        if candidates:
-            return min(candidates, key=bound).id, True
-        largest = max(types, key=bound)
-        return largest.id, bound(largest) * self.UPSCALE_OK >= size
+def _side(t: LargeType) -> float:
+    return max(t.max_width or 0, t.max_height or 0) or float('inf')

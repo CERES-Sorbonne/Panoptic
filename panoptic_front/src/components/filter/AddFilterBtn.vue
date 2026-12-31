@@ -2,7 +2,7 @@
 import { FilterGroup, FilterManager } from '@/core/FilterManager';
 import Dropdown from '../dropdowns/Dropdown.vue';
 import PropertySelection from '../inputs/PropertySelection.vue';
-import { PropertyID } from '@/data/models';
+import { FieldId } from '@/data/models';
 import { Dropdowns } from '@/components/dropdowns/registry';
 
 const props = defineProps<{
@@ -24,7 +24,7 @@ function addFilter(propId: number) {
             <slot></slot>
         </template>
         <template #popup="{ hide }">
-            <PropertySelection @select="pId => { addFilter(pId); hide(); }" :ignore-ids="[PropertyID.folders]"/>
+            <PropertySelection @select="pId => { addFilter(pId); hide(); }" :ignore-ids="[FieldId.folder]"/>
         </template>
     </Dropdown>
 </template>

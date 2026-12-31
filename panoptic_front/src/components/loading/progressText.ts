@@ -9,13 +9,6 @@ export function stepLabel(key: string): string {
     return te(path) ? t(path) : key
 }
 
-// a detail is a key of main.loading.detail (e.g. "backup", "build.structure") or plain text
-export function detailLabel(detail?: string | null): string {
-    if (!detail) return ''
-    const path = 'main.loading.detail.' + detail
-    return te(path) ? t(path) : detail
-}
-
 export function formatMs(ms?: number | null): string {
     if (ms == null) return ''
     if (ms < 1000) return `${Math.round(ms)} ms`

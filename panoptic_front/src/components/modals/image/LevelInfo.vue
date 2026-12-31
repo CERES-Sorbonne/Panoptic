@@ -1,20 +1,20 @@
 <script setup lang="ts">
-// Image modal panel of a file or subimage row.
-// File: its paths and the instances using it. Subimage: the crop over its parent file, and a
-// link to open that file.
+// Image modal panel of an image or subcontent row.
+// Image: its paths and the instances using it. Subcontent: its box over its image, and a link to
+// open that image.
 import { computed, ref, watch } from 'vue'
 import CenteredImage from '@/components/images/CenteredImage.vue'
 import InstanceData from '@/components/data/InstanceData.vue'
 import LevelScope from '@/components/data/LevelScope.vue'
 import wTT from '@/components/tooltips/withToolTip.vue'
 import NumText from '@/components/utils/NumText.vue'
-import { apiGetRows } from '@/data/api/projectApi'
-import { RowKind, rowStore } from '@/data/stores/columnStore'
+import { fileTable, RowKind, rowStore, whenFilesReady } from '@/data/stores/columnStore'
 import { InstanceEntry } from '@/data/stores/instanceStore'
+import { folderPathPrefixes } from '@/data/lib/columns'
 import { useDataStore } from '@/data/stores/dataStore'
 
 const props = defineProps<{
-    kind: 'file' | 'subimage'
+    kind: 'content' | 'subcontent'
     image: InstanceEntry
     width: number
     height: number
@@ -24,24 +24,24 @@ const emits = defineEmits<{ open: [target: { slot: number, rowKind: RowKind }] }
 
 const data = useDataStore()
 const paths = ref<string[]>([])
-const parentId = ref<number | null>(null)
+const parentId = computed(() => props.kind === 'subcontent' ? props.image.parentId ?? null : null)
 
 watch(() => [props.kind, props.image.id], async () => {
     paths.value = []
-    parentId.value = null
+    if (props.kind !== 'content') return
     const id = props.image.id
-    const rows = await apiGetRows(props.kind, [id]).catch(() => null)
-    if (!rows || props.image.id !== id || !rows.ids?.length) return
-    if (props.kind === 'file') paths.value = ((rows.paths?.[0] ?? []) as (string | null)[]).filter(Boolean) as string[]
-    else parentId.value = (rows.parents?.[0] ?? null) as number | null
+    await whenFilesReady()
+    if (props.image.id !== id) return
+    const prefixes = folderPathPrefixes(data.folders, data.fileSources)
+    paths.value = fileTable.filesOf(id).map(f => (prefixes.get(f.folderId) ?? '') + f.name)
 }, { immediate: true })
 
-// File: the instances whose cover is this file.
+// Image: the instances whose cover it is.
 const instanceIds = computed(() => {
-    if (props.kind !== 'file') return []
+    if (props.kind !== 'content') return []
     const inst = rowStore('instance')
     const ids = inst.instanceIds()
-    return inst.slotsOfFile(props.image.id).map(s => ids[s])
+    return inst.slotsOfContent(props.image.id).map(s => ids[s])
 })
 
 const THUMB = 90
@@ -53,13 +53,13 @@ function openInstance(id: number) {
 
 function openParent() {
     if (parentId.value == null) return
-    const slot = rowStore('file').slotMap.get(parentId.value)
-    if (slot !== undefined) emits('open', { slot, rowKind: 'file' })
+    const slot = rowStore('content').slotMap.get(parentId.value)
+    if (slot !== undefined) emits('open', { slot, rowKind: 'content' })
 }
 
-// Subimage: the parent picture with the crop drawn over it, fitted in the panel.
-const crop = computed(() => props.image.crop)
-const parentUrl = computed(() => props.image.contentId != null ? data.baseImgUrl + 'by_size/' + props.image.contentId + '?size=512' : '')
+// Subcontent: its image with the box drawn over it, fitted in the panel.
+const box = computed(() => props.image.box)
+const parentUrl = computed(() => parentId.value != null ? data.baseImgUrl + parentId.value + '?size=512' : '')
 const parentBox = ref({ w: 0, h: 0 })
 function onParentLoad(e: Event) {
     const img = e.target as HTMLImageElement
@@ -71,12 +71,12 @@ function onParentLoad(e: Event) {
 
 <template>
     <div class="level-info h-100">
-        <template v-if="props.kind === 'file'">
+        <template v-if="props.kind === 'content'">
             <div class="section-title">{{ $t('main.rows.file_paths') }} <span class="num">({{ paths.length }})</span></div>
             <div v-for="p in paths" :key="p" class="path text-truncate">{{ p }}</div>
-            <div class="section-title mt-2">{{ $t('main.rows.instances_of_file') }}
+            <div class="section-title mt-2">{{ $t('main.rows.instances_of_content') }}
                 <span class="num">({{ instanceIds.length }})</span></div>
-            <div v-if="!instanceIds.length" class="text-secondary">{{ $t('main.rows.no_instance_of_file') }}</div>
+            <div v-if="!instanceIds.length" class="text-secondary">{{ $t('main.rows.no_instance_of_content') }}</div>
             <LevelScope kind="instance">
                 <InstanceData :instance-ids="instanceIds" :prop-ids="[]">
                     <div class="d-flex flex-wrap gap-2">
@@ -90,19 +90,19 @@ function onParentLoad(e: Event) {
         </template>
         <template v-else>
             <div class="d-flex align-items-center mb-2">
-                <span class="section-title me-2">{{ $t('main.rows.parent_file') }}</span>
-                <wTT message="main.rows.open_parent_file">
+                <span class="section-title me-2">{{ $t('main.rows.parent_content') }}</span>
+                <wTT message="main.rows.open_parent_content">
                     <span class="parent-link" @click="openParent">
-                        <i class="bi bi-box-arrow-up-right me-1" /><NumText keypath="main.rows.file_title" :values="{ id: parentId ?? '' }" />
+                        <i class="bi bi-box-arrow-up-right me-1" /><NumText keypath="main.rows.content_title" :values="{ id: parentId ?? '' }" />
                     </span>
                 </wTT>
             </div>
             <div class="parent" :style="{ width: parentBox.w + 'px', height: parentBox.h + 'px' }">
                 <img v-if="parentUrl" :src="parentUrl" @load="onParentLoad"
                     :style="{ width: parentBox.w + 'px', height: parentBox.h + 'px' }" />
-                <div v-if="crop && parentBox.w" class="crop" :style="{
-                    left: crop.x0 * parentBox.w + 'px', top: crop.y0 * parentBox.h + 'px',
-                    width: (crop.x1 - crop.x0) * parentBox.w + 'px', height: (crop.y1 - crop.y0) * parentBox.h + 'px' }" />
+                <div v-if="box && parentBox.w" class="crop" :style="{
+                    left: box.x0 * parentBox.w + 'px', top: box.y0 * parentBox.h + 'px',
+                    width: (box.x1 - box.x0) * parentBox.w + 'px', height: (box.y1 - box.y0) * parentBox.h + 'px' }" />
             </div>
         </template>
     </div>

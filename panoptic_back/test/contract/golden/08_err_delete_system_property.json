@@ -1,8 +1,0 @@
-{
-  "body": {
-    "message": "Refused: property 17 (width) is a system property",
-    "name": "HTTPException"
-  },
-  "content_type": "application/json",
-  "status": 403
-}

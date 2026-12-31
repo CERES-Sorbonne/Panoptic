@@ -1,16 +1,12 @@
-"""The HTTP error of what the project refuses, for every route (`install`).
+"""The HTTP error of what is refused, for every route (`install`).
 
-- 404: a write or a read that names what does not exist;
-- 403: a write on a read-only property, a path outside the allowed ones;
-- 409: a write that would break the structure, an action whose group is busy, a stopped one;
-- 400: any other refused write (layout §7 rule 9), an action that cannot do its work,
-  what is not a path;
-- 503: another write held data.db too long.
+- 404: something named by its id does not exist
+- 403: a path outside the allowed ones
+- 409: a conflict with the state of the project, an action or a maintenance under way, a stopped job
+- 400: any other refusal
+- 503: another program held the database too long
 
-Nothing was written in each case. An error that is not here stays a 500: a bug of the backend.
-"""
-from __future__ import annotations
-
+Nothing was written in each case. An error that is not here stays a 500: a bug of the backend."""
 import sqlite3
 
 from fastapi import FastAPI
@@ -21,45 +17,43 @@ from starlette.responses import JSONResponse
 from panoptic.config import BadPath, ForbiddenPath
 from panoptic.core.actions.panel import ActionBusy, JobCancelled
 from panoptic.core.actions.results import ActionError
-from panoptic_datadb.adapter import FileModeError
-from panoptic_datadb.codec import ValueTypeError
-from panoptic_datadb.errors import ConflictError, NotFoundError, ReadOnlyError, WriteError
+from panoptic.core.errors import BusyError, NotFoundError
+from panoptic.core.panoptic.panoptic import ProjectKnownError
+from panoptic.panoptic_databases.data.codec import ValueTypeError
+from panoptic.panoptic_databases.data.errors import ConflictError, ContentHashTaken
+from panoptic.panoptic_databases.data.errors import WriteError as DataError
+from panoptic.panoptic_databases.data.reader import ReaderError
+from panoptic.panoptic_databases.media.errors import WriteError as MediaError
+from panoptic.panoptic_databases.panoptic.errors import WriteError as PanopticError
+from panoptic.panoptic_databases.project.errors import WriteError as ProjectError
+from panoptic.panoptic_databases.vectors.errors import WriteError as VectorsError
+
+#: the first that matches counts
+_STATUS = (
+    (NotFoundError, 404), (ForbiddenPath, 403),
+    ((ConflictError, ContentHashTaken, BusyError, ActionBusy, JobCancelled, ProjectKnownError), 409),
+    ((DataError, ValueTypeError, ReaderError, MediaError, PanopticError, ProjectError, VectorsError, ActionError,
+      BadPath), 400),
+)
+_REFUSED = tuple(c for classes, _ in _STATUS for c in (classes if isinstance(classes, tuple) else (classes,)))
 
 
 def http_error(exc: BaseException) -> HTTPException | None:
-    """The HTTP error a client gets for `exc`, None when it is not a refusal."""
+    """The HTTP error of `exc`, None when it is not a refusal."""
     if isinstance(exc, HTTPException):
         return exc
-    if isinstance(exc, ForbiddenPath):
-        return HTTPException(403, str(exc))
-    if isinstance(exc, NotFoundError):
-        return HTTPException(404, str(exc))
-    if isinstance(exc, ReadOnlyError):
-        return HTTPException(403, f'Refused: {exc}')
-    if isinstance(exc, ConflictError):
-        return HTTPException(409, f'Refused: {exc}')
-    if isinstance(exc, (WriteError, ValueTypeError, FileModeError)):
-        return HTTPException(400, f'Refused: {exc}')
-    if isinstance(exc, ActionBusy):
-        return HTTPException(409, str(exc))
-    if isinstance(exc, JobCancelled):
-        return HTTPException(409, 'cancelled')
-    if isinstance(exc, (ActionError, BadPath)):
-        return HTTPException(400, str(exc))
-    if isinstance(exc, sqlite3.OperationalError) and _is_lock_error(exc):
-        return HTTPException(503, 'The project is busy with another write, try again',
+    for classes, status in _STATUS:
+        if isinstance(exc, classes):
+            return HTTPException(status, str(exc) or 'cancelled')
+    if isinstance(exc, sqlite3.OperationalError) and ('is locked' in str(exc) or 'is busy' in str(exc)):
+        return HTTPException(503, 'Another program is writing to the project, try again',
                              headers={'Retry-After': '2'})
     return None
 
 
-def _is_lock_error(exc: sqlite3.OperationalError) -> bool:
-    msg = str(exc)
-    return 'database is locked' in msg or 'database is busy' in msg
-
-
 class bad_request:
-    """`with bad_request():` a ValueError raised inside, how the application refuses an input, is a
-    400 (one that has its own error keeps it)."""
+    """`with bad_request():` a ValueError raised inside, how the application refuses an input, is a 400
+    (one that has its own error keeps it)."""
 
     def __enter__(self):
         return self
@@ -77,8 +71,7 @@ def install(app: FastAPI) -> None:
         if error is None:   # an sqlite error that is not a lock
             raise exc
         return JSONResponse(status_code=error.status_code, headers=error.headers,
-                            content={'name': 'HTTPException', 'message': str(error.detail)})
+                            content={'name': type(exc).__name__, 'message': str(error.detail)})
 
-    for refused in (HTTPException, WriteError, ValueTypeError, FileModeError, ActionBusy, JobCancelled,
-                    ActionError, BadPath, ForbiddenPath, sqlite3.OperationalError):
+    for refused in (HTTPException, sqlite3.OperationalError, *_REFUSED):
         app.add_exception_handler(refused, answer)

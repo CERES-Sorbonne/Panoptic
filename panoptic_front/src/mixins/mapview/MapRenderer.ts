@@ -1,7 +1,6 @@
 import * as THREE from 'three'
-import { useDataStore } from '@/data/stores/dataStore'
 import { MapControls } from './MapControl'
-import { ImageAtlas, PointData, ZoomParams } from '@/data/models'
+import { PointData, ZoomParams } from '@/data/models'
 import { SpatialIndex } from './SpatialIndex'
 import { isPointHidden } from './ScoreFilter'
 import { HDLayer } from './HDLayer'
@@ -23,7 +22,7 @@ export function imageWorldSize(imageSize: number) {
 }
 
 export class MapRenderer {
-    /** Rows of the view's level (instance, file or subimage): a hovered point resolves to one. */
+    /** Rows of the view's level (instance, content or subcontent): a hovered point resolves to one. */
     rows: RowStore | null = null
     private container: HTMLElement
     private scene: THREE.Scene
@@ -167,21 +166,14 @@ export class MapRenderer {
         if (this.renderer.getPixelRatio() !== ratio) this.renderer.setPixelRatio(ratio)
     }
 
-    public async createMap(atlas: ImageAtlas, points: PointData[], showAsPoint: boolean) {
-        const dataStore = useDataStore()
+    public async createMap(contentIds: number[], points: PointData[], showAsPoint: boolean) {
         this.spatialIndex.initTree(points)
         this.showAsPoint = showAsPoint
         this.hoveredPoint = null
-        this.detailLayer.setMap(atlas.cellWidth)
+        this.detailLayer.setMap()
         this.invalidateDetail()
 
-        await this.atlasLayers.loadLayers(
-            atlas,
-            points,
-            dataStore.baseUrl,
-            this.globalUniforms.uZoom,
-            showAsPoint
-        )
+        await this.atlasLayers.loadLayers(contentIds, points, this.globalUniforms.uZoom, showAsPoint)
     }
 
     public animate() {

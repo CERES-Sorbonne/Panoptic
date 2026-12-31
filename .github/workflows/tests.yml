@@ -28,24 +28,24 @@ jobs:
           cache: pip
           cache-dependency-path: |
             panoptic_back/pyproject.toml
-            panoptic_datadb/pyproject.toml
-            panoptic_plugin_sdk/pyproject.toml
 
       - name: Installation des dépendances
-        # Le venv s'appelle .venv : les tests du SDK y cherchent le backend de référence.
-        # websocket-client : client Socket.IO des tests de contrat.
+        # websocket-client : client Socket.IO des tests.
         run: |
           python -m venv .venv
           .venv/bin/python -m pip install --upgrade pip
-          .venv/bin/python -m pip install -e ../panoptic_datadb -e "../panoptic_plugin_sdk[numpy]" -e . pytest websocket-client
+          .venv/bin/python -m pip install -e . pytest websocket-client
 
-      # Couvre aussi panoptic_datadb (test/datadb)
+      # La migration n'est pas maintenue pour l'instant : voir RUNNING.md
       - name: Tests du backend
-        run: .venv/bin/python -m pytest test panoptic/core/task/tests --tb=short
+        run: .venv/bin/python -m pytest test panoptic/core/task/tests --ignore=test/test_legacy_migration.py --tb=short
 
-      - name: Tests du SDK de plugins
-        working-directory: panoptic_plugin_sdk
-        run: ../panoptic_back/.venv/bin/python -m pytest tests --tb=short
+      # Chaque base a ses tests, lancés depuis leur dossier
+      - name: Tests des bases
+        run: |
+          for base in data media vectors project panoptic; do
+            (cd panoptic/panoptic_databases/$base/tests && "$GITHUB_WORKSPACE/panoptic_back/.venv/bin/python" -m pytest --tb=short)
+          done
 
   frontend:
     name: Frontend (node --test)

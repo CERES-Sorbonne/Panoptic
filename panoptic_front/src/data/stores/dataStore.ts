@@ -1,58 +1,46 @@
 import { defineStore } from 'pinia'
 import { computed, ref, shallowRef, triggerRef } from 'vue'
 import {
-    CommitHistory, DbCommit, FilePropertyValue, FileSource, FileSourceIndex, Folder, FolderNode, FolderIndex,
-    ImagePropertyValue, ImageValuesArray, Instance, InstancePropertyValue, InstanceValuesArray,
-    LoadResult, Property, PropertyGroup, PropertyGroupId, PropertyGroupIndex,
-    PropertyGroupNode, PropertyGroupOrder, PropertyIndex, PropertyMode, PropertyType,
-    RootNode, SourceNode, Tag, TagIndex, UIDataKeys, deletedID, deletedName,
-    FILE_COUNT_KEY, FILE_COUNT_PROP_ID,
+    Commit, CommitHistory, CommitResult, FIELDS, FieldId, FileSource, FileSourceIndex, Folder, FolderIndex, Instance,
+    Property, PropertyGroupId, PropertyGroupIndex, PropertyGroupNode, PropertyGroupOrder, PropertyIndex, PropertyMode,
+    PropertyType, PropertyValues, RootNode, Tag, TagIndex, UIDataKeys, deletedID, deletedName, isReadonly,
 } from '../models'
 import { buildPropertyGroupOrder, objValues } from '../lib/builders'
 import {
-    apiAddFolder, apiImportIiif, apiAllocatePropertyGroups, apiCommitDelete, apiCommitUpsert, apiDeleteFolder, apiDeleteFileSource,
-    apiGetFolders, apiGetFileSources, apiGetFolderCounts, apiGetHistory, apiGetInitState, apiGetTagCounts, apiGetUIData, apiMergeTags,
-    apiReImportFolder, apiResyncFileSource, apiRedo, apiSetUIData,
-    apiUndo, apiGetLevelCounts, apiSetRowValues, apiCreateInstancesFromFiles, FileDelta, LevelCounts, LevelDelta, RowLevel, TagCount,
+    Delta, RowCounts, RowKind, StateParts, TagCount, apiCommit, apiGetDelta, apiGetFolderCounts, apiGetHistory,
+    apiGetRowCounts, apiGetState, apiGetTagCounts, apiGetUIData, apiRedo, apiSetUIData, apiStartAction, apiUndo,
 } from '../api/projectApi'
 import { buildFolderNodes, buildTagTree, wouldCreateTagCycle } from '../lib/tree'
-import { folderPathPrefixes } from '../lib/columns'
-import {
-    EventEmitter, deepCopy, getTagChildren, getTagParents,
-    hasPropertyChanges, isTag,
-    coalesced,
-} from '@/utils/utils'
+import { cellFromServer, cellToServer, folderPathPrefixes } from '../lib/columns'
+import { EventEmitter, coalesced, getTagChildren, getTagParents, isTag, sleep } from '@/utils/utils'
 import { useTabStore } from './tabStore'
 import { usePanopticStore } from './panopticStore'
 import { useProjectLoadStore } from './projectLoadStore'
 import { SERVER_PREFIX } from '../api/panopticApi'
-import { emitRowDelta, rowStore, useColumnStore, RowStore } from './columnStore'
+import { ROW_KINDS, fileTable, loadAllRows, rowStore, useColumnStore, whenFilesReady } from './columnStore'
 import { entryStore, useInstanceStore } from './instanceStore'
-import { grpLog, grpDebugOn, few } from '@/utils/debugGroup';
-
-export interface ChangePayload {
-    propIds:     number[]
-    instanceIds: number[]
-}
+import { few, grpDebugOn, grpLog } from '@/utils/debugGroup'
 
 /** least time between two runs of one counts refresh */
 const COUNTS_MIN_GAP_MS = 1500
+const RETRY_MAX_MS = 10_000
 
+/**
+ * The data of the open project: its structure (properties, tags, folders...) and every change to
+ * it. The rows and their values are in the column stores (what is computed on) and the entry
+ * stores (what is shown).
+ *
+ * A write is always `commit`: the backend stores it, then `sync` brings every store up to date
+ * with what the backend has, the same way as for a change of another user.
+ */
 export const useDataStore = defineStore('dataStore', () => {
 
-    const columnStore   = useColumnStore()
-    const instanceStore = useInstanceStore()
-    // File rows: one row per storage file, apart from instances.
-    const fileColumnStore = rowStore('file')
-    const fileEntryStore  = entryStore('file')
-    // Subimage rows: rectangles of files, made by plugins.
-    const subimageColumnStore = rowStore('subimage')
-    const subimageEntryStore  = entryStore('subimage')
+    const columnStore = useColumnStore()
 
     const properties     = shallowRef<PropertyIndex>({})
     const tags           = shallowRef<TagIndex>({})
     const folders        = shallowRef<FolderIndex>({})
-    const fileSources   = shallowRef<FileSourceIndex>({})
+    const fileSources    = shallowRef<FileSourceIndex>({})
     const propertyGroups = shallowRef<PropertyGroupIndex>({})
     const propertyOrder  = shallowRef<PropertyGroupOrder>(buildPropertyGroupOrder())
     const propertyTree   = ref<PropertyGroupNode[]>([])
@@ -60,26 +48,24 @@ export const useDataStore = defineStore('dataStore', () => {
     // Several edits in a row each refresh the history. Only the newest answer counts:
     // an older one landing last would put the stacks back to before the last commit.
     let historyRequest   = 0
+    // add a content id
     const baseImgUrl     = shallowRef('')
-    const baseUrl        = shallowRef('')
 
-    const dirtyInstances = new Set<number>()
-    const dirtyPropIds   = new Set<number>()
+    // rows changed since the last emit, by kind
+    const dirty: Record<RowKind, Set<number>> = { instance: new Set(), content: new Set(), subcontent: new Set() }
 
     const isLoaded      = ref(false)
     const lastSequence  = ref<number>(0)
 
     const onUndo        = ref(0)
-    // bumped when the backend rewrote the commit history; views caching a history list refetch
-    const historyRewritten = ref(0)
+    // bumped when the commit history changed; views showing the commits of everyone read it again
+    const historyChanged = ref(0)
+    // Each emits the Set of the ids of the rows whose values, tags or images changed.
     const onChange      = new EventEmitter()
-    // Same contract as onChange, for file rows: emits a Set of file ids.
-    const onFileChange  = new EventEmitter()
-    const dirtyFiles    = new Set<number>()
-    // Same contract, for subimage rows: emits a Set of subimage ids.
-    const onSubimageChange = new EventEmitter()
-    const dirtySubimages   = new Set<number>()
-    const levelCounts   = ref<LevelCounts | null>(null)
+    const onContentChange  = new EventEmitter()
+    const onSubcontentChange = new EventEmitter()
+    const emitters: Record<RowKind, EventEmitter> = { instance: onChange, content: onContentChange, subcontent: onSubcontentChange }
+    const levelCounts   = ref<RowCounts | null>(null)
 
     const propertyList       = computed(() => Object.values(properties.value).filter(f => f.id != deletedID))
     const folderRoots        = computed(() => Object.values(folders.value).filter(f => f.parent == null) as Folder[])
@@ -117,144 +103,131 @@ export const useDataStore = defineStore('dataStore', () => {
         return result
     })
 
-    function _systemKeyIndex(): Record<string, number> {
-        const idx: Record<string, number> = {}
-        for (const p of Object.values(properties.value)) {
-            if (p.systemKey) idx[p.systemKey] = p.id
+    // ── Structure ───────────────────────────────────────────────────────────
+
+    function importFolders(list: Folder[]) {
+        const nodes = buildFolderNodes(list)
+        for (const f of objValues(nodes)) f.count = folders.value[f.id]?.count ?? 0
+        folders.value = nodes
+    }
+
+    function importFileSources(list: FileSource[]) {
+        fileSources.value = Object.fromEntries(list.map(s => [s.id, s]))
+    }
+
+    // What an import reads: `propertyList` and `tagList` only follow once their ref is triggered.
+    function living<T extends { id: number }>(index: Record<number, T>): T[] {
+        return Object.values(index).filter(x => x.id !== deletedID)
+    }
+
+    function registerProperty(property: Property) {
+        properties.value[property.id] = property
+        for (const kind of ROW_KINDS) rowStore(kind).registerProperty(property)
+    }
+
+    // The fields of the rows: made here from the rows and the files.
+    function registerFields() {
+        for (const field of FIELDS) registerProperty({ ...field })
+        const contents = rowStore('content')
+        const ofFile = (id: FieldId, read: () => (file: { folderId: number, name: string, createdAt: number | null }) => any) => {
+            contents.registerDerived(id, {
+                ready: whenFilesReady,
+                build: () => {
+                    const ids = contents.instanceIds(), value = read()
+                    return slot => {
+                        const file = fileTable.firstOf(ids[slot])
+                        return file ? value(file) : null
+                    }
+                },
+            })
         }
-        return idx
-    }
-
-    function importFolders(folderList: Folder[]) {
-        const updatedNodes = buildFolderNodes(folderList)
-        for (const f of objValues(updatedNodes)) {
-            if (f.id in folders.value) f.count = folders.value[f.id].count
-        }
-        folders.value = updatedNodes
-        columnStore.refreshDerived()
-    }
-
-    function importFileSources(sourceList: FileSource[]) {
-        const index: FileSourceIndex = {}
-        for (const fs of sourceList) index[fs.id] = fs
-        fileSources.value = index
-    }
-
-    function importProperties(toImport: any[]) {
-        for (const raw of toImport) {
-            const property: Property = raw.dtype !== undefined ? { ...raw, type: raw.dtype } : raw
-            if (property.id in properties.value) property.tags = properties.value[property.id].tags
-            properties.value[property.id] = property
-            columnStore.registerProperty(property.id, property.type, property.mode)
-            fileColumnStore.registerProperty(property.id, property.type, property.mode)
-            subimageColumnStore.registerProperty(property.id, property.type, property.mode, property.systemKey)
-        }
-        _registerPathColumn()
-        _registerFileCountProperty()
-    }
-
-    // file_count: a read-only number on instance rows, how many images the instance has. Made up
-    // here (no project row): the counts come with the instance rows (`file_counts`).
-    function _registerFileCountProperty() {
-        if (FILE_COUNT_PROP_ID in properties.value) return
-        properties.value[FILE_COUNT_PROP_ID] = {
-            id: FILE_COUNT_PROP_ID, name: FILE_COUNT_KEY, type: PropertyType.number,
-            mode: PropertyMode.id, systemKey: FILE_COUNT_KEY, access: 'read',
-            propertyGroupId: PropertyGroupId.METADATA,
-        }
-        columnStore.registerProperty(FILE_COUNT_PROP_ID, PropertyType.number, PropertyMode.id)
-        fileColumnStore.registerProperty(FILE_COUNT_PROP_ID, PropertyType.number, PropertyMode.id)
-        subimageColumnStore.registerProperty(FILE_COUNT_PROP_ID, PropertyType.number, PropertyMode.id, FILE_COUNT_KEY)
-        columnStore.registerDerived(FILE_COUNT_PROP_ID, [], () => (slot: number) => columnStore.fileCountOf(slot))
-    }
-
-    // The path column is not streamed: every path is a folder path plus a file name, and both
-    // are already in the browser (folder index, name column).
-    function _registerPathColumn() {
-        _registerPathColumnOn(columnStore)
-        _registerPathColumnOn(fileColumnStore)
-    }
-
-    function _registerPathColumnOn(columnStore: RowStore) {
-        const sysKeys = _systemKeyIndex()
-        const pathId = sysKeys['path'], folderId = sysKeys['folder'], nameId = sysKeys['name']
-        if (pathId === undefined || folderId === undefined || nameId === undefined) return
-        columnStore.registerDerived(pathId, [folderId, nameId], () => {
-            const folderIds = columnStore.getRawBuffer(folderId)
-            const names = columnStore.getRawBuffer(nameId)
-            if (!folderIds || !names) return () => null
+        ofFile(FieldId.name, () => f => f.name)
+        ofFile(FieldId.folder, () => f => f.folderId)
+        ofFile(FieldId.createdAt, () => f => f.createdAt)
+        ofFile(FieldId.path, () => {
             const prefixes = folderPathPrefixes(folders.value, fileSources.value)
-            return (slot: number) => {
-                const name = names[slot]
-                const prefix = prefixes.get(folderIds[slot])
-                return name == null || prefix === undefined ? null : prefix + name
-            }
+            return f => prefixes.has(f.folderId) ? prefixes.get(f.folderId) + f.name : null
+        })
+        columnStore.registerDerived(FieldId.imageCount, {
+            ready: () => Promise.resolve(),
+            build: () => slot => columnStore.imagesOf(slot).length,
         })
     }
 
-    function _initColumnStore() {
-        const sysKeys = _systemKeyIndex()
-        const instanceId = sysKeys['id']
-        const sha1Id     = sysKeys['sha1']
-        const fileIdId   = sysKeys['file_id']
-        if (instanceId !== undefined && sha1Id !== undefined && fileIdId !== undefined) {
-            // the instance rows first: the default view shows them, and the levels streamed
-            // together share the server and the page (3x slower each on 1.5M rows)
-            let instances: Promise<unknown> | undefined
-            if (columnStore.systemProps.INSTANCE_ID === null) {
-                instances = columnStore.init(instanceId, sha1Id, fileIdId)
-            }
-            if (fileColumnStore.systemProps.INSTANCE_ID === null) {
-                fileColumnStore.init(instanceId, sha1Id, fileIdId, instances)
-            }
-            if (subimageColumnStore.systemProps.INSTANCE_ID === null) {
-                subimageColumnStore.init(instanceId, sha1Id, fileIdId, instances)
-            }
+    /** Every property of the project. The deleted ones stay, marked, for what still names them. */
+    async function importProperties(list: Property[]) {
+        const alive = new Set(list.map(p => p.id))
+        for (const old of living(properties.value)) {
+            if (old.id < 0 || alive.has(old.id)) continue
+            for (const kind of ROW_KINDS) rowStore(kind).dropColumn(old.id)
+            properties.value[old.id] = { ...old, id: deletedID, name: deletedName }
         }
+        const reloads: Promise<void>[] = []
+        for (const property of list) {
+            const old = properties.value[property.id]
+            property.tags = old?.tags ?? (isTag(property.type) ? {} : undefined)
+            const back = old?.id === deletedID
+            registerProperty(property)
+            // It came back (an undo): a view can still be using it, so its values are read now.
+            if (back) for (const kind of ROW_KINDS) reloads.push(rowStore(kind).requireFullColumn(property.id))
+        }
+        await Promise.all(reloads)
     }
 
-    function importTags(toImport: any[]) {
-        const updated = new Set<number>()
-        // Tag edits that can move an image without its value changing:
-        //  - new parents change what a filter on an ancestor matches (allChildren) and which
-        //    parent groups the image joins (tag grouping expands to parents), for the tag and
-        //    its whole subtree
-        //  - a new label changes the sort key of images carrying the tag
-        // A new tag is carried by no image yet, and a color change moves nothing.
-        const reparented: number[] = []
-        const renamed: number[] = []
-        for (const raw of toImport) {
-            let tag: Tag = raw.listId !== undefined ? { ...raw, propertyId: raw.listId } : raw
-            if (tag.id === deletedID) continue
-            tag.count = tags.value[tag.id]?.count ?? 0
-            tag.parents = tag.parents.filter(p => p !== 0)
-            const old = tags.value[tag.id]
+    /**
+     * Every tag of the project. The deleted ones stay, marked, so that a group or a badge still
+     * naming one shows a label until it is computed again.
+     */
+    function importTags(list: NonNullable<StateParts['tags']>) {
+        const propertiesOfList = new Map<number, Property[]>()
+        for (const p of living(properties.value)) {
+            if (p.tagListId == null) continue
+            if (propertiesOfList.has(p.tagListId)) propertiesOfList.get(p.tagListId)!.push(p)
+            else propertiesOfList.set(p.tagListId, [p])
+        }
+        const alive = new Set(list.map(t => t.id))
+        const removed: number[] = []
+        // Edits that can move a row without its value changing: new parents (what a filter on an
+        // ancestor matches, which parent groups the row joins; for the whole subtree) and a new
+        // name (the order). A new tag is on no row yet, and a color moves nothing.
+        const moved = new Set<number>(), reparented: number[] = []
+        for (const old of living(tags.value)) {
+            if (alive.has(old.id)) continue
+            removed.push(old.id)
+            old.id = deletedID
+            old.value = deletedName
+        }
+        for (const raw of list) {
+            const owners = propertiesOfList.get(raw.listId)
+            // of a property this front does not show
+            if (!owners) continue
+            const old = tags.value[raw.id]
+            const tag: Tag = {
+                id: raw.id, value: raw.value, parents: raw.parents, color: raw.color,
+                propertyId: owners[0].id, count: old?.count ?? 0,
+            }
             if (old && old.id !== deletedID) {
                 if (!sameIdSet(old.parents, tag.parents)) reparented.push(tag.id)
-                else if (old.value !== tag.value) renamed.push(tag.id)
+                else if (old.value !== tag.value) moved.add(tag.id)
             }
             tags.value[tag.id] = tag
-            if (!(tag.propertyId in properties.value)) {
-                console.warn('Property ' + tag.propertyId + ' must be loaded before importing tags')
-                continue
-            }
-            if (!properties.value[tag.propertyId].tags) properties.value[tag.propertyId].tags = {}
-            properties.value[tag.propertyId].tags[tag.id] = tag
-            updated.add(tag.propertyId)
+            for (const p of owners) (p.tags ??= {})[tag.id] = tag
         }
-        _rebuildTagTrees(updated)
+        _rebuildTagTrees(living(properties.value).map(p => p.id))
 
-        if (reparented.length || renamed.length) {
-            // Read after the rebuild so allChildren is current. A move does not change the
-            // moved tag's own subtree, so this is the same set before and after.
-            const affected = new Set<number>(renamed)
-            for (const id of reparented) {
-                affected.add(id)
-                for (const c of tags.value[id]?.allChildren ?? []) affected.add(c)
-            }
-            for (const id of columnStore.instancesWithTagIds(affected)) dirtyInstances.add(id)
-            for (const id of fileColumnStore.instancesWithTagIds(affected)) dirtyFiles.add(id)
-            for (const id of subimageColumnStore.instancesWithTagIds(affected)) dirtySubimages.add(id)
+        // Read after the rebuild so allChildren is current. A move does not change the moved
+        // tag's own subtree, so this is the same set before and after.
+        for (const id of reparented) {
+            moved.add(id)
+            for (const c of tags.value[id]?.allChildren ?? []) moved.add(c)
+        }
+        for (const kind of ROW_KINDS) {
+            const rows = rowStore(kind)
+            // A value naming a deleted tag is wrong: it would keep a group for it.
+            const changed = rows.removeTagIds(removed)
+            for (const id of changed) dirty[kind].add(id)
+            for (const id of rows.instancesWithTagIds(moved)) dirty[kind].add(id)
+            if (removed.length) entryStore(kind).refreshRows(Object.keys(entryStore(kind).instanceData).map(Number))
         }
     }
 
@@ -280,432 +253,216 @@ export const useDataStore = defineStore('dataStore', () => {
         }
     }
 
-    function importPropertyGroups(groups: PropertyGroup[]) {
-        for (const group of groups) propertyGroups.value[group.id] = group
-    }
-
-    function triggerRefs() {
-        triggerRef(properties)
-        triggerRef(folders)
-        triggerRef(tags)
-        triggerRef(propertyGroups)
-
-        // Instance rows read a file property through their cover file:
-        // a changed file changes the instances it covers.
-        if (dirtyFiles.size > 0) for (const id of columnStore.instancesOfFiles(dirtyFiles)) dirtyInstances.add(id)
-        if (dirtyInstances.size > 0 || dirtyPropIds.size > 0) {
-            // grpLog early-returns, but its arguments are still evaluated — and few() allocates.
-            if (grpDebugOn()) grpLog('1 · dataStore emits dirty', { count: dirtyInstances.size, instances: few(dirtyInstances), props: few(dirtyPropIds) })
-            // Emit a Set (the contract every listener is typed against) built as a COPY:
-            // dirtyInstances is cleared right after, and listeners may hold on to / narrow
-            // the payload, so they must never share this store's own set.
-            onChange.emit(new Set(dirtyInstances))
-            dirtyInstances.clear()
-            dirtyPropIds.clear()
-        }
-        if (dirtyFiles.size > 0) {
-            onFileChange.emit(new Set(dirtyFiles))
-            dirtyFiles.clear()
-        }
-        if (dirtySubimages.size > 0) {
-            onSubimageChange.emit(new Set(dirtySubimages))
-            dirtySubimages.clear()
+    /** Tell the views what changed. */
+    function emitChanges() {
+        // Instance rows read the properties of the contents through their cover.
+        for (const id of columnStore.instancesOfContents(dirty.content)) dirty.instance.add(id)
+        if (grpDebugOn() && dirty.instance.size) grpLog('1 · dataStore emits dirty', { count: dirty.instance.size, instances: few(dirty.instance) })
+        for (const kind of ROW_KINDS) {
+            if (!dirty[kind].size) continue
+            // a new set: the listeners can keep it
+            const ids = dirty[kind]
+            dirty[kind] = new Set()
+            emitters[kind].emit(ids)
         }
     }
 
-    function applyCommit(commit: DbCommit, disableTrigger?: boolean) {
-        const props = properties.value
+    // ── Following the backend ───────────────────────────────────────────────
 
-        // --- Execute Removals ---
-        if (commit.emptyPropertyGroups) {
-            for (const id of commit.emptyPropertyGroups) delete propertyGroups.value[id]
-        }
-        if (commit.emptyProperties?.length) {
-            for (const id of commit.emptyProperties) {
-                props[id].id = deletedID
-                props[id].name = deletedName
-            }
-        }
-        if (commit.emptyTags) {
-            const touched = new Set<number>()
-            for (const id of commit.emptyTags) {
-                if (!tags.value[id]) continue
-                touched.add(tags.value[id].propertyId)
-                tags.value[id].id = deletedID
-                tags.value[id].value = deletedName
-            }
-            _rebuildTagTrees(touched)
-            // The delete is SOFT on purpose: the tag object stays under its id in
-            // property.tags, so anything still holding that id — a group minted before this
-            // commit, a badge mid-render — resolves to a label instead of to undefined. That
-            // is what keeps the frames between here and the recompute from throwing.
-            //
-            // But the loaded columns still name the tag, and a value naming a tag that no
-            // longer exists is wrong data: the tree keeps a group for it, drawn with a
-            // "deleted" label, until something recomputes — and nothing did, because a tag
-            // delta carries no value chunk (the junction rows do not change), so the dirty set
-            // came back empty. Scrub the columns and mark those instances, and the collections
-            // retire the group on the very next update.
-            for (const id of columnStore.removeTagIds(commit.emptyTags)) dirtyInstances.add(id)
-            for (const id of fileColumnStore.removeTagIds(commit.emptyTags)) dirtyFiles.add(id)
-            for (const id of subimageColumnStore.removeTagIds(commit.emptyTags)) dirtySubimages.add(id)
-            for (const propId of touched) dirtyPropIds.add(propId)
-        }
-        if (commit.emptyInstances) {
-            for (const id of commit.emptyInstances) {
-                if (instanceStore.markDeleted) instanceStore.markDeleted(id)
-                columnStore.markSlotDeleted(id)
-                dirtyInstances.add(id)
-            }
-        }
-        // Removed property values (e.g. a commit that wrote a value was disabled): clear the
-        // affected (property, instance) cells so the grid drops the stale value instead of
-        // waiting for a full reload.
-        const clearValueCell = (propId: number, instanceId: number) => {
-            console.log('[delta] clearValueCell', { propId, instanceId, knownInstance: !!instanceStore.instanceData[instanceId] })
-            columnStore.clearCell(propId, instanceId)
-            const inst = instanceStore.instanceData[instanceId]
-            if (inst?.properties) delete inst.properties[propId]
-            if (inst?.propertyStatus) delete inst.propertyStatus[propId]
-            dirtyInstances.add(instanceId)
-        }
-        if (commit.emptyInstanceValues?.length) {
-            for (const v of commit.emptyInstanceValues) clearValueCell(v.propertyId, v.instanceId)
-        }
-        if (commit.emptyImageValues?.length) {
-            for (const v of commit.emptyImageValues) {
-                const ids = columnStore.getInstancesByContent(v.contentId)
-                console.log('[delta] emptyImageValue -> instances', { propId: v.propertyId, contentId: v.contentId, ids })
-                for (const id of ids) clearValueCell(v.propertyId, id)
-            }
-        }
+    let syncing: Promise<void> | null = null
+    let syncAgain = false
+    let baseRows: Promise<unknown> = Promise.resolve()
+    let epoch = 0
 
-        // --- Execute Imports ---
-        if (commit.instances?.length) {
-            const newIds: number[] = [], newSha1s: string[] = [], newFileIds: number[] = []
-            const newContents: (number | null)[] = []
-            for (const inst of commit.instances as any[]) {
-                // Instances pushed via commit only carry id/contentId/sha1/fileId — merge onto the
-                // existing entry (if any) so properties/propertyStatus survive, and give a
-                // brand-new entry the full InstanceEntry shape so later property writes
-                // don't hit an undefined `properties`/`propertyStatus`.
-                const existing = instanceStore.instanceData[inst.id]
-                if (existing) {
-                    Object.assign(existing, inst)
-                } else {
-                    instanceStore.instanceData[inst.id] = {
-                        properties: {},
-                        propertyStatus: {},
-                        selected: false,
-                        imageUrl: `${baseImgUrl.value}by_size/${inst.contentId}`,
-                        ...inst,
-                    }
-                }
-                dirtyInstances.add(inst.id)
-                newIds.push(inst.id); newSha1s.push(inst.sha1); newFileIds.push(inst.fileId)
-                newContents.push(inst.contentId ?? null)
-            }
-            // Register new instances as column-store slots so the grid/grouping sees them.
-            columnStore.addInstances(newIds, newSha1s, newFileIds, newContents)
+    /** Bring the stores up to what the backend has. Resolves once a read started after the call is applied. */
+    function sync(): Promise<void> {
+        if (syncing) {
+            syncAgain = true
+            return syncing
         }
-        if (commit.propertyGroups?.length) importPropertyGroups(commit.propertyGroups)
-        if (commit.properties?.length)     importProperties(commit.properties)
-        if (commit.tags?.length)           importTags(commit.tags)
-
-        if (commit.history) history.value = commit.history
-
-        if (disableTrigger) return
-        if (hasPropertyChanges(commit)) computePropertyTree()
-        properties.value = props
-        triggerRefs()
-    }
-
-    function applyMultipleCommits(commits: DbCommit[]) {
-        let reloadGroupProp = false
-        for (const commit of commits) {
-            if (hasPropertyChanges(commit)) reloadGroupProp = true
-            applyCommit(commit, true)
-        }
-        triggerRefs()
-        if (reloadGroupProp) computePropertyTree()
-    }
-
-    async function applyDelta(delta: LoadResult) {
-        const c = delta.chunk
-        console.log('[delta] received', {
-            maxSequence: delta.state?.maxSequence,
-            lastSequence: lastSequence.value,
-            hasChunk: !!c,
-            chunk: c ? {
-                properties: c.properties?.length ?? 0,
-                tags: c.tags?.length ?? 0,
-                instances: c.instances?.length ?? 0,
-                emptyProperties: c.emptyProperties?.length ?? 0,
-                emptyTags: c.emptyTags?.length ?? 0,
-                emptyInstances: c.emptyInstances?.length ?? 0,
-                emptyInstanceValues: c.emptyInstanceValues?.length ?? 0,
-                emptyImageValues: c.emptyImageValues?.length ?? 0,
-            } : null,
-            instanceValueChunks: delta.instanceValues?.map(v => ({ propertyId: v.propertyId, n: (v as any).ids?.length ?? 0 })),
-            imageValueChunks: delta.imageValues?.map(v => ({ propertyId: v.propertyId, n: v.contentIds?.length ?? 0 })),
+        syncing = follow(epoch).finally(() => {
+            syncing = null
+            if (syncAgain) return sync()
         })
-        if (c?.emptyInstanceValues?.length) console.log('[delta] emptyInstanceValues', JSON.parse(JSON.stringify(c.emptyInstanceValues)))
-        if (c?.emptyImageValues?.length) console.log('[delta] emptyImageValues', JSON.parse(JSON.stringify(c.emptyImageValues)))
-
-        const needsPropertyTree = delta.chunk ? hasPropertyChanges(delta.chunk) : false
-        if (delta.chunk)           applyCommit(delta.chunk, true)
-
-        await columnStore.updateFromLoadResult(delta)
-        instanceStore.updateFromLoadResult(delta)
-        const levelDeltas = (delta as LoadResult & { levelDeltas?: Partial<Record<RowLevel, LevelDelta>> }).levelDeltas
-        const fileDelta = (delta as LoadResult & { fileDelta?: FileDelta }).fileDelta
-        if (levelDeltas?.file) applyFileDelta(fileDeltaOf(levelDeltas.file))
-        else if (fileDelta) applyFileDelta(fileDelta)
-        if (levelDeltas?.instance) applyInstanceLevelDelta(levelDeltas.instance)
-        if (levelDeltas?.subimage) applySubimageLevelDelta(levelDeltas.subimage)
-        for (const [level, ld] of Object.entries(levelDeltas ?? {}) as [RowLevel, LevelDelta][]) {
-            emitRowDelta(level, [...new Set([...(ld.ids ?? []), ...(ld.removed ?? []),
-                ...ld.values.flatMap(v => v.ids), ...ld.emptyValues.map(e => e.id)])])
-        }
-        if (delta.chunk?.instances?.length || delta.chunk?.emptyInstances?.length) fetchLevelCounts()
-
-        // Mark affected instances dirty so onChange fires and collections re-evaluate
-        delta.instanceValues?.forEach(chunk => chunk.ids?.forEach(id => dirtyInstances.add(id)))
-        delta.imageValues?.forEach(chunk => chunk.contentIds?.forEach(c => columnStore.getInstancesByContent(c).forEach(id => dirtyInstances.add(id))))
-
-        if (delta.state?.maxSequence > lastSequence.value) lastSequence.value = delta.state.maxSequence
-        triggerRefs()
-        if (needsPropertyTree) computePropertyTree()
-
-        // Re-fetch all tag counts if any tag property had value changes
-        // (counts of the file / subimage level: the cells of that level)
-        const lvl = countsLevel.value !== 'instance' ? levelDeltas?.[countsLevel.value] : undefined
-        const allChunks: { propertyId: number }[] = [...(delta.instanceValues ?? []), ...(delta.imageValues ?? []),
-            ...(lvl?.values ?? []), ...(lvl?.emptyValues ?? [])]
-        for (let i = 0; i < allChunks.length; i++) {
-            if (isTag(properties.value[allChunks[i].propertyId]?.type)) {
-                fetchTagCounts()
-                break
-            }
-        }
+        return syncing
     }
 
-    // `/delta?levels=file` in the shape of the older file delta
-    function fileDeltaOf(ld: LevelDelta): FileDelta {
-        return {
-            ids: ld.ids, hashes: ld.hashes, sizes: ld.sizes, kinds: ld.kinds,
-            pathIds: ld.pathIds as number[][] | undefined, paths: ld.paths as (string | null)[][] | undefined,
-            emptyFiles: ld.removed,
-            values: ld.values,
-            emptyValues: ld.emptyValues.map(e => ({ propertyId: e.propertyId, fileId: e.id })),
-        }
-    }
-
-    // The instance part of `/delta?levels=instance`: the cover file (parent index) of new or
-    // changed instances. Their rows and values come through the main delta, above.
-    function applyInstanceLevelDelta(ld: LevelDelta) {
-        if (ld.ids?.length && ld.parents) columnStore.setParents(ld.ids, ld.parents)
-        if (ld.ids?.length && ld.fileCounts) {
-            const loaded = columnStore.fullColumnStatus[FILE_COUNT_PROP_ID] === 'loaded'
-            const ids = columnStore.instanceIds()
-            for (const s of columnStore.setFileCounts(ld.ids, ld.fileCounts, ld.imageIds)) {
-                if (loaded) columnStore.writeSlot(FILE_COUNT_PROP_ID, s, columnStore.fileCountOf(s))
-                const entry = instanceStore.instanceData[ids[s]]
-                if (entry) {
-                    entry.properties[FILE_COUNT_PROP_ID] = columnStore.fileCountOf(s)
-                    entry[FILE_COUNT_KEY] = columnStore.fileCountOf(s)
+    async function follow(at: number) {
+        let retry = 0
+        do {
+            syncAgain = false
+            try {
+                // the rows of a delta are changes of the rows already read
+                await baseRows
+                if (at !== epoch) return
+                const delta = await apiGetDelta(lastSequence.value)
+                if (at !== epoch) return
+                if (delta.reset === true) {
+                    console.warn('[dataStore] too far behind the backend, reloading')
+                    location.reload()
+                    return
                 }
-                dirtyInstances.add(ids[s])
+                await applyDelta(delta)
+                retry = 0
+            } catch (e) {
+                if (at !== epoch) return
+                console.error('[dataStore] sync failed', e)
+                retry = Math.min(retry ? retry * 2 : 1000, RETRY_MAX_MS)
+                await sleep(retry)
+                if (at !== epoch) return
+                syncAgain = true
             }
-        }
+        } while (syncAgain)
     }
 
-    // The subimage part of `/delta?levels=subimage`: new rows, changed rectangles, removed rows
-    // and own values.
-    function applySubimageLevelDelta(ld: LevelDelta) {
-        const rows = subimageColumnStore
-        if (ld.ids?.length) {
-            const parents = (ld.parents ?? []).map(p => p ?? -1)
-            const hashes = (ld.hashes ?? []).map(h => h ?? '')
-            const known = ld.ids.map(id => rows.slotMap.has(id))
-            rows.setParents(ld.ids, parents)
-            rows.setCrops(ld.ids, ld)
-            rows.addInstances(ld.ids, hashes, parents, parents, ld)
-            ld.ids.forEach((id, i) => {
-                dirtySubimages.add(id)
-                const entry = subimageEntryStore.instanceData[id]
-                if (known[i] && entry) entry.crop = rows.cropOf(rows.slotMap.get(id)!) ?? undefined
-            })
-            fetchLevelCounts()
+    async function applyDelta(delta: Exclude<Delta, { reset: true }>) {
+        const contents = rowStore('content'), zones = rowStore('subcontent')
+
+        // 1. what is gone
+        const goneContents = delta.deleted.content ?? []
+        for (const id of columnStore.removeRows(delta.deleted.instance ?? [])) dirty.instance.add(id)
+        for (const id of zones.removeRows(goneContents)) dirty.subcontent.add(id)
+        for (const id of contents.removeRows(goneContents)) dirty.content.add(id)
+        const movedContents = fileTable.remove(delta.deleted.file ?? [])
+
+        // 2. rows: contents first, the others are read through them
+        const { rows } = delta
+        for (const kind of ['content', 'subcontent', 'instance'] as const) {
+            const part = rows[kind]
+            if (!part?.ids.length) continue
+            rowStore(kind).setRows([part])
+            for (const id of part.ids) dirty[kind].add(id)
         }
-        if (ld.removed?.length) {
-            for (const id of ld.removed) {
-                rows.markSlotDeleted(id)
-                subimageEntryStore.markDeleted(id)
-                dirtySubimages.add(id)
+        if (rows.file) for (const id of fileTable.set(rows.file)) movedContents.add(id)
+
+        // 3. the structure
+        if (delta.fileSources) importFileSources(delta.fileSources)
+        if (delta.folders) importFolders(delta.folders)
+        if (delta.propertyGroups) propertyGroups.value = Object.fromEntries(delta.propertyGroups.map(g => [g.id, g]))
+        if (delta.properties) await importProperties(delta.properties)
+        if (delta.tags) importTags(delta.tags)
+        if (delta.folders || delta.fileSources) {
+            contents.refreshDerived()
+            for (const kind of ROW_KINDS) entryStore(kind).refreshRows(Object.keys(entryStore(kind).instanceData).map(Number))
+        }
+        else if (movedContents.size) contents.refreshDerived(movedContents)
+        for (const id of movedContents) {
+            if (contents.slotMap.has(id)) dirty.content.add(id)
+            for (const s of zones.childrenOf(id)) dirty.subcontent.add(zones.instanceIds()[s])
+        }
+        for (const kind of ROW_KINDS) entryStore(kind).refreshRows(dirty[kind])
+        entryStore('instance').refreshRows(columnStore.instancesOfContents(dirty.content))
+
+        // 4. values
+        let tagged = false
+        for (const { propertyId, ids, values } of delta.values) {
+            const prop = properties.value[propertyId]
+            if (!prop || prop.id === deletedID) continue
+            tagged ||= isTag(prop.type)
+            for (const kind of prop.mode === PropertyMode.instance ? ['instance'] as const : ['content', 'subcontent'] as const) {
+                for (const id of await rowStore(kind).applyValues(propertyId, ids, values)) dirty[kind].add(id)
+                entryStore(kind).applyValues(propertyId, ids, values)
             }
-            fetchLevelCounts()
-            if (countsLevel.value === 'subimage') { fetchFolderCounts(); fetchTagCounts() }
+            if (prop.mode === PropertyMode.content) {
+                ids.forEach((c, i) => {
+                    const covered = columnStore.getInstancesByContent(c)
+                    if (covered.length) entryStore('instance').applyValues(propertyId, covered, covered.map(() => values[i]))
+                })
+            }
         }
-        const empties = ld.emptyValues.map(e => ({ propertyId: e.propertyId, fileId: e.id }))
-        for (const id of rows.applyRowValues(ld.values, empties)) dirtySubimages.add(id)
-        subimageEntryStore.importFileRowValues(ld.values, empties)
+        lastSequence.value = delta.sequence
+
+        for (const ref of [properties, tags, folders, propertyGroups]) triggerRef(ref)
+        if (delta.properties || delta.propertyGroups) buildPropertyTree()
+        emitChanges()
+
+        const rowsChanged = !!(rows.instance || rows.content || rows.subcontent || delta.deleted.instance?.length || goneContents.length)
+        if (rowsChanged) fetchLevelCounts()
+        if (rowsChanged || rows.file || delta.deleted.file?.length || delta.folders) fetchFolderCounts()
+        if (rowsChanged || tagged || delta.tags) fetchTagCounts()
     }
 
-    // The file part of a delta (`/delta?files=true` or `levels=file`): new files become rows, values land in the
-    // file row store and the file entries. A removed file is marked deleted (its row leaves every
-    // file view); a file whose paths changed comes again whole and is marked dirty. Paths are not
-    // kept in the front: a path change only refreshes the folder and level counts.
-    function applyFileDelta(fd: FileDelta) {
-        let pathsChanged = !!fd.emptyPaths?.length
-        if (fd.ids?.length) {
-            const fresh: number[] = [], hashes: string[] = []
-            for (let i = 0; i < fd.ids.length; i++) {
-                if (fileColumnStore.slotMap.has(fd.ids[i])) {
-                    dirtyFiles.add(fd.ids[i])
-                    pathsChanged = true
-                    continue
-                }
-                fresh.push(fd.ids[i]); hashes.push(fd.hashes?.[i] ?? '')
-            }
-            if (fresh.length) {
-                fileColumnStore.addInstances(fresh, hashes, fresh)
-                for (const id of fresh) dirtyFiles.add(id)
-                pathsChanged = true
-            }
-            fetchLevelCounts()
-        }
-        if (fd.emptyFiles?.length) {
-            for (const id of fd.emptyFiles) {
-                if (!fileColumnStore.slotMap.has(id)) continue
-                fileColumnStore.markSlotDeleted(id)
-                fileEntryStore.markDeleted(id)
-                dirtyFiles.add(id)
-            }
-            pathsChanged = true
-            fetchLevelCounts()
-        }
-        if (pathsChanged) fetchFolderCounts()
-        for (const id of fileColumnStore.applyRowValues(fd.values, fd.emptyValues)) dirtyFiles.add(id)
-        fileEntryStore.importFileRowValues(fd.values, fd.emptyValues)
-    }
+    // ── Counts ──────────────────────────────────────────────────────────────
 
-    // the counts refreshes are coalesced: an import sends a delta per batch, and each count
-    // scans the whole project (overlapping requests starved the import)
+    // coalesced: an import sends a delta per batch, and each count reads the whole project
     const fetchLevelCounts = coalesced(async () => {
-        try { levelCounts.value = await apiGetLevelCounts() } catch { /* project closed */ }
+        try { levelCounts.value = await apiGetRowCounts() } catch { /* project closed */ }
     }, COUNTS_MIN_GAP_MS)
 
-    // Level the folder and tag counts are given for: the level of the active collection
-    // (set by FilterPanel). Instance by default.
-    const countsLevel = ref<RowLevel>('instance')
+    // The rows the folders are counted in: those of the active collection (set by FilterPanel).
+    const countsLevel = ref<RowKind>('content')
 
-    function setCountsLevel(level: RowLevel) {
+    function setCountsLevel(level: RowKind) {
         if (countsLevel.value === level) return
         countsLevel.value = level
-        fetchTagCounts()
-        fetchFolderCounts()
+        if (isLoaded.value) fetchFolderCounts()
     }
 
-    function applyTagCounts(counts: TagCount[], all = false) {
-        // a full refresh zeroes the tags absent from the answer (counts of another level)
-        if (all) for (const tag of Object.values(tags.value)) tag.count = 0
-        for (const c of counts) {
-            if (tags.value[c.tag_id]) tags.value[c.tag_id].count = c.count ?? ((c.instance_count ?? 0) + (c.sha1_count ?? 0))
-        }
-        triggerRef(tags)
-    }
-
-    function applyFolderCounts(counts: Record<string, number>) {
-        for (const folder of Object.values(folders.value)) folder.count = 0
-        for (const [id, count] of Object.entries(counts)) {
-            const folderId = Number(id)
-            if (folders.value[folderId]) folders.value[folderId].count = count
-        }
-        triggerRef(folders)
-    }
-
-    const fetchAllTagCounts = coalesced(() => _fetchTagCounts(), COUNTS_MIN_GAP_MS)
-    function fetchTagCounts(propertyId?: number) {
-        return propertyId === undefined ? fetchAllTagCounts() : _fetchTagCounts(propertyId)
-    }
-
-    async function _fetchTagCounts(propertyId?: number) {
+    const fetchTagCounts = coalesced(async () => {
         try {
-            const level = countsLevel.value
-            const counts = await apiGetTagCounts(propertyId, level)
-            if (level !== countsLevel.value) return
-            applyTagCounts(counts, propertyId === undefined)
-        } catch {}
-    }
+            const counts: TagCount[] = await apiGetTagCounts()
+            for (const tag of Object.values(tags.value)) tag.count = 0
+            // a tag is in one list, which several properties can use
+            for (const c of counts) if (tags.value[c.tagId]) tags.value[c.tagId].count! += c.count
+            triggerRef(tags)
+        } catch { /* project closed */ }
+    }, COUNTS_MIN_GAP_MS)
 
     const fetchFolderCounts = coalesced(async () => {
         try {
             const level = countsLevel.value
             const counts = await apiGetFolderCounts(level)
             if (level !== countsLevel.value) return
-            applyFolderCounts(counts)
-        } catch {}
+            for (const folder of Object.values(folders.value)) folder.count = counts[folder.id] ?? 0
+            triggerRef(folders)
+        } catch { /* project closed */ }
     }, COUNTS_MIN_GAP_MS)
 
-    // Re-fetch the full folder tree (to surface newly imported folders) and refresh counts.
-    // Folders and file sources are structural and not delta-synced, so this is triggered
-    // around imports.
-    async function reloadFolders() {
-        try {
-            const folderList = await apiGetFolders()
-            importFolders(folderList)
-            await fetchFolderCounts()
-        } catch {}
-        try {
-            const sourceList = await apiGetFileSources()
-            importFileSources(sourceList)
-        } catch {}
-    }
+    // ── Opening and closing ─────────────────────────────────────────────────
 
     async function init() {
-        const panopticStore = usePanopticStore()
-        const projectId = panopticStore.connectionState?.connectedProject
-        baseImgUrl.value = `${SERVER_PREFIX}/projects/${projectId}/image/`
-        baseUrl.value    = `${SERVER_PREFIX}/projects/${projectId}/`
+        const projectId = usePanopticStore().connectionState?.connectedProject
+        baseImgUrl.value = `${SERVER_PREFIX}/projects/${projectId}/images/`
 
         const progress = useProjectLoadStore()
-        const initData = await progress.track('data', () => apiGetInitState())
-        if (initData.fileSources?.length) importFileSources(initData.fileSources)
-        if (initData.folders?.length)        importFolders(initData.folders)
-        if (initData.properties?.length)     importProperties(initData.properties)
-        if (initData.propertyGroups?.length) importPropertyGroups(initData.propertyGroups)
-        if (initData.tags?.length)           importTags(initData.tags)
-        lastSequence.value = initData.sequence ?? 0
+        const state = await progress.track('data', () => apiGetState())
+        registerFields()
+        importFileSources(state.fileSources ?? [])
+        importFolders(state.folders ?? [])
+        propertyGroups.value = Object.fromEntries((state.propertyGroups ?? []).map(g => [g.id, g]))
+        await importProperties(state.properties ?? [])
+        importTags(state.tags ?? [])
+        lastSequence.value = state.sequence
 
-        _initColumnStore()
+        baseRows = loadAllRows()
+        baseRows.catch(e => console.error('[dataStore] rows not read', e))
         // the row totals: the view's loading overlay shows them before the rows arrive
         fetchLevelCounts()
 
         const tabStore = useTabStore()
         await progress.track('tabs', () => tabStore.init())
-        triggerRefs()
+        for (const ref of [properties, tags, folders, propertyGroups]) triggerRef(ref)
         await progress.track('tree', () => computePropertyTree())
         isLoaded.value = true
 
         await progress.track('history', () => getHistory())
 
-        // Non-blocking: populate counts after the app is usable
+        // what changed since `/state`, then the counts, once the app is usable
+        sync()
         fetchTagCounts()
         fetchFolderCounts()
     }
 
     function clear() {
-        columnStore.clear()
-        instanceStore.clear()
-        fileColumnStore.clear()
-        fileEntryStore.clear()
-        onFileChange.clear()
-        dirtyFiles.clear()
-        subimageColumnStore.clear()
-        subimageEntryStore.clear()
-        onSubimageChange.clear()
-        dirtySubimages.clear()
+        epoch++
+        baseRows = Promise.resolve()
+        for (const kind of ROW_KINDS) {
+            rowStore(kind).clear()
+            entryStore(kind).clear()
+            emitters[kind].clear()
+            dirty[kind] = new Set()
+        }
+        fileTable.clear()
         levelCounts.value = null
 
         properties.value     = {}
@@ -718,128 +475,131 @@ export const useDataStore = defineStore('dataStore', () => {
         history.value        = { undo: [], redo: [] }
         historyRequest++     // drop an in-flight history answer from the closed project
 
-        onChange.clear()
-        dirtyInstances.clear()
-        dirtyPropIds.clear()
         isLoaded.value     = false
         lastSequence.value = 0
         onUndo.value       = 0
     }
 
-    function applyValuesToColumnStore(
-        instanceValues?: InstancePropertyValue[],
-        imageValues?: ImagePropertyValue[],
-        fileValues?: FilePropertyValue[],
-    ) {
-        const col = columnStore
-        // Also write straight into instanceStore's per-instance `properties` snapshot:
-        // DBInput.loadValue() reads that snapshot right after this resolves, and it's
-        // otherwise only refreshed by the next websocket delta — without this, the cell
-        // races the delta and can snap back to the pre-edit value.
-        instanceValues?.forEach(v => {
-            const slot = col.slotMap.get(v.instanceId)
-            if (slot !== undefined) {
-                col.writeSlot(v.propertyId, slot, v.value)
-                dirtyInstances.add(v.instanceId)
-            }
-            if (instanceStore.instanceData[v.instanceId]) {
-                instanceStore.instanceData[v.instanceId].properties[v.propertyId] = v.value
-            }
-        })
-        // A file property (by content) lives once, in the file rows: the instances read it through
-        // their cover file, so only their display entries are written here.
-        const fileProps = new Set<number>()
-        imageValues?.forEach(v => {
-            for (const fileId of fileColumnStore.getInstancesByContent(v.contentId)) {
-                const slot = fileColumnStore.slotMap.get(fileId)!
-                if (fileColumnStore.fullColumnStatus[v.propertyId] === 'loaded') {
-                    fileColumnStore.writeSlot(v.propertyId, slot, v.value)
-                    fileProps.add(v.propertyId)
-                }
-                fileEntryStore.setLocalValue(fileId, v.propertyId, v.value, 'confirmed')
-                dirtyFiles.add(fileId)
-            }
-            col.getInstancesByContent(v.contentId).forEach(id => {
-                dirtyInstances.add(id)
-                instanceStore.setLocalValue(id, v.propertyId, v.value, 'confirmed')
-            })
-        })
-        if (fileProps.size) {
-            fileColumnStore.refreshDerived(fileProps)
-            for (const propId of fileProps) {
-                const fcol = fileColumnStore.columnData[propId]
-                if (fcol?.kind === 'tag') fcol.csr = undefined
-            }
-        }
-        fileValues?.forEach(v => {
-            col.getInstancesByFileId(v.fileId).forEach(id => {
-                const slot = col.slotMap.get(id)
-                if (slot !== undefined) {
-                    col.writeSlot(v.propertyId, slot, v.value)
-                    dirtyInstances.add(id)
-                }
-                if (instanceStore.instanceData[id]) {
-                    instanceStore.instanceData[id].properties[v.propertyId] = v.value
-                }
-            })
-        })
-        if (dirtyInstances.size > 0 || dirtyFiles.size > 0) triggerRefs()
+    // ── Writing ─────────────────────────────────────────────────────────────
+
+    /** The one write of the data. Once it resolves, the stores have the change. */
+    async function commit(change: Commit): Promise<CommitResult> {
+        const values = change.values?.map(v => ({
+            ...v, values: v.values.map(x => cellToServer(properties.value[v.propertyId]?.type
+                ?? change.properties?.find(p => p.id === v.propertyId)?.type, x)),
+        }))
+        const res = await apiCommit({ ...change, values })
+        await sync()
+        await getHistory()
+        return res
     }
 
-    async function sendCommit(commit: DbCommit): Promise<DbCommit> {
-        const hasUpsert = !!(
-            commit.properties?.length || commit.tags?.length ||
-            commit.instanceValues?.length || commit.imageValues?.length ||
-            commit.fileValues?.length || commit.propertyGroups?.length ||
-            commit.instances?.length
-        )
-        const hasDelete = !!(
-            commit.emptyInstances?.length || commit.emptyProperties?.length ||
-            commit.emptyTags?.length || commit.emptyPropertyGroups?.length ||
-            commit.emptyInstanceValues?.length || commit.emptyImageValues?.length
-        )
-        let res: DbCommit = {}
-        if (hasUpsert) {
-            res = await apiCommitUpsert(commit)
-            // The response carries server-assigned ids (e.g. a newly created tag's real
-            // id) and full entity data. Merge it in now instead of waiting on the next
-            // websocket delta, otherwise newly created tags/properties are invisible
-            // (data.tags[id] undefined) until that delta happens to arrive.
-            applyCommit(res)
+    /**
+     * Write cells of rows of one kind, in one change. The content properties of instances go to
+     * their covers. The views show the values at once, `pending` until they are stored.
+     */
+    async function setValues(kind: RowKind, cells: PropertyValues[]) {
+        await optimistic(kind, cells, async () => { await commit({ values: cells.map(c => onRows(kind, c)) }) })
+    }
+
+    // the same cells, by row of the mode of the property
+    function onRows(kind: RowKind, cells: PropertyValues): PropertyValues {
+        const prop = properties.value[cells.propertyId]
+        if (!prop || isReadonly(prop)) throw new Error('This property cannot be written')
+        if (prop.mode === PropertyMode.instance && kind !== 'instance') throw new Error('These rows have no instance property')
+        if (kind !== 'instance' || prop.mode === PropertyMode.instance) return cells
+        const byCover = new Map<number, any>()
+        cells.ids.forEach((id, i) => {
+            const slot = columnStore.slotMap.get(id)
+            const cover = slot === undefined ? null : columnStore.contentOf(slot)
+            if (cover !== null) byCover.set(cover, cells.values[i])
+        })
+        return { propertyId: cells.propertyId, ids: [...byCover.keys()], values: [...byCover.values()] }
+    }
+
+    async function optimistic(kind: RowKind, cells: PropertyValues[], write: () => Promise<void>) {
+        type Shown = { kind: RowKind, id: number, propertyId: number, old: any, value: any }
+        const shown: Shown[] = []
+        const show = (k: RowKind, id: number, propertyId: number, value: any) => {
+            const entry = entryStore(k).instanceData[id]
+            if (!entry) return
+            shown.push({ kind: k, id, propertyId, old: entry.properties[propertyId], value })
+            entryStore(k).setLocalValue(id, propertyId, value, 'pending')
         }
-        if (hasDelete) {
-            const delRes = await apiCommitDelete(commit)
-            // Instance (structural) deletes are not delta-synced → full reload.
-            if (delRes?.reload) location.reload()
+        for (const c of cells) {
+            const { ids, values } = onRows(kind, c)
+            const mode = properties.value[c.propertyId].mode
+            ids.forEach((id, i) => {
+                if (mode === PropertyMode.instance) return show('instance', id, c.propertyId, values[i])
+                show('content', id, c.propertyId, values[i])
+                show('subcontent', id, c.propertyId, values[i])
+                for (const inst of columnStore.getInstancesByContent(id)) show('instance', inst, c.propertyId, values[i])
+            })
         }
-        // The write created a commit server-side. Nothing pushes the new stacks back
-        // (neither the response nor the db_update delta carries them), so refresh them
-        // here or undo stays disabled until the next reload.
-        if (hasUpsert || hasDelete) await getHistory()
-        return res
+        try {
+            await write()
+        } catch (e) {
+            for (const s of shown.reverse()) entryStore(s.kind).setLocalValue(s.id, s.propertyId, s.old, 'error')
+            throw e
+        }
+        for (const s of shown) {
+            const entry = entryStore(s.kind).instanceData[s.id]
+            // another edit made meanwhile stays pending
+            if (entry && sameValue(entry.properties[s.propertyId], s.value)) {
+                const type = properties.value[s.propertyId]?.type
+                entryStore(s.kind).setLocalValue(s.id, s.propertyId,
+                    cellFromServer(type, cellToServer(type, s.value)), 'confirmed')
+            }
+        }
+    }
+
+    function sameValue(a: any, b: any) {
+        return a == b || JSON.stringify(a) === JSON.stringify(b)
+    }
+
+    const kindOf = (rows: Instance[]): RowKind => rows[0]?.rowKind ?? 'instance'
+
+    /** Give the same value to rows of one kind. */
+    async function setPropertyValue(propertyId: number, rows: Instance[] | Instance, value: any) {
+        if (!Array.isArray(rows)) rows = [rows]
+        if (!rows.length) return
+        const ids = [...new Set(rows.map(i => i.id))]
+        await setValues(kindOf(rows), [{ propertyId, ids, values: ids.map(() => value) }])
+    }
+
+    /** Add tags to what each row has. A `tag` property has one tag: it is replaced. */
+    async function setTagPropertyValue(propertyId: number, rows: Instance[] | Instance, value: number[]) {
+        if (!Array.isArray(rows)) rows = [rows]
+        if (!rows.length || !value.length) return
+        const kind = kindOf(rows)
+        const ids = [...new Set(rows.map(i => i.id))]
+        if (properties.value[propertyId].type === PropertyType.tag) return setPropertyValue(propertyId, rows, value.slice(-1))
+        const target = onRows(kind, { propertyId, ids, values: ids })
+        await commit({ addTags: [{ propertyId, ids: target.ids, tags: value }] })
+    }
+
+    /** One instance per content. Returns the new instance ids. */
+    async function createInstances(contentIds: number[]): Promise<number[]> {
+        const res = await commit({ instances: contentIds.map((c, i) => ({ id: -1 - i, contents: [c] })) })
+        return Object.values(res.ids.instances ?? {})
     }
 
     async function addTag(propertyId: number, tagValue: string, parentIds?: number[], color = -1): Promise<Tag> {
         if (color === -1) color = Math.floor(Math.random() * 12)
-        const tag: Tag = { id: -1, propertyId, value: tagValue, parents: parentIds ?? [], color }
-        const res = await sendCommit({ tags: [tag] })
-        return res.tags[0]
+        const res = await commit({ tags: [{ id: -1, propertyId, value: tagValue, parents: parentIds ?? [], color }] })
+        return tags.value[res.ids.tags![-1]]
     }
 
     async function addTagParent(tagId: number, parentId: number) {
-        // Refuse an edge that would close a loop instead of storing one buildTagTree would
-        // then ignore. The backend keeps `parents` verbatim and does not check this.
+        // The backend refuses nothing here: do not store a loop buildTagTree would then ignore.
         if (wouldCreateTagCycle(tags.value, tagId, parentId)) return
-        const tag = deepCopy(tags.value[tagId])
-        if (tag.parents.includes(parentId)) return
-        tag.parents.push(parentId)
-        await sendCommit({ tags: [tag] })
+        const { parents } = tags.value[tagId]
+        if (parents.includes(parentId)) return
+        await commit({ tags: [{ id: tagId, parents: [...parents, parentId] }] })
     }
 
     async function deleteTagParent(tagId: number, parentId: number) {
-        const tag = deepCopy(tags.value[tagId])
-        tag.parents = tag.parents.filter(p => p !== parentId)
-        await sendCommit({ tags: [tag] })
+        await commit({ tags: [{ id: tagId, parents: tags.value[tagId].parents.filter(p => p !== parentId) }] })
     }
 
     async function deleteTag(tagId: number, dontAsk?: boolean) {
@@ -847,39 +607,33 @@ export const useDataStore = defineStore('dataStore', () => {
             const tag = tags.value[tagId]
             if (!confirm('Delete tag: ' + tag.value + ' (ID: ' + tagId + ') ?')) return
         }
-        await sendCommit({ emptyTags: [tagId] })
+        await commit({ delete: { tags: [tagId] } })
     }
 
     async function updateTag(tagId: number, value?: any, color?: number) {
-        const tag = deepCopy(tags.value[tagId])
-        if (value !== undefined) tag.value = value
-        if (color !== undefined) tag.color = color
-        await sendCommit({ tags: [tag] })
+        await commit({ tags: [{ id: tagId, value, color }] })
     }
 
+    /** The others become the first. */
     async function mergeTags(tagIds: number[]) {
-        const commit = await apiMergeTags(tagIds)
-        applyCommit(commit)
-        applyValuesToColumnStore(commit.instanceValues, commit.imageValues)
-        await getHistory()
+        await commit({ mergeTags: tagIds })
     }
 
     async function addProperty(name: string, type: PropertyType, mode: PropertyMode, group?: number): Promise<Property> {
-        const prop: Property = { id: -1, name, type, mode, propertyGroupId: group ?? null }
-        const res = await sendCommit({ properties: [prop] })
-        return res.properties[0]
+        const propertyGroupId = group != null && group > 0 ? group : undefined
+        const res = await commit({ properties: [{ id: -1, name, type, mode, propertyGroupId }] })
+        return properties.value[res.ids.properties![-1]]
     }
 
     async function updateProperty(propertyId: number, name?: string, group?: number) {
-        const prop = deepCopy(properties.value[propertyId])
-        if (name !== undefined) prop.name = name
-        if (group !== undefined) prop.propertyGroupId = group
-        await sendCommit({ properties: [prop] })
+        // the groups the front makes itself (default, metadata) are not in the project
+        const propertyGroupId = group === undefined ? undefined : group > 0 ? group : null
+        await commit({ properties: [{ id: propertyId, name, propertyGroupId }] })
         await useTabStore().getMainTab()?.update()
     }
 
     async function deleteProperty(propertyId: number) {
-        await sendCommit({ emptyProperties: [propertyId] })
+        await commit({ delete: { properties: [propertyId] } })
         const tab = useTabStore().getMainTab()
         if (tab) {
             tab.verifyState()
@@ -887,311 +641,57 @@ export const useDataStore = defineStore('dataStore', () => {
         }
     }
 
-    // Optimistically writes `value` to every affected instance in instanceStore (the only
-    // store UI inputs/display should read from), marking it 'pending'. Returns the previous
-    // values so the caller can roll back if the commit fails. columnStore is intentionally
-    // left untouched here — it only ever holds backend-confirmed values (used for
-    // filter/sort/group).
-    function _optimisticWrite(propertyId: number, ids: number[], value: any): Map<number, any> {
-        const previous = new Map(ids.map(id => [id, instanceStore.instanceData[id]?.properties[propertyId]]))
-        for (const id of ids) instanceStore.setLocalValue(id, propertyId, value, 'pending')
-        return previous
-    }
-
-    function _rollback(propertyId: number, previous: Map<number, any>) {
-        for (const [id, value] of previous) instanceStore.setLocalValue(id, propertyId, value, 'error')
-    }
-
-    function _isFileRows(imgs: Instance[]): boolean {
-        return imgs.length > 0 && (imgs[0] as any).rowKind === 'file'
-    }
-
-    function _isSubimageRows(imgs: Instance[]): boolean {
-        return imgs.length > 0 && (imgs[0] as any).rowKind === 'subimage'
-    }
-
-    /**
-     * Write file property values of subimage rows (their own values) through
-     * `/commit/rows/subimage/values`, one undoable commit. The entries show them at once
-     * (pending); the rows are written by the subimage level delta that follows.
-     */
-    async function setSubimageValues(propertyId: number, ids: number[], values: any[]) {
-        const prop = properties.value[propertyId]
-        if (!prop || prop.mode === PropertyMode.id) throw new Error('not a file property')
-        const previous = new Map(ids.map(id => [id, subimageEntryStore.instanceData[id]?.properties[propertyId]]))
-        ids.forEach((id, i) => subimageEntryStore.setLocalValue(id, propertyId, values[i], 'pending'))
-        try {
-            await apiSetRowValues('subimage', ids.map((id, i) => ({ propertyId, id, value: values[i] })))
-        } catch (e) {
-            for (const [id, v] of previous) subimageEntryStore.setLocalValue(id, propertyId, v, 'error')
-            throw e
-        }
-        // Written now, not only by the delta: a column not loaded yet loads the new state.
-        const encoded = values.map(v => JSON.stringify(v))
-        const live = ids.map((id, i) => ({ id, v: values[i], e: encoded[i] }))
-        subimageColumnStore.applyRowValues(
-            [{ propertyId, ids: live.filter(x => x.v != null).map(x => x.id), values: live.filter(x => x.v != null).map(x => x.e) }],
-            live.filter(x => x.v == null).map(x => ({ propertyId, fileId: x.id })))
-        subimageEntryStore.markConfirmed(ids, [propertyId])
-        for (const id of ids) dirtySubimages.add(id)
-        triggerRefs()
-        await getHistory()
-    }
-
-    /**
-     * Write file property values through `/commit/file_values` (one undoable commit): from file
-     * rows, or from instance rows for a file property (the cover file is written, opti/sql-
-     * changes.md §7). `values[i]` goes to `fileIds[i]`; null clears. The file entries and the
-     * entries of the instances of these files show the value at once (pending); the file rows
-     * are written when confirmed, and the instances read them through their cover.
-     */
-    async function setFileValues(propertyId: number, fileIds: number[], values: any[]) {
-        const prop = properties.value[propertyId]
-        if (!prop || prop.mode === PropertyMode.id) throw new Error('not a file property')
-        const previous = new Map(fileIds.map(id => [id, fileEntryStore.instanceData[id]?.properties[propertyId]]))
-        const previousInstances = new Map<number, any>()
-        const imageValues: ImagePropertyValue[] = []
-        fileIds.forEach((id, i) => {
-            fileEntryStore.setLocalValue(id, propertyId, values[i], 'pending')
-            if (!fileColumnStore.slotMap.has(id)) return
-            imageValues.push({ propertyId, contentId: id, value: values[i] })
-            for (const inst of columnStore.getInstancesByContent(id)) {
-                previousInstances.set(inst, instanceStore.instanceData[inst]?.properties[propertyId])
-                instanceStore.setLocalValue(inst, propertyId, values[i], 'pending')
-            }
-        })
-        try {
-            await apiSetRowValues('file', fileIds.map((id, i) => ({ propertyId, id, value: values[i] })))
-        } catch (e) {
-            for (const [id, v] of previous) fileEntryStore.setLocalValue(id, propertyId, v, 'error')
-            _rollback(propertyId, previousInstances)
-            throw e
-        }
-        applyValuesToColumnStore(undefined, imageValues)
-        triggerRefs()
-        await getHistory()
-    }
-
-    /** The storage file ids covering these instance rows (each once). */
-    function _coverFileIds(imgs: Instance[]): number[] {
-        const ids = new Set<number>()
-        for (const i of imgs) {
-            const slot = columnStore.slotMap.get(i.id)
-            const fileId = slot === undefined ? null : columnStore.contentOf(slot)
-            if (fileId !== null && fileColumnStore.slotMap.has(fileId)) ids.add(fileId)
-        }
-        return [...ids]
-    }
-
-    /** One instance per file, cover = that file. Returns the new instance ids. */
-    async function createInstancesFromFiles(fileIds: number[]): Promise<number[]> {
-        const res = await apiCreateInstancesFromFiles(fileIds)
-        // The new instances arrive through the db_update delta (chunk.instances).
-        await getHistory()
-        fetchLevelCounts()
-        return res.ids ?? []
-    }
-
-    async function setPropertyValue(propertyId: number, imgs: Instance[] | Instance, value: any) {
-        if (!Array.isArray(imgs)) imgs = [imgs]
-        if (_isFileRows(imgs)) {
-            const ids = [...new Set(imgs.map(i => i.id))]
-            return setFileValues(propertyId, ids, ids.map(() => value))
-        }
-        if (_isSubimageRows(imgs)) {
-            const ids = [...new Set(imgs.map(i => i.id))]
-            return setSubimageValues(propertyId, ids, ids.map(() => value))
-        }
-        const mode = properties.value[propertyId].mode
-        if (mode === PropertyMode.sha1) {
-            const ids = _coverFileIds(imgs)
-            return setFileValues(propertyId, ids, ids.map(() => value))
-        }
-        const instanceValues: InstancePropertyValue[] = []
-        const imageValues:    ImagePropertyValue[]    = []
-        const fileValues:     FilePropertyValue[]     = []
-        const affectedIds = new Set<number>()
-
-        if (mode === PropertyMode.id) {
-            for (const i of imgs) {
-                instanceValues.push({ propertyId, instanceId: i.id, value })
-                affectedIds.add(i.id)
-            }
-        }
-        if (mode === PropertyMode.file) {
-            const seen = new Set<number>()
-            for (const img of imgs) {
-                const fileId = (img as any).fileId
-                if (fileId != null && !seen.has(fileId)) {
-                    seen.add(fileId)
-                    fileValues.push({ propertyId, fileId, value })
-                    for (const id of columnStore.getInstancesByFileId(fileId)) affectedIds.add(id)
-                }
-            }
-        }
-
-        const ids = Array.from(affectedIds)
-        const previous = _optimisticWrite(propertyId, ids, value)
-        try {
-            await sendCommit({ instanceValues, imageValues, fileValues })
-            applyValuesToColumnStore(instanceValues, imageValues, fileValues)
-            instanceStore.markConfirmed(ids, [propertyId])
-        } catch (e) {
-            _rollback(propertyId, previous)
-            throw e
-        }
-    }
-
-    async function setPropertyValues(instanceValues: InstancePropertyValue[], imageValues: ImagePropertyValue[]) {
-        const previousByProp = new Map<number, Map<number, any>>()
-        const idsByProp = new Map<number, Set<number>>()
-
-        const writeOne = (propertyId: number, id: number, value: any) => {
-            if (!idsByProp.has(propertyId)) idsByProp.set(propertyId, new Set())
-            idsByProp.get(propertyId)!.add(id)
-            if (!previousByProp.has(propertyId)) previousByProp.set(propertyId, new Map())
-            const prevMap = previousByProp.get(propertyId)!
-            if (!prevMap.has(id)) prevMap.set(id, instanceStore.instanceData[id]?.properties[propertyId])
-            instanceStore.setLocalValue(id, propertyId, value, 'pending')
-        }
-
-        for (const v of instanceValues) writeOne(v.propertyId, v.instanceId, v.value)
-        for (const v of imageValues) {
-            for (const id of columnStore.getInstancesByContent(v.contentId)) writeOne(v.propertyId, id, v.value)
-        }
-
-        try {
-            await sendCommit({ instanceValues, imageValues })
-            applyValuesToColumnStore(instanceValues, imageValues)
-            for (const [propertyId, ids] of idsByProp) instanceStore.markConfirmed(Array.from(ids), [propertyId])
-        } catch (e) {
-            for (const [propertyId, previous] of previousByProp) _rollback(propertyId, previous)
-            throw e
-        }
-    }
-
-    async function setTagPropertyValue(propertyId: number, imgs: Instance[] | Instance, value: any) {
-        if (!Array.isArray(imgs)) imgs = [imgs]
-        const mode = properties.value[propertyId].mode
-
-        if (_isFileRows(imgs)) {
-            const ids = [...new Set(imgs.map(i => i.id))]
-            await fileEntryStore.ensureValues(ids, [propertyId])
-            const merged = ids.map(id => {
-                const current: number[] = fileEntryStore.instanceData[id]?.properties[propertyId] ?? []
-                return Array.from(new Set([...current, ...value]))
-            })
-            return setFileValues(propertyId, ids, merged)
-        }
-        if (_isSubimageRows(imgs)) {
-            const ids = [...new Set(imgs.map(i => i.id))]
-            await subimageEntryStore.ensureValues(ids, [propertyId])
-            const merged = ids.map(id => {
-                const current: number[] = subimageEntryStore.instanceData[id]?.properties[propertyId] ?? []
-                return Array.from(new Set([...current, ...value]))
-            })
-            return setSubimageValues(propertyId, ids, merged)
-        }
-
-        await instanceStore.ensureValues(imgs.map(i => i.id), [propertyId])
-
-        if (mode === PropertyMode.id) {
-            const values: InstancePropertyValue[] = imgs.map(i => {
-                const current: number[] = instanceStore.instanceData[i.id]?.properties[propertyId] ?? []
-                return { propertyId, instanceId: i.id, value: Array.from(new Set([...current, ...value])) }
-            })
-            const ids = values.map(v => v.instanceId)
-            const previous = new Map(ids.map(id => [id, instanceStore.instanceData[id]?.properties[propertyId]]))
-            for (const v of values) instanceStore.setLocalValue(v.instanceId, propertyId, v.value, 'pending')
-            try {
-                await sendCommit({ instanceValues: values })
-                applyValuesToColumnStore(values)
-                instanceStore.markConfirmed(ids, [propertyId])
-            } catch (e) {
-                _rollback(propertyId, previous)
-                throw e
-            }
-        } else {
-            // A file property: merge into the value of each cover file and write the files.
-            const ids = _coverFileIds(imgs)
-            await fileEntryStore.ensureValues(ids, [propertyId])
-            const merged = ids.map(id => {
-                const current: number[] = fileEntryStore.instanceData[id]?.properties[propertyId] ?? []
-                return Array.from(new Set([...current, ...value]))
-            })
-            await setFileValues(propertyId, ids, merged)
-        }
-    }
-
     async function addPropertyGroup(name: string) {
-        const [id] = await apiAllocatePropertyGroups(1)
-        importPropertyGroups([{ id, name }])
-        triggerRef(propertyGroups)
-        await sendCommit({ propertyGroups: [{ id, name }] })
-        await computePropertyTree()
+        await commit({ propertyGroups: [{ id: -1, name }] })
     }
 
     async function updatePropertyGroup(id: number, name: string) {
-        if (propertyGroups.value[id]) propertyGroups.value[id] = { id, name }
-        triggerRef(propertyGroups)
-        await sendCommit({ propertyGroups: [{ id, name }] })
+        await commit({ propertyGroups: [{ id, name }] })
     }
 
     async function deletePropertyGroup(id: number) {
-        delete propertyGroups.value[id]
-        triggerRef(propertyGroups)
-        await sendCommit({ emptyPropertyGroups: [id] })
-        await computePropertyTree()
+        await commit({ delete: { property_groups: [id] } })
     }
 
-    async function addFolder(folder: string) {
-        await apiAddFolder(folder)
+    // ── Folders ─────────────────────────────────────────────────────────────
+    // An import is a job: its rows come with the deltas, its progress with the jobs.
+
+    async function addFolder(path: string) {
+        await apiStartAction('import.folder', { path })
     }
 
     async function importIiif(url: string) {
-        await apiImportIiif(url)
-    }
-
-    async function reImportFolder(folderId: number) {
-        const updated = await apiReImportFolder(folderId)
-        const updatedNodes = buildFolderNodes(updated)
-        for (const f of objValues(updatedNodes)) {
-            if (f.id in folders.value) f.count = folders.value[f.id].count
-        }
-        folders.value = updatedNodes
-    }
-
-    async function deleteFolder(folderId: number) {
-        const res = await apiDeleteFolder(folderId)
-        // Structural deletes are not delta-synced (they would corrupt the incremental
-        // state); the server asks for a full reload instead.
-        if (res?.reload) location.reload()
-    }
-
-    async function deleteFileSource(sourceId: number) {
-        const res = await apiDeleteFileSource(sourceId)
-        if (res?.reload) location.reload()
+        await apiStartAction('import.iiif', { url })
     }
 
     async function resyncFileSource(sourceId: number) {
-        await apiResyncFileSource(sourceId)
+        await apiStartAction('import.resync', { source_id: sourceId })
     }
 
-    // Undo / redo only flip the `active` bit of one of *this user's* commits server-side; the
-    // resulting data change comes back through the db_update socket delta, so there is nothing
-    // to apply here beyond refreshing the history stacks.
+    async function deleteFolder(folderId: number) {
+        await commit({ delete: { folders: [folderId] } })
+    }
+
+    async function deleteFileSource(sourceId: number) {
+        await commit({ delete: { sources: [sourceId] } })
+    }
+
+    // ── History ─────────────────────────────────────────────────────────────
+
     async function undo() {
         if (!history.value.undo.length) return
-        grpLog('0 \u00b7 undo requested', { undoLeft: history.value.undo.length, redoLeft: history.value.redo.length })
         await apiUndo()
-        await getHistory()
-        onUndo.value++
+        await afterHistoryMove()
     }
 
     async function redo() {
         if (!history.value.redo.length) return
-        grpLog('0 \u00b7 redo requested', { undoLeft: history.value.undo.length, redoLeft: history.value.redo.length })
         await apiRedo()
+        await afterHistoryMove()
+    }
+
+    async function afterHistoryMove() {
+        await sync()
         await getHistory()
         onUndo.value++
     }
@@ -1201,20 +701,16 @@ export const useDataStore = defineStore('dataStore', () => {
         const res = await apiGetHistory()
         if (request !== historyRequest) return
         history.value = res
+        historyChanged.value++
     }
 
-    /** Refetches the history after the backend rewrote it (compaction, erase). */
-    async function onHistoryRewritten() {
-        historyRewritten.value++
-        await getHistory()
-    }
+    // ── Order of the properties ─────────────────────────────────────────────
 
-    async function getPropertyOrderFromStorage() {
-        return (await apiGetUIData(UIDataKeys.PROPERTY_ORDER)) as PropertyGroupOrder
-    }
+    let savedOrder: PropertyGroupOrder = buildPropertyGroupOrder()
 
-    async function savePropertyOrderToStorage() {
-        await apiSetUIData(UIDataKeys.PROPERTY_ORDER, propertyOrder.value)
+    async function computePropertyTree() {
+        savedOrder = (await apiGetUIData())[UIDataKeys.PROPERTY_ORDER] ?? buildPropertyGroupOrder()
+        buildPropertyTree()
     }
 
     function mergeOrder<T extends { id: number }>(items: T[], orderDict: Record<number, number>): Record<number, number> {
@@ -1228,15 +724,12 @@ export const useDataStore = defineStore('dataStore', () => {
         return result
     }
 
-    async function computePropertyTree() {
-        let save = await getPropertyOrderFromStorage()
-        if (!save) save = buildPropertyGroupOrder()
-
+    function buildPropertyTree() {
         const props  = objValues(properties.value).filter(p => p.id !== deletedID)
         const groups = objValues(propertyGroups.value)
 
-        const groupOrder = mergeOrder(groups, save.groups)
-        const propsOrder = mergeOrder(props, save.properties)
+        const groupOrder = mergeOrder(groups, savedOrder.groups)
+        const propsOrder = mergeOrder(props, savedOrder.properties)
 
         const tree: PropertyGroupNode[] = groups.map(g => ({ groupId: g.id, propertyIds: [] }))
         tree.sort((a, b) => groupOrder[a.groupId] - groupOrder[b.groupId])
@@ -1285,52 +778,34 @@ export const useDataStore = defineStore('dataStore', () => {
 
     async function triggerPropertyTreeChange() {
         flattenTreeOrder()
-        await savePropertyOrderToStorage()
+        savedOrder = { ...propertyOrder.value }
+        await apiSetUIData({ [UIDataKeys.PROPERTY_ORDER]: propertyOrder.value })
         triggerRef(properties)
     }
 
-    function getSysField(instanceId: number, key: string): any {
-        const propId = _systemKeyIndex()[key]
-        if (propId === undefined) return undefined
-        const slot = columnStore.slotMap.get(instanceId)
-        if (slot === undefined) return undefined
-        return columnStore.readSlot(propId, slot)
-    }
-
-    function getSysId(key: string) {
-        const propId = _systemKeyIndex()[key]
-        return propId
-    }
-
-    function getProperty(key: string) {
-        return properties.value[getSysId(key)]
+    /** The id of a built-in property (width, height...). */
+    function getSysId(key: string): number | undefined {
+        for (const p of propertyList.value) if (p.systemKey === key) return p.id
     }
 
     return {
-        init, clear, isLoaded, lastSequence, applyDelta, applyCommit,
-        applyMultipleCommits, sendCommit,
-        fetchTagCounts, fetchFolderCounts, reloadFolders, countsLevel, setCountsLevel,
+        init, clear, isLoaded, lastSequence, sync, commit,
+        countsLevel, setCountsLevel, levelCounts,
 
-        folders, fileSources, rootNodes, instances: instanceStore.instanceData, properties, tags, history,
+        folders, fileSources, rootNodes, instances: useInstanceStore().instanceData, properties, tags, history,
         propertyGroups, propertyGroupsList, propertyTree, propertyOrder,
+        folderRoots, tagList, propertyList,
 
-        folderRoots, tagList,
-
-        onChange, onFileChange, onSubimageChange, levelCounts, fetchLevelCounts,
-        setFileValues, setSubimageValues, createInstancesFromFiles,
+        onChange, onContentChange, onSubcontentChange,
         get onSelectionChange() { return columnStore.onSelectionChange },
+        onUndo, historyChanged, getHistory, baseImgUrl,
 
-        onUndo, historyRewritten, onHistoryRewritten, baseImgUrl, baseUrl,
-        addFolder, importIiif, reImportFolder, deleteFolder, deleteFileSource, resyncFileSource,
+        setValues, setPropertyValue, setTagPropertyValue, createInstances,
+        addFolder, importIiif, deleteFolder, deleteFileSource, resyncFileSource,
         addProperty, updateProperty, deleteProperty,
-        setPropertyValue, setTagPropertyValue, setPropertyValues,
         addTag, addTagParent, deleteTagParent, updateTag, deleteTag, mergeTags,
         addPropertyGroup, updatePropertyGroup, deletePropertyGroup,
         undo, redo,
-        triggerPropertyTreeChange, computePropertyTree,
-        importFolders, importFileSources,
-        propertyList, getProperty,
-
-        getSysField, getSysId
+        triggerPropertyTreeChange, getSysId,
     }
 })

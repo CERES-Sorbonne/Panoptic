@@ -268,11 +268,11 @@ export const OPS: Op[] = [
         },
     },
     {
-        name: 'sha1Toggle', weight: 3,
-        plan() { return { op: 'sha1Toggle' } },
+        name: 'pileToggle', weight: 3,
+        plan() { return { op: 'pileToggle' } },
         apply(w) {
-            w.model.sha1Mode = !w.model.sha1Mode
-            w.gm.setSha1Mode(w.model.sha1Mode, true)
+            w.model.stacked = !w.model.stacked
+            w.gm.setStacked(w.model.stacked, true)
         },
     },
 

@@ -1,13 +1,17 @@
 /**
- * Fichier servant à regrouper les fonctions permettant de communiquer avec le serveur
+ * The routes of the application: users, projects, plugins, files of the computer (backend
+ * `notes/routes_reference.md`).
  */
 
 import axios from 'axios'
-import { DirInfo, FileInfo, PluginAddPayload, Notif, NotifType, ApiRequestDescription, ProjectRef, User, PluginType, LegacyScan, LegacyMigrationRun, PluginKey } from '../models'
+import { DirInfo, FileInfo, PluginAddPayload, Notif, NotifType, ApiRequestDescription, ProjectRef, User, PluginKey } from '../models'
 import { usePanopticStore } from '../stores/panopticStore'
 import { keysToCamel, keysToSnake } from '@/utils/utils'
 
 export const SERVER_PREFIX = (import.meta as any).env.VITE_API_ROUTE
+
+// The error of the backend for a project folder known at another place.
+const PROJECT_KNOWN = 'ProjectKnownError'
 
 export const panopticApi = axios.create({
     baseURL: SERVER_PREFIX,
@@ -23,6 +27,7 @@ panopticApi.interceptors.request.use(config => {
 })
 
 panopticApi.interceptors.response.use(response => response, (error) => {
+    if (error.config.expectedError && error.config.expectedError === error.response?.data?.name) return Promise.reject(error)
     const panoptic = usePanopticStore()
 
     const baseURL: string = error.config.baseURL
@@ -97,27 +102,18 @@ export async function apiDisconnectUser() {
 
 export async function apiGetPlugins() {
     const res = await panopticApi.get('/plugins')
-    return (res.data as any[]).map(p => ({
-        id: p[0],
-        installPath: p[1],
-        sourceType: p[2] as PluginType,
-        sourcePath: p[3],
-    })) as PluginKey[]
+    return res.data as PluginKey[]
 }
 
-export async function apiLoadProject(projectId: string | number) {
+export async function apiLoadProject(projectId: string) {
     await panopticApi.post('/load', { id: projectId })
 }
 
-export async function apiCloseProject(projectId: string | number) {
+export async function apiCloseProject(projectId: string) {
     await panopticApi.post('/close', { id: projectId })
 }
 
-export async function apiConvertProject(projectId: string | number) {
-    await panopticApi.post('/convert_project', { id: projectId })
-}
-
-export async function apiDeleteProject(projectId: string | number, deleteFiles: boolean) {
+export async function apiDeleteProject(projectId: string, deleteFiles: boolean) {
     await panopticApi.post('/delete_project', { id: projectId, delete_files: deleteFiles })
 }
 
@@ -125,24 +121,32 @@ export async function apiUpdateProject(project: ProjectRef) {
     await panopticApi.post('/update_project', { id: project.id, name: project.name, excluded_plugins: project.excludedPlugins })
 }
 
-export async function apiCreateProject(path: string, name: string) {
-    await panopticApi.post('/create_project', { path, name })
+/** Create a project and open it. */
+export async function apiCreateProject(name: string, folder: string) {
+    await panopticApi.post('/create_project', { name, folder })
 }
 
-export async function apiImportProject(path: string) {
-    await panopticApi.post('/import_project', { path })
+/** Add a project folder and open it. False: it is known at another place, `moved` says it is here now. */
+export async function apiImportProject(folder: string, moved = false): Promise<boolean> {
+    try {
+        await panopticApi.post('/import_project', { folder, moved }, { expectedError: PROJECT_KNOWN } as any)
+        return true
+    } catch (e: any) {
+        if (e?.response?.data?.name === PROJECT_KNOWN) return false
+        throw e
+    }
 }
 
 export async function apiAddPlugin(payload: PluginAddPayload) {
-    await panopticApi.post('/plugins', { name: payload.name, source: payload.source, source_type: payload.type })
+    await panopticApi.post('/plugins', payload)
 }
 
-export async function apiDelPlugin(pluginId: string) {
-    await panopticApi.delete('/plugins', { params: { plugin_id: pluginId } })
+export async function apiDelPlugin(name: string) {
+    await panopticApi.delete('/plugins/' + encodeURIComponent(name))
 }
 
-export async function apiUpdatePlugin(pluginId: string) {
-    let res = await panopticApi.post('/plugin/update', { plugin_id: pluginId })
+export async function apiUpdatePlugin(name: string) {
+    let res = await panopticApi.post('/plugin/update', { name })
     return keysToCamel(res.data) as { restartRequired: boolean, cudaTorchBlocked: string | null }
 }
 
@@ -154,30 +158,4 @@ export async function apiGetVersion() {
 export async function apiGetPackagesInfo() {
     const res = await panopticApi.get('/packages')
     return res.data
-}
-
-// -------------------------------------------------------------------
-// Migration des projets d'une ancienne version de Panoptic (0.x)
-// Le backend renvoie déjà du camelCase sur ces routes: pas de keysToCamel
-// (qui serait un no-op mais recopierait inutilement les payloads).
-// -------------------------------------------------------------------
-
-export async function apiGetLegacyProjects(rescan = false) {
-    const res = await panopticApi.get('/legacy/projects', { params: { rescan } })
-    return res.data as LegacyScan
-}
-
-export async function apiMigrateLegacyProject(legacyPath: string, destPath: string, name?: string, load?: boolean) {
-    const res = await panopticApi.post('/legacy/migrate', { legacyPath, destPath, name, load })
-    return res.data as LegacyMigrationRun
-}
-
-export async function apiDismissLegacy(path?: string) {
-    const res = await panopticApi.post('/legacy/dismiss', path ? { path } : {})
-    return res.data as LegacyScan
-}
-
-export async function apiGetLegacyReport(runId: string) {
-    const res = await panopticApi.get(`/legacy/report/${runId}`)
-    return res.data as string
 }

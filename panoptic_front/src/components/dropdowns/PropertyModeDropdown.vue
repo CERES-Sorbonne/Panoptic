@@ -23,18 +23,18 @@ onMounted(() => {
         <template #button>
             <div class="bbb">
                 <span v-if="props.modelValue == null">Mode..</span>
-                <span v-if="props.modelValue == PropertyMode.id">
+                <span v-if="props.modelValue == PropertyMode.instance">
                     {{$t('modals.properties.instance')}}
                 </span>
-                <span v-if="props.modelValue == PropertyMode.sha1">
+                <span v-if="props.modelValue == PropertyMode.content">
                     {{$t('modals.properties.image')}}
                 </span>
             </div>
         </template>
         <template #popup="{hide}">
             <div class="p-2 text-nowrap">
-                <div class="bb" @click="emits('update:modelValue', PropertyMode.id); hide()"> {{$t('modals.properties.instance')}} </div>
-                <div class="bb" @click="emits('update:modelValue', PropertyMode.sha1); hide()"> {{$t('modals.properties.image')}} </div>
+                <div class="bb" @click="emits('update:modelValue', PropertyMode.instance); hide()"> {{$t('modals.properties.instance')}} </div>
+                <div class="bb" @click="emits('update:modelValue', PropertyMode.content); hide()"> {{$t('modals.properties.image')}} </div>
             </div>
         </template>
     </Dropdown>

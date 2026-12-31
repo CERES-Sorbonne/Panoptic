@@ -22,13 +22,13 @@ const emits = defineEmits<{
 }>()
 
 const closed = reactive({})
-// The modal's row level: file rows have no instance property, subimage rows only the user
+// The modal's row level: file rows have no instance property, subcontent rows only the user
 // file properties (their own values).
 const source = useRowSource()
 const isInstance = source.kind === 'instance'
 
-const imageProperties = computed(() => data.propertyList.filter(p => p.mode == PropertyMode.sha1 && !isReadonly(p) && p.id != deletedID && source.applies(p)))
-const instanceProperties = computed(() => data.propertyList.filter(p => p.mode == PropertyMode.id && !isReadonly(p) && p.id != deletedID))
+const imageProperties = computed(() => data.propertyList.filter(p => p.mode == PropertyMode.content && !isReadonly(p) && p.id != deletedID && source.applies(p)))
+const instanceProperties = computed(() => data.propertyList.filter(p => p.mode == PropertyMode.instance && !isReadonly(p) && p.id != deletedID))
 const metaProperties = computed(() => data.propertyList.filter(p => (p.id < 0 || isReadonly(p)) && p.id != deletedID && source.applies(p)))
 
 function toggleClosed(index: number) {
@@ -53,7 +53,7 @@ function toggleClosed(index: number) {
             <PropertyInputTable :image="props.instance" :properties="imageProperties"
                 :visible-properties="visibleProperties" @paint="e => emits('paint', e)" @hover="emits('hover')"
                 @hoverEnd="emits('hoverEnd')" />
-            <div @click="modals.openModal(ModalId.PROPERTY, { mode: PropertyMode.sha1 })"
+            <div @click="modals.openModal(ModalId.PROPERTY, { mode: PropertyMode.content })"
                 class="btn-icon base-hover text-secondary" style="line-height: 25px;">
                 <i class="bi bi-plus btn-icon" style="font-size: 25px;"></i>
                 <span>{{ $t('main.nav.properties.add_property') }}</span>
@@ -71,7 +71,7 @@ function toggleClosed(index: number) {
             <PropertyInputTable :image="props.instance" :properties="instanceProperties"
                 :visible-properties="visibleProperties" @paint="e => emits('paint', e)" @hover="emits('hover')"
                 @hoverEnd="emits('hoverEnd')" />
-            <div @click="modals.openModal(ModalId.PROPERTY, { mode: PropertyMode.id })"
+            <div @click="modals.openModal(ModalId.PROPERTY, { mode: PropertyMode.instance })"
                 class="btn-icon base-hover text-secondary" style="line-height: 25px;">
                 <i class="bi bi-plus btn-icon" style="font-size: 25px;"></i>
                 <span>{{ $t('main.nav.properties.add_property') }}</span>

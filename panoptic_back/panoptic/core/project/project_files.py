@@ -20,7 +20,6 @@ _DB_FILE = re.compile(r'(project|data|media|vectors)\.db'
                       r'|\.backup-[\d-]+(-wal|-shm|-journal)?'
                       r'|\.migrating(-wal|-shm|-journal)?'
                       r'|\.migration-[\d-]+\.json|\.migration\.lock)?')
-_ATLAS_SHEET = re.compile(r'\d+_\d+\.png')
 _UPLOAD_DIR = re.compile(r'[0-9a-f]{32}')       # one folder per uploaded CSV
 _EXPORT_ENTRIES = {'data.csv', 'images.csv', 'images'}
 
@@ -34,15 +33,12 @@ def held_databases(folder: str | Path) -> list[str]:
 
 
 def delete_project_files(folder: str | Path) -> bool:
-    """Delete what Panoptic wrote in the folder of a closed project: databases, atlas sheets,
-    uploads, exports, plugin data. Then the folder when it is empty. A file that cannot be deleted
+    """Delete what Panoptic wrote in the folder of a closed project: databases, uploads, exports, plugin data. Then the folder when it is empty. A file that cannot be deleted
     is logged and stays. Returns whether the folder is gone."""
     folder = Path(folder)
     if not folder.is_dir():
         return not folder.exists()
     delete_databases(folder)
-    _delete_matching(folder / 'atlas', lambda p: _ATLAS_SHEET.fullmatch(p.name) and _is_file(p))
-    _delete_matching(folder / 'dendro', lambda p: p.suffix == '.npz' and _is_file(p))
     _delete_matching(folder / 'imports', lambda p: _UPLOAD_DIR.fullmatch(p.name) and _is_dir(p))
     _delete_matching(folder / 'exports', _is_export)
     if _is_dir(folder / 'plugin_data'):

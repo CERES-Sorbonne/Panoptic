@@ -38,7 +38,6 @@ dependencies = [
     "httpx",
     "numpy",
     "orjson",
-    "polars",
     "psutil",
     "pydantic",
     "python-multipart",
@@ -51,8 +50,6 @@ dependencies = [
     "watchfiles",
     "msgspec",
     "click",
-    # exact version: the engine defines the data.db format of this release
-    "panoptic-datadb==1.0.0",
     "tomli; python_version < '3.11'"
 ]
 
@@ -80,10 +77,10 @@ include = [
     "/hatch_build.py",
 ]
 ignore-vcs = true
-
-
 exclude = [
     "panoptic/migration/tests",
+    "panoptic/panoptic_databases/*/tests",
+    "panoptic/core/task/tests",
 ]
 
 [tool.hatch.build.targets.sdist.force-include]
@@ -96,6 +93,8 @@ artifacts = [
 ]
 exclude = [
     "panoptic/migration/tests",
+    "panoptic/panoptic_databases/*/tests",
+    "panoptic/core/task/tests",
 ]
 
 [dependency-groups]
@@ -115,10 +114,6 @@ dev = [
     "einops",
     "open-clip-torch",
 ]
-
-[tool.uv.sources]
-# the data.db engine, shared with the plugin SDK
-panoptic-datadb = { path = "../panoptic_datadb", editable = true }
 
 [tool.uv]
 # panopticml on PyPI (vision extra) pins old transformers; resolve it apart from dev

@@ -6,7 +6,7 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useProjectLoadStore } from '@/data/stores/projectLoadStore'
 import { usePanopticStore } from '@/data/stores/panopticStore'
 import { ProgressStep } from '@/data/models'
-import { detailLabel, formatMs, formatPercent, stepLabel } from './progressText'
+import { formatMs, formatPercent, stepLabel } from './progressText'
 
 const load = useProjectLoadStore()
 const panoptic = usePanopticStore()
@@ -64,7 +64,7 @@ function back() {
                 </span>
                 <span class="label">
                     {{ stepLabel(s.key) }}
-                    <span v-if="s.status === 'running' && s.detail" class="detail">· {{ detailLabel(s.detail) }}</span>
+                    <span v-if="s.status === 'running' && s.detail" class="detail">· {{ s.detail }}</span>
                 </span>
                 <span v-if="s.status === 'running' && s.fraction != null" class="num pct">{{ formatPercent(s.fraction) }}</span>
                 <span class="num ms">{{ formatMs(stepMs(s, true)) }}</span>

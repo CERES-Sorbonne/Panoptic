@@ -1,17 +1,16 @@
-"""Type-safe configuration for IIIF FileSource metadata.
+"""How to reach a IIIF source: its credentials and its connection options.
 
-Provides dataclasses that wrap the JSON metadata stored in FileSource.metadata,
-with validation and convenient access patterns.
-"""
-from dataclasses import dataclass, field, asdict, replace
-from datetime import datetime, timezone
+They are kept in project.db as the access of the source (`SourceAccess`), with the host they were given for."""
+from dataclasses import asdict, dataclass, field, replace
 from typing import Literal, Optional
 from urllib.parse import urlsplit, urlunsplit
 
-#: what a client sees in place of a stored secret
+from panoptic.panoptic_databases.project.reader import SourceAccess
+
+#: what a client sees in place of the login of a proxy
 MASK = '***'
 
-#: the settings an import request can carry (the rest is kept by the source itself)
+#: the options an import request can carry
 _SETTINGS = ('auth', 'headers', 'auth_hosts', 'rate_limit_ms', 'ssl_verify', 'custom_ca_path', 'proxy_url')
 
 
@@ -34,30 +33,7 @@ class IIIFAuth:
 
 
 @dataclass
-class IIIFImportHistory:
-    """Tracks import success/failure for a IIIF source."""
-    last_import_at: Optional[str] = None
-    last_import_status: Optional[Literal['success', 'partial', 'failed']] = None
-    last_import_count: int = 0
-    total_canvases: int = 0
-
-    def to_dict(self) -> dict:
-        return asdict(self)
-
-    @classmethod
-    def from_dict(cls, data: Optional[dict]) -> 'IIIFImportHistory':
-        if not data:
-            return cls()
-        return cls(**{k: v for k, v in data.items() if k in cls.__dataclass_fields__})
-
-
-@dataclass
 class IIIFSourceConfig:
-    """Complete metadata schema for dtype='iiif' FileSource.
-
-    Stored in FileSource.metadata as JSON. Provides type-safe access
-    with validation and sensible defaults for all IIIF-specific settings.
-    """
     auth: IIIFAuth = field(default_factory=IIIFAuth)
     headers: Optional[dict[str, str]] = None
     #: hosts that get the credentials and headers with the one of the source (and their
@@ -67,8 +43,6 @@ class IIIFSourceConfig:
     ssl_verify: bool = True
     custom_ca_path: Optional[str] = None
     proxy_url: Optional[str] = None
-    import_history: IIIFImportHistory = field(default_factory=IIIFImportHistory)
-    metadata_version: int = 1
 
     def updated_with(self, new: 'IIIFSourceConfig') -> 'IIIFSourceConfig':
         """This (stored) config with the settings `new` gives. A setting is given when
@@ -79,18 +53,31 @@ class IIIFSourceConfig:
         return replace(self, **{k: getattr(new, k) for k in _SETTINGS
                                 if k in given or getattr(new, k) != getattr(default, k)})
 
-    def to_dict(self) -> dict:
-        """Convert to JSON-serializable dict for storage."""
-        d = asdict(self)
-        if self.auth:
-            d['auth'] = self.auth.to_dict()
-        if self.import_history:
-            d['import_history'] = self.import_history.to_dict()
-        return d
+    def to_access(self, root: str) -> SourceAccess:
+        """What project.db keeps. The proxy goes with the secrets: its URL can hold a login."""
+        auth = {k: v for k, v in self.auth.to_dict().items() if v is not None}
+        if self.proxy_url:
+            auth['proxy_url'] = self.proxy_url
+        return SourceAccess(
+            host=host_of(root), auth=None if auth == {'type': 'none'} else auth, headers=self.headers or None,
+            settings={'auth_hosts': self.auth_hosts, 'rate_limit_ms': self.rate_limit_ms,
+                      'ssl_verify': self.ssl_verify, 'custom_ca_path': self.custom_ca_path})
+
+    @classmethod
+    def from_access(cls, access: SourceAccess | None, root: str) -> 'IIIFSourceConfig':
+        """The options of a source. Its secrets are left out when its address moved to another host: they
+        must be given again for this one."""
+        if access is None:
+            return cls()
+        data = dict(access.settings or {})
+        if access.host == host_of(root):
+            auth = dict(access.auth or {})
+            data |= {'proxy_url': auth.pop('proxy_url', None), 'auth': auth, 'headers': access.headers}
+        return cls.from_dict(data)
 
     @classmethod
     def from_dict(cls, data: Optional[dict]) -> 'IIIFSourceConfig':
-        """Parse metadata dict into typed config with validation."""
+        """The options of an import request; an unknown one is left out."""
         if not data:
             return cls()
 
@@ -100,8 +87,6 @@ class IIIFSourceConfig:
                 continue
             if k == 'auth':
                 parsed[k] = IIIFAuth.from_dict(v)
-            elif k == 'import_history':
-                parsed[k] = IIIFImportHistory.from_dict(v)
             else:
                 parsed[k] = v
 
@@ -159,33 +144,22 @@ class IIIFSourceConfig:
         return any(host == h or host.endswith(f'.{h}')
                    for h in (n.lower().strip('.') for n in [*own, *(self.auth_hosts or [])] if n) if h)
 
-    def update_import_history(
-        self,
-        status: Literal['success', 'partial', 'failed'],
-        count: int,
-        total: int,
-    ) -> None:
-        """Update import history with latest result."""
-        self.import_history.last_import_at = datetime.now(timezone.utc).replace(tzinfo=None).isoformat() + 'Z'
-        self.import_history.last_import_status = status
-        self.import_history.last_import_count = count
-        self.import_history.total_canvases = total
+
+def masked_access(access: SourceAccess | None) -> dict | None:
+    """What a client sees of an access: that there are secrets, never one of them."""
+    if access is None:
+        return None
+    auth = access.auth or {}
+    return {'host': access.host, 'auth': auth.get('type', 'none'), 'username': auth.get('username'),
+            'headers': sorted(access.headers or {}),
+            'proxy_url': _without_login(auth['proxy_url']) if auth.get('proxy_url') else None,
+            'settings': access.settings}
 
 
-def masked_metadata(metadata: Optional[dict]) -> Optional[dict]:
-    """The metadata of a source as clients get it: no token, password, header value or proxy
-    login."""
-    if not isinstance(metadata, dict):
-        return metadata
-    out = dict(metadata)
-    if isinstance(out.get('auth'), dict):
-        out['auth'] = {k: MASK if v and k in ('token', 'password') else v
-                       for k, v in out['auth'].items()}
-    if isinstance(out.get('headers'), dict):
-        out['headers'] = {k: MASK for k in out['headers']}
-    if out.get('proxy_url'):
-        out['proxy_url'] = _without_login(out['proxy_url'])
-    return out
+def host_of(url: str) -> str:
+    """The server of an address, with its scheme and its port."""
+    parts = urlsplit(url)
+    return f'{parts.scheme}://{parts.netloc.rsplit("@", 1)[-1]}'.lower()
 
 
 def _port(parts) -> int | None:

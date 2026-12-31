@@ -10,7 +10,7 @@ from panoptic.core.actions.action_job import current_job
 from panoptic.core.actions.job import JobError
 from panoptic.models.models import TaskState
 from panoptic.core.task.task import Task, TaskCancelled
-from panoptic_datadb.errors import NotFoundError
+from panoptic.core.errors import NotFoundError
 
 PRIORITY_HIGH   = 0
 PRIORITY_NORMAL = 10

@@ -8,11 +8,11 @@ from pathlib import Path
 from typing import Callable
 
 from panoptic.core.actions.results import declared_results
-from panoptic.core.databases.vectors.models import VectorType
 from panoptic.models.action_models import (
     ActionContext, ActionResult, FilePath, FolderPath, FunctionDescription,
     OwnVectorType, ParamCondition, ParamDescription, PropertyId, InputFile,
 )
+from panoptic.panoptic_databases.vectors.reader import VectorType
 
 # String type tags understood by the UI
 _TYPE_MAP: dict = {
@@ -149,9 +149,6 @@ class Action:
             param_type = sig.parameters[desc.name].annotation
             if desc.type == 'enum':
                 raw = param_type(raw)
-            elif desc.type in ('own_vector_type', 'vector_type'):
-                if isinstance(raw, dict):
-                    raw = VectorType(**raw)
             elif desc.type in ('folder_path', 'file_path'):
                 raw = param_type(raw)
             kwargs[desc.name] = raw

@@ -60,7 +60,8 @@ parentRegistry?.add(getPopup)
 const popupWidth = ref('auto')
 
 async function hide() {
-    popperElem.value.hide()
+    // null once unmounted: an action can replace the group its menu belongs to
+    popperElem.value?.hide()
 }
 
 function show() {

@@ -1,5 +1,5 @@
-import { DbCommit } from "./commit"
 import { Notif } from "./notif"
+import { ProgressStep } from "./project"
 import { Score, ScoreList } from "./vector"
 
 export interface ParamDescription {
@@ -21,8 +21,10 @@ export interface FunctionDescription {
     description?: string | null
     params: ParamDescription[]
     hooks: string[]
-    // Read by PluginSettings to group functions; not sent by the current backend.
-    action?: string
+    // Its plugin, null for an action of the backend (sent by `/panel` only).
+    owner?: string | null
+    // Kinds of result it returns, empty when not declared.
+    results?: string[]
 }
 
 export interface PluginBaseParamsDescription {
@@ -34,19 +36,10 @@ export interface PluginDescription {
     name: string
     description: string
     path: string
-    source: string
-    type: string
     baseParams: PluginBaseParamsDescription
     registeredFunctions: FunctionDescription[]
-    defaults: PluginDefaultParams
     // False when the plugin is enabled for the project but stopped or failed to load
     running: boolean
-}
-
-export interface PluginDefaultParams {
-    name: string
-    base: { [param: string]: any }
-    functions: { [func: string]: { [param: string]: any } }
 }
 
 export enum PluginType {
@@ -55,44 +48,30 @@ export enum PluginType {
     LOCAL = "path"
 }
 
+/** An installed plugin. */
 export interface PluginKey {
-    id: string
-    sourcePath: string
-    sourceType: PluginType
-    installPath?: string
+    name: string
+    kind: PluginType
+    /** Where it comes from: a pip name, a git address, a folder. */
+    location: string
+    /** Where it is on the server. */
+    folder?: string
 }
 
-export interface PluginAddPayload {
-    source: string
-    name: string
-    type: PluginType
-}
+export type PluginAddPayload = Pick<PluginKey, 'name' | 'kind' | 'location'>
 
 export interface ActionFunctions {
     [id: string]: FunctionDescription
 }
 
-export interface ParamDefaults {
-    [id: string]: any
-}
-
-export interface ActionParam {
-    name: string
-    value: string
-}
-
 export interface ActionContext {
     instanceIds?: number[]
-    /** storage file ids (file rows); the backend fills them from instanceIds when absent */
-    fileIds?: number[]
-    /** subimage ids (subimage rows); the backend fills fileIds with their files */
-    subimageIds?: number[]
+    /** The backend fills them when absent: the parents of the subcontents, the covers of the instances. */
+    contentIds?: number[]
+    subcontentIds?: number[]
     /** front only: the level the ids above were taken from (default instance) */
-    rowKind?: 'instance' | 'file' | 'subimage'
-    propertyIds?: number[]
+    rowKind?: 'instance' | 'content' | 'subcontent'
     groupName?: string
-    file?: string
-    text?: string
     uiInputs?: { [key: string]: any }
 }
 
@@ -110,28 +89,53 @@ export interface GroupResult {
     name?: string
 }
 
-export interface ActionResult {
-    instances?: GroupResult
-    groups?: GroupResult[]
+/** What an action gave back, by `kind` (backend `core/actions/results.py`). */
+export type ActionResult =
+    | { kind: 'clusters', groups: GroupResult[], level: ResultLevel }
+    | { kind: 'ranking', ids: number[], scores: ScoreList | null, level: ResultLevel, name: string | null }
+    | { kind: 'map_created', mapId: number }
+    | { kind: 'vector_type_created', vectorTypeId: number }
+    | { kind: 'exported', path: string, missingImages: number }
+    | { kind: 'counts', values: any }
+    | { kind: 'maintenance', count: number, reload: boolean, details: Record<string, any> }
+    | { kind: 'started', jobId: string }
+    | { kind: 'done', message: string | null, name: string | null }
+    | { kind: 'value', value: any }
 
-    properties?: number[]
-    datas?: any[]
-    urls?: string[]
-    commit?: DbCommit
+export type ResultLevel = 'content' | 'instance' | 'subcontent'
 
-    notifs?: Notif[]
-    errors?: string[]
-    value?: any
-    // Id of a task queued by the action, to follow its progress in the task list
-    taskId?: string
+export type JobStatus = 'queued' | 'running' | 'stopping' | 'done' | 'failed' | 'cancelled'
+
+/** Something the backend does or did: an action, an import, a task of a plugin. */
+export interface Job {
+    id: string
+    action: string | null
+    key: string
+    name: string
+    /** Its plugin, null for the backend. */
+    owner: string | null
+    userId: string | null
+    status: JobStatus
+    stoppable: boolean
+    listed: boolean
+    step: string | null
+    detail: string | null
+    done: number
+    failed: number
+    total: number
+    workers: number | null
+    /** The vector type it computes vectors for. */
+    vectorTypeId: number | null
+    etaSeconds: number | null
+    steps: ProgressStep[]
+    startedAt: number | null
+    endedAt: number | null
+    elapsed: number | null
+    error: { name: string, message: string } | null
+    notifs: Notif[]
+    resultKind: string | null
 }
 
-export interface IgnoredPlugins {
-    [project: string]: string[]
-}
-
-export interface IngoredPluginPayload {
-    project: string
-    plugin: string
-    value: boolean
+export function isJobActive(job: Job): boolean {
+    return job.status === 'queued' || job.status === 'running' || job.status === 'stopping'
 }

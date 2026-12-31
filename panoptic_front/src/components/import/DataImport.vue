@@ -5,9 +5,9 @@ import CsvDropZone from './CsvDropZone.vue';
 import NumText from '@/components/utils/NumText.vue';
 import WithToolTip from '@/components/tooltips/withToolTip.vue';
 import { computed, Ref, ref, watch } from 'vue';
-import { ImportPreview, ModalId, PropertyMode, UploadConfirm } from '@/data/models';
+import { ImportPreview, ModalId, PropertyMode, Upload } from '@/data/models';
 import { objValues } from '@/utils/utils';
-import { apiParseImport, apiConfirmImport, apiUploadPropertyCsv } from '@/data/api/projectApi';
+import { apiCheckCsv, apiImportCsv, apiUploadCsv, CsvImport } from '@/data/api/projectApi';
 
 const panoptic = usePanopticStore()
 
@@ -18,7 +18,7 @@ const MISSING_SHOWN = 500
 
 const file = ref<File | null>(null)
 const uploading = ref(false)
-const uploadConfirm: Ref<UploadConfirm> = ref(null)
+const upload: Ref<Upload> = ref(null)
 const take = ref({})
 const loading = ref(false)
 const relative = ref(true)
@@ -29,43 +29,39 @@ const ignoreEmpty = ref(false)
 const missing = ref(null)
 // key id: what the import changes, shown before confirming
 const preview = ref<ImportPreview | null>(null)
-const ignoredNames = computed(() => Object.values(uploadConfirm.value?.ignored ?? {}).join(', '))
+const ignoredNames = computed(() => Object.values(upload.value?.ignored ?? {}).join(', '))
 const previewEmpty = computed(() => preview.value && !preview.value.created && !preview.value.written && !preview.value.cleared)
 const awaitingConfirm = computed(() => missing.value?.length || preview.value != null)
 
 const uploadHasError = computed(() => {
-    if (uploadConfirm.value == null) return false
-    if (objValues(uploadConfirm.value.errors).length) return true
+    if (upload.value == null) return false
+    if (objValues(upload.value.errors).length) return true
     return false
 })
 
 const uploadHasKeyError = computed(() => {
-    if (uploadConfirm.value == null) return false
-    if (uploadConfirm.value.errors[0]) return true
+    if (upload.value == null) return false
+    if (upload.value.errors[0]) return true
     return false
 })
 
 const columns = computed(() => {
-    if (!uploadConfirm.value) return []
-    return Object.entries(uploadConfirm.value.colToProperty).map(([col, prop]) => ({ col: Number(col), prop }))
+    if (!upload.value) return []
+    return Object.entries(upload.value.columns).map(([col, prop]) => ({ col: Number(col), prop }))
 })
 
 const takenCount = computed(() => columns.value.filter(c => take.value[c.col]).length)
 const allTaken = computed(() => takenCount.value == columns.value.length)
 
-const canImport = computed(() => uploadConfirm.value && !uploadHasKeyError.value && takenCount.value > 0 && !loading.value)
+const canImport = computed(() => upload.value && !uploadHasKeyError.value && takenCount.value > 0 && !loading.value)
 
-const params = computed(() => {
-    const properties = uploadConfirm.value.colToProperty
-    const exclude = Object.keys(properties).filter(i => !take.value[i]).map(Number)
-    const params = {
-        properties: properties,
-        exclude: exclude,
-        relative: relative.value,
-        ignore_empty: ignoreEmpty.value
-    }
-    return params
-})
+const params = computed<CsvImport>(() => ({
+    uploadId: upload.value.uploadId,
+    properties: upload.value.columns,
+    exclude: columns.value.filter(c => !take.value[c.col]).map(c => c.col),
+    relative: relative.value,
+    ignoreEmpty: ignoreEmpty.value,
+}))
 
 function toggleAll() {
     const value = !allTaken.value
@@ -75,7 +71,7 @@ function toggleAll() {
 async function importFile() {
     loading.value = true
     try {
-        const res = await apiParseImport(params.value)
+        const res = await apiCheckCsv(params.value)
         missing.value = res.missingRows
         preview.value = res.preview ?? null
     } finally {
@@ -90,7 +86,7 @@ async function importFile() {
 async function confirmImport() {
     loading.value = true
     try {
-        await apiConfirmImport(params.value)
+        await apiImportCsv(params.value)
     } finally {
         loading.value = false
     }
@@ -108,16 +104,16 @@ async function setFile(f: File | null) {
     file.value = f
     uploading.value = true
     try {
-        uploadConfirm.value = await apiUploadPropertyCsv(f)
+        upload.value = await apiUploadCsv(f)
     } finally {
         uploading.value = false
     }
-    Object.keys(uploadConfirm.value.colToProperty).forEach(k => take.value[k] = true)
+    Object.keys(upload.value.columns).forEach(k => take.value[k] = true)
 }
 
 function clear() {
     file.value = null
-    uploadConfirm.value = null
+    upload.value = null
     take.value = {}
     relative.value = true
     loading.value = false
@@ -140,8 +136,8 @@ watch(take, () => proposeReparse.value = true, { deep: true })
                 <div class="field-label">{{ $t('modals.import.file') }}</div>
                 <CsvDropZone :file="file" :loading="uploading" @update:file="setFile">
                     <template #meta>
-                        <span v-if="uploadConfirm?.key">
-                            {{ $t('modals.import.key') }} <code>{{ uploadConfirm.key }}</code>
+                        <span v-if="upload?.key">
+                            {{ $t('modals.import.key') }} <code>{{ upload.key }}</code>
                         </span>
                     </template>
                 </CsvDropZone>
@@ -183,14 +179,14 @@ watch(take, () => proposeReparse.value = true, { deep: true })
                     <div class="callout-title">
                         {{ uploadHasKeyError ? $t('modals.import.key_error') : $t('modals.import.errors') }}
                     </div>
-                    <div v-for="error, col in uploadConfirm.errors" :key="col" class="callout-line">
+                    <div v-for="error, col in upload.errors" :key="col" class="callout-line">
                         <span v-if="Number(col) > 0">{{ $t('modals.import.column') }} <span class="num">{{ col }}</span> · </span>
                         {{ error }}
                     </div>
                 </div>
             </div>
 
-            <div v-if="uploadConfirm && !uploadHasKeyError && columns.length" class="field">
+            <div v-if="upload && !uploadHasKeyError && columns.length" class="field">
                 <div class="label-row">
                     <span class="field-label">{{ $t('modals.import.columns') }}</span>
                     <span class="count num">{{ takenCount }} / {{ columns.length }}</span>
@@ -217,11 +213,11 @@ watch(take, () => proposeReparse.value = true, { deep: true })
                                 </td>
                                 <td class="cell-col num">{{ col }}</td>
                                 <td class="cell-name">
-                                    <PropertyIcon :type="prop.type" class="type-icon" />
+                                    <PropertyIcon :type="prop.dtype" class="type-icon" />
                                     <span class="prop-name">{{ prop.name }}</span>
                                 </td>
                                 <td class="cell-type">
-                                    {{ helpTypes.includes(prop.type) ? $t('modals.properties.' + prop.type) : prop.type }}
+                                    {{ helpTypes.includes(prop.dtype) ? $t('modals.properties.' + prop.dtype) : prop.dtype }}
                                 </td>
                                 <td>
                                     <span v-if="prop.id > 0" class="badge existing">
@@ -232,20 +228,20 @@ watch(take, () => proposeReparse.value = true, { deep: true })
                                     </span>
                                 </td>
                                 <td>
-                                    <!-- keys path / file_id: file properties only -->
-                                    <div v-if="prop.id < 0 && uploadConfirm?.key == 'id'" class="segmented mini"
+                                    <!-- keys path / content_id: content properties only -->
+                                    <div v-if="prop.id < 0 && upload?.key == 'id'" class="segmented mini"
                                         :class="{ disabled: !take[col] }">
-                                        <div class="segment" :class="{ selected: prop.mode == PropertyMode.sha1 }"
-                                            @click="prop.mode = PropertyMode.sha1">
+                                        <div class="segment" :class="{ selected: prop.mode == PropertyMode.content }"
+                                            @click="prop.mode = PropertyMode.content">
                                             {{ $t('modals.import.mode_image') }}
                                         </div>
-                                        <div class="segment" :class="{ selected: prop.mode == PropertyMode.id }"
-                                            @click="prop.mode = PropertyMode.id">
+                                        <div class="segment" :class="{ selected: prop.mode == PropertyMode.instance }"
+                                            @click="prop.mode = PropertyMode.instance">
                                             {{ $t('modals.import.mode_instance') }}
                                         </div>
                                     </div>
                                     <span v-else class="mode-text">
-                                        {{ prop.mode == 'id' ? $t('modals.import.mode_instance') : $t('modals.import.mode_image') }}
+                                        {{ prop.mode == PropertyMode.instance ? $t('modals.import.mode_instance') : $t('modals.import.mode_image') }}
                                     </span>
                                 </td>
                             </tr>
@@ -254,7 +250,7 @@ watch(take, () => proposeReparse.value = true, { deep: true })
                 </div>
             </div>
 
-            <template v-if="uploadConfirm?.key == 'path' && !uploadHasKeyError">
+            <template v-if="upload?.key == 'path' && !uploadHasKeyError">
                 <label class="switch-row">
                     <div>
                         <div>{{ $t('modals.import.relative_path') }}</div>
@@ -264,7 +260,7 @@ watch(take, () => proposeReparse.value = true, { deep: true })
                 </label>
             </template>
 
-            <template v-if="(uploadConfirm?.key == 'id' || uploadConfirm?.key == 'file_id') && !uploadHasKeyError">
+            <template v-if="(upload?.key == 'id' || upload?.key == 'content_id') && !uploadHasKeyError">
                 <label class="switch-row">
                     <div>
                         <div>{{ $t('modals.import.ignore_empty') }}</div>
@@ -284,7 +280,7 @@ watch(take, () => proposeReparse.value = true, { deep: true })
                     <div class="callout-title">{{ $t('modals.import.preview_title') }}</div>
                     <div v-if="previewEmpty" class="callout-line">{{ $t('modals.import.preview_nothing') }}</div>
                     <div v-if="preview.updated" class="callout-line">
-                        <NumText :keypath="uploadConfirm?.key == 'file_id' ? 'modals.import.preview_updated_files' : 'modals.import.preview_updated'" :values="{ count: preview.updated }" />
+                        <NumText :keypath="upload?.key == 'id' ? 'modals.import.preview_updated' : 'modals.import.preview_updated_contents'" :values="{ count: preview.updated }" />
                     </div>
                     <div v-if="preview.created" class="callout-line">
                         <NumText keypath="modals.import.preview_created" :values="{ count: preview.created }" />

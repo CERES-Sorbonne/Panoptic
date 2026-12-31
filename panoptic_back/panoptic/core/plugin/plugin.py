@@ -22,7 +22,6 @@ class APlugin(ABC):
         self.project     = project          # the interface — only project access for plugins
         self.plugin_path = plugin_path
         self.params: Any = None
-        self.vector_types: list = []        # populated in start() from media.db
 
         slug = '_'.join(name.split()).lower()
         self.data_path = project.base_path / 'plugin_data' / slug
@@ -36,7 +35,6 @@ class APlugin(ABC):
 
     def start(self) -> None:
         self._load_params()
-        self.vector_types = self.project.get_vector_types(source=self.name)
         self._start()
 
     def _start(self) -> None:

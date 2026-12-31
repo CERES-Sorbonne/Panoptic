@@ -1,13 +1,15 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { DbCommitInfo } from '@/data/models'
-import { apiGetCommits, apiSetCommitActive, apiCompact, apiDataAction, apiDataActionProgress, DataActionKind } from '@/data/api/projectApi'
+import { CommitInfo, ProgressStep } from '@/data/models'
+import { apiGetCommits, apiRunAction, apiSetCommitActive } from '@/data/api/projectApi'
+import { useDataStore } from '@/data/stores/dataStore'
 import SectionDivider from '../utils/SectionDivider.vue'
 import NumText from '@/components/utils/NumText.vue'
 import { formatMs, formatPercent } from '@/components/loading/progressText'
 import { useI18n } from 'vue-i18n'
 
-const commits = ref<DbCommitInfo[]>([])
+const data = useDataStore()
+const commits = ref<CommitInfo[]>([])
 const loading = ref(false)
 const confirmCompactId = ref<number | null>(null)
 const busy = ref(false)
@@ -21,19 +23,18 @@ async function refresh() {
     }
 }
 
-async function toggle(commit: DbCommitInfo) {
+async function toggle(commit: CommitInfo) {
     if (busy.value) return
     busy.value = true
     try {
         await apiSetCommitActive(commit.id, !commit.active)
-        // The grid refreshes itself via the db_update socket delta; refresh our own list.
         await refresh()
     } finally {
         busy.value = false
     }
 }
 
-function askCompact(commit: DbCommitInfo) {
+function askCompact(commit: CommitInfo) {
     confirmCompactId.value = commit.id
 }
 
@@ -41,11 +42,11 @@ function cancelCompact() {
     confirmCompactId.value = null
 }
 
-async function doCompact(commit: DbCommitInfo) {
+async function doCompact(commit: CommitInfo) {
     if (busy.value) return
     busy.value = true
     try {
-        await apiCompact(commit.id)
+        await apiRunAction({ function: 'data.compact', context: { uiInputs: { commit_id: commit.id } } })
         confirmCompactId.value = null
         await refresh()
     } finally {
@@ -53,27 +54,23 @@ async function doCompact(commit: DbCommitInfo) {
     }
 }
 
-// Data actions: the server runs one to its end while we poll its steps (/data/action_progress).
-type ActionKey = DataActionKind
-interface ActionStep { key: string, status: string, ms: number | null, fraction: number | null, detail?: string | null }
+type ActionKey = 'deleteAll' | 'eraseDeleted' | 'clean' | 'integrity'
 const { t, te } = useI18n()
 const actions: { key: ActionKey, icon: string, danger: boolean }[] = [
     { key: 'deleteAll', icon: 'bi-trash', danger: true },
     { key: 'eraseDeleted', icon: 'bi-x-octagon', danger: true },
-    { key: 'vacuum', icon: 'bi-wind', danger: false },
+    { key: 'clean', icon: 'bi-wind', danger: false },
     { key: 'integrity', icon: 'bi-shield-check', danger: false },
-    { key: 'exportMedia', icon: 'bi-box-arrow-up', danger: false },
 ]
 const confirmAction = ref<ActionKey | null>(null)
 // the action shown with its steps: running, done or failed
 const run = ref<{
-    key: ActionKey, status: 'running' | 'done' | 'failed', steps: ActionStep[],
-    startedAt: number, endedAt?: number, count?: number, reload?: boolean, error?: string, problems?: string[],
+    key: ActionKey, status: 'running' | 'done' | 'failed', steps: ProgressStep[],
+    startedAt: number, endedAt?: number, count?: number, error?: string, problems?: string[],
 } | null>(null)
 const now = ref(performance.now())
 let clock: ReturnType<typeof setInterval> | undefined
-let poll: ReturnType<typeof setInterval> | undefined
-onUnmounted(() => { clearInterval(clock); clearInterval(poll) })
+onUnmounted(() => clearInterval(clock))
 
 const elapsed = computed(() => run.value ? ((run.value.endedAt ?? now.value) - run.value.startedAt) : 0)
 const runningStep = computed(() => run.value?.steps.find(s => s.status === 'running'))
@@ -91,48 +88,39 @@ function stepLabel(key: string) {
     return te(path) ? t(path) : key
 }
 
-async function pollOnce() {
-    try {
-        const snap = await apiDataActionProgress()
-        if (snap && run.value?.status === 'running' && snap.kind === run.value.key) run.value.steps = snap.steps
-    } catch { /* the next poll tries again */ }
-}
-
 async function runAction(key: ActionKey) {
     if (busy.value) return
     busy.value = true
     confirmAction.value = null
-    run.value = { key, status: 'running', steps: [], startedAt: performance.now() }
+    const current = ref({ key, status: 'running', steps: [], startedAt: performance.now() } as typeof run.value).value
+    run.value = current
     now.value = performance.now()
     clock = setInterval(() => { now.value = performance.now() }, 100)
-    poll = setInterval(pollOnce, 250)
     try {
-        const res = await apiDataAction(key)
-        await pollOnce()
-        run.value.count = res.count
-        run.value.reload = res.reload
-        run.value.problems = (res as any).problems
-        run.value.status = 'done'
-        run.value.steps = run.value.steps.map(s => s.status === 'pending' ? { ...s, status: 'skipped' } : s)
+        if (key === 'deleteAll') {
+            await data.commit({ delete: { instances: 'all' } })
+        } else {
+            const { result } = await apiRunAction({ function: 'data.' + key, context: {} },
+                { onJob: job => { current.steps = job.steps } })
+            if (result.kind === 'maintenance') {
+                current.count = result.count
+                current.problems = result.details?.problems
+            }
+        }
+        current.status = 'done'
     } catch (e: any) {
-        await pollOnce()
-        run.value.status = 'failed'
-        run.value.error = e?.response?.data?.detail ?? e?.message ?? String(e)
+        current.status = 'failed'
+        current.error = e?.response?.data?.message ?? e?.message ?? String(e)
     } finally {
-        clearInterval(poll)
         clearInterval(clock)
-        run.value.endedAt = performance.now()
+        current.endedAt = performance.now()
         busy.value = false
     }
-    if (run.value.status === 'done') {
-        if (run.value.reload) setTimeout(() => location.reload(), 1500)
-        else await refresh()
-    }
+    await refresh()
 }
 
-function formatWhen(ts: string) {
-    const d = new Date(ts)
-    return d.toLocaleString()
+function formatWhen(ts: number) {
+    return new Date(ts).toLocaleString()
 }
 
 onMounted(refresh)
@@ -197,7 +185,6 @@ defineExpose({ refresh })
                         <i class="bi bi-check-circle me-1"></i>
                         <NumText :keypath="`modals.settings.dataPage.actions.${a.key}.done`"
                             :values="{ count: run.count ?? 0, time: formatMs(elapsed) }" />
-                        <span v-if="run.reload" class="text-secondary ms-2">{{ $t('modals.settings.dataPage.actions.reloading') }}</span>
                     </div>
                     <div v-else-if="run.status === 'failed'" class="text-danger result">
                         <i class="bi bi-exclamation-triangle me-1"></i>{{ $t('modals.settings.dataPage.actions.failed') }} {{ run.error }}
@@ -234,7 +221,7 @@ defineExpose({ refresh })
                     <td class="p-1 text-center">
                         <div class="form-check form-switch d-inline-block m-0">
                             <input class="form-check-input" type="checkbox" role="switch"
-                                :checked="!!commit.active" :disabled="busy" @change="toggle(commit)" />
+                                :checked="commit.active" :disabled="busy || !commit.switchable" @change="toggle(commit)" />
                         </div>
                     </td>
                     <td class="p-1 num" :style="commit.active ? '' : 'text-decoration: line-through;'">{{ commit.id }}</td>

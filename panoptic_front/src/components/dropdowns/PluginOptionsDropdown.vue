@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { usePanopticStore } from '@/data/stores/panopticStore'
-import { PluginKey } from '@/data/models'
+import { PluginKey, PluginType } from '@/data/models'
 import Dropdown from './Dropdown.vue';
 import { nextTick, ref } from 'vue';
 
@@ -19,7 +19,7 @@ async function updatePlugin() {
     isUpdateSucess.value = false
     await nextTick()
     try {
-        let res = await panoptic.updatePlugin(props.plugin.id)
+        let res = await panoptic.updatePlugin(props.plugin.name)
         isUpdateSucess.value = res
     }
     catch {
@@ -33,14 +33,14 @@ async function updatePlugin() {
         <template #button>
             <div>
                 <span class="bb">
-                    {{ props.plugin.id }}
+                    {{ props.plugin.name }}
                     <i class="bi bi-three-dots-vertical"></i>
                 </span>
             </div>
         </template>
         <template #popup>
             <div class="p-2">
-                <div class="bb" @click="panoptic.delPlugin(props.plugin.id)">
+                <div class="bb" @click="panoptic.delPlugin(props.plugin.name)">
                     <i class="bi bi-trash me-1" /> {{ $t('plugin.remove') }}
                 </div>
                 <div class="bb" @click="updatePlugin">
@@ -50,21 +50,21 @@ async function updatePlugin() {
                         <span class="visually-hidden">Loading...</span>
                     </div>
                     <i v-if="isUpdateSucess" class="bi bi-check2 text-success me-1"></i>
-                    <span v-if="props.plugin.sourcePath">{{ $t('plugin.update') }}</span>
+                    <span v-if="props.plugin.kind !== PluginType.LOCAL">{{ $t('plugin.update') }}</span>
                     <span v-else>{{ $t('plugin.update_local') }}</span>
                 </div>
 
                 <div class="custom-hr mt-1 mb-1" />
                 <div style="max-width: 200px; word-break: break-all;">
-                    <div v-if="plugin.installPath">
+                    <div v-if="plugin.folder">
                         <span>{{ $t('plugin.path') }}</span>
                         <br />
-                        <span class="text-secondary">{{ plugin.installPath }}</span>
+                        <span class="text-secondary">{{ plugin.folder }}</span>
                     </div>
-                    <div v-if="plugin.sourcePath">
+                    <div v-if="plugin.location">
                         <span>{{ $t('plugin.source') }}</span>
                         <br />
-                        <span class="text-secondary">{{ plugin.sourceType }} {{ plugin.sourcePath }}</span>
+                        <span class="text-secondary">{{ plugin.kind }} {{ plugin.location }}</span>
                     </div>
                 </div>
             </div>

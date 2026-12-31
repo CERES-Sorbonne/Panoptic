@@ -1,8 +1,9 @@
 import pytest
 from PIL import Image as PilImage
 
-from panoptic.core.file_source.local_reader import LocalFileSourceReader, _process_local_item
+from panoptic.core.file_source.local_reader import LocalFileSourceReader, _process
 from panoptic.core.file_source.processing import IMAGE_EXTENSIONS
+from panoptic.panoptic_databases.media.reader import LargeType
 
 # extension → PIL format used to write the sample file
 FORMATS = {
@@ -16,15 +17,15 @@ def test_every_sample_format_is_imported():
 
 
 @pytest.mark.parametrize('ext,pil_format', FORMATS.items())
-def test_local_import_scans_and_thumbnails_format(tmp_path, ext, pil_format):
-    path = tmp_path / f'photo{ext.upper()}'  # extension match is case-insensitive
+def test_local_import_scans_and_thumbnails_format(project, tmp_path, ext, pil_format):
+    path = tmp_path / 'photos' / f'photo{ext.upper()}'  # extension match is case-insensitive
+    path.parent.mkdir()
     PilImage.new('RGB', (64, 48), 'red').save(path, pil_format)
-    (tmp_path / 'notes.txt').write_text('not an image')
+    (path.parent / 'notes.txt').write_text('not an image')
 
-    _, items = LocalFileSourceReader(None, str(tmp_path), image_types=[]).scan()
+    _, items = LocalFileSourceReader(project, str(path.parent)).scan()
     assert [i.name for i in items] == [path.name]
 
-    result = _process_local_item(str(path), [(1, 'webp', 32, 32)])
-    assert (result['width'], result['height']) == (64, 48)
-    [(type_id, data)] = result['images']
-    assert type_id == 1 and data
+    result = _process(str(path), [LargeType(1, 'tiny', 'webp', 32, 32, True, 0)])
+    assert (result.width, result.height) == (64, 48)
+    assert result.error is None and result.images.small and [i for i, _data in result.images.large] == [1]

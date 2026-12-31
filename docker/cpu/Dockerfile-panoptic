@@ -8,8 +8,7 @@ WORKDIR ./app/panoptic_back/
 
 RUN --mount=type=cache,target=/root/.cache/pip pip3 install -U pip
 # RUN pip3 install --force-reinstall typing-extensions
-# panoptic depends on panoptic_datadb: both come from the repository, not from PyPI
-RUN --mount=type=cache,target=/root/.cache/pip pip3 install ../panoptic_datadb .
+RUN --mount=type=cache,target=/root/.cache/pip pip3 install .
 
 RUN rm -rf /root/.cache/pip \
     && rm -rf /root/.cache/torch/hub/checkpoints \

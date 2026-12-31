@@ -1,7 +1,6 @@
 # Panoptic API reference
 
-Every route of the backend. The docstring of a route is its contract; `test/contract` holds an
-example of each answer.
+Every route of the backend. The docstring of a route is its contract; `test/app` uses them on a real server.
 
 ## Rules
 
@@ -26,51 +25,62 @@ example of each answer.
 | `connection_state` | `{connection_id, user, connected_project, loading_project}`: who and where the client is |
 | `project_progress` | The steps of a project opening or closing |
 | `notifs` | Messages of a plugin for the users of the project |
-| `legacy_projects`, `legacy_migration_state` | Projects of Panoptic 0.x and their migration |
 
 ## A project: prefix `/projects/{project_id}`
 
 ### Data (`routes/data_routes.py`)
 
-A level is `instance`, `file` (a picture, one per hash) or `subimage`.
+The rows are of four kinds: `instance`, `content` (an image, one per hash), `subcontent` (a zone of an image) and
+`file` (a place where an image is). Their shapes are in `core/project/views.py`.
 
 | Method | Path | Purpose |
 |---|---|---|
-| GET | `/state` | Sources, folders, property groups, properties, tags, and the sequence |
-| GET | `/rows/{level}` | Every row of a level, NDJSON |
-| POST | `/rows/{level}` | Some rows, `{ids}`. The files of the stream have ids and hashes only: their paths and sizes are here |
-| GET | `/rows/{level}/column/{property_id}` | The values of a property, NDJSON |
-| POST | `/rows/{level}/values` | Some cells, `{ids, property_ids}` |
-| GET | `/delta?since=&level=&property_id=` | What changed since a sequence, or `{"reset": true}` |
+| GET | `/state` | Sources, folders, property groups, properties, tag lists, tags, and the sequence |
+| GET, POST | `/rows/{kind}` | Every row of a kind, NDJSON; some rows, `{ids}` |
+| GET | `/columns/{property_id}` | The values of a property, NDJSON |
+| POST | `/values` | Some cells, `{ids, property_ids}` |
+| GET | `/delta?since=` | What changed since a sequence, or `{"reset": true}` |
+| GET | `/deleted/{part}?before=&limit=` | What a `restore` can bring back |
+| GET | `/sources/{id}` | How a source is reached, its missing files, its last scan |
 | POST | `/commit` | The write, below |
-| POST | `/undo`, `/redo` | The last change of the user, imports and plugin actions included |
-| GET | `/history?scope=own\|all` | The undo and redo stacks |
-| GET | `/commits?limit=` | The commits, newest first |
-| POST | `/set_commit_active` | Switch any commit off or on, `{id, active}` |
+| POST | `/undo`, `/redo` | The last change of the user. Imports are not in it |
+| GET | `/history` | `{undo, redo}` of the user, in memory: lost when Panoptic restarts |
+| GET | `/commits?before=&limit=` | The commits of everyone, newest first |
+| POST | `/commits/active` | Switch any commit off or on, `{id, active}` |
 
-`POST /commit` (every part may be left out; rules in `panoptic_datadb/user_commit.py`):
+`POST /commit` (every part may be left out; rules in `core/project/user_commit.py`):
 
 ```json
 {
   "property_groups": [{"id": -1, "name": "Review"}],
-  "properties": [{"id": -1, "name": "kind", "dtype": "multi_tags", "mode": "id", "property_group_id": -1}],
+  "properties": [{"id": -1, "name": "kind", "dtype": "multi_tags", "mode": "instance", "property_group_id": -1}],
   "tags": [{"id": -1, "property_id": -1, "value": "cat", "parents": [], "color": 2}],
-  "instances": [{"id": -1, "file_ids": [12]}],
-  "values": [{"property_id": -1, "level": "instance", "ids": [-1, 7], "values": [[-1], null]}],
-  "delete": {"instances": [3], "properties": [], "tags": [], "property_groups": [], "folders": [], "file_sources": []}
+  "instances": [{"id": -1, "contents": [12]}],
+  "values": [{"property_id": -1, "ids": [-1, 7], "values": [[-1], null]}],
+  "add_tags": [{"property_id": 4, "ids": [7], "tags": [2]}],
+  "delete": {"instances": [3], "contents": [], "properties": [], "tags": [], "folders": [], "sources": []},
+  "restore": {"tags": [5]}
 }
 ```
 
-A negative id is a new row, usable in the whole payload; a null value clears a cell. The answer is
-`{commit_id, sequence, ids}`, `ids` giving the real id of each new row. `{"merge_tags": [keep, other]}`
+A negative id is a new object, usable in the whole payload; a null value clears a cell. The answer is
+`{commit_id, sequence, ids}`, `ids` giving the real id of each new object, by part. `{"merge_tags": [keep, other]}`
 is a commit of its own.
+
+### Applying a delta
+
+1. `reset`: load everything again.
+2. `deleted` first, then the rows, then the values; null clears a cell.
+3. Each part of `/state` that is there replaces the whole part.
+4. Not told, to remove by yourself: the values of a deleted row or property, a deleted tag inside the cells.
+5. A property that is new or came back: read its column again.
 
 ### Jobs (`routes/job_routes.py`)
 
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/panel` | Every action with its inputs. `owner`: its plugin, null for the backend |
-| POST | `/jobs` | Start one: `{action, context: {instance_ids, file_ids, subimage_ids, ui_inputs}, origin, wait_ms}` |
+| POST | `/jobs` | Start one: `{action, context: {instance_ids, content_ids, subcontent_ids, ui_inputs}, origin, wait_ms}` |
 | GET | `/jobs`, `/jobs/{id}` | The jobs, one job |
 | GET | `/jobs/{id}/result` | Its result (bytes for a `binary` one) |
 | POST | `/jobs/{id}/stop` | Stop it |
@@ -85,10 +95,10 @@ The actions of the backend (`core/actions/core_actions.py`):
 | `import.check`, `import.csv`, `import.tags` | Check an uploaded CSV, write its values, add its tags |
 | `iiif.test` | Try a IIIF address |
 | `export.data` | Write a CSV and images in `exports` |
-| `atlas.generate`, `thumbnails.generate` | Rebuild the atlas, make missing images |
-| `count.levels`, `count.tags`, `count.folders`, `count.images`, `count.vectors` | Counts |
+| `thumbnails.generate` | Make the missing images |
+| `count.rows`, `count.tags`, `count.folders`, `count.images`, `count.vectors` | Counts |
 | `dendro.tree` | Build a dendrogram |
-| `data.compact`, `data.eraseDeleted`, `data.vacuum`, `data.integrity`, `data.exportMedia` | Upkeep of the files |
+| `data.compact`, `data.eraseDeleted`, `data.clean`, `data.integrity` | Upkeep of the files |
 
 An action refused at the start is an HTTP error. One that fails later is a job of status `failed`,
 with its `error`.
@@ -97,23 +107,25 @@ with its `error`.
 
 | Method | Path | Purpose |
 |---|---|---|
-| GET | `/image/by_size/{content_id}?size=` | The stored image that fits best |
-| GET | `/image/raw/{content_id}` | The original |
-| GET, POST | `/image_types` | The sizes made of each image; a new one, or its name and `auto_gen` |
-| DELETE | `/image_types/{id}` | |
-| GET | `/atlas/{id}`, `/atlas_sheet/{id}/{n}` | The atlas of the map view |
+| GET | `/images/{content_id}?size=` | The stored image that fits best |
+| GET | `/images/{content_id}/original` | The original |
+| POST | `/small_images/{16,64,256}` | Many small images in one binary answer, `{ids}` |
+| GET | `/colors` | The mean color of every content |
+| GET, POST | `/image_types` | The large images kept; a new type |
+| PUT, DELETE | `/image_types/{id}` | |
 | GET | `/vector_types` | `{vector_types, default_vector_id}` |
 | DELETE | `/vector_types/{id}` | |
 | POST | `/default_vectors` | `{id}` |
-| POST | `/dendro/score` | Score the images of a tree |
-| GET | `/maps`, `/maps/{id}` | |
+| POST | `/dendro/score` | Score the images of a tree, `{key, pos, neg}` |
+| GET | `/maps`, `/maps/{id}/points` | The maps; the points of one, binary |
 | DELETE | `/maps/{id}` | |
 | GET | `/plugins_info` | The plugins of the project |
 | POST | `/plugin/stop`, `/plugin/start` | `{name}` |
 | POST | `/plugin_params` | `{plugin, params}` |
 | GET, POST | `/ui_data` | What the user keeps, `{key: value}`; null forgets a key |
 | GET | `/tabs` | The tabs of the user |
-| PUT, DELETE | `/tabs/{id}` | Create or replace one, delete it |
+| PUT, DELETE | `/tabs/{id}` | Create or replace its state, delete it |
+| PUT | `/tabs/{id}/selection` | Its selection, only when it changes |
 
 ## The application (`routes/panoptic_routes.py`)
 
@@ -122,17 +134,15 @@ with its `error`.
 | GET, POST | `/users` | |
 | DELETE | `/users/{id}` | |
 | POST | `/connect_user`, `/disconnect_user` | Change the user of the client |
-| GET | `/user_data/{key}` | What a user keeps across projects |
+| GET | `/user_data` | What a user keeps across projects |
 | POST | `/user_data` | `{key, data}`; null forgets the key |
 | GET | `/projects` | |
 | POST | `/create_project`, `/import_project` | Answer `{id}`, and open it for the client |
 | POST | `/load`, `/close` | Put the client on a project, take it off |
-| POST | `/update_project`, `/delete_project`, `/convert_project` | |
+| POST | `/update_project`, `/delete_project` | |
 | GET, POST | `/plugins` | The installed plugins, install one |
 | POST | `/plugin/update` | |
-| DELETE | `/plugins/{id}` | |
+| DELETE | `/plugins/{name}` | |
 | GET | `/images/{path}` | An image of the disk, for the file explorer |
 | GET | `/filesystem/ls/{path}`, `/filesystem/count/{path}`, `/filesystem/info` | |
 | GET | `/version`, `/packages` | |
-| GET | `/legacy/projects`, `/legacy/report/{run_id}` | Projects of Panoptic 0.x |
-| POST | `/legacy/migrate`, `/legacy/dismiss` | |

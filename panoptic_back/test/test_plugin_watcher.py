@@ -6,27 +6,28 @@ import time
 
 import pytest
 
-from panoptic.core.databases.panoptic.models import PluginKey
 from panoptic.core.plugin import plugin_watcher
 from panoptic.core.plugin.plugin_watcher import PluginWatcher
-from panoptic.core.project.project import Project
+from panoptic.core.project.project import Project, create_project
+from panoptic.panoptic_databases.panoptic.reader import Plugin
 
 
 class FakeProject:
     def __init__(self):
         self.reloaded = []
+        self.plugin_host = self
 
-    def unload_plugin(self, name):
+    def unload(self, name):
         pass
 
-    def load_plugin(self, name):
+    def load(self, name):
         self.reloaded.append(name)
 
 
-def _key(path, id_=None) -> PluginKey:
+def _key(path, id_=None) -> Plugin:
     path.mkdir(parents=True, exist_ok=True)
     (path / '__init__.py').touch()
-    return PluginKey(id=id_ or path.name, install_path=str(path), source_type='path', source_path=str(path))
+    return Plugin(id_ or path.name, str(path), 'path', str(path))
 
 
 def _change(watcher, *paths):
@@ -58,7 +59,7 @@ def test_ignored_names_count_inside_the_plugin_only(watcher, tmp_path):
 
 
 def test_missing_folder_is_not_watched(watcher, tmp_path):
-    watcher.watch(PluginKey(id='gone', install_path=str(tmp_path / 'gone'), source_type='path', source_path=''))
+    watcher.watch(Plugin('gone', str(tmp_path / 'gone'), 'path', ''))
     assert watcher._watching == {}
 
 
@@ -77,13 +78,14 @@ def test_reload_reads_the_changed_code(tmp_path):
         plugin_class = P
     '''))
     (folder / 'version.py').write_text('VERSION = 1\n')
-    project = Project(tmp_path / 'proj', plugin_keys=[key])
+    create_project(tmp_path / 'proj', 'Test')
+    project = Project(tmp_path / 'proj', [key])
     project.start()
 
     def wait_version(version):
         end = time.monotonic() + 10
         while time.monotonic() < end:
-            if any(p.version == version for p in project.plugins):
+            if any(p.version == version for p in project.plugin_host.loaded):
                 return True
             time.sleep(0.02)
         return False

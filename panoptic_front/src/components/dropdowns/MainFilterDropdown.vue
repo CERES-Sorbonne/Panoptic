@@ -3,7 +3,7 @@ import { watch, computed, ref, onMounted, nextTick } from 'vue';
 import Dropdown from '../dropdowns/Dropdown.vue';
 import { Filter, FilterGroup, FilterManager } from '@/core/FilterManager';
 import PropertyIcon from '../properties/PropertyIcon.vue';
-import { PropertyID } from '@/data/models';
+import { FieldId } from '@/data/models';
 import { useDataStore } from '@/data/stores/dataStore';
 import FilterGroupVue from '../filter/FilterGroup.vue';
 import { Dropdowns } from '@/components/dropdowns/registry';
@@ -60,7 +60,7 @@ onMounted(async () => {
                     class="d-flex flex-row m-0 ms-1 bg hover-light chip-active" style="cursor:pointer;">
                     <div v-for="filter, index in selectedFilterSet">
                         <span v-if="index > 0" class="or-separator">|</span>
-                        <PropertyIcon v-if="filter.propertyId == PropertyID.id"
+                        <PropertyIcon v-if="filter.propertyId == FieldId.id"
                             :type="data.properties[filter.propertyId].type" style="margin-right: 2px;" />
                         <span>{{ data.properties[filter.propertyId].name }}</span>
                     </div>

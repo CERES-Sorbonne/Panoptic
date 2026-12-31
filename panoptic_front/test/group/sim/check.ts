@@ -200,20 +200,20 @@ function checkOrder(w: World): Problem[] {
     return out
 }
 
-// ── 5. sha1 piles ────────────────────────────────────────────────────────────
+// ── 5. image piles ────────────────────────────────────────────────────────────
 
 function checkPiles(w: World): Problem[] {
     const out: Problem[] = []
     const result = w.gm.result
-    const sha1s = columnStub.sha1s()
+    const contents = columnStub.contentIds()
 
-    if (!w.gm.sha1Mode) {
-        if (result.pileIndex.size) out.push(p('piles', `sha1Mode is off but ${result.pileIndex.size} pile entries remain`))
+    if (!w.gm.stacked) {
+        if (result.pileIndex.size) out.push(p('piles', `stacked is off but ${result.pileIndex.size} pile entries remain`))
         return out
     }
     for (const leaf of w.leaves()) {
         if (leaf.slots.length && !result.pileIndex.has(leaf.id as number)) {
-            out.push(p('piles', `leaf ${leaf.id} (${leaf.slots.length} slots) has no pile layout in sha1Mode`))
+            out.push(p('piles', `leaf ${leaf.id} (${leaf.slots.length} slots) has no pile layout in stacked`))
         }
     }
     for (const [gid, pile] of result.pileIndex) {
@@ -234,9 +234,9 @@ function checkPiles(w: World): Problem[] {
         }
         for (let k = 0; k + 1 < b.length; k++) {
             const run = pile.order.slice(b[k], b[k + 1])
-            const sha1 = sha1s[run[0]]
-            if (run.length > 1 && run.some(s => sha1s[s] !== sha1)) {
-                out.push(p('piles', `pile ${k} of ${gid} mixes sha1s`))
+            const content = contents[run[0]]
+            if (run.length > 1 && run.some(s => contents[s] !== content)) {
+                out.push(p('piles', `pile ${k} of ${gid} mixes images`))
             }
         }
     }

@@ -49,7 +49,7 @@ const visibleProperties = reactive({})
 // What the modal is showing. An ImageIterator carries a position in a group tree (so next/prev
 // work); a bare { slot } is a target with no position — used by the flat similarity list, where
 // arrow navigation would imply an adjacency that isn't on screen.
-// `rowKind` names the level of the slot (instance, file or subimage rows; missing = instance).
+// `rowKind` names the level of the slot (missing = instance).
 type ImageTarget = ImageIterator | { slot: number, rowKind?: RowKind }
 const navigationHistory: ShallowRef<ImageTarget[]> = ref([])
 const iterator: ShallowRef<ImageTarget> = ref(null)
@@ -65,8 +65,8 @@ provide(rowKindKey, () => rowKind.value)
 const col = computed(() => rowStore(rowKind.value))
 const instanceStore = computed(() => entryStore(rowKind.value))
 const isInstance = computed(() => rowKind.value === 'instance')
-// Similarity results are by hash, so they land on instance and file rows (not on crops).
-const hasSimilar = computed(() => rowKind.value !== 'subimage')
+// Similarity results are images, so they land on instance and image rows (not on subcontents).
+const hasSimilar = computed(() => rowKind.value !== 'subcontent')
 function idOf(target: ImageTarget): number {
     return rowStore(kindOf(target)).instanceIds()[target.slot]
 }
@@ -112,8 +112,8 @@ const image = computed(() => instanceStore.value.instanceData[currentInstanceId.
 const showHistory = computed(() => navigationHistory.value.length > 0)
 const showHistoryPanel = computed(() => showHistory.value && panels.history)
 
-// Similar images: instance and file rows. The `instances` panel: the instances of the image on
-// instance rows; on a file or subimage row its level panel (paths and instances / crop over the parent).
+// Similar images: instance and image rows. The `instances` panel: the instances of the image on
+// instance rows; on an image or subcontent row its level panel (paths and instances / its box over the image).
 const dockPanelCount = computed(() => (hasSimilar.value && panels.similar ? 1 : 0)
     + (panels.instances ? 1 : 0))
 // Bottom panels, top to bottom, each with its own height: the one the user dragged its top edge
@@ -360,7 +360,7 @@ watch(() => keyState.right, (state) => {
                             <i class="bi bi-boxes"></i>
                         </div>
                     </wTT>
-                    <wTT :message="isInstance ? 'modals.image.unique_properties_tooltip' : (rowKind === 'file' ? 'main.rows.file_tab' : 'main.rows.parent_file')">
+                    <wTT :message="isInstance ? 'modals.image.unique_properties_tooltip' : (rowKind === 'content' ? 'main.rows.content_tab' : 'main.rows.parent_content')">
                         <div class="panel-btn" :class="panels.instances ? 'active' : ''"
                             @click="togglePanel('instances')">
                             <i class="bi bi-layers"></i>
@@ -375,11 +375,11 @@ watch(() => keyState.right, (state) => {
                 <div class="title-sep"></div>
                 <div class="text-truncate" v-if="isInstance"><b>ID: <span class="num">{{ image?.id }}</span></b> | <span
                     class="num">{{ image?.width }} x {{ image?.height }}</span> | {{ image?.name }}</div>
-                <div class="text-truncate" v-else-if="rowKind === 'file'"><b><NumText keypath="main.rows.file_title"
+                <div class="text-truncate" v-else-if="rowKind === 'content'"><b><NumText keypath="main.rows.content_title"
                     :values="{ id: image?.id ?? '' }" /></b> <template v-if="image?.width">| <span
                     class="num">{{ image?.width }} x {{ image?.height }}</span></template></div>
-                <div class="text-truncate" v-else><b><NumText keypath="main.rows.subimage_title" :values="{ id: image?.id ?? '' }" /></b>
-                    | <NumText keypath="main.rows.subimage_of" :values="{ id: col.fileIds()[col.slotMap.get(image?.id)] ?? '' }" /></div>
+                <div class="text-truncate" v-else><b><NumText keypath="main.rows.subcontent_title" :values="{ id: image?.id ?? '' }" /></b>
+                    | <NumText keypath="main.rows.subcontent_of" :values="{ id: col.contentIds()[col.slotMap.get(image?.id)] ?? '' }" /></div>
             </div>
         </template>
         <template #content>
@@ -400,10 +400,10 @@ watch(() => keyState.right, (state) => {
                             <div class="dock-panel" v-if="!isInstance && panels.instances" :style="{ height: panelHeights.instances + 'px' }">
                                 <div class="dock-resize" @mousedown="e => startPanelResize('instances', e)"
                                     @dblclick="resetPanelHeight('instances')" />
-                                <PanelBox :title="$t(rowKind === 'file' ? 'main.rows.file_tab' : 'main.rows.parent_file')"
+                                <PanelBox :title="$t(rowKind === 'content' ? 'main.rows.content_tab' : 'main.rows.parent_content')"
                                     @close="closePanel('instances')">
                                     <template #default="{ width, height }">
-                                        <LevelInfo :kind="rowKind as 'file' | 'subimage'" :image="image" :width="width"
+                                        <LevelInfo :kind="rowKind as 'content' | 'subcontent'" :image="image" :width="width"
                                             :height="height" @open="t => onModalDataChange(t)" />
                                     </template>
                                 </PanelBox>

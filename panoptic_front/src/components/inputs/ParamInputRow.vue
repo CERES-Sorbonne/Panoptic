@@ -94,13 +94,13 @@ onMounted(initValues)
 
             <span v-if="props.input.type == 'vector_type'">
                 <select v-model="localValue" style="max-width: 200px;">
-                    <option v-for="v in media.vectorTypes" :value="v">{{ vector_name(v) }}</option>
+                    <option v-for="v in media.vectorTypes" :value="v.id">{{ vector_name(v) }}</option>
                 </select>
             </span>
 
             <span v-if="props.input.type == 'own_vector_type'">
                 <select v-model="localValue" style="max-width: 200px;">
-                    <option v-for="v in media.vectorTypes.filter(v => v.source == props.source)" :value="v">{{
+                    <option v-for="v in media.vectorTypes.filter(v => v.source == props.source)" :value="v.id">{{
                         vector_name(v) }}</option>
                 </select>
             </span>

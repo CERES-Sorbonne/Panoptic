@@ -2,17 +2,18 @@
 
 import { ref, computed, reactive } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { ModalId, PropertyGroupId, isLocalProperty } from '@/data/models';
-import { sleep } from '@/utils/utils';
+import { ModalId, NotifType, PropertyGroupId, isField } from '@/data/models';
 import PropertyIcon from '../properties/PropertyIcon.vue';
 import { useDataStore } from '@/data/stores/dataStore';
+import { usePanopticStore } from '@/data/stores/panopticStore';
 import { useTabStore } from '@/data/stores/tabStore';
 import { rowStore, rowSource } from '@/data/stores/columnStore';
 import wTT from '@/components/tooltips/withToolTip.vue';
 import Modal2 from './Modal2.vue';
-import { apiExportProperties } from '@/data/api/projectApi';
+import { apiExport } from '@/data/api/projectApi';
 
 const data = useDataStore()
+const panoptic = usePanopticStore()
 const tabStore = useTabStore()
 const { t } = useI18n()
 
@@ -23,16 +24,16 @@ const state = reactive({
     key: 'id',
     properties: {},
     exportImages: false,
-    // Rows of the export: one per instance or one per file.
-    level: 'instance' as 'instance' | 'file',
-    fileIdColumn: false,
+    // Rows of the export: one per instance or one per image.
+    level: 'instance' as 'instance' | 'content',
+    contentIdColumn: false,
 })
 
-// Level of the main tab's collection: subimages cannot be exported yet.
-const tabLevel = ref<'instance' | 'file' | 'subimage'>('instance')
+// Level of the main tab's collection: subcontents cannot be exported yet.
+const tabLevel = ref<'instance' | 'content' | 'subcontent'>('instance')
 // The selection and filter are rows of the tab's level: they apply when the export is at it.
 const sameLevel = computed(() => state.level === tabLevel.value)
-const col = computed(() => rowStore(tabLevel.value === 'subimage' ? 'instance' : state.level))
+const col = computed(() => rowStore(tabLevel.value === 'subcontent' ? 'instance' : state.level))
 
 const modalElem = ref(null)
 const isLoading = ref(false)
@@ -48,13 +49,13 @@ const propertyGroups = computed(() => data.propertyTree
     .map(n => ({
         groupId: n.groupId,
         name: groupName(n.groupId),
-        // a property made up by the front (file_count) has nothing for the exporter to read
-        properties: n.propertyIds.filter(id => !isLocalProperty(id)).map(id => data.properties[id]).filter(Boolean)
-            .filter(p => state.level === 'instance' || rowSource('file').applies(p))
+        // the fields are no property: the key names the rows
+        properties: n.propertyIds.filter(id => !isField(id)).map(id => data.properties[id]).filter(Boolean)
+            .filter(p => state.level === 'instance' || rowSource('content').applies(p))
     }))
     .filter(g => g.properties.length))
 
-// Instance properties have no value on file rows: not offered at the file level.
+// Instance properties have no value on images: not offered at that level.
 const properties = computed(() => propertyGroups.value.flatMap(g => g.properties))
 
 const selectedPropertyCount = computed(() => properties.value.filter(p => state.properties[p.id]).length)
@@ -93,14 +94,12 @@ function getClass(value, test) {
 }
 
 function set(target, value) {
-    // console.log('set')
     state[target] = value
 }
 
 function toggleAll() {
     if (all.value) {
         properties.value.forEach(p => {
-            // if(p.id == PropertyID.id) return
             delete state.properties[p.id]
         })
     }
@@ -118,24 +117,23 @@ function clear() {
         properties: {},
         exportImages: false,
         level: 'instance',
-        fileIdColumn: false,
+        contentIdColumn: false,
     })
 }
 
-function setLevel(level: 'instance' | 'file') {
+function setLevel(level: 'instance' | 'content') {
     state.level = level
     if (!sameLevel.value && state.selection !== 'all') state.selection = 'all'
 }
 
 function show() {
     clear()
-    const kind = tabStore.getMainTab()?.collection?.rowKind ?? 'instance'
+    const kind = tabStore.getMainTab()?.collection?.rowKind ?? 'content'
     tabLevel.value = kind
-    state.level = kind === 'file' ? 'file' : 'instance'
+    state.level = kind === 'instance' ? 'instance' : 'content'
     const properties = tabStore.getMainTab()?.getVisibleProperties() ?? []
     properties.forEach(p => state.properties[p.id] = true)
-    filteredCount.value = kind === 'subimage' ? 0 : (tabStore.getMainTab()?.collection?.filterManager?.result?.slots?.length ?? 0)
-    // state.properties[-1] = true
+    filteredCount.value = kind === 'subcontent' ? 0 : (tabStore.getMainTab()?.collection?.filterManager?.result?.slots?.length ?? 0)
 }
 
 // The filter pipeline works on slots now, so map them back to instance ids.
@@ -147,29 +145,18 @@ function getFilteredIds() {
 }
 
 async function buildRequest() {
-    const req = { exportImages: state.exportImages, properties: undefined, images: undefined, name: undefined, key: 'id' }
-    req.properties = Object.keys(state.properties).map(Number).filter(k => state.properties[k])
-        .filter(k => properties.value.some(p => p.id == k))
-    req.properties.sort((a, b) => properties.value.findIndex(p => p.id == a) - properties.value.findIndex(p => p.id == b))
-    if (state.name && state.name != '') {
-        req.name = state.name
-    }
-    if (state.selection == 'selected') {
-        req.images = col.value.getSelectedIds()
-    }
-    if (state.selection == 'filtered') {
-        req.images = getFilteredIds()
-    }
-    req.key = state.key
+    const ids = state.selection == 'selected' ? col.value.getSelectedIds()
+        : state.selection == 'filtered' ? getFilteredIds() : undefined
     isLoading.value = true
-    await sleep(100)
     try {
-        const file = state.level === 'file'
-        await apiExportProperties(req.name, file ? undefined : req.images, req.key, req.properties, req.exportImages, {
-            level: state.level,
-            fileIds: file ? req.images : undefined,
-            fileIdColumn: !file && state.fileIdColumn,
+        await apiExport({
+            name: state.name, level: state.level, ids, copyImages: state.exportImages, key: state.key,
+            properties: properties.value.filter(p => state.properties[p.id]).map(p => p.id),
+            contentIdColumn: state.level === 'instance' && state.contentIdColumn,
         })
+    } catch (e: any) {
+        panoptic.notify({ type: NotifType.ERROR, name: t('modals.export.title'), message: e?.message ?? String(e) })
+        return
     } finally {
         isLoading.value = false
     }
@@ -202,11 +189,11 @@ async function buildRequest() {
                             <div class="segment" :class="getClass(state.level, 'instance')" @click="setLevel('instance')">
                                 {{ $t('modals.export.level_instance') }}
                             </div>
-                            <div class="segment" :class="getClass(state.level, 'file')" @click="setLevel('file')">
-                                {{ $t('modals.export.level_file') }}
+                            <div class="segment" :class="getClass(state.level, 'content')" @click="setLevel('content')">
+                                {{ $t('modals.export.level_content') }}
                             </div>
                         </div>
-                        <div v-if="tabLevel === 'subimage'" class="hint">{{ $t('main.rows.export_subimages_unavailable') }}</div>
+                        <div v-if="tabLevel === 'subcontent'" class="hint">{{ $t('main.rows.export_subcontents_unavailable') }}</div>
                     </div>
 
                     <div class="field">
@@ -229,9 +216,9 @@ async function buildRequest() {
                         </div>
                     </div>
 
-                    <div class="field" v-if="state.level === 'file'">
+                    <div class="field" v-if="state.level === 'content'">
                         <div class="field-label">{{ $t('modals.export.key_label') }}</div>
-                        <div class="hint">{{ $t('modals.export.file_level_key') }}</div>
+                        <div class="hint">{{ $t('modals.export.content_level_key') }}</div>
                     </div>
                     <div class="field" v-else>
                         <div class="field-label">{{ $t('modals.export.key_label') }}</div>
@@ -243,15 +230,15 @@ async function buildRequest() {
                                 @click="set('key', 'local_path')">
                                 {{ $t('modals.export.local_path') }}
                             </div>
-                            <div class="segment" :class="getClass(state.key, 'global_path')"
-                                @click="set('key', 'global_path')">
+                            <div class="segment" :class="getClass(state.key, 'path')"
+                                @click="set('key', 'path')">
                                 {{ $t('modals.export.global_path') }}
                             </div>
                         </div>
-                        <wTT message="modals.export.file_id_column_tooltip">
+                        <wTT message="modals.export.content_id_column_tooltip">
                             <label class="switch-row mt-1" style="gap: 12px;">
-                                <span>{{ $t('modals.export.file_id_column') }}</span>
-                                <input type="checkbox" class="switch" v-model="state.fileIdColumn" />
+                                <span>{{ $t('modals.export.content_id_column') }}</span>
+                                <input type="checkbox" class="switch" v-model="state.contentIdColumn" />
                             </label>
                         </wTT>
                     </div>

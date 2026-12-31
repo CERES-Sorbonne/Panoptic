@@ -40,8 +40,8 @@ provide(rowKindKey, () => rowKind.value)
 // is refused on a level today; this is where one would be (it then shows
 // main.rows.level_view_unavailable instead of the view).
 const instanceOnlyView = computed(() => false)
-// Map points are per image: a subimage sits at its file's position.
-const mapParentNotice = computed(() => rowKind.value === 'subimage' && view.value?.type == 'map')
+// Map points are per image: a subcontent sits at its file's position.
+const mapParentNotice = computed(() => rowKind.value === 'subcontent' && view.value?.type == 'map')
 
 // The group view was previously named "cluster"; views persisted before the rename still
 // carry that type, so both values map to it.
@@ -93,7 +93,7 @@ function closeReco() {
 
 const containerRef = ref<HTMLElement>()
 const dimensions = ref({ width: 0, height: 0 })
-// A file row has no instance property, a subimage row only the user file properties:
+// A file row has no instance property, a subcontent row only the user file properties:
 // the others are left out of the view.
 const visibleProperties = computed(() => {
     const all = tab.value?.getVisibleProperties() ?? []
@@ -211,7 +211,7 @@ onUnmounted(() => {
                 :collection="collection" :view="view" :width="dimensions.width" :height="dimensions.height - 15"
                 :properties="view.showProperties ? visibleProperties : []" />
             <div v-if="instanceOnlyView" class="p-3 text-secondary">{{ $t('main.rows.level_view_unavailable') }}</div>
-            <div v-if="mapParentNotice" class="map-level-notice text-secondary">{{ $t('main.rows.map_parent_file') }}</div>
+            <div v-if="mapParentNotice" class="map-level-notice text-secondary">{{ $t('main.rows.map_parent_content') }}</div>
             <MapView v-if="tab && view && collection && view.type == 'map' && !instanceOnlyView" :key="rowKind" :collection="collection"
                 :map-options="view.mapOptions" :image-size="view.imageSize" />
 

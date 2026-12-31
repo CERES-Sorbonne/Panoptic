@@ -762,7 +762,7 @@ export class ClusterOverlay {
 
     // Every group a resync of this container can have rewritten: the bucket itself — it gains
     // or loses its piles, so its leaf status changes — plus every node group in the table, live,
-    // dead or detached. Callers use it to scope per-leaf work (the sha1 pile overlay) without
+    // dead or detached. Callers use it to scope per-leaf work (the image pile overlay) without
     // re-deriving which leaves moved; including the dead and detached ones is what makes the
     // scoped pass drop their stale entries instead of leaving them behind.
     containerGroups(c: ClusterContainer): Group[] {

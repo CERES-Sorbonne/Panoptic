@@ -106,7 +106,7 @@ async function flatTree() {
 
 function pileTree() {
     const t = handTree()
-    t.m.setSha1Mode(true)
+    t.m.setStacked(true)
     t.m.applyPiles()
     t.m.buildOrdinalRanges()
     return t

@@ -228,7 +228,7 @@ function clusterInstances(groupId: number) {
     const g = props.collection.result?.index?.[groupId]
     if (!g) return [] as Instance[]
     const ids = col.instanceIds()
-    // rowKind routes the writes of file / subimage rows to their own values
+    // rowKind routes the writes of file / subcontent rows to their own values
     return groupSlots(g).map(slot => ({ id: ids[slot], contentId: col.contentOf(slot), rowKind: col.rowKind } as any as Instance))
 }
 
@@ -315,7 +315,7 @@ function instancesForGroup(gid: number): Instance[] {
     const ids = col.instanceIds()
     return groupSlots(g).map(slot => ({
         id: ids[slot],
-        imageUrl: data.baseImgUrl + 'by_size/' + col.contentOf(slot),
+        imageUrl: data.baseImgUrl + col.contentOf(slot),
         rowKind: col.rowKind,
     }))
 }

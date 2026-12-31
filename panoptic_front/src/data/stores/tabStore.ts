@@ -20,7 +20,7 @@ import { TabManager } from "@/core/TabManager";
 import { objValues } from "../lib/builders";
 import { buildTabState } from "@/core/tabBuilders";
 import { useProjectStore } from "./projectStore";
-import { apiGetAllTabs, apiCreateTab, apiUpdateTabState, apiDeleteTab, apiGetUIData, apiSetUIData } from "../api/projectApi";
+import { apiGetAllTabs, apiSetTab, apiSetTabSelection, apiDeleteTab, apiGetUIData, apiSetUIData } from "../api/projectApi";
 import { deepCopy } from "@/utils/utils";
 
 const TAB_ORDER_KEY = 'tab_order'
@@ -63,7 +63,7 @@ export const useTabStore = defineStore('tabStore', () => {
         const run = () => {
             timer = null
             if (!loaded.value || !tabs[id]) return
-            apiUpdateTabState(id, serialize(tabs[id]))
+            apiSetTab(id, serialize(tabs[id]))
         }
         const debounced = () => {
             if (timer) clearTimeout(timer)
@@ -120,14 +120,11 @@ export const useTabStore = defineStore('tabStore', () => {
     }
 
     async function saveTabOrder() {
-        await apiSetUIData(TAB_ORDER_KEY, loadedTabs.value)
+        await apiSetUIData({ [TAB_ORDER_KEY]: loadedTabs.value })
     }
 
     async function loadTabsFromStorage() {
-        const [apiTabs, savedOrder] = await Promise.all([
-            apiGetAllTabs(),
-            apiGetUIData(TAB_ORDER_KEY) as Promise<string[] | null>,
-        ])
+        const [apiTabs, uiData] = await Promise.all([apiGetAllTabs(), apiGetUIData()])
 
         const validTabs = new Map<string, TabState>()
         for (const tabData of apiTabs) {
@@ -145,7 +142,7 @@ export const useTabStore = defineStore('tabStore', () => {
         // Restore saved order, keeping only tabs that still exist in the DB.
         // Tabs not present in savedOrder (e.g. created on another client) are
         // appended at the end in their DB-returned order.
-        const order: string[] = savedOrder ?? []
+        const order: string[] = uiData[TAB_ORDER_KEY] ?? []
         const ordered: TabState[] = []
         for (const id of order) {
             const state = validTabs.get(id)
@@ -184,7 +181,7 @@ export const useTabStore = defineStore('tabStore', () => {
         managers[id].isNew = true
         await selectMainTab(id)
         await Promise.all([
-            apiCreateTab(id, tab, selection),
+            apiSetTab(id, serialize(tabs[id])).then(() => selection ? apiSetTabSelection(id, selection) : undefined),
             saveTabOrder(),
         ])
         return tab

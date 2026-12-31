@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
-import { ImageStats, ImageType } from '@/data/models'
-import { apiGetImageTypes, apiUpsertImageType, apiDeleteImageType, apiGetImageStats, apiGenerateImages } from '@/data/api/projectApi'
+import { ImageStats, ImageType, isJobActive } from '@/data/models'
+import { apiAddImageType, apiDeleteImageType, apiGetImageStats, apiGetImageTypes, apiStartAction, apiUpdateImageType } from '@/data/api/projectApi'
 import { useProjectStore } from '@/data/stores/projectStore'
 import SettingsSection from './SettingsSection.vue'
 import SettingsButton from './SettingsButton.vue'
@@ -18,17 +18,17 @@ const stats = ref<ImageStats>()
 
 const showCreate = ref(false)
 const creating = ref(false)
-const newType = reactive({ name: '', format: 'jpeg', size: 256, autoGen: true })
+const newType = reactive({ name: '', format: 'jpeg', size: 256, atImport: true })
 
 // Generation in progress. The task does not say which types it fills.
-const task = computed(() => project.state?.tasks?.find(t => t.key === 'GenerateThumbnailsTask' && !t.finished) ?? null)
+const task = computed(() => project.jobs.find(j => j.key === 'GenerateThumbnailsTask' && isJobActive(j)) ?? null)
 // The generate request is in flight: the task is not in the list yet
 const requested = ref(false)
 const busy = computed(() => requested.value || task.value !== null)
 
 const someMissing = computed(() => {
     const s = stats.value
-    return !!s && !!imageTypes.value?.some(t => (s.counts[t.id] ?? 0) < s.contentCount)
+    return !!s && (s.small < s.contents || !!imageTypes.value?.some(t => t.atImport && (s.types[t.id] ?? 0) < s.contents))
 })
 
 async function loadTypes() {
@@ -44,8 +44,8 @@ async function deleteType(id: number) {
     await loadTypes()
 }
 
-async function toggleAutoGen(type: ImageType) {
-    await apiUpsertImageType({ ...type, autoGen: !type.autoGen })
+async function toggleAtImport(type: ImageType) {
+    await apiUpdateImageType(type.id, type.name, !type.atImport)
     await loadTypes()
 }
 
@@ -53,7 +53,7 @@ async function generate(typeId?: number) {
     if (busy.value) return
     requested.value = true
     try {
-        await apiGenerateImages(typeId == undefined ? undefined : [typeId])
+        await apiStartAction('thumbnails.generate', typeId == undefined ? {} : { type_ids: [typeId] })
     } finally {
         requested.value = false
     }
@@ -63,16 +63,15 @@ async function createType() {
     if (!newType.name.trim() || creating.value) return
     creating.value = true
     try {
-        await apiUpsertImageType({
-            id: -1,
+        await apiAddImageType({
             name: newType.name.trim(),
             format: newType.format,
-            width: newType.size || null,
-            height: newType.size || null,
-            autoGen: newType.autoGen,
+            maxWidth: newType.size || null,
+            maxHeight: newType.size || null,
+            atImport: newType.atImport,
         })
         await loadTypes()
-        Object.assign(newType, { name: '', format: 'jpeg', size: 256, autoGen: true })
+        Object.assign(newType, { name: '', format: 'jpeg', size: 256, atImport: true })
         showCreate.value = false
     } finally {
         creating.value = false
@@ -124,7 +123,7 @@ onUnmounted(() => clearInterval(poll))
                 </label>
             </div>
             <label class="form-check form-switch auto">
-                <input v-model="newType.autoGen" class="form-check-input" type="checkbox" role="switch" />
+                <input v-model="newType.atImport" class="form-check-input" type="checkbox" role="switch" />
                 <span>{{ $t('modals.settings.autoOnImport') }}</span>
             </label>
             <div class="buttons">
@@ -135,17 +134,17 @@ onUnmounted(() => clearInterval(poll))
             </div>
         </form>
 
-        <TypeCard v-for="type in imageTypes" :key="type.id" :count="stats?.counts[type.id] ?? 0" :total="stats?.contentCount ?? 0"
+        <TypeCard v-for="type in imageTypes" :key="type.id" :count="stats?.types[type.id] ?? 0" :total="stats?.contents ?? 0"
             :loading="!stats" :running="busy" :delete-question="$t('modals.settings.deleteImageType')" :remove="() => deleteType(type.id)">
             <template #name>{{ type.name }}</template>
             <template #details>
                 <span class="chip">{{ type.format }}</span>
-                <span v-if="type.width" class="chip"><span class="num">{{ type.width }}</span> px</span>
+                <span v-if="type.maxWidth" class="chip"><span class="num">{{ type.maxWidth }}</span> px</span>
                 <span v-else class="chip">{{ $t('modals.settings.originalSize') }}</span>
             </template>
             <template #actions="{ missing }">
                 <label class="form-check form-switch auto">
-                    <input class="form-check-input" type="checkbox" role="switch" :checked="type.autoGen" @change="toggleAutoGen(type)" />
+                    <input class="form-check-input" type="checkbox" role="switch" :checked="type.atImport" @change="toggleAtImport(type)" />
                     <span>{{ $t('modals.settings.autoOnImport') }}</span>
                 </label>
                 <SettingsButton v-if="missing" icon="bi-arrow-clockwise" :disabled="busy" @click="generate(type.id)">

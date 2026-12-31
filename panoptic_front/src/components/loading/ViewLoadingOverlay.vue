@@ -22,8 +22,8 @@ const store = computed(() => rowStore(props.rowKind))
 const levelTotal = computed(() => {
     const counts = dataStore.levelCounts
     if (!counts) return 0
-    if (props.rowKind === 'file') return counts.files
-    if (props.rowKind === 'subimage') return counts.subimages ?? 0
+    if (props.rowKind === 'content') return counts.contents
+    if (props.rowKind === 'subcontent') return counts.subcontents
     return counts.instances
 })
 
@@ -48,7 +48,7 @@ const c = computed<Shown | null>(() => {
         }
     }
     const sys = s.systemProps
-    const system = new Set([sys.INSTANCE_ID, sys.SHA1, sys.FILE_ID])
+    const system = new Set([sys.INSTANCE_ID, sys.HASH])
     const entry = Object.entries(s.fullColumnStatus).find(([id, st]) => st === 'loading' && !system.has(Number(id)))
     if (!entry) return null
     const id = Number(entry[0])

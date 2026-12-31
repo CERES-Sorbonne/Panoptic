@@ -36,7 +36,7 @@ export { groupSlots } from "./groupSlots";
 // The pile overlay and the display order after a structural edit.
 // `touched` names the groups the edit can have changed the membership or leaf status of — the
 // resynced containers' groups, which `ClusterOverlay.containerGroups` reports. Passing it keeps
-// the sha1 pass off the whole tree; omitting it rebuilds the overlay from zero, which is what an
+// the hash pass off the whole tree; omitting it rebuilds the overlay from zero, which is what an
 // edit that drops every container needs.
 function finalise(host: GroupOpsHost, emit?: boolean, touched?: Iterable<Group>) {
     host.applyPiles(touched)

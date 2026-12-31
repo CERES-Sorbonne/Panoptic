@@ -15,7 +15,7 @@ import type { FlatTile } from './dendroFlat'
 import { CollectionManager } from '@/core/CollectionManager'
 import { DendroOptions, ViewState } from '@/data/models'
 import { createDendroOptions } from '@/data/lib/builders'
-import { apiGetDendroScore, apiGetDendroTree } from '@/data/api/projectApi'
+import { apiGetDendroScore, apiGetDendroTree, resultGroups } from '@/data/api/projectApi'
 import { useDataStore } from '@/data/stores/dataStore'
 import { useMediaStore } from '@/data/stores/mediaStore'
 import { Instance } from '@/data/models'
@@ -25,7 +25,7 @@ import InstanceData from '@/components/data/InstanceData.vue'
 import DendroGrid from './DendroGrid.vue'
 import DendroToolbar from './DendroToolbar.vue'
 import DendroProgress from './DendroProgress.vue'
-import { cancelJob, DendroJob, endJob, newJob, pollJob, setFraction, startStep } from './dendroJob'
+import { applyServer, cancelJob, DendroJob, endJob, newJob, setFraction, startStep } from './dendroJob'
 import { DendroResponse, DendroTree, parseResponse, STATUS_NO_SCIPY, STATUS_NO_VECTORS } from './dendroTree'
 import { leafSlots, buildRequest, DendroRequest, pickedCount, pickedPrefix, requestKey, slotsOfNodes } from './dendroSelection'
 import { NavPrefs } from './dendroNav'
@@ -39,7 +39,7 @@ const DEBOUNCE_MS = 300
 const CACHE_SIZE = 3
 
 // Shared by every DendroView: the last few parsed answers (and the server key of their tree), newest last.
-type Cached = { res: DendroResponse; treeKey: string | null }
+type Cached = { res: DendroResponse; treeKey: number | null }
 const cache: ({ key: string } & Cached)[] = []
 function cacheGet(key: string): Cached | null {
     const i = cache.findIndex(e => e.key === key)
@@ -82,7 +82,7 @@ const state = ref<State>('idle')
 const request = shallowRef<DendroRequest | null>(null)
 const response = shallowRef<DendroResponse | null>(null)
 const tree = computed<DendroTree | null>(() => response.value?.tree ?? null)
-const treeKey = ref<string | null>(null)
+const treeKey = ref<number | null>(null)
 const computingCount = ref(0)
 const loading = ref(false)
 // the running tree load, shown with its steps (null when none)
@@ -100,10 +100,9 @@ async function load() {
     const vt = vectorTypeId.value
     if (vt === null) { state.value = 'no_vector_type'; return }
     const col = props.collection.col
-    // the content whose vector stands for a slot: a file row is a content; an instance row
-    // holds its cover's content id in `parents`, a subimage row its root's (vectors are per image)
-    const ids = col.instanceIds(), parents = col.parents()
-    const contentOf = props.collection.rowKind === 'file' ? (s: number) => ids[s] : (s: number) => parents[s]
+    // the content whose vector stands for a slot: the cover of an instance
+    const contents = col.contentIds()
+    const contentOf = (s: number) => contents[s]
     const req = buildRequest(props.collection.result?.root?.slots ?? [], contentOf)
     if (req.ids.length === 0) {
         request.value = req; response.value = null; state.value = 'empty'
@@ -120,26 +119,22 @@ async function load() {
         const j = newJob(req.ids.length)
         job.value = j
         startStep(j, 'send')
-        const stopPoll = pollJob(j)
         try {
             const r = await apiGetDendroTree(vt, req.ids, useForce, {
-                job: j.id,
                 signal: j.controller.signal,
-                onUpload: f => setFraction(j, 'send', f),
+                onJob: server => applyServer(j, server),
                 onDownload: f => {
                     if (j.status !== 'running') return
                     startStep(j, 'receive')
                     setFraction(j, 'receive', f)
                 },
             })
-            stopPoll()
             if (j.status !== 'running') return
             startStep(j, 'display')
             await new Promise(r => setTimeout(r))   // let the panel show the step before parsing
             got = { res: parseResponse(r.data), treeKey: r.key }
             endJob(j, 'done')
         } catch (e) {
-            stopPoll()
             if (j.status === 'running') endJob(j, 'failed')
             if (my === token) {
                 state.value = j.status === 'cancelled' ? (tree.value ? 'ready' : 'cancelled') : 'error'
@@ -223,7 +218,7 @@ function contentOfGroup(r: DendroRequest, k: number): number | null {
 function thumbUrl(leaf: number, px: number): string {
     const t = tree.value, r = request.value
     if (!t || !r) return ''
-    return data.baseImgUrl + 'by_size/' + contentOfGroup(r, t.leafSrc[leaf]) + '?size=' + px
+    return data.baseImgUrl + contentOfGroup(r, t.leafSrc[leaf]) + '?size=' + px
 }
 
 // ── Selection ────────────────────────────────────────────────────────────────
@@ -400,7 +395,7 @@ async function showSimilar(leaf = similarSource()) {
             ctx.uiInputs = { ...ctx.uiInputs, max_results: asked }
         const res = await actions.getSimilarImages(ctx)
         if (my !== similarToken || tree.value !== t) return
-        const g = res?.groups?.[0]
+        const g = resultGroups(res)[0]
         if (!g) throw new Error('dendro: no similar result')
         // rank by score when there are scores, else keep the order given
         let contents: (number | null)[]

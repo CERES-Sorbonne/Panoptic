@@ -1,8 +1,8 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import { Instance, Property } from '@/data/models'
 import PointMapSelection from './PointMapSelection.vue'
-import AtlasDropdown from './AtlasDropdown.vue'
-import type { AtlasLoadProgress } from '@/mixins/mapview/AtlasLayerManager'
+import type { SheetProgress } from '@/mixins/mapview/AtlasLayerManager'
 import ActionButton2 from '../actions/ActionButton2.vue'
 import RangeInput from '../inputs/RangeInput.vue'
 import WithToolTip from '../tooltips/withToolTip.vue'
@@ -29,9 +29,8 @@ const props = defineProps<{
     // Properties the timeline can use for its axis; null outside the timeline, which hides the choice.
     timeProperties: Property[] | null
     timePropertyId: number | null
-    // Atlas status, shown by the atlas dropdown.
-    atlasLoad: AtlasLoadProgress | null
-    mapMissing: number
+    // Loading of the small images of the map, null before the first map.
+    imageLoad: SheetProgress | null
     // Score threshold of the active similarity search; null without one, which hides the slider.
     scoreFilter: { min: number, max: number, value: number, shown: number, total: number } | null
 }>()
@@ -45,7 +44,6 @@ const emits = defineEmits([
     'update:mapSpread',
     'update:scoreThreshold',
     'update:timePropertyId',
-    'delete:map'
 ])
 
 function deleteMap() {
@@ -54,9 +52,16 @@ function deleteMap() {
 }
 
 async function updateMap(event) {
+    if (event?.kind !== 'map_created') return
     await media.loadMaps()
-    emits('update:selectedMap', event.value.id)
+    emits('update:selectedMap', event.mapId)
 }
+
+const loadPercent = computed(() => {
+    const load = props.imageLoad
+    if (!load?.total) return 100
+    return Math.floor(100 * (load.loaded + load.failed) / load.total)
+})
 
 </script>
 
@@ -66,7 +71,12 @@ async function updateMap(event) {
             <i class="bi bi-boxes me-1" /> {{ $t('map.create') }}
         </ActionButton2>
 
-        <AtlasDropdown :load="props.atlasLoad" :map-missing="props.mapMissing" />
+        <WithToolTip v-if="loadPercent < 100" message="map.images_loading">
+            <span class="score-info num"><i class="bi bi-images me-1"></i>{{ loadPercent }}%</span>
+        </WithToolTip>
+        <WithToolTip v-else-if="props.imageLoad?.failed" message="map.images_failed">
+            <i class="bi bi-exclamation-triangle-fill load-failed"></i>
+        </WithToolTip>
 
         <div v-if="props.hasMaps" style="min-width: 150px;" class="map-select">
             <PointMapSelection :model-value="props.selectedMap"
@@ -177,6 +187,10 @@ async function updateMap(event) {
     border: 1px solid var(--border-color);
     border-radius: var(--radius-sm);
     padding: 1px 4px;
+}
+
+.load-failed {
+    color: var(--warning, #e0a100);
 }
 
 .score-info {

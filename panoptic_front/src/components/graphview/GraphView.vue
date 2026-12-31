@@ -83,8 +83,8 @@ const hoverIds = computed(() => {
 const instanceIds = computed(() => [...(model.value?.sampleIds ?? []), ...hoverIds.value])
 
 const propIds = computed(() => {
-    const sha1 = columnStore.systemProps.SHA1
-    return sha1 ? [sha1] : []
+    const hash = columnStore.systemProps.HASH
+    return hash ? [hash] : []
 })
 
 // ── Selection ────────────────────────────────────────────────────────────────

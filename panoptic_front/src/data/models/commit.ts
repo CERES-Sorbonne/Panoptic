@@ -1,78 +1,58 @@
-import { Instance, RawInstance } from "./instance"
-import { FunctionDescription, PluginDescription } from "./plugin"
-import { TaskState } from "./project"
-import { FilePropertyValue, ImagePropertyValue, InstancePropertyValue, Property, PropertyGroup } from "./property"
+import { Property, PropertyGroup, PropertyValues } from "./property"
 import { Tag } from "./tag"
 
-export interface StatusUpdate {
-    tasks: TaskState[];
-    // updated_images: Image[];
-    pluginLoaded?: boolean
-    update: UpdateCounter
+type New<T> = Partial<T> & { id: number }
+
+export type CommitPart = 'instances' | 'contents' | 'properties' | 'property_groups' | 'tags' | 'tag_lists'
+    | 'files' | 'folders' | 'sources'
+
+/**
+ * A change of the user (`POST /commit`). A negative id is a new object, usable in the whole
+ * commit; a null value clears a cell.
+ */
+export interface Commit {
+    propertyGroups?: New<PropertyGroup>[]
+    properties?: New<Property>[]
+    tags?: New<Tag>[]
+    instances?: { id: number, contents: number[] }[]
+    values?: PropertyValues[]
+    /** The same tags for every row, on top of (or out of) what each one has. */
+    addTags?: { propertyId: number, ids: number[], tags: number[] }[]
+    removeTags?: { propertyId: number, ids: number[], tags: number[] }[]
+    /** Alone in its commit: the others become the first. */
+    mergeTags?: number[]
+    delete?: Partial<Record<CommitPart, number[] | 'all'>>
+    restore?: Partial<Record<CommitPart, number[]>>
 }
 
-export interface SyncResult {
-    newImageCount: number
-    missingImages: Instance[]
+export interface CommitResult {
+    commitId: number | null
+    sequence: number
+    /** The real id of each new object, by part then by the negative id it had. */
+    ids: Partial<Record<string, Record<number, number>>>
 }
 
-export interface UpdateCounter {
-    action: number;
-    image: number;
-    vectorType: number;
-}
-
-export interface DbCommit {
-    emptyInstances?: number[]
-    emptyPropertyGroups?: number[]
-    emptyProperties?: number[]
-    emptyTags?: number[]
-    emptyInstanceValues?: InstancePropertyValue[]
-    emptyImageValues?: ImagePropertyValue[]
-
-    instances?: RawInstance[]
-    propertyGroups?: PropertyGroup[]
-    properties?: Property[]
-    tags?: Tag[]
-    instanceValues?: InstancePropertyValue[]
-    imageValues?: ImagePropertyValue[]
-    fileValues?: FilePropertyValue[]
-
-    undo?: boolean
-    history?: CommitHistory
-}
-
-export interface CommitStat {
+/** A commit of the project, whoever made it. */
+export interface CommitInfo {
     id: number
-    timestamp: string
-    author?: string
-    source: string        // 'ui', 'import', 'system', or a plugin name — labels authorless commits
-    // False for a commit authored by somebody else (only ever present with scope='all'):
-    // it is shown in the history dropdown but can never be undone by this user.
-    own: boolean
-    tags: number
-    values: number
+    author: string | null
+    source: string        // 'user', 'import', 'system' or a plugin
+    timestamp: number     // unix ms
+    groupId: number
+    active: boolean       // false: switched off (undone)
+    switchable: boolean   // false: compacted, it cannot be switched anymore
 }
 
-// Lightweight commit metadata for the Data settings commit timeline (distinct from the
-// DbCommit delta blob). Mirrors the backend Commit struct.
-export interface DbCommitInfo {
+/** One change the user can undo or redo. */
+export interface UndoEntry {
     id: number
-    groupId?: number
     source: string
-    timestamp: string
-    active: number        // 1 = enabled, 0 = disabled (undone)
-    author?: string
+    timestamp: number
+    changes: number
 }
 
+/** What the user can undo and redo, the next one last. Kept in memory by the backend. */
 export interface CommitHistory {
-    undo: CommitStat[]
-    redo: CommitStat[]
-}
-
-export interface Update {
-    commits?: DbCommit[]
-    plugins?: PluginDescription[]
-    actions?: FunctionDescription[]
-    status?: StatusUpdate
+    undo: UndoEntry[]
+    redo: UndoEntry[]
 }

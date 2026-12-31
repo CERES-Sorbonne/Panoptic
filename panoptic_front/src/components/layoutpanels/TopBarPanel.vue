@@ -29,14 +29,14 @@ const project = useProjectStore()
 const panoptic = usePanopticStore()
 const tab = useTabStore()
 const data = useDataStore()
-// The selection shown is the active collection's: instance rows or file rows.
-const rowKind = computed(() => tab.activeManager?.collection.rowKind ?? 'instance')
+const rowKind = computed(() => tab.activeManager?.collection.rowKind ?? 'content')
 provide(rowKindKey, () => rowKind.value)
 const col = computed(() => rowStore(rowKind.value))
 
 const langs = ['fr', 'en']
 
-const projectName = computed(() => project.state?.name ?? '')
+const projectName = computed(() =>
+    panoptic.projects.find(p => p.id === panoptic.connectionState?.connectedProject)?.name ?? '')
 
 // Global selection ids, reactive via selectionVersion.
 const selectedImageIds = computed(() => { col.value.selectionVersion; return col.value.getSelectedIds() })
@@ -46,13 +46,13 @@ function clearSelection() {
     tab.activeManager?.collection.clearSelection()
 }
 
-// File rows: one new instance per selected file (cover = that file), in one undoable commit.
+// Image rows: one new instance per selected image (its cover), in one undoable commit.
 const creating = ref(false)
 async function createInstances() {
     if (creating.value) return
     creating.value = true
     try {
-        await data.createInstancesFromFiles([...selectedImageIds.value])
+        await data.createInstances([...selectedImageIds.value])
         clearSelection()
     } finally {
         creating.value = false
@@ -84,7 +84,7 @@ function onChangeLang(event: Event) {
         <!-- Right: current user + data load status + notifications + language -->
         <div class="bar-group" style="margin-left: auto;">
 
-            <wTT v-if="hasSelectedImages && rowKind === 'file'" message="main.rows.create_instances_tooltip">
+            <wTT v-if="hasSelectedImages && rowKind === 'content'" message="main.rows.create_instances_tooltip">
                 <button class="create-btn" :disabled="creating" @click="createInstances">
                     <i class="bi bi-plus-square me-1"></i>
                     <span><NumText keypath="main.rows.create_instances" :values="{ count: selectedImageIds.length.toLocaleString() }" /></span>

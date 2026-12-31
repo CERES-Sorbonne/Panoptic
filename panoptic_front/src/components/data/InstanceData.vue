@@ -14,7 +14,6 @@
 import { useRowColumnStore, useRowEntryStore } from '@/data/composables/useRows'
 defineOptions({ inheritAttrs: false })
 import { reactive, getCurrentInstance, onUnmounted, watch } from 'vue'
-import { usePanopticStore } from '@/data/stores/panopticStore'
 import { useDataStore } from '@/data/stores/dataStore'
 
 const props = defineProps<{
@@ -25,7 +24,6 @@ const props = defineProps<{
 const columnStore   = useRowColumnStore()
 const data          = useDataStore()
 const instanceStore = useRowEntryStore()
-const panoptic      = usePanopticStore()
 const uid           = String(getCurrentInstance()!.uid)
 
 const selected = reactive(new Set<number>())
@@ -58,9 +56,8 @@ watch(
     [() => props.instanceIds, () => props.propIds],
     ([ids, propIds]) => {
         if (!ids) return
-        const projectId = panoptic.connectionState?.connectedProject ?? ''
         // The store skips its bookkeeping itself when this registration did not change.
-        instanceStore.register(uid, ids, [...propIds, data.getSysId('width'), data.getSysId('height')], projectId)
+        instanceStore.register(uid, ids, [...propIds, data.getSysId('width'), data.getSysId('height')])
         if (sameIds(ids, syncedIds)) return
         syncedIds = ids
         syncSelection()

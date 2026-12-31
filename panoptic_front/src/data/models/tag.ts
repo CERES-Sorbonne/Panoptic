@@ -22,12 +22,6 @@ export interface TagIndex {
     [tagId: number]: Tag
 }
 
-export interface DeleteTagResult {
-    tagId: number
-    updatedValues: any[]
-    updatedTags: Tag[]
-}
-
 export function buildTag(id: number, propertyId: number, value: string, parents?: number[], color: number = -1) {
     const resolvedColor = color === -1 ? Math.floor(Math.random() * 12) % 12 : color
     return { id, propertyId, value, parents: parents ?? [], color: resolvedColor }

@@ -20,9 +20,9 @@ export enum GroupType {
 export interface GroupState {
     groupBy: number[],
     options: { [groupId: number]: GroupOption },
-    // Older shapes, read once by normalizeGroupState and then deleted: `sha1Mode: true` meant
-    // cards by sha1; `cards` held the card level apart from groupBy.
-    sha1Mode?: boolean
+    // Older shapes, read once by normalizeGroupState and then deleted: `stacked: true` meant
+    // cards by hash; `cards` held the card level apart from groupBy.
+    stacked?: boolean
     cards?: CardLevel | null
 }
 
@@ -65,7 +65,7 @@ export interface Group {
 
     view: GroupView
     meta: GroupMetaData
-    isSha1Group?: boolean
+    isContentGroup?: boolean
     // Leftover "Unclustered" bucket that receives images from deleted sibling groups.
     isLeftover?: boolean
 }
@@ -138,8 +138,8 @@ export type SelectedImages = { [imageId: number]: boolean }
 // structural revision. Satisfied by GroupResult (the host is the result now, not the manager).
 export interface IteratorHost {
     index: GroupIndex
-    // Level of the slots (instance, file or subimage rows); missing = instance.
-    rowKind?: 'instance' | 'file' | 'subimage'
+    // Level of the slots (instance, file or subcontent rows); missing = instance.
+    rowKind?: 'instance' | 'content' | 'subcontent'
     pileIndex: Map<number, PileData>
     // Non-reactive structural revision, bumped on every tree/order change. Iterators compare
     // against it to decide whether they still describe a real position (GroupIterator.isCurrent).

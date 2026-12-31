@@ -3,55 +3,54 @@
  *
  * The real store is a pinia store that pulls in the router and axios, so the suite aliases this
  * module over it (see build.mjs). It keeps the surface the group engine actually touches:
- * the slot table (ids / sha1s / slotMap), raw column buffers so a real group() can bucket by a
+ * the slot table (ids / hashes / slotMap), raw column buffers so a real group() can bucket by a
  * property value, and the namespaced selection masks GroupNavigator writes to.
  */
 
+import { FieldId } from '@/data/models'
 import { stripTagIds } from '@/data/lib/columns'
-import { buildChains, chainSlots, moveSelection, propertyApplies, selectionPath } from '@/data/lib/rowIndex'
+import { buildChains, buildParentIndex, chainSlots, moveSelection, propertyApplies, selectionPath } from '@/data/lib/rowIndex'
 
 type Column = any[]
 
 /**
- * One headless row store. The real module has two (instance rows, file rows); both start
+ * One headless row store. The real module has two (instance rows, content rows); both start
  * their ids at 1000 here, so a test can check that the two never mix.
  */
-/** Id of the sha1 system property in every stub row store. */
-export const SHA1_PROP_ID = 9900
+/** Id of the hash field in every stub row store. */
+export const HASH_PROP_ID = FieldId.hash
 
 // The content id of a hash, the same in every stub store (the real stores read it from the
-// rows: an instance's cover, a file's own id, a subimage's file).
+// rows: an instance's cover, else the row's own id).
 const contentIdsByHash = new Map<string, number>()
 /** The content id the stub stores give the rows of this hash. */
-export function contentIdOf(sha1: string): number {
-    let c = contentIdsByHash.get(sha1)
-    if (c === undefined) { c = contentIdsByHash.size + 1; contentIdsByHash.set(sha1, c) }
+export function contentIdOf(hash: string): number {
+    let c = contentIdsByHash.get(hash)
+    if (c === undefined) { c = contentIdsByHash.size + 1; contentIdsByHash.set(hash, c) }
     return c
 }
 
-function makeRowStub(rowKind: 'instance' | 'file' | 'subimage') {
+function makeRowStub(rowKind: 'instance' | 'content' | 'subcontent') {
 
     const state = {
         ids: new Int32Array(0),
-        sha1s: [] as (string | null)[],
+        hashes: [] as (string | null)[],
         cols: {} as { [propId: number]: Column },
         slotMap: new Map<number, number>(),
         epoch: 1,
         masks: new Map<string, Set<number>>(),
         ticks: {} as { [ns: string]: number },
-        // Instance rows: per slot the file id of the cover file, and the properties read
-        // through it from the file rows (views).
-        coverFileIds: new Int32Array(0),
+        // Instance rows: per slot the id of the content (its cover, or what it is a part of), and
+        // the properties read through it from the content rows (views).
+        parentIds: new Int32Array(0),
         views: new Set<number>(),
-        // Subimage rows: x0, y0, x1, y1 per slot.
-        crops: [] as number[][],
+        // Subcontent rows: x0, y0, x1, y1 per slot.
+        boxes: [] as number[][],
     }
 
-    // Cover index: instance slot → file slot, through the file stub's slot map.
+    // Cover index: child slot → content slot, through the content stub's slot map.
     const coverIndex = () => {
-        const index = new Int32Array(state.ids.length).fill(-1)
-        for (let s = 0; s < state.ids.length; s++) index[s] = fileRows.columnStub.slotMap.get(state.coverFileIds[s]) ?? -1
-        return index
+        return buildParentIndex<number>(state.parentIds, state.ids.length, id => contentRows.columnStub.slotMap.get(id))
     }
 
     const maskOf = (ns: string) => {
@@ -62,17 +61,16 @@ function makeRowStub(rowKind: 'instance' | 'file' | 'subimage') {
 
     const columnStub = {
         rowKind,
-        // The sha1 property's id: a card level on it piles by the slot table's sha1s.
-        systemProps: { INSTANCE_ID: null, SHA1: SHA1_PROP_ID, FILE_ID: null },
+        // The hash field's id: a card level on it piles by content.
+        systemProps: { INSTANCE_ID: null, HASH: HASH_PROP_ID },
         // ── slot table ───────────────────────────────────────────────────────────
         slotMap: state.slotMap,
         instanceIds() { return state.ids },
-        sha1s() { return state.sha1s },
-        contentIds() { return new Int32Array(state.sha1s.map(h => h ? contentIdOf(h) : -1)) },
-        contentOf(slot: number) { const h = state.sha1s[slot]; return h ? contentIdOf(h) : null },
+        contentIds() { return new Int32Array(state.hashes.map(h => h ? contentIdOf(h) : -1)) },
+        contentOf(slot: number) { const h = state.hashes[slot]; return h ? contentIdOf(h) : null },
         getInstancesByContent(contentId: number) {
             const ids: number[] = []
-            state.sha1s.forEach((h, s) => { if (h && contentIdOf(h) === contentId) ids.push(state.ids[s]) })
+            state.hashes.forEach((h, s) => { if (h && contentIdOf(h) === contentId) ids.push(state.ids[s]) })
             return ids
         },
         slotCount() { return state.ids.length },
@@ -81,15 +79,17 @@ function makeRowStub(rowKind: 'instance' | 'file' | 'subimage') {
         // ── columns ──────────────────────────────────────────────────────────────
         getRawBuffer(propId: number) { return state.views.has(propId) ? undefined : state.cols[propId] },
         rawColumn(propId: number) {
-            if (state.views.has(propId)) return { buf: fileRows.columnStub.getRawBuffer(propId), index: coverIndex() }
+            if (state.views.has(propId)) return { buf: contentRows.columnStub.getRawBuffer(propId), index: coverIndex() }
             return { buf: state.cols[propId], index: null }
         },
         coverIndex,
-        cropOf(slot: number) {
-            const c = state.crops[slot]
-            return rowKind === 'subimage' && c ? { x0: c[0], y0: c[1], x1: c[2], y1: c[3] } : null
+        parentOf(slot: number) { return rowKind === 'subcontent' ? state.parentIds[slot] || null : null },
+        foldersOf(_slot: number): number[] { return [] },
+        boxOf(slot: number) {
+            const c = state.boxes[slot]
+            return rowKind === 'subcontent' && c ? { x0: c[0], y0: c[1], x1: c[2], y1: c[3] } : null
         },
-        slotsOfFile(fileId: number) { return chainSlots(buildChains<number>(state.coverFileIds, state.ids.length), fileId) },
+        childrenOf(contentId: number) { return chainSlots(buildChains<number>(state.parentIds, state.ids.length), contentId) },
         deletedMask() { return new Uint8Array(state.ids.length) },
         selectionMask(ns = 'global') {
             const m = new Uint8Array(state.ids.length)
@@ -103,7 +103,7 @@ function makeRowStub(rowKind: 'instance' | 'file' | 'subimage') {
         readSlot(propId: number, slot: number): any {
             if (state.views.has(propId)) {
                 const f = coverIndex()[slot]
-                return f < 0 ? null : fileRows.columnStub.readSlot(propId, f)
+                return f < 0 ? null : contentRows.columnStub.readSlot(propId, f)
             }
             const v = state.cols[propId]?.[slot]
             if (v === undefined) return null
@@ -138,32 +138,32 @@ function makeRowStub(rowKind: 'instance' | 'file' | 'subimage') {
 
     // ── test-side controls ───────────────────────────────────────────────────────
 
-    /** Reset the whole store: `n` slots with instance ids 1000..1000+n and sha1s 'h0'..'hn'. */
+    /** Reset the whole store: `n` slots with instance ids 1000..1000+n and hashes 'h0'..'hn'. */
     function setSlots(n: number) {
         state.ids = new Int32Array(Array.from({ length: n }, (_, i) => 1000 + i))
-        state.sha1s = Array.from({ length: n }, (_, i) => 'h' + i)
+        state.hashes = Array.from({ length: n }, (_, i) => 'h' + i)
         state.cols = {}
         state.slotMap.clear()
         for (let i = 0; i < n; i++) state.slotMap.set(1000 + i, i)
         state.masks.clear()
         state.ticks = {}
-        state.coverFileIds = new Int32Array(n)
+        state.parentIds = new Int32Array(n)
         state.views.clear()
         state.epoch++
     }
 
-    /** Instance rows: cover file id per slot, and the properties read through it. */
-    function setCrops(crops: number[][]) { state.crops = crops.map(c => c.slice()) }
+    function setBoxes(boxes: number[][]) { state.boxes = boxes.map(c => c.slice()) }
 
-    function setCover(fileIds: number[], viewProps: number[] = []) {
-        state.coverFileIds = new Int32Array(fileIds)
+    /** The content of each slot (cover, or whole image), and the properties read through it. */
+    function setCover(contentIds: number[], viewProps: number[] = []) {
+        state.parentIds = new Int32Array(contentIds)
         state.views = new Set(viewProps)
     }
 
-    /** Reset the store from an explicit sha1-per-slot list (duplicates and nulls welcome). */
-    function setSha1s(sha1s: (string | null)[]) {
-        setSlots(sha1s.length)
-        state.sha1s = sha1s.slice()
+    /** Reset the store from an explicit hash-per-slot list (duplicates and nulls welcome). */
+    function setHashes(hashes: (string | null)[]) {
+        setSlots(hashes.length)
+        state.hashes = hashes.slice()
     }
 
     function setColumn(propId: number, values: any[]) { state.cols[propId] = values.slice() }
@@ -178,7 +178,7 @@ function makeRowStub(rowKind: 'instance' | 'file' | 'subimage') {
      * project reset re-mints slots, and that is what invalidates a cluster container).
      * Returns the new slot indices.
      */
-    function addSlots(n: number, sha1s?: (string | null)[]): number[] {
+    function addSlots(n: number, hashes?: (string | null)[]): number[] {
         const start = state.ids.length
         const ids = new Int32Array(start + n)
         ids.set(state.ids)
@@ -188,7 +188,7 @@ function makeRowStub(rowKind: 'instance' | 'file' | 'subimage') {
             const id = 1000 + slot
             ids[slot] = id
             state.slotMap.set(id, slot)
-            state.sha1s.push(sha1s?.[i] ?? ('h' + slot))
+            state.hashes.push(hashes?.[i] ?? ('h' + slot))
             added.push(slot)
         }
         state.ids = ids
@@ -214,25 +214,25 @@ function makeRowStub(rowKind: 'instance' | 'file' | 'subimage') {
         return slots.map(s => state.ids[s])
     }
 
-    return { columnStub, setCrops, setCover, setSlots, setSha1s, setColumn, setValue, selectedSlots, instanceIdOf, addSlots, writeValue, stripTagsInStub }
+    return { columnStub, setBoxes, setCover, setSlots, setHashes, setColumn, setValue, selectedSlots, instanceIdOf, addSlots, writeValue, stripTagsInStub }
 }
 
 const instanceRows = makeRowStub('instance')
-/** The file row store (RowKind 'file') with its test-side controls. */
-export const fileRows = makeRowStub('file')
-/** The subimage row store (RowKind 'subimage'): `setCover` sets each subimage's file. */
-export const subimageRows = makeRowStub('subimage')
+/** The content row store (RowKind 'content') with its test-side controls. */
+export const contentRows = makeRowStub('content')
+/** The subcontent row store (RowKind 'subcontent'): `setCover` sets each subcontent's content. */
+export const subcontentRows = makeRowStub('subcontent')
 
 export const columnStub = instanceRows.columnStub
-export const { setCover, setSlots, setSha1s, setColumn, setValue, selectedSlots, instanceIdOf, addSlots, writeValue, stripTagsInStub } = instanceRows
+export const { setCover, setSlots, setHashes, setColumn, setValue, selectedSlots, instanceIdOf, addSlots, writeValue, stripTagsInStub } = instanceRows
 
-export type RowKind = 'instance' | 'file' | 'subimage'
+export type RowKind = 'instance' | 'content' | 'subcontent'
 export type RowStore = any
 export function useColumnStore() { return columnStub as any }
-export function useFileColumnStore() { return fileRows.columnStub as any }
+export function useContentColumnStore() { return contentRows.columnStub as any }
 export function rowStore(kind: RowKind | undefined): any {
-    if (kind === 'file') return fileRows.columnStub
-    if (kind === 'subimage') return subimageRows.columnStub
+    if (kind === 'content') return contentRows.columnStub
+    if (kind === 'subcontent') return subcontentRows.columnStub
     return columnStub
 }
 
@@ -242,25 +242,20 @@ export function rowSource(kind: RowKind | undefined): any {
     return {
         kind: k,
         rows: rowStore(k),
-        parent: k !== 'file' ? { source: rowSource('file'), index: () => rowStore(k).coverIndex() } : null,
-        applies: (prop: any) => !!prop && propertyApplies(k, prop.mode, prop.systemKey),
-        media(slot: number) {
-            const rows = rowStore(k)
-            const crop = rows.cropOf(slot)
-            const contentId = rows.contentOf(slot)
-            return crop ? { contentId, crop } : { contentId }
-        },
+        parent: k !== 'content' ? { source: rowSource('content'), index: () => rowStore(k).coverIndex() } : null,
+        applies: (prop: any) => !!prop && propertyApplies(k, prop),
     }
 }
 export type RowSource = any
+export function whenFilesReady(): Promise<unknown> { return Promise.resolve() }
 
 export function convertSelection(from: RowKind, to: RowKind, ns = 'global'): number {
     if (from === to) return rowStore(to).selectedCount(ns)
     let n = 0
     for (const step of selectionPath(from, to)) {
-        const child = rowStore(step.from === 'file' ? step.to : step.from)
-        n = moveSelection(rowStore(step.from), rowStore(step.to), step.from !== 'file',
-            () => child.coverIndex(), (id: number) => child.slotsOfFile(id), ns)
+        const child = rowStore(step.from === 'content' ? step.to : step.from)
+        n = moveSelection(rowStore(step.from), rowStore(step.to), step.from !== 'content',
+            () => child.coverIndex(), (id: number) => child.childrenOf(id), ns)
     }
     return n
 }

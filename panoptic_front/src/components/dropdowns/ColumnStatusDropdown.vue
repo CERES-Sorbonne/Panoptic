@@ -24,10 +24,10 @@ const instanceCount = computed(() => columnStore.instanceCount)
 // ── Load progress ────────────────────────────────────────────────────────
 const systemIds = computed(() => {
     const s = columnStore.systemProps
-    return new Set([s.INSTANCE_ID, s.SHA1, s.FILE_ID])
+    return new Set([s.INSTANCE_ID, s.HASH])
 })
 
-// Progress of the first load: id, sha1 and file of every image.
+// Progress of the first load: the id and hash of every row.
 const basePct = computed(() => {
     const p = columnStore.baseProgress
     if (!p.loading || !p.max) return null

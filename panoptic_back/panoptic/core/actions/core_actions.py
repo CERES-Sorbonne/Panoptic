@@ -9,20 +9,27 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+from collections import Counter
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from pydantic import Field
 
 from panoptic.config import require_allowed_path
-from panoptic.core.actions.results import ActionError, Binary, Counts, Exported, Value
+from panoptic.core.actions.results import ActionError, Binary, Counts, Exported, Maintenance, Value
+from panoptic.core.dendro.cache import tree_response
+from panoptic.core.file_source.iiif_config import IIIFSourceConfig
+from panoptic.core.file_source.iiif_reader import IIIFFileSourceReader
+from panoptic.core.file_source.local_reader import LocalFileSourceReader
+from panoptic.core.project import data_queries
+from panoptic.core.task.generate_thumbnails_task import GenerateThumbnailsTask
 from panoptic.models.action_models import ActionContext
-from panoptic_datadb.errors import NotFoundError
+from panoptic.panoptic_databases.integrity import check_integrity
 
 if TYPE_CHECKING:
     from panoptic.core.actions.panel import ActionPanel
     from panoptic.core.project.project import Project
 
-Level = Literal['instance', 'file', 'subimage']
+Level = Literal['instance', 'content', 'subcontent']
 
 #: the steps of a dendro tree build, in order (the client translates the keys)
 DENDRO_STEPS = ('vectors', 'cache', 'load', 'pca', 'kmeans', 'tree', 'order', 'coords', 'save')
@@ -41,8 +48,6 @@ def add_core_actions(panel: ActionPanel, project: Project) -> None:
     panel.add_core('import.resync', core.resync, label='Resync', run='queued',
                    unique=True, makes_task=True)
     panel.add_core('import.csv', core.import_csv, label='Import CSV', run='queued', makes_task=True)
-    panel.add_core('atlas.generate', core.generate_atlas, label='Generate atlas', run='queued',
-                   unique=True, makes_task=True)
     panel.add_core('thumbnails.generate', core.generate_thumbnails, label='Generate thumbnails',
                    run='queued', unique=True, makes_task=True)
 
@@ -52,7 +57,7 @@ def add_core_actions(panel: ActionPanel, project: Project) -> None:
 
     # Counts: one run for everyone, reused until data.db changes. The images and vectors live in
     # other files, whose changes data.db does not see: their counts are only shared while running.
-    for name in ('levels', 'tags', 'folders'):
+    for name in ('rows', 'tags', 'folders'):
         panel.add_core(f'count.{name}', getattr(core, f'count_{name}'), label=f'Count {name}',
                        unique=True, version=data_version)
     panel.add_core('count.images', core.count_images, label='Count images', unique=True)
@@ -62,19 +67,18 @@ def add_core_actions(panel: ActionPanel, project: Project) -> None:
     panel.add_core('dendro.tree', core.dendro_tree, label='Dendrogram')
 
     # Settings > Data, one at a time. The ones that write cannot be stopped half way.
-    data = project.data_actions
-    for kind, label, stoppable in (
-            ('compact', 'Compact history', False), ('eraseDeleted', 'Erase deleted data', False),
-            ('vacuum', 'Vacuum', False), ('integrity', 'Integrity check', True),
-            ('exportMedia', 'Make media exportable', False)):
-        panel.add_core(f'data.{kind}', data.action(kind), label=label, exclusive='data',
-                       stoppable=stoppable)
+    for name, run, label, stoppable in (
+            ('compact', core.compact, 'Compact history', False),
+            ('eraseDeleted', core.erase_deleted, 'Erase deleted data', False),
+            ('clean', core.clean, 'Free disk space', False),
+            ('integrity', core.check_integrity, 'Integrity check', True)):
+        panel.add_core(f'data.{name}', run, label=label, exclusive='data', stoppable=stoppable)
 
 
 def data_version(project: Project) -> tuple:
     """Moves with every change of data.db, whoever wrote it."""
-    with project._data_reader() as a, a.reader.snapshot() as sequence:
-        return (sequence, *a.reader.erasure())
+    with project.data.reader() as reader:
+        return reader.sequence(), reader.erasure()
 
 
 class CoreActions:
@@ -88,7 +92,7 @@ class CoreActions:
         require_allowed_path(path)
         if not os.path.isdir(path):
             raise ActionError(f'{path!r} is not a folder')
-        return self.project.folder_import_task(path)
+        return self.project.import_task(LocalFileSourceReader(self.project, path))
 
     def import_iiif(self, ctx: ActionContext, url: str, auth: dict | None = None,
                     headers: dict[str, str] | None = None, auth_hosts: list[str] | None = None,
@@ -100,9 +104,9 @@ class CoreActions:
         `auth_hosts`: other hosts that get the credentials; `custom_ca_path`: the certificate
         authority of the host, a PEM file; `rate_limit_ms`: least time between two requests. A
         known source keeps the options left out; `{"type": "none"}` removes its credentials."""
-        return self.project.iiif_import_task(url, _iiif_config(
+        return self.project.import_task(IIIFFileSourceReader(self.project, url, _iiif_config(
             auth=auth, headers=headers, auth_hosts=auth_hosts, ssl_verify=ssl_verify,
-            custom_ca_path=custom_ca_path, proxy_url=proxy_url, rate_limit_ms=rate_limit_ms))
+            custom_ca_path=custom_ca_path, proxy_url=proxy_url, rate_limit_ms=rate_limit_ms)))
 
     def test_iiif(self, ctx: ActionContext, url: str, auth: dict | None = None,
                   headers: dict[str, str] | None = None, auth_hosts: list[str] | None = None,
@@ -111,34 +115,22 @@ class CoreActions:
                   rate_limit_ms: Annotated[int, Field(ge=0, le=60_000)] | None = None) -> Value:
         """Read the first document of a IIIF source, with the options of `import.iiif`:
         `{success, error}` or what it holds."""
-        from panoptic.core.file_source.iiif_reader import IIIFFileSourceReader
         config = _iiif_config(
             auth=auth, headers=headers, auth_hosts=auth_hosts, ssl_verify=ssl_verify,
             custom_ca_path=custom_ca_path, proxy_url=proxy_url, rate_limit_ms=rate_limit_ms)
         if not url.strip():
             return Value({'success': False, 'error': 'URL is required'})
-        return Value(IIIFFileSourceReader(self.project, url, config=config, image_types=[]).probe())
+        return Value(IIIFFileSourceReader(self.project, url, config).probe())
 
     def resync(self, ctx: ActionContext, source_id: int):
-        """Import the root of a file source again."""
-        if not self.project.get_file_sources(id=source_id):
-            raise NotFoundError('file source', [source_id])
-        return self.project.resync_task(source_id)
-
-    def generate_atlas(self, ctx: ActionContext):
-        """Rebuild the thumbnail atlas from the small rendition of every image."""
-        from panoptic.core.task.generate_atlas_task import GenerateAtlasTask
-        return GenerateAtlasTask(self.project)
+        """Read the root of a file source again."""
+        return self.project.import_task(self.project.source_reader(source_id))
 
     def generate_thumbnails(self, ctx: ActionContext, type_ids: list[int] | None = None):
-        """Make the missing renditions of the given image types (all of them by default)."""
-        from panoptic.core.task.generate_thumbnails_task import GenerateThumbnailsTask
-        known = [t.id for t in self.project.get_image_types()]
-        unknown = sorted(set(type_ids or ()) - set(known))
-        if unknown:
-            raise NotFoundError('image type', unknown)
-        return GenerateThumbnailsTask(self.project, clear_flag=False,
-                                      type_ids=known if type_ids is None else type_ids)
+        """Make the missing images: the small ones, and the large ones of the given types (all of them by default)."""
+        if type_ids is not None:
+            self.project.media.require_types(type_ids)
+        return GenerateThumbnailsTask(self.project, type_ids)
 
     # --- CSV: a file sent by `POST /uploads` ---------------------------------------------------
 
@@ -149,72 +141,105 @@ class CoreActions:
         `relative`: its paths are relative; `ignore_empty`: an empty cell keeps the value instead
         of clearing it; `exclude`: columns left out; `properties`: `{column: {id, name, dtype,
         mode}}`, where the columns go when not where their name says."""
-        return Value(self.project.uploads.get(upload_id, ctx.user_id).verify_mapping(
+        return Value(self.project.uploads.get(upload_id, ctx.user_id).check(
             relative=relative, ignore_empty=ignore_empty, exclude=exclude, properties=properties))
 
-    def import_csv(self, ctx: ActionContext, upload_id: str, ignore_empty: bool = False,
+    def import_csv(self, ctx: ActionContext, upload_id: str, relative: bool = False, ignore_empty: bool = False,
                    exclude: list[int] | None = None, properties: dict[str, dict] | None = None):
-        """Write the values of an uploaded CSV that `import.check` read."""
+        """Write the values of an uploaded CSV, with the options of `import.check`."""
         task = self.project.uploads.get(upload_id, ctx.user_id).import_task(
-            exclude=exclude, properties=properties, ignore_empty=ignore_empty)
-        self.project.uploads.drop(upload_id)
+            relative=relative, ignore_empty=ignore_empty, exclude=exclude, properties=properties)
+        self.project.uploads.take(upload_id)
         return task
 
     def import_tags(self, ctx: ActionContext, upload_id: str, property_id: int) -> Value:
-        """Add the tags of an uploaded CSV (name; color; parents) to a property. The answer of
-        its commit."""
-        done = self.project.uploads.get(upload_id, ctx.user_id).import_tags(property_id)
-        self.project.uploads.drop(upload_id)
+        """Add the tags of an uploaded CSV (name; color; parents) to a property. The answer of its commit."""
+        upload = self.project.uploads.get(upload_id, ctx.user_id)
+        done = upload.import_tags(property_id)
+        self.project.uploads.take(upload_id)
+        upload.delete_file()
         return Value(done)
 
     # --- counts ------------------------------------------------------------------------------
 
-    def count_levels(self, ctx: ActionContext) -> Counts:
-        """{instances, files, paths, files_with_instance, subimages}."""
-        from panoptic.core.databases.datadb import levels
-        ctx.progress.step('Counting')
-        with self.project._data_reader() as reader:
-            return Counts(levels.level_counts(reader))
+    def count_rows(self, ctx: ActionContext) -> Counts:
+        """`{instances, contents, subcontents, files, contents_with_instance}`."""
+        with self.project.data.reader() as reader:
+            return Counts(data_queries.counts(reader.conn))
 
-    def count_tags(self, ctx: ActionContext, property_id: int | None = None,
-                   level: Level = 'instance') -> Counts:
-        """`[{tag_id, count}]`: rows of the level holding each tag."""
-        from panoptic.core.databases.datadb import levels
-        ctx.progress.step('Counting')
-        with self.project._data_reader() as reader:
-            return Counts(levels.tag_counts(reader, level, property_id))
+    def count_tags(self, ctx: ActionContext, property_id: int | None = None) -> Counts:
+        """`[{property_id, tag_id, count}]`: the cells that hold each tag, of a property or of all of them."""
+        with self.project.data.reader() as reader:
+            wanted = [property_id] if property_id is not None else [
+                p['id'] for p in reader.properties().values() if p['dtype'] in ('tag', 'multi_tags', 'weighted_multi_tags')]
+            return Counts([{'property_id': pid, 'tag_id': tag_id, 'count': n}
+                           for pid in wanted for tag_id, n in reader.tag_counts(pid).items()])
 
     def count_folders(self, ctx: ActionContext, level: Level = 'instance') -> Counts:
-        """`{folder_id: rows under it}` of the level, parents included."""
-        from panoptic.core.databases.datadb import levels
-        ctx.progress.step('Counting')
-        with self.project._data_reader() as reader:
-            return Counts(levels.folder_counts(reader, level))
+        """`{folder_id: rows of the level in it or in its subfolders}`. An instance is where its images are."""
+        with self.project.data.reader() as reader:
+            return Counts(folder_counts(reader, level))
 
     def count_images(self, ctx: ActionContext) -> Counts:
-        """Stored images of each image type, and image files."""
-        ctx.progress.step('Counting')
-        return Counts(self.project.get_image_stats())
+        """`{contents, small, types: {image type: images}}`."""
+        with self.project.media.images() as images:
+            types = images.types()
+        return Counts({'contents': self._contents(), 'small': len(self.project.media.colors()),
+                       'types': {t.id: t.image_count for t in types.values()}})
 
     def count_vectors(self, ctx: ActionContext) -> Counts:
-        """Vectors of each vector type, and image files."""
-        ctx.progress.step('Counting')
-        return Counts(self.project.get_vector_stats())
+        """`{contents, types: {vector type: vectors}}`."""
+        with self.project.media.vectors() as vectors:
+            types = vectors.types()
+        return Counts({'contents': self._contents(), 'types': {t.id: t.vector_count for t in types.values()}})
+
+    def _contents(self) -> int:
+        with self.project.data.reader() as reader:
+            return data_queries.counts(reader.conn)['contents']
+
+    # --- maintenance ---------------------------------------------------------------------------
+
+    def compact(self, ctx: ActionContext, commit_id: int) -> Maintenance:
+        """Forget the history up to a commit: it can no longer be undone."""
+        ctx.progress.step('compact')
+        return Maintenance(count=self.project.erasure.compact(commit_id) or 0)
+
+    def erase_deleted(self, ctx: ActionContext) -> Maintenance:
+        """Erase for good everything deleted now."""
+        ctx.progress.step('erase')
+        count = self.project.erasure.erase_deleted()
+        return Maintenance(count=count, reload=bool(count))
+
+    def clean(self, ctx: ActionContext) -> Maintenance:
+        """Give the space of the deleted images and vectors back to the disk."""
+        ctx.progress.step('clean')
+        self.project.erasure.clean()
+        return Maintenance()
+
+    def check_integrity(self, ctx: ActionContext) -> Maintenance:
+        """Check the files of the project."""
+        conns, problems = self.project.conns, []
+        ctx.progress.plan('data', 'media', 'vectors', 'project')
+        for name, use in (('data', conns.readonly_data), ('media', conns.media), ('vectors', conns.vectors),
+                          ('project', conns.project)):
+            ctx.progress.step(name)
+            with use() as conn:
+                problems += [f'{name}.db: {p}' for p in
+                             check_integrity(conn, lambda table, done: ctx.progress.update(table, done))]
+        return Maintenance(count=len(problems), details={'problems': problems})
 
     # --- export, dendro ------------------------------------------------------------------------
 
-    def export(self, ctx: ActionContext, name: str | None = None, level: Literal['instance', 'file'] = 'instance',
-               instance_ids: list[int] | None = None, content_ids: list[int] | None = None,
-               properties: list[int] | None = None, copy_images: bool = False,
-               key: Literal['id', 'path', 'local_path', 'global_path'] = 'id',
-               file_id_column: bool = False, reveal: bool = False) -> Exported:
-        """Write a CSV and/or the images in a new folder of the `exports` of the project
-        (`Exporter.export_data`). `reveal`: show it in the file manager of the server's computer."""
+    def export(self, ctx: ActionContext, name: str | None = None, level: Literal['instance', 'content'] = 'instance',
+               ids: list[int] | None = None, properties: list[int] | None = None, copy_images: bool = False,
+               key: Literal['id', 'path', 'local_path'] = 'id', content_id_column: bool = False,
+               reveal: bool = False) -> Exported:
+        """Write a CSV and/or the images in a new folder of the `exports` of the project (`Exporter.export`).
+        `reveal`: show it in the file manager of the server's computer."""
         try:
             done = self.project.exporter.export(
-                path=str(self.project.folder), progress=ctx.progress, name=name, level=level,
-                instance_ids=instance_ids, content_ids=content_ids, properties=properties,
-                copy_images=copy_images, key=key, file_id_column=file_id_column)
+                name=name, level=level, ids=ids, properties=properties, copy_images=copy_images, key=key,
+                content_id_column=content_id_column, progress=ctx.progress)
         except OSError as e:   # disk full, no permission...
             raise ActionError(f'The export cannot be written: {e}') from e
         if reveal:
@@ -225,7 +250,6 @@ class CoreActions:
                     force: bool = False) -> Binary:
         """Build, or read from the cache, the tree of the content ids (one per slot group), in the
         format of `dendro.cache.encode_response`; its key is in the header X-Dendro-Key."""
-        from panoptic.core.dendro.cache import tree_response
         progress = ctx.progress
         progress.plan(*DENDRO_STEPS)
 
@@ -238,11 +262,36 @@ class CoreActions:
                 progress.update(detail, fraction)
 
         data, key = tree_response(self.project, vector_type_id, content_ids, force, report=report)
-        return Binary(data, {DENDRO_KEY_HEADER: key} if key else {})
+        return Binary(data, {DENDRO_KEY_HEADER: str(key)} if key else {})
+
+
+def folder_counts(reader, level: str) -> dict[int, int]:
+    parents = {i: f['parent'] for i, f in reader.folders().items()}
+    above: dict[int, set[int]] = {}
+
+    def with_parents(folder_id: int) -> set[int]:
+        if folder_id not in above:
+            parent = parents.get(folder_id)
+            above[folder_id] = {folder_id} | (with_parents(parent) if parent is not None else set())
+        return above[folder_id]
+
+    of_content: dict[int, set[int]] = {}
+    for folder_id, contents in data_queries.folder_contents(reader.conn).items():
+        places = with_parents(folder_id)
+        for c in contents:
+            of_content[c] = of_content[c] | places if c in of_content else places
+    if level == 'content':
+        rows = of_content.values()
+    elif level == 'subcontent':
+        rows = (of_content.get(r['parent_id'], ()) for r in reader.subcontents())
+    else:
+        zones = {r['id']: r['parent_id'] for r in reader.subcontents()}
+        rows = (set().union(*(of_content.get(zones.get(c, c), ()) for c in contents))
+                for contents in reader.instance_contents().lists().values())
+    return dict(Counter(folder_id for places in rows for folder_id in places))
 
 
 def _iiif_config(**options: Any):
-    from panoptic.core.file_source.iiif_config import IIIFSourceConfig
     if options['custom_ca_path']:
         require_allowed_path(options['custom_ca_path'])
     return IIIFSourceConfig.from_dict({k: v for k, v in options.items() if v is not None})

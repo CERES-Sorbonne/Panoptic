@@ -17,7 +17,7 @@ export interface GroupLine extends ScrollerLine {
     nbClusters: number
 }
 
-// An image (or sha1 pile) line of the tree: positions [start, start + count) of leaf `groupId` —
+// An image (or image pile) line of the tree: positions [start, start + count) of leaf `groupId` —
 // slot indices in a flat leaf, pile indices in a piled one. No images or iterators: the line
 // component makes those for the lines on screen (see tree/treeLines.ts), so building the lines
 // costs nothing per image.
@@ -38,8 +38,8 @@ export interface RowLine extends ScrollerLine {
     data: Instance,
 }
 
-// A sha1 pile row in the grid. `data` is a lightweight handle into the leaf's pile
-// overlay (no per-sha1 Group is materialized anymore).
+// A image pile row in the grid. `data` is a lightweight handle into the leaf's pile
+// overlay (no per-pile Group is materialized anymore).
 export interface PileHandle {
     groupId: number
     pileIndex: number

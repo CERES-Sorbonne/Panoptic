@@ -3,8 +3,8 @@
  *
  * The last level of groupBy can be drawn as cards (its option has `cards`): its groups are not
  * built as Group objects, they pile the slots of each leaf above it. Sort Size orders the piles
- * by size. The old sha1 mode is a sha1 level drawn as cards. Saved states in the older shapes
- * (`sha1Mode: true`, `cards: {...}`) turn into that level.
+ * by size. The old image mode is a hash level drawn as cards. Saved states in the older shapes
+ * (`stacked: true`, `cards: {...}`) turn into that level.
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -14,7 +14,7 @@ import { normalizeGroupState } from '@/core/group/builders'
 import { pileCount, pileSlots } from '@/core/piles'
 import { SortDirection } from '@/core/SortManager'
 import { PropertyType } from '@/data/models'
-import { setSlots, setColumn, SHA1_PROP_ID } from '../harness/stubs/columnStore'
+import { setSlots, setColumn, HASH_PROP_ID } from '../harness/stubs/columnStore'
 import { setProperty } from '../harness/stubs/dataStore'
 import { groupedBy, reset, PROP, leaves, i2gProblems, coverageProblems } from '../harness/world'
 
@@ -39,7 +39,7 @@ test('K1: a header level turned into cards piles each leaf above it, biggest fir
     await m.update()
     assert.deepEqual(m.groupBy, [PROP])
     assert.equal(m.cardLevel?.propertyId, CARD)
-    assert.equal(m.sha1Mode, false)
+    assert.equal(m.stacked, false)
 
     const [one, two] = leaves(m)
     const p1 = m.result.pileIndex.get(one.id)!
@@ -73,60 +73,60 @@ test('K1: cards off makes the level a header level again', async () => {
     assert.equal(leaves(m).length, 2)
 })
 
-test('K1: a card level loads its column, sha1 cards do not', async () => {
+test('K1: a card level loads its column, hash cards do not', async () => {
     const m = await twoLevels([1, 1], ['a', 'b'])
     m.setCards(CARD, true)
     assert.deepEqual(m.getRequiredColumns(), [PROP, CARD])
-    m.setSha1Mode(true)
-    assert.deepEqual(m.getRequiredColumns(), [PROP, CARD], 'CARD is a header level again, sha1 is not loaded')
+    m.setStacked(true)
+    assert.deepEqual(m.getRequiredColumns(), [PROP, CARD], 'CARD is a header level again, the hash is not loaded')
 })
 
-test('K1: the sha1 toggle adds and removes a card level without touching the tree', async () => {
+test('K1: the hash toggle adds and removes a card level without touching the tree', async () => {
     const m = await groupedBy([1, 1, 2])
     const before = leaves(m).map(g => g.id)
-    m.setSha1Mode(true)
-    assert.equal(m.sha1Mode, true)
-    assert.deepEqual(m.state.groupBy, [PROP, SHA1_PROP_ID])
+    m.setStacked(true)
+    assert.equal(m.stacked, true)
+    assert.deepEqual(m.state.groupBy, [PROP, HASH_PROP_ID])
     assert.deepEqual(m.groupBy, [PROP])
     assert.deepEqual(leaves(m).map(g => g.id), before)
     assert.equal(m.result.pileIndex.size, before.length)
-    m.setSha1Mode(false)
-    assert.equal(m.sha1Mode, false)
+    m.setStacked(false)
+    assert.equal(m.stacked, false)
     assert.deepEqual(m.state.groupBy, [PROP])
     assert.equal(m.result.pileIndex.size, 0)
 })
 
-test('K1: a level added under sha1 cards goes above them', async () => {
+test('K1: a level added under hash cards goes above them', async () => {
     const m = await groupedBy([1, 1, 2])
-    m.setSha1Mode(true)
+    m.setStacked(true)
     setProperty(CARD, PropertyType.string)
     m.setGroupOption(CARD)
-    assert.deepEqual(m.state.groupBy, [PROP, CARD, SHA1_PROP_ID])
-    assert.equal(m.sha1Mode, true)
+    assert.deepEqual(m.state.groupBy, [PROP, CARD, HASH_PROP_ID])
+    assert.equal(m.stacked, true)
 })
 
-test('K1: a saved sha1Mode turns into a sha1 card level', () => {
+test('K1: a saved stacked turns into a hash card level', () => {
     reset()
     setSlots(3)
-    const saved = { groupBy: [PROP], options: {}, sha1Mode: true } as unknown as GroupState
+    const saved = { groupBy: [PROP], options: {}, stacked: true } as unknown as GroupState
     const m = new GroupManager(saved)
-    assert.deepEqual(m.state.groupBy, [PROP, SHA1_PROP_ID])
-    assert.equal(m.state.options[SHA1_PROP_ID].cards, true)
-    assert.equal('sha1Mode' in m.state, false)
-    assert.equal(m.sha1Mode, true)
+    assert.deepEqual(m.state.groupBy, [PROP, HASH_PROP_ID])
+    assert.equal(m.state.options[HASH_PROP_ID].cards, true)
+    assert.equal('stacked' in m.state, false)
+    assert.equal(m.stacked, true)
 })
 
-test('K1: sha1Mode is kept until the sha1 property id is known', () => {
-    const state = { groupBy: [], options: {}, sha1Mode: true } as unknown as GroupState
+test('K1: stacked is kept until the hash property id is known', () => {
+    const state = { groupBy: [], options: {}, stacked: true } as unknown as GroupState
     assert.equal(normalizeGroupState(state, null), false)
-    assert.equal(state.sha1Mode, true)
+    assert.equal(state.stacked, true)
     normalizeGroupState(state, 7)
     assert.deepEqual(state.groupBy, [7])
-    assert.equal(state.sha1Mode, undefined)
+    assert.equal(state.stacked, undefined)
 
-    const off = { groupBy: [], options: {}, sha1Mode: false } as unknown as GroupState
+    const off = { groupBy: [], options: {}, stacked: false } as unknown as GroupState
     normalizeGroupState(off, null)
-    assert.equal(off.sha1Mode, undefined)
+    assert.equal(off.stacked, undefined)
     assert.deepEqual(off.groupBy, [])
 })
 

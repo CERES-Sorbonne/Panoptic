@@ -83,12 +83,10 @@ class FunctionDescription(BaseModel):
 @dataclass(slots=True)
 class ActionContext:
     instance_ids: list[int] | None = None
-    # Files (content ids, `files.id`) the action was called on: the ones selected at the
-    # file level, else the cover files of `instance_ids`. None: no selection.
-    file_ids: list[int] | None = None
-    sha1s: list[str] | None = None   # hex sha1 of `file_ids`, same order
-    # Subimages the action was called on (subimage level); `file_ids` are then their files.
-    subimage_ids: list[int] | None = None
+    # The images the action was called on: those selected, else those of the selected subcontents, else the first one of
+    # the selected instances. None: no selection.
+    content_ids: list[int] | None = None
+    subcontent_ids: list[int] | None = None
     group_name: str | None = None
     ui_inputs: dict[str, Any] = field(default_factory=dict)
     user_id: str | None = None
@@ -120,9 +118,7 @@ class Score:
 
 @dataclass
 class Group:
-    ids: list[int] | None = None
-    sha1s: list[str] | None = None
-    # contents (`contents.id`): what the UI receives; a plugin may give sha1s instead
+    ids: list[int] | None = None           # of instances or subcontents
     content_ids: list[int] | None = None
     scores: ScoreList | None = None
     score: Score | None = None

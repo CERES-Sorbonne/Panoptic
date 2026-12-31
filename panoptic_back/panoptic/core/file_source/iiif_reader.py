@@ -9,11 +9,16 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from panoptic.core.databases.datadb.models import FileSource, UpsertCommit
-from panoptic.core.file_source.base import FileSourceReader, FolderNode, ItemRef, ScanError, update_file_source
+from panoptic.core.file_source.base import FileSourceReader, FolderNode, ItemRef, ScanError
 from panoptic.core.file_source.iiif_config import IIIFSourceConfig
-from panoptic.core.file_source.processing import IMAGE_EXTENSIONS, ImageTypeSpec, process_bytes
+from panoptic.core.file_source.processing import IMAGE_EXTENSIONS, Processed, process_bytes
+from panoptic.core.project.project_data import IMPORT
 from panoptic.core.task.task import TaskCancelled
+from panoptic.panoptic_databases.data.table_ids import FILE_SOURCES
+from panoptic.panoptic_databases.data.writer import Create
+from panoptic.panoptic_databases.media.reader import LargeType
+from panoptic.panoptic_databases.project.reader import Reader as ProjectReader
+from panoptic.panoptic_databases.project.writer import Writer as ProjectWriter
 
 logger = logging.getLogger('IIIFFileSourceReader')
 
@@ -178,7 +183,7 @@ class IIIFHttp:
         return doc
 
 
-def _process_iiif_item(fetch_url: str, http: IIIFHttp, image_types: list[ImageTypeSpec]) -> dict | None:
+def _process_iiif_item(fetch_url: str, http: IIIFHttp, types: list[LargeType]) -> Processed | None:
     """Runs in a worker thread: download the full-size image, sha1, thumbnails.
 
     None when there is no usable image: an unreadable answer (e.g. an error page) is not kept,
@@ -190,12 +195,12 @@ def _process_iiif_item(fetch_url: str, http: IIIFHttp, image_types: list[ImageTy
         logger.error('Download failed for %s: %s: %s%s', fetch_url, type(e).__name__, e,
                      http._no_credentials_note(fetch_url) if refused else '')
         return None
-    result = process_bytes(raw, image_types)
-    if result['error']:
-        logger.error('Not an image: %s: %s', fetch_url, result['error'])
+    result = process_bytes(raw, types)
+    if result.error:
+        logger.error('Not an image: %s: %s', fetch_url, result.error)
         return None
-    logger.debug('Downloaded %s: %d KB, %sx%s %s', fetch_url, len(raw) // 1024, result['width'],
-                 result['height'], result['format'])
+    logger.debug('Downloaded %s: %d KB, %sx%s %s', fetch_url, len(raw) // 1024, result.width, result.height,
+                 result.format)
     return result
 
 
@@ -205,19 +210,12 @@ class IIIFFileSourceReader(FileSourceReader):
     worker_fn = staticmethod(_process_iiif_item)
     exact_names = False   # a document that cannot be read goes by the label of its reference
 
-    def __init__(self, project, root: str, config: IIIFSourceConfig | None = None,
-                 image_types: list[ImageTypeSpec] | None = None):
+    def __init__(self, project, root: str, config: IIIFSourceConfig | None = None):
         super().__init__(project, root.strip())
         self.config = config or IIIFSourceConfig()
         self.max_workers = MAX_WORKERS
-        self.image_types = image_types if image_types is not None else [
-            (t.id, t.format, t.width, t.height)
-            for t in project.get_image_types()
-            if t.auto_gen
-        ]
         self._http_client: IIIFHttp | None = None
-        # Name of a new source, from its entry document
-        self._name: str | None = None
+        self._name: str | None = None   # of a new source, from its entry document
 
     @property
     def http(self) -> IIIFHttp:
@@ -231,19 +229,18 @@ class IIIFFileSourceReader(FileSourceReader):
             self._http_client = None
 
     def worker_args(self, item: ItemRef) -> tuple:
-        return (item.fetch, self.http, self.image_types)
+        return item.fetch, self.http, self.types
 
     def fetch_bytes(self, ref: str) -> bytes:
-        """Full-resolution fetch — used by the /image/raw proxy, with the same
-        retry/auth/rate-limit treatment as import downloads."""
+        """The original at a URL of a known source, with the options of that source."""
+        self._use_stored_config()
         try:
             return self.http.get(ref).content
         finally:
             self.close()
 
     # ------------------------------------------------------------------
-    # Probing (used by the /iiif/test route — same parsing as a real import,
-    # so the "test connection" preview can't drift from what import actually sees)
+    # Test of a source, with the parsing of a real import
     # ------------------------------------------------------------------
 
     def probe(self) -> dict:
@@ -270,72 +267,34 @@ class IIIFFileSourceReader(FileSourceReader):
         }
 
     # ------------------------------------------------------------------
-    # Source bootstrap
+    # The source and its access
     # ------------------------------------------------------------------
 
-    def _existing_source(self) -> FileSource | None:
-        return next((s for s in self.project.get_file_sources()
-                     if s.dtype == 'iiif' and s.root_url == self.root), None)
-
-    def existing_source_id(self) -> int | None:
-        existing = self._existing_source()
-        return existing.id if existing else None
+    def known_source(self) -> int | None:
+        with self.project.data.reader() as reader:
+            return next((s['id'] for s in reader.file_sources().values()
+                         if s['dtype'] == 'iiif' and s['root_url'] == self.root), None)
 
     def _use_stored_config(self) -> None:
-        """Complete the config of this import with the one the source has: what the import gives
-        (e.g. a new token) wins."""
-        existing = self._existing_source()
-        if existing:
-            self.config = IIIFSourceConfig.from_dict(existing.metadata).updated_with(self.config)
+        """Complete the options of this import with those the source has: what the import gives (a new token) wins."""
+        source_id = self.known_source()
+        if source_id is not None:
+            with self.project.conns.project() as conn:
+                access = ProjectReader(conn).source_access(source_id)
+            self.config = IIIFSourceConfig.from_access(access, self.root).updated_with(self.config)
 
     def ensure_source(self) -> int:
-        """The entry document was read: the config works, a known source keeps it."""
-        if self.file_source_id is not None:
-            return self.file_source_id
-
-        existing = self._existing_source()
-        if existing:
-            self.file_source_id = existing.id
-            if existing.metadata != self.config.to_dict():
-                self.save_config()
-            return self.file_source_id
-
-        fs_id = self.project.allocate_file_sources(1)
-        if isinstance(fs_id, range):
-            fs_id = fs_id.start
-        name = self._name or self.root
-        commit = UpsertCommit()
-        commit.file_sources[fs_id] = FileSource(
-            id=fs_id, dtype='iiif', name=name, root_url=self.root,
-            metadata=self.config.to_dict(),
-        )
-        self.project.apply_upsert_commit('iiif_import', commit)
-        logger.info('created file source %s (%r)', fs_id, name)
-        self.file_source_id = fs_id
-        return fs_id
-
-    def save_config(self) -> None:
-        """Persist the current config (e.g. updated import history) to the FileSource row."""
-        if self.file_source_id is None:
-            return
-        update_file_source(self.project, self.file_source_id, 'iiif_import', metadata=self.config.to_dict())
-
-    def on_scan_failed(self, fs_id: int, error: str, removed: int = 0) -> None:
-        super().on_scan_failed(fs_id, error, removed)
-        # in the stored config: the one of this import may be what failed
-        existing = self._existing_source()
-        if existing is None:
-            return
-        config = IIIFSourceConfig.from_dict(existing.metadata)
-        config.update_import_history(status='failed', count=0, total=config.import_history.total_canvases)
-        update_file_source(self.project, fs_id, 'iiif_import', metadata=config.to_dict())
-
-    def on_import_complete(self, fs_id: int, done: int, failed: int, total: int, removed: int = 0,
-                           skipped: int = 0, unread: int = 0) -> None:
-        super().on_import_complete(fs_id, done, failed, total, removed, skipped, unread)
-        status = 'partial' if failed or unread or done < total else 'success'
-        self.config.update_import_history(status=status, count=done - failed, total=total)
-        self.save_config()
+        """The entry document was read, so the options work: they are kept."""
+        source_id = self.known_source()
+        if source_id is None:
+            source_id, = self.project.data.reserve('file_sources', 1)
+            self.project.data.commit(IMPORT, [Create(FILE_SOURCES, source_id, {
+                'dtype': 'iiif', 'name': self._name or self.root, 'root_url': self.root})])
+        access = self.config.to_access(self.root)
+        with self.project.conns.project() as conn:
+            if ProjectReader(conn).source_access(source_id) != access:
+                ProjectWriter(conn).set_source_access(source_id, access)
+        return source_id
 
     # ------------------------------------------------------------------
     # Traversal — builds folder tree (preorder, parents first) + canvas items

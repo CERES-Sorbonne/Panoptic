@@ -13,7 +13,7 @@ import { ClusterContainer, ClusterNode } from '@/core/group/ClusterOverlay'
 import { DateUnit, PropertyType } from '@/data/models'
 import { SortDirection } from '@/core/SortManager'
 import {
-    columnStub, setSha1s, addSlots, writeValue, selectedSlots,
+    columnStub, setHashes, addSlots, writeValue, selectedSlots,
 } from '../harness/stubs/columnStore'
 import { resetData, setProperty, setTagProperty } from '../harness/stubs/dataStore'
 import { resetAction } from '../harness/stubs/actionStore'
@@ -21,7 +21,7 @@ import { resetConsole } from '../harness/console'
 import { Rng } from './rng'
 import {
     Model, SimInstance, EncVal, GroupLevel, decode,
-    P, ALL_PROPS, PROP_TYPE, TAG_PARENTS, TAG_IDS, STRINGS, NUMBERS, DATES, SHA1S,
+    P, ALL_PROPS, PROP_TYPE, TAG_PARENTS, TAG_IDS, STRINGS, NUMBERS, DATES, HASHES,
 } from './model'
 
 export class World {
@@ -77,7 +77,7 @@ export class World {
 
     /** Put both the model and the manager on `levels` (order included). */
     setGroupBy(levels: GroupLevel[]) {
-        // The sha1 card level is the sha1 toggle's, not one of the model's levels: it stays,
+        // The hash card level is the pile toggle's, not one of the model's levels: it stays,
         // and setGroupOption puts the new levels above it.
         for (const propId of [...this.gm.state.groupBy]) if (!this.gm.state.options[propId]?.cards) this.gm.delGroupOption(propId)
         this.model.groupBy = levels.map(l => ({ ...l }))
@@ -188,9 +188,9 @@ export async function createWorld(rng: Rng, opts: WorldOptions): Promise<World> 
     resetAction()
     resetConsole()
     const n = opts.instances
-    const sha1s: string[] = []
-    for (let i = 0; i < n; i++) sha1s.push(rng.pick(SHA1S))
-    setSha1s(sha1s)
+    const hashes: string[] = []
+    for (let i = 0; i < n; i++) hashes.push(rng.pick(HASHES))
+    setHashes(hashes)
     declareProperties()
 
     const world = new World(new GroupManager())
@@ -198,7 +198,7 @@ export async function createWorld(rng: Rng, opts: WorldOptions): Promise<World> 
         const inst: SimInstance = {
             id: columnStub.instanceIds()[slot],
             slot,
-            sha1: sha1s[slot],
+            sha1: hashes[slot],
             deleted: false,
             values: {},
         }
@@ -224,7 +224,7 @@ export interface ArrivalSpec {
 export function randomArrival(rng: Rng): ArrivalSpec {
     const values: { [propId: number]: EncVal } = {}
     for (const propId of ALL_PROPS) values[propId] = randomValue(rng, propId)
-    return { sha1: rng.pick(SHA1S), values }
+    return { sha1: rng.pick(HASHES), values }
 }
 
 /** Append the described instances to the store and the model, and return their ids. */

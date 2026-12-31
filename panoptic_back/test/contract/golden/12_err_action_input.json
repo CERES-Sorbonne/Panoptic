@@ -1,8 +1,0 @@
-{
-  "body": {
-    "message": "count.levels: x: Extra inputs are not permitted",
-    "name": "HTTPException"
-  },
-  "content_type": "application/json",
-  "status": 400
-}

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useRowColumnStore, useRowEntryStore } from '@/data/composables/useRows'
-import { ImagePropertyValue, Instance, InstancePropertyValue, PropertyMode, PropertyType } from '@/data/models';
+import { Instance, PropertyMode, PropertyType, PropertyValues } from '@/data/models';
 import StampForm from '../forms/StampForm.vue';
 import { computed, inject, nextTick, reactive, ref } from 'vue';
 import Dropdown, { dropdownRegistryKey } from '../dropdowns/Dropdown.vue';
@@ -93,55 +93,29 @@ async function apply() {
 
     erase.forEach(k => stamp[k] = undefined)
 
-    const instanceValues: InstancePropertyValue[] = []
-    const imageValues: ImagePropertyValue[] = []
-    const fileWrites = new Map<number, { ids: number[], values: any[] }>()
-
+    const cells: PropertyValues[] = []
     const propIds = Object.keys(stamp).map(Number)
     const resolvedImages = typeof props.images === 'function' ? props.images() : props.images
     await instanceStore.ensureValues(resolvedImages.map(img => img.id), propIds)
 
-    for (let propId of propIds) {
-        for (let img of resolvedImages) {
-            let stampValue = stamp[propId]
-            const slot = columnStore.slotMap.get(img.id)
-            if (slot === undefined) continue
-            if (data.properties[propId].type == PropertyType.multi_tags && stampValue) {
-                const oldTags = (instanceStore.instanceData[img.id]?.properties[propId] ?? [])
-                if (!modes[propId]) {
-                    stampValue = Array.from(new Set([...oldTags, ...stampValue]))
-                }
-                if (modes[propId] === 1) {
-                    // do nothing, set values
-                }
-                if (modes[propId] === 2) {
-                    const remove = new Set(stampValue)
-                    stampValue = oldTags.filter(t => !remove.has(t))
-                }
-
+    for (const propId of propIds) {
+        const prop = data.properties[propId]
+        if (prop.mode === PropertyMode.instance && columnStore.rowKind !== 'instance') continue
+        const cell: PropertyValues = { propertyId: propId, ids: [], values: [] }
+        for (const img of resolvedImages) {
+            let value = stamp[propId]
+            // modes: 0 adds the tags, 1 replaces them, 2 removes them
+            if (prop.type == PropertyType.multi_tags && value) {
+                const old = (instanceStore.instanceData[img.id]?.properties[propId] ?? []) as number[]
+                if (!modes[propId]) value = Array.from(new Set([...old, ...value]))
+                if (modes[propId] === 2) value = old.filter(t => !stamp[propId].includes(t))
             }
-            if (columnStore.rowKind !== 'instance') {
-                // File and subimage rows: file properties only, written by row id below.
-                if (data.properties[propId].mode == PropertyMode.id) continue
-                if (!fileWrites.has(propId)) fileWrites.set(propId, { ids: [], values: [] })
-                fileWrites.get(propId)!.ids.push(img.id)
-                fileWrites.get(propId)!.values.push(stampValue)
-            } else if (data.properties[propId].mode == PropertyMode.id) {
-                const value: InstancePropertyValue = { propertyId: propId, instanceId: img.id, value: stampValue }
-                instanceValues.push(value)
-            } else {
-                const contentId = columnStore.contentOf(slot)
-                if (contentId !== null) imageValues.push({ propertyId: propId, contentId, value: stampValue } as ImagePropertyValue)
-            }
+            cell.ids.push(img.id)
+            cell.values.push(value)
         }
+        cells.push(cell)
     }
-    if (columnStore.rowKind === 'subimage') {
-        for (const [propId, w] of fileWrites) await data.setSubimageValues(propId, w.ids, w.values)
-    } else if (columnStore.rowKind === 'file') {
-        for (const [propId, w] of fileWrites) await data.setFileValues(propId, w.ids, w.values)
-    } else {
-        await data.setPropertyValues(instanceValues, imageValues)
-    }
+    if (cells.length) await data.setValues(columnStore.rowKind, cells)
     close()
     // only a real stamp notifies the parent (the selection bar clears the selection on it)
     emits('stamped')

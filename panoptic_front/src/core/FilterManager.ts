@@ -1,9 +1,10 @@
 import { useActionStore } from "@/data/stores/actionStore";
-import { apiCallActions } from "@/data/api/projectApi";
+import { apiRunAction, resultGroups } from "@/data/api/projectApi";
 import { propertyDefault } from "@/data/lib/builders";
-import { RowKind, RowStore, rowStore } from "@/data/stores/columnStore";
+import { RowKind, RowStore, rowStore, whenFilesReady } from "@/data/stores/columnStore";
+import { levelContext } from "./group/convertGroupResult";
 import { isSkippedFilter } from "@/data/lib/rowIndex";
-import { deletedID, ActionContext, ExecuteActionPayload, FolderIndex, GroupScoreList, PropertyIndex, PropertyType, TagIndex, TextQuery } from "@/data/models";
+import { deletedID, ActionContext, FolderIndex, GroupScoreList, PropertyIndex, PropertyType, TagIndex, TextQuery } from "@/data/models";
 import { EventEmitter, isTag, objValues } from "@/utils/utils";
 import { reactive, toRefs } from "vue";
 
@@ -52,12 +53,8 @@ export function availableOperators(propertyType: PropertyType): Array<FilterOper
             return [FilterOperator.isSet, FilterOperator.notSet, FilterOperator.containsAny, FilterOperator.containsNot]
         case PropertyType.url:
             return [FilterOperator.isSet, FilterOperator.notSet, FilterOperator.equal, FilterOperator.equalNot, FilterOperator.like, FilterOperator.notLike, FilterOperator.startsWith]
-        case PropertyType._ahash:
-        case PropertyType._sha1:
+        case PropertyType._hash:
             return [FilterOperator.equal, FilterOperator.equalNot, FilterOperator.like, FilterOperator.notLike]
-        case PropertyType._width:
-        case PropertyType._height:
-            return [FilterOperator.equal, FilterOperator.lower, FilterOperator.leq, FilterOperator.greater, FilterOperator.geq]
         case PropertyType._id:
             return [FilterOperator.equal, FilterOperator.equalNot]
         default:
@@ -218,7 +215,7 @@ function applyLeafFilterMaskAnd(
     const n = slots.length
     const propId = property.id
 
-    // Fast path for numeric columns (number, date, _width, _height, _id, color):
+    // Fast path for numeric columns (number, date, id, folder, color):
     // work directly on the Float64Array to avoid readSlot + operatorFunc overhead.
     // Dates are stored as epoch-ms in the Float64Array, so slot comparisons are plain
     // number compares — only the filter value needs Date parsing (once, below). This
@@ -226,8 +223,8 @@ function applyLeafFilterMaskAnd(
     if (property.type !== PropertyType.string) {
         const { buf: raw, index } = col.rawColumn(propId)
         if (raw instanceof Float64Array) {
-            // Values in slot order of `slots`; a view (instance rows reading a file column)
-            // goes through its cover index, an uncovered slot reads undefined → NaN (empty).
+            // Values in slot order of `slots`; a view (instance rows reading a content column)
+            // goes through its parent index, a slot with no content reads undefined → NaN (empty).
             const buf = new Float64Array(n)
             if (index) for (let i = 0; i < n; i++) buf[i] = raw[index[slots[i]]] ?? NaN
             else for (let i = 0; i < n; i++) buf[i] = raw[slots[i]]
@@ -392,18 +389,13 @@ async function filterByPluginMask(
     // Build the payload from a clone: `ctx` is `state.query.ctx`, which is
     // reactive. Mutating it here would retrigger CollectionManager's deep watch
     // on filterManager.state and loop the recompute endlessly.
-    // File rows send their ids as file ids.
-    // Subimage rows send their ids; the backend searches their files (the result is matched
-    // back by content).
-    const payloadCtx = col.rowKind === 'file'
-        ? { ...ctx, instanceIds: [], fileIds: activeInstanceIds }
-        : col.rowKind === 'subimage'
-        ? { ...ctx, instanceIds: [], subimageIds: activeInstanceIds }
-        : { ...ctx, instanceIds: activeInstanceIds }
-    const result = await apiCallActions({ function: fnc, context: payloadCtx } as ExecuteActionPayload)
-    if (!result?.groups?.length) return
-    const group = result.groups[0]
-    const filteredSet = new Set(group.contentIds)
+    const { result } = await apiRunAction({ function: fnc, context: levelContext(col.rowKind, activeInstanceIds, ctx) })
+    const [group] = resultGroups(result)
+    if (!group) return
+    // The answer names rows, or images: a row is matched by its image, a subcontent also by the
+    // image it is in.
+    const foundIds = new Set(group.ids)
+    const foundContents = new Set(group.contentIds)
     // content -> score and id -> score, read from the plugin's parallel arrays.
     const values = group.scores?.values
     const contentScore = new Map<number, number>()
@@ -415,11 +407,11 @@ async function filterByPluginMask(
     const valueIndex: { [instanceId: number]: number } = {}
     for (let i = 0; i < slots.length; i++) {
         if (!mask[i]) continue
-        const c = col.contentOf(slots[i])
-        if (c === null || !filteredSet.has(c)) { mask[i] = 0; continue }
+        const id = ids[slots[i]]
+        const c = [col.contentOf(slots[i]), col.parentOf(slots[i])].find(x => x !== null && foundContents.has(x))
+        if (c == null && !foundIds.has(id)) { mask[i] = 0; continue }
         if (values) {
-            const id = ids[slots[i]]
-            const v = idScore.get(id) ?? contentScore.get(c)
+            const v = idScore.get(id) ?? contentScore.get(c as number)
             if (v !== undefined) valueIndex[id] = v
         }
     }
@@ -474,10 +466,6 @@ export class FilterManager {
     onResultChange: EventEmitter
     onStateChange: EventEmitter
 
-    // Cached to avoid scanning all properties on every filterSlots() call.
-    // undefined = not yet computed; null = no folder property exists.
-    private _folderPropId: number | null | undefined = undefined
-
     // Which rows the slots name (columnStore RowKind). Set by the CollectionManager.
     rowKind: RowKind = 'instance'
     get col(): RowStore { return rowStore(this.rowKind) }
@@ -511,10 +499,6 @@ export class FilterManager {
             }
         }
         collect(this.state.filter)
-        if (this.state.folders.length > 0) {
-            const folderPropId = this.getFolderPropId()
-            if (folderPropId !== null) ids.add(folderPropId)
-        }
         return [...ids]
     }
 
@@ -526,13 +510,12 @@ export class FilterManager {
         // until all of them had downloaded, which after a page reload is most of the wait.
         const query = this.state.query
         let queryCols: number[] = []
-        if (isPluginQuery(query)) {
-            if (col.systemProps.SHA1 != null) queryCols = [col.systemProps.SHA1]
-        } else if (query?.text) {
+        if (query?.text && !isPluginQuery(query)) {
             queryCols = objValues(this.ctx.properties).filter(p => fullTextTypes.has(p.type) || isTag(p.type)).map(p => p.id)
         }
         const all = [...new Set([...filterCols, ...queryCols])]
         await Promise.all(all.map(id => col.requireFullColumn(id)))
+        if (this.state.folders.length > 0) await whenFilesReady()
     }
 
     // ── Public API ─────────────────────────────────────────────────────────
@@ -627,11 +610,8 @@ export class FilterManager {
 
         if (this.state.folders.length > 0) {
             const folderSet = new Set(this.state.folders)
-            const folderPropId = this.getFolderPropId()
-            if (folderPropId !== null) {
-                for (let i = 0; i < n; i++) {
-                    if (mask[i] && !folderSet.has(col.readSlot(folderPropId, slots[i]))) mask[i] = 0
-                }
+            for (let i = 0; i < n; i++) {
+                if (mask[i] && !col.foldersOf(slots[i]).some(f => folderSet.has(f))) mask[i] = 0
             }
         }
 
@@ -715,20 +695,6 @@ export class FilterManager {
         }
         recursive(this.state.filter)
         this.state.folders = this.state.folders.filter(fId => folders[fId])
-        this._folderPropId = undefined  // invalidate after property set may have changed
-    }
-
-    // Call when ctx.properties changes (e.g. after a property is added/removed).
-    public invalidatePropCache(): void {
-        this._folderPropId = undefined
-    }
-
-    private getFolderPropId(): number | null {
-        if (this._folderPropId === undefined) {
-            const prop = objValues(this.ctx.properties).find(p => p.systemKey === 'folder')
-            this._folderPropId = prop ? prop.id : null
-        }
-        return this._folderPropId
     }
 
     // Builds tag-value Sets once per filter() call so applyLeafFilterMaskAnd

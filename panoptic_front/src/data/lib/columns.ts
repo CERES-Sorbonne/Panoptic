@@ -12,8 +12,7 @@ export type ColumnData =
 export function propertyKind(type: PropertyType): ColumnData['kind'] {
     if (
         type === PropertyType.number || type === PropertyType.date ||
-        type === PropertyType.color || type === PropertyType._width ||
-        type === PropertyType._height || type === PropertyType._id
+        type === PropertyType.color || type === PropertyType._id || type === PropertyType._folders
     ) return 'numeric'
     if (type === PropertyType.checkbox) return 'bool'
     if (type === PropertyType.multi_tags || type === PropertyType.tag) return 'tag'
@@ -114,19 +113,18 @@ export function slotsWithTagIds(sparse: TagSparse, count: number, tagIds: Set<nu
 }
 
 /**
- * A column built in the browser from columns that are already loaded, instead of streamed.
- * `build` runs once per fill and returns the per-slot reader, so it can prepare lookups first.
+ * A column made in the browser instead of read from the backend: a field. `ready` waits for what
+ * it is made of; `build` runs once per fill and returns the reader of a slot, so it can prepare
+ * lookups first.
  */
 export interface DerivedColumn {
-    deps: number[]
+    ready: () => Promise<unknown>
     build: () => (slot: number) => any
 }
 
 /**
- * Per-folder prefix of the `path` metadata: a file path is `prefix + file name`. An IIIF file
- * name is already the full URL, so its prefix is empty. A folder with no path gets no prefix.
- *
- * Mirrors DataReader._file_paths on the backend: keep the two in step.
+ * What goes before the name of a file to make its path. An IIIF file name is already the full
+ * URL, so its prefix is empty. A folder with no path gets no prefix.
  */
 export function folderPathPrefixes(folders: FolderIndex, sources: FileSourceIndex): Map<number, string> {
     const prefixes = new Map<number, string>()
@@ -136,4 +134,22 @@ export function folderPathPrefixes(folders: FolderIndex, sources: FileSourceInde
         else if (folder.path != null) prefixes.set(folder.id, folder.path + '/')
     }
     return prefixes
+}
+
+/** The value of a cell as the views use it: tags as a list, a date as an ISO text. */
+export function cellFromServer(type: PropertyType, value: any): any {
+    if (value == null) return undefined
+    if (type === PropertyType.tag) return [value]
+    if (type === PropertyType.date) return new Date(value).toISOString()
+    return value
+}
+
+/** The value of a cell as the backend takes it. Null: no value. */
+export function cellToServer(type: PropertyType, value: any): any {
+    if (value == null || value === '') return null
+    if (type === PropertyType.tag) return (Array.isArray(value) ? value[0] : value) ?? null
+    if (type === PropertyType.multi_tags) return value.length ? value : null
+    if (type === PropertyType.date) return new Date(value).toISOString()
+    if (type === PropertyType.checkbox) return Boolean(value)
+    return value
 }

@@ -1,7 +1,7 @@
 /**
  * The grid scroller's content, as a LayoutSource for the VirtualScroller, and its row objects.
  *
- * The grid draws one row per image (or per sha1 pile) of every open leaf, under a header line per
+ * The grid draws one row per image (or per image pile) of every open leaf, under a header line per
  * leaf. It used to build one row object (and one id string) per image of the whole tree on every
  * version bump. Now the tree is the layout (gridSource: a leaf's row count is its slot or pile
  * count), and a row object is made only for the rows on screen (gridRow), from the leaf itself.
@@ -77,7 +77,7 @@ export function gridRow(host: GridLineHost, ids: ArrayLike<number>, ref: LineRef
         }
         const slots = pile.order.slice(from, to)
         return {
-            id: group.id + '-sha1:' + ids[slots[0]],
+            id: group.id + '-pile:' + ids[slots[0]],
             data: { groupId: group.id, pileIndex: ref.index, slots },
             type: 'pile',
             size: 0,

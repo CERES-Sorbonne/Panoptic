@@ -38,7 +38,6 @@ const ACTION_ICONS: Record<string, string> = {
     group: 'intersect',
     execute: 'terminal',
     similar: 'images',
-    find_similar: 'images',
     map: 'map',
     import: 'box-arrow-in-down',
     export: 'box-arrow-up'

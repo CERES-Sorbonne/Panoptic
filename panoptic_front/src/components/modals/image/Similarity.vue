@@ -15,6 +15,7 @@ import { watchDebounced } from '@vueuse/core';
 import wTT from '@/components/tooltips/withToolTip.vue'
 import ImageScroller from '@/components/scrollers/image/ImageScroller.vue';
 import SelectCircle from '@/components/inputs/SelectCircle.vue';
+import { resultGroups } from '@/data/api/projectApi';
 import { useActionStore } from '@/data/stores/actionStore';
 import { useDataStore } from '@/data/stores/dataStore';
 import Slider from '@vueform/slider'
@@ -26,7 +27,7 @@ const actions = useActionStore()
 const data = useDataStore()
 const project = useProjectStore()
 const tabStore = useTabStore()
-// Instance or file rows (the modal provides the level): the query names the shown row at
+// Rows of any kind (the modal provides the level): the query names the shown row at
 // that level and the results (by content) land on that level's rows.
 const rowKind = useRowKind()
 const col = useRowColumnStore()
@@ -90,8 +91,8 @@ const properties = computed(() => Object.keys(props.visibleProperties).map(k => 
 // path does a single pass over the column-store arrays (O(slotCount)) instead
 // of one lookup per content, so it scales to far larger result sets.
 function processResult(res: ActionResult) {
-    if (!res || !res.groups || !res.groups.length) return
-    const group = res.groups[0]
+    const group = resultGroups(res)[0]
+    if (!group) return
     const hasScores = !!group.scores
 
     slotScore.clear()
@@ -200,7 +201,7 @@ function updateResults() {
         }
         if (c > 0) repByContent.set(c, id)
         nextPiles[id] = [id]
-        list.push({ id, imageUrl: data.baseImgUrl + 'by_size/' + c })
+        list.push({ id, rowKind, imageUrl: data.baseImgUrl + c })
         const score = slotScore.get(slot)
         if (score !== undefined) nextScores[id] = formatScore(score)
     }

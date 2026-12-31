@@ -142,16 +142,16 @@ export class GroupIterator {
 }
 
 export class ImageIterator extends GroupIterator {
-    // Slot index of the current image (or first slot of the sha1 pile).
+    // Slot index of the current image (or first slot of the image pile).
     readonly slot: number
-    // All slots at this position (one entry normally, many if a sha1 pile).
+    // All slots at this position (one entry normally, many if an image pile).
     readonly slots: number[]
     declare readonly group: Group
 
     imageIdx: number
 
     /** Level of the slot: the rows of the tree the iterator walks. */
-    get rowKind(): 'instance' | 'file' | 'subimage' { return this.manager.rowKind ?? 'instance' }
+    get rowKind(): 'instance' | 'content' | 'subcontent' { return this.manager.rowKind ?? 'instance' }
 
     constructor(manager: IteratorHost, groupId?: number, imageIdx?: number, options?: GroupIteratorOptions) {
         super(manager, groupId, options)
@@ -196,7 +196,7 @@ export class ImageIterator extends GroupIterator {
     // `imageIdx`. Groups are mutated in place — ClusterManager.drain filters a group's `slots`
     // without replacing the node — so group identity alone would pass while `slot`, captured at
     // construction, points at an image that has left. The whole `slots` array is compared, so a
-    // sha1 pile whose membership changed also counts as "not the same image".
+    // image pile whose membership changed also counts as "not the same image".
     override get isCurrent(): boolean {
         // isValid before the rev fast path: an invalid ImageIterator has no `slots`/`slot`
         // assigned, so it never describes an image position.

@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from typing import Annotated, Any
 
-import msgspec
 import orjson
 from fastapi import Depends, HTTPException
 from pydantic import Field
@@ -77,11 +76,5 @@ UserId = Annotated[str, Depends(_user_id)]
 
 
 def json_response(value: Any) -> Response:
-    data = orjson.dumps(value, default=msgspec.to_builtins,
-                        option=orjson.OPT_SERIALIZE_NUMPY | orjson.OPT_NON_STR_KEYS)
+    data = orjson.dumps(value, option=orjson.OPT_SERIALIZE_NUMPY | orjson.OPT_NON_STR_KEYS)
     return Response(data, media_type='application/json')
-
-
-def as_dict(obj: msgspec.Struct) -> dict:
-    """A row of one of the files of a project, by field name (the structs are arrays in JSON)."""
-    return {name: getattr(obj, name) for name in obj.__struct_fields__}

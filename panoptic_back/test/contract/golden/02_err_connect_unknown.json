@@ -1,8 +1,0 @@
-{
-  "body": {
-    "message": "User 'ghost' not found",
-    "name": "HTTPException"
-  },
-  "content_type": "application/json",
-  "status": 404
-}

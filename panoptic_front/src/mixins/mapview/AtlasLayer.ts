@@ -209,7 +209,6 @@ export class AtlasLayer {
     private updateUVsAndOffsets() {
         const gridCols = this.atlas.width / this.atlas.cellWidth
         const gridRows = this.atlas.height / this.atlas.cellHeight
-        const cellRatio = this.atlas.cellWidth / this.atlas.cellHeight
 
         const bleedMargin = 0.5
         const uvMarginX = (bleedMargin / this.atlas.width) * gridCols
@@ -229,16 +228,9 @@ export class AtlasLayer {
                 offArray[i * 2 + 1] = (gridRows - 1 - Math.floor(cellIndex / gridCols)) / gridRows
             }
 
-            const imgRatio = p.ratio
-            let scaleX = 1.0, scaleY = 1.0
-            if (imgRatio > cellRatio) scaleY = cellRatio / imgRatio
-            else scaleX = imgRatio / cellRatio
-            if (this.fill) {
-                // Largest centred square of the image, in cell uv units.
-                const side = Math.min(scaleX * cellRatio, scaleY)
-                scaleX = side / cellRatio
-                scaleY = side
-            }
+            // The image is stretched to its cell. Filled: only its largest centred square.
+            const scaleX = this.fill && p.ratio > 1 ? 1 / p.ratio : 1
+            const scaleY = this.fill && p.ratio < 1 ? p.ratio : 1
 
             uvArray[i * 4] = scaleX - (uvMarginX * 2.0)
             uvArray[i * 4 + 1] = scaleY - (uvMarginY * 2.0)

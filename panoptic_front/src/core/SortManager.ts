@@ -57,11 +57,8 @@ export const sortParser: { [type in PropertyType]?: any } = {
     [PropertyType.string]:    (x?: string)  => (!x ? LAST_STRING : x.toLocaleLowerCase()),
     [PropertyType.tag]:       (x?: string)  => (!x ? LAST_STRING : x.toLocaleLowerCase()),
     [PropertyType.url]:       (x?: string)  => (!x ? LAST_STRING : x.toLocaleLowerCase()),
-    [PropertyType._ahash]:    (x: string)   => x,
-    [PropertyType._sha1]:     (x: string)   => x,
+    [PropertyType._hash]:     (x: string)   => x,
     [PropertyType._folders]:  (x: number, folders: FolderIndex) => folders[x]?.name,
-    [PropertyType._height]:   (x: number)   => x,
-    [PropertyType._width]:    (x: number)   => x,
     [PropertyType._id]:       (x: number)   => x,
 }
 
@@ -85,8 +82,6 @@ function isNumericSortProp(p: Property): boolean {
         case PropertyType.date:
         case PropertyType.multi_tags:
         case PropertyType.number:
-        case PropertyType._height:
-        case PropertyType._width:
         case PropertyType._id:
             return true
         default:
@@ -130,7 +125,7 @@ function buildSortCols(
     return properties.map(p => {
         if (isNumericSortProp(p)) {
             const arr = new Float64Array(maxSlot + 1)
-            // Fast path: for plain numeric columns (number, _width, _height, _id, color)
+            // Fast path: for plain numeric columns (number, id, color)
             // read directly from the Float64Array buffer — avoids readSlot + sortParser overhead.
             const { buf: raw, index } = col.rawColumn(p.id)
             if (raw instanceof Float64Array) {
@@ -356,7 +351,7 @@ export class SortManager {
     // The sorted properties these rows have; a saved sort on a property they lack is skipped.
     get sortBy(): number[] {
         const props = useDataStore().properties
-        return this.state.sortBy.filter(id => propertyApplies(this.rowKind, props[id]?.mode, props[id]?.systemKey))
+        return this.state.sortBy.filter(id => propertyApplies(this.rowKind, props[id] ?? {}))
     }
 
     constructor(state?: SortState) {

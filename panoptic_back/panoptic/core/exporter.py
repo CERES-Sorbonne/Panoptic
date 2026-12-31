@@ -1,37 +1,28 @@
-"""CSV and image exporter for Panoptic V2."""
+"""The export of a project: a CSV file of values and copies of the images, which `core/importer` reads back."""
 from __future__ import annotations
 
 import csv
 import datetime
+import json
 import os
 import re
 import shutil
 import unicodedata
 from dataclasses import dataclass
-from typing import Any, TYPE_CHECKING
-
-import polars as pl
+from typing import TYPE_CHECKING, Any, Callable
 
 from panoptic.core.actions.progress import ProgressReporter
 from panoptic.core.actions.results import ActionError
-from panoptic.core.databases.datadb.system_properties import SYSTEM_PROPERTY_MAP
 from panoptic.core.importer.tag_cells import join_tags
+from panoptic.panoptic_databases.data import codec
 
 if TYPE_CHECKING:
     from panoptic.core.project.project import Project
-    from panoptic.core.databases.datadb.api import Adapter
 
-_TAG_DTYPES = {'tag', 'multi_tags'}
-
-# Above this many properties, build the DataFrame in horizontal slices to cap
-# peak memory usage (each slice is written as a CSV chunk).
-_PROP_CHUNK = 200
-
-# Above this many instances, iterate rows in batches rather than loading all
-# property columns into one wide frame at once.
-_ROW_CHUNK = 500_000
-
-EXPORT_KEYS = ('id', 'path', 'local_path', 'global_path')
+LEVELS = ('instance', 'content')
+KEYS = ('id', 'path', 'local_path')
+#: rows read and written at once
+PART = 100_000
 
 # What no file name may hold on at least one system (Windows is the strictest)
 _BAD_NAME_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
@@ -50,344 +41,128 @@ class ExportResult:
 
 
 class Exporter:
-    def __init__(self, project: 'Project'):
+    def __init__(self, project: Project):
         self.project = project
 
-    def export_data(self, path: str, name: str | None = None,
-                    instance_ids: list[int] | None = None,
-                    properties: list[int] | None = None,
-                    copy_images: bool = False,
-                    key: str = 'id',
-                    level: str = 'instance',
-                    content_ids: list[int] | None = None,
-                    file_id_column: bool = False,
-                    progress: ProgressReporter | None = None) -> str:
-        """Export a CSV (``data.csv``) and/or the image files.
+    def export(self, name: str | None = None, level: str = 'instance', ids: list[int] | None = None,
+               properties: list[int] | None = None, copy_images: bool = False, key: str = 'id',
+               content_id_column: bool = False, progress: ProgressReporter | None = None) -> ExportResult:
+        """Write `data.csv`, the values of `properties`, and with `copy_images` the images in `images/`, whose
+        `images.csv` gives the name of each copy, or why there is none.
 
-        ``level='instance'``: one row per instance (``instance_ids``, None = all), keyed by
-        ``key`` (id, path, local_path, global_path); ``file_id_column`` adds a ``file_id``
-        column after the key: the instance's cover file (its content id, as /files/base).
-        ``level='file'``: one row per file (``content_ids``, None = all, files without instance
-        included), key ``file_id``, file properties only (instance ones are left out); it
-        re-imports with key ``file_id``.
-        ``copy_images`` copies the files in ``images/`` and writes ``images.csv``: the copied
-        name of each row (see `_ImageCopier`) or why it has none.
+        A row is an instance or a content, all of them or those of `ids`. The value of a property of the contents is, for
+        an instance, that of its first content. For an instance, `key` is its id, or the full path or the `folder/name` of its first
+        content, and `content_id_column` adds the id of this content. The key of a content is its id; the properties of
+        the instances are then left out.
 
-        The export is a new folder ``<path>/exports/<name>`` (the date without a name). When it
-        exists the new one is ``<name>_2``, ``<name>_3``...: a folder is never replaced.
-        ``progress`` is told the steps `export_csv` and `export_images`; an export that stops or
-        fails leaves no folder. Raises `ExportError` for a name, key or level it refuses.
-        """
-        return self.export(path, name, instance_ids, properties, copy_images, key, level,
-                           content_ids, file_id_column, progress).path
-
-    def export(self, path: str, name: str | None = None,
-               instance_ids: list[int] | None = None,
-               properties: list[int] | None = None,
-               copy_images: bool = False,
-               key: str = 'id',
-               level: str = 'instance',
-               content_ids: list[int] | None = None,
-               file_id_column: bool = False,
-               progress: ProgressReporter | None = None) -> ExportResult:
-        """`export_data`, with the number of images that could not be copied."""
-        if level not in ('instance', 'file'):
-            raise ExportError(f"Unknown export level {level!r}")
-        if level == 'instance' and key not in EXPORT_KEYS:
-            raise ExportError(f"Unknown export key {key!r}")
-        export_dir = _new_folder(os.path.join(path, 'exports'), _export_name(name))
-
+        The export is a new folder `exports/<name>` of the project, the date without a name. When it exists, the new one is
+        `<name>_2`: a folder is never replaced. An export that stops or fails leaves no folder."""
+        if level not in LEVELS:
+            raise ExportError(f'Unknown export level {level!r}')
+        if key not in KEYS:
+            raise ExportError(f'Unknown export key {key!r}')
+        folder = _new_folder(os.path.join(self.project.folder, 'exports'), _export_name(name))
+        progress = progress or ProgressReporter()
         try:
-            missing = self._export(export_dir, instance_ids, properties, copy_images, key, level,
-                                   content_ids, file_id_column, progress or ProgressReporter())
+            if properties:
+                progress.plan('export_csv')
+            if copy_images:
+                progress.plan('export_images')
+            id_name = 'id' if level == 'instance' else 'content_id'
+            with self.project.data.reader() as reader:
+                rows = _rows(reader, level, ids)
+                if properties:
+                    self._write_csv(reader, os.path.join(folder, 'data.csv'), level, rows, properties,
+                                    key if level == 'instance' else id_name, content_id_column, progress)
+                paths = _paths(reader, [c for _i, c in rows]) if copy_images else {}
+            missing = 0
+            if copy_images:
+                missing = _ImageCopier(folder).run(id_name, [(i, paths.get(c)) for i, c in rows], progress)
         except BaseException:   # a stop raises outside Exception (`TaskCancelled`)
-            shutil.rmtree(export_dir, ignore_errors=True)
+            shutil.rmtree(folder, ignore_errors=True)
             raise
-        return ExportResult(export_dir, missing)
+        return ExportResult(folder, missing)
 
-    # ------------------------------------------------------------------
-    # Internals
-    # ------------------------------------------------------------------
-
-    def _export(self, export_dir: str, instance_ids, properties, copy_images: bool, key: str,
-                level: str, content_ids, file_id_column: bool, progress: ProgressReporter) -> int:
-        """Write the export, returns the number of images that could not be copied."""
-        if properties:
-            progress.plan('export_csv')
-        if copy_images:
-            progress.plan('export_images')
-        with self.project._data_reader() as reader:
-            if level == 'file':
-                if properties is not None:
-                    self._write_file_csv(reader, os.path.join(export_dir, 'data.csv'),
-                                         content_ids, properties, progress)
-            elif properties:
-                csv_path = os.path.join(export_dir, 'data.csv')
-                self._write_csv(reader, csv_path, instance_ids, properties, key, file_id_column,
-                                progress)
-
-            if not copy_images:
-                return 0
-            progress.step('export_images')
-            if level == 'file':
-                id_column, rows = 'file_id', self._content_images(reader, content_ids)
-            else:
-                id_column, rows = 'id', self._instance_images(reader, instance_ids)
-        return _ImageCopier(export_dir).run(id_column, rows, progress)
-
-    def _write_csv(self, reader: 'Adapter', csv_path: str,
-                   instance_ids: list[int] | None,
-                   property_ids: list[int],
-                   key: str, file_id_column: bool, progress: ProgressReporter) -> None:
-        progress.step('export_csv')
-        # --- metadata (small, always fits in memory) ---
-        prop_map = {p.id: p for p in reader.get_properties()}
-        tag_map  = {t.id: t.value for t in reader.get_tags()}
-
-        # --- base instance list ---
-        if instance_ids is not None:
-            rows = reader.get_instances(id=instance_ids)
-        else:
-            rows = reader.get_instances()
-
-        all_ids     = [i.id      for i in rows]
-        all_sha1s   = [i.sha1    for i in rows]
-        all_file_ids = [i.file_id for i in rows]
-
-        if not all_ids:
-            return
-
-        # --- key column ---
-        key_col = self._build_key_column(reader, key, all_ids, all_file_ids)
-
-        # --- column headers ---
-        valid_prop_ids = [p for p in property_ids if p in prop_map]
-        col_names = [
-            f"{prop_map[p].name}[{prop_map[p].dtype}]"
-            for p in valid_prop_ids
-        ]
-
-        base = pl.DataFrame({key: key_col})
-        # the cover file of each instance (storage file id), by its sha1
-        cover_ids = None
-        if file_id_column:
-            by_hash = reader.reader.content_ids([h for h in set(all_sha1s) if h])
-            cover_ids = [by_hash.get(h) if h else None for h in all_sha1s]
-            base = base.with_columns(pl.Series('file_id', cover_ids, dtype=pl.Int64))
-
-        # Counted in columns, of every chunk of rows
-        n_chunks = -(-len(all_ids) // _ROW_CHUNK)
-        step = progress.step('export_csv', total=n_chunks * len(valid_prop_ids))
-
-        # Choose strategy based on dataset size
-        if len(all_ids) <= _ROW_CHUNK:
-            df = self._build_wide_frame(
-                reader, base, key, all_ids, all_sha1s, all_file_ids,
-                valid_prop_ids, col_names, prop_map, tag_map, step,
-            )
-            df.write_csv(csv_path, separator=';')
-        else:
-            self._write_chunked(
-                reader, csv_path, key, all_ids, all_sha1s, all_file_ids,
-                valid_prop_ids, col_names, prop_map, tag_map, cover_ids, step,
-            )
-
-    # ------------------------------------------------------------------
-
-    def _build_key_column(self, reader, key: str, all_ids, all_file_ids) -> list[str]:
-        if key == 'id':
-            return [str(i) for i in all_ids]
-
-        wanted = [i for i in set(all_file_ids) if i is not None]
-        file_map   = {f.id: f for f in reader.get_files(id=wanted)} if wanted else {}
-        folder_map = {f.id: f for f in reader.get_folders()}
-        # the full path: the folder's path (from its source's root_url) + the name
-        paths = reader.file_system_values('path', wanted) if wanted else {}
-
-        result = []
-        for file_id in all_file_ids:
-            f = file_map.get(file_id)
-            if not f:
-                result.append('')
-                continue
-            if key == 'local_path':
-                folder = folder_map.get(f.folder_id)
-                base   = os.path.basename(f.name or '')
-                result.append(f"{folder.name if folder else ''}/{base}")
-            else:  # global_path / path
-                result.append(paths.get(file_id) or f.name or '')
-        return result
-
-    # ------------------------------------------------------------------
-
-    def _build_wide_frame(self, reader, base: pl.DataFrame, key: str,
-                          all_ids, all_sha1s, all_file_ids,
-                          valid_prop_ids, col_names,
-                          prop_map, tag_map, step) -> pl.DataFrame:
-        """Assemble the full DataFrame in one pass (fits in memory)."""
-        id_series = pl.Series('__id__', all_ids)
-
-        for prop_id, col_name in zip(valid_prop_ids, col_names):
-            prop = prop_map[prop_id]
-            inst_ids, values = reader.get_full_column(
-                prop_id, prop.mode, prop.system_key
-            )
-            if not inst_ids:
-                base = base.with_columns(pl.lit(None).cast(pl.String).alias(col_name))
-                step.advance()
-                continue
-
-            is_tag = prop.dtype in _TAG_DTYPES
-            if not is_tag:
-                # stringify up front, like _write_chunked: a number column mixing ints and
-                # floats (1 and 1.1) can't be built as a single typed Series
-                values = pl.Series([str(v) if v is not None else None for v in values],
-                                   dtype=pl.String)
-
-            sparse = pl.DataFrame({
-                '__id__': pl.Series(inst_ids, dtype=pl.Int64),
-                col_name: pl.Series(values),
-            })
-            joined = id_series.to_frame().join(sparse, on='__id__', how='left')
-
-            if is_tag:
-                # map_elements skips nulls and hands each list cell over as a pl.Series,
-                # whose truth value is ambiguous: iterate it directly
-                col_series = joined[col_name].map_elements(
-                    lambda ids: join_tags(tag_map[i] for i in ids if i in tag_map),
-                    return_dtype=pl.String,
-                )
-            else:
-                col_series = joined[col_name].cast(pl.String)
-
-            base = base.with_columns(col_series)
-            step.advance()
-
-        return base
-
-    # ------------------------------------------------------------------
-
-    def _write_chunked(self, reader, csv_path: str, key: str,
-                       all_ids, all_sha1s, all_file_ids,
-                       valid_prop_ids, col_names,
-                       prop_map, tag_map, cover_ids, step) -> None:
-        """Row-chunked path for very large instance counts.
-
-        Loads values for one chunk of instances at a time to keep memory
-        proportional to chunk_size × n_properties rather than n_instances ×
-        n_properties.
-        """
-        header_written = False
-
-        for chunk_start in range(0, len(all_ids), _ROW_CHUNK):
-            chunk_ids      = all_ids     [chunk_start: chunk_start + _ROW_CHUNK]
-            chunk_file_ids = all_file_ids[chunk_start: chunk_start + _ROW_CHUNK]
-
-            key_col = self._build_key_column(reader, key, chunk_ids, chunk_file_ids)
-            chunk_df = pl.DataFrame({key: key_col})
-            if cover_ids is not None:
-                chunk_df = chunk_df.with_columns(pl.Series(
-                    'file_id', cover_ids[chunk_start: chunk_start + _ROW_CHUNK], dtype=pl.Int64))
-            id_series = pl.Series('__id__', chunk_ids)
-
-            for prop_id, col_name in zip(valid_prop_ids, col_names):
-                prop = prop_map[prop_id]
-                val_map: dict[int, Any] = reader.get_values_for_instances(
-                    chunk_ids, prop_id, prop.mode, prop.system_key
-                )
-                values = [val_map.get(i) for i in chunk_ids]
-
-                is_tag = prop.dtype in _TAG_DTYPES
-                if is_tag:
-                    str_values = [
-                        join_tags(tag_map[t] for t in (v or []) if t in tag_map)
-                        if v is not None else None
-                        for v in values
-                    ]
-                    chunk_df = chunk_df.with_columns(
-                        pl.Series(col_name, str_values, dtype=pl.String)
-                    )
-                else:
-                    chunk_df = chunk_df.with_columns(
-                        pl.Series(col_name, [str(v) if v is not None else None for v in values],
-                                  dtype=pl.String)
-                    )
-                step.advance()
-
-            if not header_written:
-                chunk_df.write_csv(csv_path, separator=';')
-                header_written = True
-            else:
-                with open(csv_path, 'a', encoding='utf-8') as f:
-                    f.write(chunk_df.write_csv(separator=';', include_header=False))
-
-    # ------------------------------------------------------------------
-
-    def _instance_images(self, reader: 'Adapter',
-                         instance_ids: list[int] | None) -> list[tuple[int, str | None]]:
-        """`(instance id, full path of its cover file)`, None without a file."""
-        if instance_ids is not None:
-            insts = reader.get_instances(id=instance_ids)
-        else:
-            insts = reader.get_instances()
-
-        file_ids = [i.file_id for i in insts if i.file_id is not None]
-        # the file's full path on disk (folder path from the source's root_url + name)
-        paths = reader.file_system_values('path', file_ids) if file_ids else {}
-        return [(i.id, paths.get(i.file_id)) for i in insts]
-
-    # ------------------------------------------------------------------
-    # File level
-    # ------------------------------------------------------------------
-
-    def _write_file_csv(self, reader: 'Adapter', csv_path: str,
-                        content_ids: list[int] | None, property_ids: list[int],
-                        progress: ProgressReporter) -> None:
-        """One row per file, key ``file_id``, the file properties of ``property_ids``."""
-        from panoptic.core.databases.datadb import levels
-
-        step = progress.step('export_csv', total=len(property_ids))
-        prop_map = {p.id: p for p in reader.get_properties()}
-        tag_map = {t.id: t.value for t in reader.get_tags()}
-        ids = levels.file_rows(reader, content_ids)['ids']
-        if not ids:
-            return
-        position = {cid: k for k, cid in enumerate(ids)}
-        columns: dict[str, Any] = {'file_id': pl.Series('file_id', ids, dtype=pl.Int64)}
-        for n, pid in enumerate(property_ids):
-            step.update(done=n)
-            prop = prop_map.get(pid)
-            if prop is None:
-                continue
-            try:
-                found_ids, values = levels.file_column(reader, pid, ids)
-            except (KeyError, levels.LevelError):
-                continue   # an instance property: no value at the file level
-            cells: list[str | None] = [None] * len(ids)
-            is_tag = prop.dtype in _TAG_DTYPES
-            for cid, v in zip(found_ids, values):
-                if v is None or cid not in position:
-                    continue
-                if is_tag:
-                    v = join_tags(tag_map[t] for t in (v if isinstance(v, list) else [v]) if t in tag_map)
-                cells[position[cid]] = str(v)
-            name = f"{prop.name}[{prop.dtype}]"
-            columns[name] = pl.Series(name, cells, dtype=pl.String)
-        pl.DataFrame(list(columns.values())).write_csv(csv_path, separator=';')
-
-    def _content_images(self, reader: 'Adapter',
-                        content_ids: list[int] | None) -> list[tuple[int, str | None]]:
-        """`(file id, path)`: the first path that is on this computer, else the first one."""
-        from panoptic.core.databases.datadb import levels
-
-        rows = levels.file_rows(reader, content_ids)
-        return [(cid, next((p for p in paths if p and os.path.isfile(p)), paths[0] if paths else None))
-                for cid, paths in zip(rows['ids'], rows['paths'])]
+    @staticmethod
+    def _write_csv(reader, path: str, level: str, rows: list[tuple[int, int | None]], property_ids: list[int],
+                   key: str, content_id_column: bool, progress: ProgressReporter) -> None:
+        known = reader.properties()
+        columns = [known[p] for p in property_ids
+                   if p in known and (level == 'instance' or known[p]['mode'] == 'content')]
+        tags = {i: t['value'] for i, t in reader.tags().items()}
+        with_content = content_id_column and level == 'instance'
+        step = progress.step('export_csv', total=len(rows))
+        with open(path, 'w', encoding='utf-8', newline='') as f:
+            out = csv.writer(f, delimiter=';', lineterminator='\n')
+            out.writerow([key, *(['content_id'] if with_content else []),
+                          *(f"{p['name']}[{p['dtype']}]" for p in columns)])
+            for start in range(0, len(rows), PART):
+                part = rows[start:start + PART]
+                contents = [c for _i, c in part]
+                keys = [i for i, _c in part]
+                if key in ('path', 'local_path'):
+                    names = _paths(reader, contents, local=key == 'local_path')
+                    keys = [names.get(c, '') for c in contents]
+                cells: list[list] = [keys]
+                if with_content:
+                    cells.append(contents)
+                for prop in columns:
+                    targets = contents if prop['mode'] == 'content' else [i for i, _c in part]
+                    column = reader.load_column(prop['id'], rows=list({t for t in targets if t is not None}))
+                    text = _text_of(prop['dtype'], tags)
+                    values = {i: text(v) for i, v in zip(column.ids, column.values) if v is not None}
+                    cells.append([values.get(t, '') for t in targets])
+                    progress.check()
+                out.writerows(zip(*cells))
+                step.advance(len(part))
 
 
-# ---------------------------------------------------------------------------
-# Export folder
-# ---------------------------------------------------------------------------
+def _rows(reader, level: str, ids: list[int] | None) -> list[tuple[int, int | None]]:
+    """`(row, its first content)`, in the order of `ids`; an unknown id is left out."""
+    if level == 'instance':
+        found = {i['id']: i['contents'][0] if i['contents'] else None for i in reader.instances(ids=ids)}
+    else:
+        zones = {r['id'] for r in reader.subcontents(ids=ids)}
+        found = {i: i for i in reader.content_hashes(ids) if i not in zones}
+    return [(i, found[i]) for i in (found if ids is None else dict.fromkeys(ids)) if i in found]
+
+
+def _paths(reader, content_ids: list[int | None], local: bool = False) -> dict[int, str]:
+    """Content → the path of one of its files, one that is on this computer if there is one; with `local`,
+    `folder/name`. For a subcontent, that of its image."""
+    ids = list({c for c in content_ids if c is not None})
+    parents = {r['id']: r['parent_id'] for r in reader.subcontents(ids=ids)}
+    files = reader.files(content_ids=list({parents.get(c, c) for c in ids}))
+    folders, paths = reader.folders(), reader.file_paths(files)
+    out: dict[int, str] = {}
+    chosen_exists: dict[int, bool] = {}
+    for f in files:
+        path, content = paths[f['id']], f['content_id']
+        if path is None or chosen_exists.get(content):
+            continue
+        exists = os.path.isfile(path)
+        if exists or content not in out:
+            chosen_exists[content] = exists
+            out[content] = f"{folders[f['folder_id']]['name']}/{os.path.basename(f['name'])}" if local else path
+    return {c: out[parents.get(c, c)] for c in ids if parents.get(c, c) in out}
+
+
+def _text_of(dtype: str, tags: dict[int, str]) -> Callable[[Any], str]:
+    """How a stored value of this type is written in a cell."""
+    if dtype == codec.TAG:
+        return lambda v: join_tags([tags[v]] if v in tags else [])
+    if dtype == codec.MULTI_TAGS:
+        return lambda v: join_tags(tags[t] for t in v if t in tags)
+    if dtype == codec.CHECKBOX:
+        return lambda v: 'true' if v else 'false'
+    if dtype == codec.DATE:
+        return lambda v: codec.format_date(v) or ''
+    if dtype in (codec.WEIGHTED_MULTI_TAGS, codec.ZONES):
+        return lambda v: json.dumps(v, ensure_ascii=False)
+    return str
+
+
+# --- Export folder
 
 def _export_name(name: str | None) -> str:
     """The folder name of the export: `name`, or the date without one. Raises `ExportError` for a
@@ -422,9 +197,7 @@ def _new_folder(parent: str, name: str) -> str:
         raise ExportError(f'Cannot create the export folder: {exc}') from exc
 
 
-# ---------------------------------------------------------------------------
-# Image files
-# ---------------------------------------------------------------------------
+# --- Image files
 
 class _ImageCopier:
     """Copies image files in ``<export>/images`` and writes ``<export>/images.csv``.

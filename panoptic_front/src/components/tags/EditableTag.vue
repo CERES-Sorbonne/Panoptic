@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { useDataStore } from '@/data/stores/dataStore';
 import { Tag } from '@/data/models';
-import { deepCopy, sum } from '@/utils/utils';
+import { sum } from '@/utils/utils';
 import { findSameNameTag } from '@/data/lib/tree';
 import { ref, nextTick } from 'vue'
 import ColorDropdown from '../dropdowns/ColorDropdown.vue';
@@ -43,9 +43,7 @@ async function saveTagName() {
         return
     }
     stopEdit()
-    const tag = deepCopy(props.tag)
-    tag.value = value
-    await data.sendCommit({ tags: [tag] })
+    await data.updateTag(props.tag.id, value)
 }
 
 function confirm() {
@@ -60,10 +58,7 @@ function merge() {
 }
 
 async function updateTagColor(color: number) {
-    let tag = deepCopy(props.tag)
-    tag.color = color
-    let commit = { tags: [tag] }
-    await data.sendCommit(commit)
+    await data.updateTag(props.tag.id, undefined, color)
 }
 
 </script>

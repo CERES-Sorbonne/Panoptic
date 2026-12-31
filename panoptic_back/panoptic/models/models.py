@@ -1,70 +1,7 @@
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass, field
-from enum import Enum
-from typing import Any, List
-
 from pydantic import BaseModel, computed_field
-
-
-class PropertyType(Enum):
-    string = "text"
-    number = "number"
-    tag = "tag"
-    multi_tags = "multi_tags"
-    image_link = "image_link"
-    url = "url"
-    date = "date"
-    path = "path"
-    color = "color"
-    checkbox = "checkbox"
-
-    id = 'id'
-    sha1 = 'sha1'
-    ahash = 'ahash'
-    folder = 'folder'
-    width = 'width'
-    height = 'height'
-
-
-class PropertyMode(Enum):
-    id = 'id'
-    sha1 = 'sha1'
-    file = 'file'
-
-
-@dataclass(slots=True)
-class Property:
-    id: int
-    name: str
-    type: PropertyType
-    mode: PropertyMode
-    property_group_id: int | None = None
-
-
-@dataclass(slots=True)
-class Tag:
-    id: int
-    property_id: int
-    value: str
-    parents: list[int]
-    color: int
-
-    def __post_init__(self):
-        self.value = str(self.value)
-
-
-@dataclass(slots=True)
-class Instance:
-    id: int
-    folder_id: int
-    name: str
-    extension: str
-    sha1: str
-    url: str
-    height: int
-    width: int
 
 
 class TaskState(BaseModel):

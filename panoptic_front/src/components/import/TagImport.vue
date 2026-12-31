@@ -6,7 +6,7 @@ import { usePanopticStore } from '@/data/stores/panopticStore';
 import { ModalId, Property, PropertyType } from '@/data/models';
 import PropertyDropdown from '../properties/PropertyDropdown.vue';
 import CsvDropZone from './CsvDropZone.vue';
-import { apiUploadTagsCsv } from '@/data/api/projectApi';
+import { apiImportTags, apiUploadCsv } from '@/data/api/projectApi';
 
 const data = useDataStore()
 const panoptic = usePanopticStore()
@@ -46,7 +46,8 @@ async function triggerImport() {
     error.value = null
 
     try {
-        await apiUploadTagsCsv(selectedFile.value, selectedProperty.value.id)
+        const upload = await apiUploadCsv(selectedFile.value)
+        await apiImportTags(upload.uploadId, selectedProperty.value.id)
         panoptic.hideModal(ModalId.IMPORT)
     } catch (e) {
         console.error(e)

@@ -18,7 +18,7 @@ const pipPath = ref('')
 const pluginName = ref('')
 const isLoading = ref(false)
 
-const takenNames = computed(() => panoptic.plugins.map(p => p.id))
+const takenNames = computed(() => panoptic.plugins.map(p => p.name))
 const isNameValid = computed(() => {
     if (pluginName.value == '') return false
     if (takenNames.value.includes(pluginName.value)) return false
@@ -68,19 +68,10 @@ function onNameFocus() {
 async function load() {
     isLoading.value = true
     await nextTick()
-    const plugin: PluginAddPayload = { name: pluginName.value , source: "", type: PluginType.LOCAL}
-    if (mode.value == 'github'){
-        plugin.source = gitUrl.value
-        plugin.type = PluginType.GIT
-    }
-    if (mode.value == 'local'){
-        plugin.source = localPath.value
-        plugin.type = PluginType.LOCAL
-    }
-    if (mode.value == 'pip') {
-        plugin.source = pipPath.value
-        plugin.type = PluginType.PIP
-    }
+    const [kind, location] = mode.value == 'github' ? [PluginType.GIT, gitUrl.value]
+        : mode.value == 'pip' ? [PluginType.PIP, pipPath.value]
+        : [PluginType.LOCAL, localPath.value]
+    const plugin: PluginAddPayload = { name: pluginName.value, kind, location }
     await panoptic.addPlugin(plugin)
     isLoading.value = false
     emits('cancel')

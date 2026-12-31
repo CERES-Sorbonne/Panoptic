@@ -61,9 +61,8 @@ export function propertyDefault(type: PropertyType): any {
         case PropertyType.string:
         case PropertyType.image_link:
         case PropertyType.path:
-        case PropertyType._sha1:
+        case PropertyType._hash:
         case PropertyType.url:
-        case PropertyType._ahash:
             return ''
         case PropertyType.multi_tags:
         case PropertyType.tag:

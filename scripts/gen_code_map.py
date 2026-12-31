@@ -5,7 +5,7 @@
 
 Everything is read from the code:
 - tables: the real schemas, created in an in-memory SQLite database;
-- Python classes: the `ast` of the backend, panoptic_datadb and the plugin SDK;
+- Python classes: the `ast` of the backend and the plugin SDK;
 - frontend classes: the TypeScript parser of panoptic_front/node_modules.
 The page itself is `code_map.html`, next to this script.
 """
@@ -19,27 +19,24 @@ from datetime import date
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path[:0] = [str(ROOT / 'panoptic_back'), str(ROOT / 'panoptic_datadb')]
+sys.path[:0] = [str(ROOT / 'panoptic_back')]
 
-from panoptic.core.databases.entity_schema import EntitySchema  # noqa: E402
-from panoptic.core.databases.key_value_shema import KeyValueSchema  # noqa: E402
-from panoptic.core.databases.media import create as media  # noqa: E402
-from panoptic.core.databases.panoptic import create as panoptic  # noqa: E402
-from panoptic.core.databases.project import create as project  # noqa: E402
-from panoptic.core.databases.vectors import create as vectors  # noqa: E402
-from panoptic_datadb import schema as data, table_ids  # noqa: E402
+from panoptic.panoptic_databases.data import schema as data, table_ids  # noqa: E402
+from panoptic.panoptic_databases.media import schema as media  # noqa: E402
+from panoptic.panoptic_databases.panoptic import schema as panoptic  # noqa: E402
+from panoptic.panoptic_databases.project import schema as project  # noqa: E402
+from panoptic.panoptic_databases.vectors import schema as vectors  # noqa: E402
 
 # --- databases -----------------------------------------------------------------------------------
 
 DATABASES = [
-    ('data.db', data.LAYOUT_VERSION, 'User data and its history: files, instances, properties, tags, values',
-     data.DDL, 'panoptic_datadb/panoptic_datadb/schema.py'),
-    *((d.name, d.version, about, '\n'.join(d.tables.values()), f'panoptic_back/panoptic/core/databases/{p}/create.py')
-      for d, about, p in (
-        (media.datastore_desc, 'Thumbnails and atlases, by content id. An exportable file also holds export_contents and export_meta', 'media'),
-        (vectors.vectors_desc, 'Vectors, maps and trees, by content id. An exportable file also holds export_contents and export_meta', 'vectors'),
-        (project.project_db_desc, 'Project settings, tabs, scan history', 'project'),
-        (panoptic.panoptic_db_desc, 'Shared by all projects: users, projects, plugins', 'panoptic'))),
+    (f'{name}.db', schema.LAYOUT_VERSION, about, sql, f'panoptic_back/panoptic/panoptic_databases/{name}/schema.py')
+    for name, schema, sql, about in (
+        ('data', data, data.DDL, 'User data and its history: files, instances, properties, tags, values'),
+        ('media', media, ';'.join(media.TABLES.values()), 'Small and large images, by content id'),
+        ('vectors', vectors, ';'.join(vectors.TABLES.values()), 'Vectors, maps and trees, by content id'),
+        ('project', project, ';'.join(project.TABLES.values()), 'Project settings, tabs, sources and scans'),
+        ('panoptic', panoptic, ';'.join(panoptic.TABLES.values()), 'Shared by all projects: users, projects, plugins'))
 ]
 # What an id column points to, by name, when its comment does not say it. (None: the same file.)
 ID_COLUMNS = {
@@ -109,8 +106,7 @@ def read_databases():
 
 # --- Python classes ------------------------------------------------------------------------------
 
-PACKAGES = [('panoptic', 'panoptic_back/panoptic'), ('panoptic_datadb', 'panoptic_datadb/panoptic_datadb'),
-            ('panoptic_plugin', 'panoptic_plugin_sdk/panoptic_plugin')]
+PACKAGES = [('panoptic', 'panoptic_back/panoptic'), ('panoptic_plugin', 'panoptic_plugin_sdk/panoptic_plugin')]
 SKIP = {'tests', 'test', '__pycache__', 'html', 'node_modules'}
 SQL_READ = r'\b(?:FROM|JOIN)\s+(?:main\.)?(\w+)'
 SQL_WRITE = r'\b(?:INTO|UPDATE|DELETE FROM)\s+(?:main\.)?(\w+)'
@@ -247,21 +243,9 @@ def python_classes(dbs):
             edges[a, b] = kind
 
     def use(cls, table, how):
-        rank = {'names': 0, 'reads': 1, 'writes': 2, 'row': 3}
+        rank = {'names': 0, 'reads': 1, 'writes': 2}
         if rank[how] >= rank.get(uses.get((cls, table)), -1):
             uses[cls, table] = how
-
-    # `X_SCHEMA = EntitySchema(Model, 'table')`: the table's row class, and what X_SCHEMA stands for
-    constants = {}
-    for db, module in (('media.db', media), ('vectors.db', vectors), ('project.db', project),
-                       ('panoptic.db', panoptic)):
-        m = MODULES[module.__name__]
-        for name, value in vars(module).items():
-            if isinstance(value, (EntitySchema, KeyValueSchema)) and name in m.names:
-                model = getattr(value, 'model', None) or getattr(value, 'struct_cls', None)
-                constants[id(m.names[name][1])] = f'{db}/{value.table}'
-                cls = f'{model.__module__}.{model.__qualname__}'
-                use(cls, f'{db}/{value.table}', 'row')
 
     # `CONTENT_VALUES = 2` in table_ids: code that builds its SQL from table ids names them
     by_table_id = {}
@@ -273,18 +257,9 @@ def python_classes(dbs):
     def tables_of(mod, node, follow):
         found = dict(sql_tables(node, by_name))
         for (tmod, target), _ in references(mod, node):
-            if id(target) in constants:
-                found.setdefault(constants[id(target)], False)
-            elif follow and isinstance(target, (ast.FunctionDef, ast.Assign, ast.AnnAssign)):
+            if follow and isinstance(target, (ast.FunctionDef, ast.Assign, ast.AnnAssign)):
                 for t, w in tables_of(tmod, target, False).items():
                     found[t] = found.get(t, False) or w
-        # writes made through a schema constant: X.upsert(...), X.delete(...), X.set...(...)
-        for n in ast.walk(node):
-            if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and \
-                    re.match(r'upsert|insert|delete|set|ensure', n.func.attr):
-                hit = resolve_expr(mod, n.func.value)
-                if hit and hit[0] != 'mod' and id(hit[1]) in constants:
-                    found[constants[id(hit[1])]] = True
         return found
 
     for mod, m in MODULES.items():
@@ -397,10 +372,8 @@ def frontend_classes():
 # (title, row on the page, module prefixes). The first area with a matching prefix takes a module.
 AREAS = [
     ('Plugin SDK', 1, ['panoptic_plugin']),
-    ('Old-project migration', 1, ['panoptic.migration', 'panoptic.core.panoptic.legacy_migration',
-                                  'panoptic.core.databases.datadb.migrate']),
-    ('data.db engine', 0, ['panoptic_datadb', 'panoptic.core.databases.datadb']),
-    ('Database layer', 0, ['panoptic.core.databases']),
+    ('Old-project migration', 1, ['panoptic.migration', 'panoptic.core.panoptic.legacy_migration']),
+    ('Databases', 0, ['panoptic.panoptic_databases']),
     ('Web routes and API models', 0, ['panoptic.routes', 'panoptic.models', 'panoptic.core.server']),
     ('Tasks, actions, import, plugins', 0, ['panoptic.core.task', 'panoptic.core.actions', 'panoptic.core.importer',
                                    'panoptic.core.exporter', 'panoptic.core.file_source',
@@ -408,8 +381,8 @@ AREAS = [
     ('App and project', 0, ['panoptic']),
     ('Frontend', 1, ['']),
 ]
-ORDER = ['Web routes and API models', 'App and project', 'Tasks, actions, import, plugins', 'Database layer',
-         'data.db engine', 'Frontend', 'Plugin SDK', 'Old-project migration']
+ORDER = ['Web routes and API models', 'App and project', 'Tasks, actions, import, plugins', 'Databases',
+         'Frontend', 'Plugin SDK', 'Old-project migration']
 
 
 def main():

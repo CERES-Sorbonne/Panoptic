@@ -1,8 +1,0 @@
-{
-  "body": {
-    "message": "Atlas sheet 0/99 not found",
-    "name": "HTTPException"
-  },
-  "content_type": "application/json",
-  "status": 404
-}

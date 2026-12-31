@@ -127,7 +127,7 @@ export class ClusterManager implements GroupOpsHost {
             // is what gets clustered.
             const ids = this.host.result.col.instanceIds()
             const instanceIds = this.overlay.visibleSlots(target).map(slot => ids[slot])
-            // ids of the level of the collection: instance, file or subimage ids
+            // ids of the level of the collection: instance, file or subcontent ids
             const ctx: ActionContext = levelContext(this.host.result.col.rowKind, instanceIds)
             const { groups } = await useActionStore().executeAction(req.funcId, req.hook ?? 'group', ctx, req.inputs)
 

@@ -1,17 +1,7 @@
-"""ProjectConns: the one owner of a project's database connections.
+"""The connections of a project to its four databases: one per thread and per file, kept.
 
-A project creates one and goes through it for every file:
-- data.db: one kept connection per thread, shared by the readers and writers of that thread
-  (`data`, `data_reader`, `data_writer`, `reader`); read-only connections for the call only
-  (`data_readonly`); the `DataFollower`, on a connection of its own.
-- media.db: one kept read connection per thread (`media_read`); the project's `MediaDB` and
-  `VectorDB`, each on a connection of its own (`open_media`, `open_vectors`), closed with the
-  rest.
-- project.db and the media.db / vectors.db helpers of plugins: one connection per thread
-  (`ThreadDbs`).
-
-`close` closes everything, readers before writers so the last close can truncate the WAL.
-After it, each use opens a connection for the call only.
+A streamed answer, which can go on in another thread, uses `readonly_data`, a connection of its own.
+After `close`, each use opens a connection for the call only.
 """
 import logging
 import sqlite3
@@ -20,38 +10,29 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable, Iterator
 
-from panoptic.core.databases.datadb.api import Adapter, ApiWriter
-from panoptic_datadb.reader import Reader
-from panoptic_datadb.schema import open_data_db
-from panoptic.core.databases.media.create import MediaUpgrade, datastore_desc
-from panoptic.core.databases.media.media_db import MediaDB
-from panoptic.core.databases.project.project_db import ProjectDB, open_project_db
-from panoptic_datadb.sqlite_file import CREATE, NO_UPGRADE, close_conn, open_conn
-from panoptic.core.databases.thread_dbs import ThreadDbs
-from panoptic.core.databases.vectors.create import vectors_desc
-from panoptic.core.databases.vectors.vector_db import VectorDB
-from panoptic.core.project.data_follower import DataFollower, VectorsFollower
+from panoptic.core.project.followers import DataFollower, VectorsFollower
+from panoptic.panoptic_databases.data.schema import open_data_db
+from panoptic.panoptic_databases.media.schema import open_media_db
+from panoptic.panoptic_databases.project.schema import create_project_db, open_project_db
+from panoptic.panoptic_databases.sqlite import close_conn
+from panoptic.panoptic_databases.vectors.schema import open_vectors_db
 
 logger = logging.getLogger(__name__)
 
 
 class ThreadConns:
-    """One kept sqlite3 connection per thread, made by `make` on first use.
+    """One kept connection per thread, made by `make` on first use.
 
-    `use` yields this thread's connection, or a connection for the call only when the kept one
-    is inside a transaction (an outer use on the same thread holds it), when `start` was not
-    called yet, or after `close`. A use that leaves a transaction open has it rolled back."""
+    `use` gives this thread's connection, or one for the call only when the kept one is inside a
+    transaction (an outer use on the same thread holds it), or after `close`. A use that leaves a
+    transaction open has it rolled back."""
 
     def __init__(self, make: Callable[[], sqlite3.Connection]):
         self._make = make
         self._local = threading.local()
         self._all: list[sqlite3.Connection] = []
         self._lock = threading.Lock()
-        self._open = False
-
-    def start(self) -> None:
-        with self._lock:
-            self._open = True
+        self._open = True
 
     @contextmanager
     def use(self) -> Iterator[sqlite3.Connection]:
@@ -59,7 +40,7 @@ class ThreadConns:
         if conn is None and self._open:
             conn = self._make()
             with self._lock:
-                kept = self._open   # else closed while this one opened: used once
+                kept = self._open   # else closed while this one opened
                 if kept:
                     self._all.append(conn)
             if kept:
@@ -96,151 +77,76 @@ class ThreadConns:
         conn.close()
 
     def close(self) -> None:
+        """Close every connection; the last one empties the WAL."""
         with self._lock:
             self._open = False
             conns, self._all = self._all, []
-        for conn in conns:
+        for i, conn in enumerate(conns, start=1):
             try:
-                conn.close()
-            except Exception:
-                pass
+                close_conn(conn, checkpoint=i == len(conns))
+            except sqlite3.Error:
+                logger.exception('could not close %r', conn)
         self._local = threading.local()
 
 
+def create_databases(folder: Path, name: str) -> None:
+    """Make the four files of a new project. `project.db` comes last: a folder has a project when it has one."""
+    folder.mkdir(parents=True, exist_ok=True)
+    for make in (open_data_db, open_media_db, open_vectors_db):
+        close_conn(make(folder / _FILES[make]))
+    close_conn(create_project_db(folder / 'project.db', name))
+
+
+_FILES = {open_data_db: 'data.db', open_media_db: 'media.db', open_vectors_db: 'vectors.db'}
+
+
 class ProjectConns:
-    """The connections of the project in `folder` (see the module doc)."""
+    """`with conns.data() as conn`, and the same for `media`, `vectors` and `project`."""
 
     def __init__(self, folder: Path):
-        folder = Path(folder)
-        self.data_db_path = folder / 'data.db'
-        self.media_db_path = folder / 'media.db'
-        self.vector_db_path = folder / 'vectors.db'
-        self.project_db_path = folder / 'project.db'
-        self._data = ThreadConns(self._open_data)
-        self._media_read = ThreadConns(self._open_media_read)
-        self.project = ThreadDbs(lambda: open_project_db(self.project_db_path), ProjectDB)
-        self.plugin_media = ThreadDbs(
-            lambda: open_conn(datastore_desc.file, self.media_db_path, CREATE), MediaDB)
-        self.plugin_vectors = ThreadDbs(
-            lambda: open_conn(vectors_desc.file, self.vector_db_path, CREATE), VectorDB)
-        # the connections of the project's MediaDB and VectorDB, closed after their readers
-        self._owned: list[sqlite3.Connection] = []
-        # announces every data.db change (this process or another)
-        self.follower = DataFollower(self.data_db_path)
-        # announces every vectors.db change of vector types or vectors (any process)
-        self.vectors_follower = VectorsFollower(self.vector_db_path)
+        self.folder = folder = Path(folder)
+        # data.db and project.db are never made here: without them, there is no project. The images and
+        # vectors can be computed again.
+        self._data = ThreadConns(lambda: open_data_db(folder / 'data.db', create=False))
+        self._media = ThreadConns(lambda: open_media_db(folder / 'media.db'))
+        self._vectors = ThreadConns(lambda: open_vectors_db(folder / 'vectors.db'))
+        self._project = ThreadConns(lambda: open_project_db(folder / 'project.db'))
+        self.data, self.media = self._data.use, self._media.use
+        self.vectors, self.project = self._vectors.use, self._project.use
+        self.data_follower = DataFollower(folder / 'data.db')
+        self.vectors_follower = VectorsFollower(folder / 'vectors.db')
 
-    # ------------------------------------------------------------------
-    # Lifecycle
-    # ------------------------------------------------------------------
-
-    def start_data(self) -> None:
-        """data.db is open and current (opened and upgraded by the project): keep connections
-        and start following it."""
-        self._data.start()
-        self.follower.start()
-
-    def start_media(self) -> None:
-        """media.db is open and current: keep read connections to it."""
-        self._media_read.start()
-
-    def open_vectors(self) -> VectorDB:
-        """The project's vectors.db (made when missing), on a connection closed with the rest."""
-        conn = open_conn(vectors_desc.file, self.vector_db_path, CREATE)
-        self._owned.append(conn)
-        if self.vectors_follower._thread is None:
-            self.vectors_follower.start()
-        return VectorDB(conn)
-
-    def open_media(self, upgrade: MediaUpgrade | None = None) -> MediaDB:
-        """The project's media.db (made when missing; an old file is upgraded with `upgrade`), on
-        a connection closed with the rest."""
-        conn = open_conn(datastore_desc.file, self.media_db_path, CREATE, owner=upgrade)
-        self._owned.append(conn)
-        return MediaDB(conn)
-
-    def close(self) -> None:
-        self.follower.stop()
-        self.vectors_follower.stop()
-        self.plugin_media.close()
-        self.plugin_vectors.close()
-        self._media_read.close()
-        owned, self._owned = self._owned, []
-        for conn in owned:
-            close_conn(conn)
-        self._data.close()
-        self.project.close()
-
-    def release_thread(self) -> None:
-        """Close the connections kept for this thread. A thread that ends while the project
-        stays open calls it (a job's thread): they would stay open until `close`."""
-        for kept in (self.plugin_media, self.plugin_vectors, self._media_read, self._data,
-                     self.project):
-            try:
-                kept.release_thread()
-            except sqlite3.Error:
-                logger.exception('could not close a connection of an ending thread')
-
-    def checkpoint_data(self) -> None:
-        """Move the WAL of data.db into the file and truncate it."""
-        with self.data() as conn:
-            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-
-    # ------------------------------------------------------------------
-    # data.db
-    # ------------------------------------------------------------------
-
-    def _open_data(self) -> sqlite3.Connection:
-        return open_data_db(self.data_db_path, create=False, upgrade=False, check_same_thread=False)
-
-    def data(self):
-        """`with conns.data() as conn`: this thread's data.db connection, left with no open
-        transaction (writes use `write_transaction`, snapshot reads `read_transaction`)."""
-        return self._data.use()
+    def start(self) -> None:
+        """Open each file once, so that a damaged or foreign one is refused now, then follow the changes."""
+        for use in (self.project, self.data, self.media, self.vectors):
+            with use():
+                pass
+        self.data_follower.start()
+        self.vectors_follower.start()
 
     @contextmanager
-    def data_write(self) -> Iterator[sqlite3.Connection]:
-        """`data` for a write: the follower checks data.db once the write is over."""
-        try:
-            with self._data.use() as conn:
-                yield conn
-        finally:
-            self.follower.check()   # the one trigger of every in-process write
-
-    @contextmanager
-    def data_readonly(self) -> Iterator[sqlite3.Connection]:
-        """A read-only data.db connection for the call only, usable from any thread."""
-        conn = open_data_db(self.data_db_path, create=False, readonly=True, check_same_thread=False)
+    def readonly_data(self) -> Iterator[sqlite3.Connection]:
+        conn = open_data_db(self.folder / 'data.db', create=False, readonly=True)
         try:
             yield conn
         finally:
             conn.close()
 
-    @contextmanager
-    def data_reader(self, show_hidden: bool = False) -> Iterator[Adapter]:
-        """The read API of data.db (the adapter's API shapes)."""
+    def release_thread(self) -> None:
+        """Close the connections of this thread. A thread that ends while the project stays open calls it."""
+        for kept in (self._data, self._media, self._vectors, self._project):
+            try:
+                kept.release_thread()
+            except sqlite3.Error:
+                logger.exception('could not close a connection of an ending thread')
+
+    def checkpoint(self) -> None:
+        """Move the WAL of data.db into the file."""
         with self.data() as conn:
-            yield Adapter(conn, show_hidden=show_hidden)
+            conn.execute('PRAGMA wal_checkpoint(TRUNCATE)')
 
-    @contextmanager
-    def data_writer(self, show_hidden: bool = False) -> Iterator[ApiWriter]:
-        """The write API of data.db (the writer behind the API payloads)."""
-        with self.data_write() as conn:
-            yield ApiWriter(conn, show_hidden=show_hidden)
-
-    @contextmanager
-    def reader(self) -> Iterator[Reader]:
-        with self.data() as conn:
-            yield Reader(conn)
-
-    # ------------------------------------------------------------------
-    # media.db
-    # ------------------------------------------------------------------
-
-    def _open_media_read(self) -> sqlite3.Connection:
-        # The file is current (`start_media`): this connection writes nothing at open
-        return open_conn(datastore_desc.file, self.media_db_path, NO_UPGRADE)
-
-    def media_read(self):
-        """`with conns.media_read() as conn`: this thread's read connection to media.db."""
-        return self._media_read.use()
+    def close(self) -> None:
+        self.data_follower.stop()
+        self.vectors_follower.stop()
+        for kept in (self._media, self._vectors, self._data, self._project):
+            kept.close()

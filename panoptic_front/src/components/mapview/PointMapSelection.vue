@@ -18,12 +18,10 @@ const mapOptions = ref<SelectOption[]>([])
 const localMap = ref()
 
 
-
-
 async function updateMaps() {
     mapOptions.value = objValues(media.maps).map(m => ({
         value: m.id,
-        label: m.id + ': ' + m.source + '.' + m.name,
+        label: m.id + ': ' + m.name,
         icon: 'geo'
     }))
 
@@ -34,7 +32,6 @@ async function updateMaps() {
     }
 
     if (!nextValue && mapOptions.value.length) {
-        console.log('Defaulting to first available map', { old: props.modelValue, new: mapOptions.value[0].value })
         nextValue = mapOptions.value[0].value as number
     }
 
@@ -44,7 +41,6 @@ async function updateMaps() {
     }
 }
 
-// updateModes()
 watch(() => props.modelValue, (val) => localMap.value = val)
 watch(() => media.maps, () => updateMaps())
 watch(localMap, (val) => emits('update:modelValue', val))
@@ -62,7 +58,6 @@ keyState.ctrlF.on(() => inputElem.value?.focus())
     <div class="cont3">
         <SelectDropdown :options="mapOptions" v-model="localMap" :placeholder="$t('map.select_map')" :no-border="true" :teleport="true"/>
     </div>
-    <!-- <div class="nofound">No Point Maps found</div> -->
 </template>
 
 <style scoped>

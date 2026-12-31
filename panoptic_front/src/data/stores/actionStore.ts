@@ -9,7 +9,7 @@ import { fileToBase64, sourceFromFunction } from "@/utils/utils";
 import { convertClusterGroupResult } from "@/core/group/convertGroupResult";
 // Type-only: ClusterManager imports this store, so a value import would close an import cycle.
 import type { ClusterParam, Group } from "@/core/GroupManager";
-import { apiGetActions, apiGetAllUIData, apiSetUIDataBulk } from "../api/projectApi";
+import { apiGetActions, apiGetUIData, apiSetUIData, resultGroups } from "../api/projectApi";
 
 export const useActionStore = defineStore('actionStore', () => {
     const project = useProjectStore()
@@ -55,7 +55,7 @@ export const useActionStore = defineStore('actionStore', () => {
             }
         }
 
-        const allUIData = await apiGetAllUIData()
+        const allUIData = await apiGetUIData()
         _applyDefaultActions(allUIData)
         _applyDefaultParams(allUIData)
     }
@@ -86,7 +86,7 @@ export const useActionStore = defineStore('actionStore', () => {
             }
         }
         if (Object.keys(bulk).length) {
-            await apiSetUIDataBulk(bulk)
+            await apiSetUIData(bulk)
         }
     }
 
@@ -110,7 +110,7 @@ export const useActionStore = defineStore('actionStore', () => {
             }
         }
         if (Object.keys(bulk).length) {
-            await apiSetUIDataBulk(bulk)
+            await apiSetUIData(bulk)
         }
     }
 
@@ -138,16 +138,13 @@ export const useActionStore = defineStore('actionStore', () => {
             // Verify value is valid
             if (baseValue != undefined) {
                 if (param.type == 'vector_type') {
-                    const type_id = baseValue.id
-                    if (media.vectorTypes.findIndex(v => v.id == type_id) < 0) {
+                    if (!media.vectorTypes.some(v => v.id == baseValue)) {
                         baseValue = undefined
                     }
                 }
                 if (param.type == 'own_vector_type') {
-                    const type_id = baseValue.id
                     const source = sourceFromFunction(funcName)
-                    const index = media.vectorTypes.findIndex(v => v.id == type_id)
-                    if (index < 0 || media.vectorTypes[index].source != source) {
+                    if (!media.vectorTypes.some(v => v.id == baseValue && v.source == source)) {
                         baseValue = undefined
                     }
                 }
@@ -162,15 +159,12 @@ export const useActionStore = defineStore('actionStore', () => {
             if (baseValue == undefined) {
                 if (param.type == 'vector_type') {
                     if (media.vectorTypes.length) {
-                        baseValue = media.vectorTypes[0]
+                        baseValue = media.vectorTypes[0].id
                     }
                 }
                 if (param.type == 'own_vector_type') {
                     const source = sourceFromFunction(funcName)
-                    let first = media.vectorTypes.find(v => v.source == source)
-                    if (first) {
-                        baseValue = first
-                    }
+                    baseValue = media.vectorTypes.find(v => v.source == source)?.id
                 }
                 if (param.type == 'property') {
                     if (data.propertyList.length) {
@@ -185,7 +179,7 @@ export const useActionStore = defineStore('actionStore', () => {
         return ctx
     }
 
-    async function executeAction(funcId: string, hook: string, ctx: ActionContext, inputs: ParamDescription[]): Promise<{ result: ActionResult; groups?: Group[] }> {
+    async function executeAction(funcId: string, hook: string, ctx: ActionContext, inputs: ParamDescription[]): Promise<{ result?: ActionResult; groups?: Group[] }> {
         const data = useDataStore()
         const localInputs = JSON.parse(JSON.stringify(inputs))
         const uiInputs: Record<string, any> = {}
@@ -211,8 +205,9 @@ export const useActionStore = defineStore('actionStore', () => {
         const res = await project.call(req)
 
         let groups: Group[] | undefined
-        if (res.groups) {
-            groups = convertClusterGroupResult(res.groups, ctx, { function: funcId, inputs: clusterInputs })
+        const found = resultGroups(res)
+        if (found.length) {
+            groups = convertClusterGroupResult(found, ctx, { function: funcId, inputs: clusterInputs })
         }
 
         for (let i in localInputs) {
@@ -235,8 +230,7 @@ export const useActionStore = defineStore('actionStore', () => {
             let vec_param = fnc.params.find(p => p.type == 'own_vector_type')
 
             if (vec_param) {
-                ctx.uiInputs[vec_param.name] = vecType
-                // console.log(ctx)
+                ctx.uiInputs[vec_param.name] = vecType.id
             }
             const req2: ExecuteActionPayload = { function: fnc.id, context: ctx }
             return await project.call(req2)

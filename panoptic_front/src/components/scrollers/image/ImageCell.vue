@@ -28,7 +28,7 @@ const props = defineProps<{
     selectedPreview?: boolean
     // Optional score badge (similarity results and other scored lists).
     score?: number
-    // How many instances this cell stands for when the list is deduplicated (sha1 piles).
+    // How many instances this cell stands for when the list is deduplicated (image piles).
     // 1 or undefined = a plain single instance, no badge.
     count?: number
     // Flat index of this instance in the scroller's list — used for input focus ordering

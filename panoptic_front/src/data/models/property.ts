@@ -6,32 +6,38 @@ export interface Property {
     name: string
     type: PropertyType
     mode: PropertyMode
+    // Set on the fields (below) and on the built-in properties of the project (width, height...).
     systemKey?: string
-    access?: PropertyAccess
+    // Who writes it when users cannot: 'system' or a plugin. Null for a property of the users.
+    writer?: string | null
     propertyGroupId?: number
+    tagListId?: number | null
     tags?: TagIndex
 }
 
-export type PropertyAccess = 'read' | 'write'
-
-// Single edit gate: panoptic computes it (systemKey), or its owner — a plugin, an
-// import — declared it non-editable. The backend refuses writes to these with a 403.
+// Single edit gate: a field, or a property with a writer. The backend refuses writes to these.
 export function isReadonly(property: Property): boolean {
-    return Boolean(property.systemKey) || property.access === 'read'
+    return Boolean(property.systemKey) || Boolean(property.writer)
 }
 
-// Properties the front makes up: listed with the others, but they have no row in the
-// project and their values are computed here, so their ids are never sent to the backend.
-// file_count: how many images an instance has (instance rows only).
-export const FILE_COUNT_PROP_ID = -20
-export const FILE_COUNT_KEY = 'file_count'
-
-export function isLocalProperty(propertyId: number): boolean {
-    return propertyId === FILE_COUNT_PROP_ID
+/**
+ * The fields of a row, shown and used like properties: what the project stores about the rows
+ * themselves (their id, the hash of an image, where its first file is). They are made here and
+ * have no property in the project, so their negative ids are never sent to the backend.
+ */
+export enum FieldId {
+    id = -1,
+    hash = -2,
+    folder = -4,
+    name = -5,
+    path = -6,
+    createdAt = -7,
+    // how many images an instance has (instance rows only)
+    imageCount = -20,
 }
 
-export interface PropertyDescription extends Property {
-    col: number
+export function isField(propertyId: number): boolean {
+    return propertyId in FieldId
 }
 
 export type PropertyIndex = { [propertyId: number]: Property }
@@ -51,19 +57,28 @@ export enum PropertyType {
     checkbox = "checkbox",
     path = "path",
     image_link = "image_link",
-    _ahash = "ahash",
-    _sha1 = "sha1",
+    // types of fields only
+    _hash = "hash",
     _folders = "folder",
     _id = "id",
-    _width = "width",
-    _height = "height"
 }
 
+// What holds the values: the instances, or the contents (the images) and subcontents.
 export enum PropertyMode {
-    sha1 = 'sha1',
-    id = 'id',
-    file = 'file'
+    content = 'content',
+    instance = 'instance'
 }
+
+/** The fields, as properties. */
+export const FIELDS: readonly Property[] = [
+    { id: FieldId.id, name: 'id', type: PropertyType._id, mode: PropertyMode.content, systemKey: 'id' },
+    { id: FieldId.hash, name: 'hash', type: PropertyType._hash, mode: PropertyMode.content, systemKey: 'hash' },
+    { id: FieldId.name, name: 'name', type: PropertyType.string, mode: PropertyMode.content, systemKey: 'name' },
+    { id: FieldId.folder, name: 'folder', type: PropertyType._folders, mode: PropertyMode.content, systemKey: 'folder' },
+    { id: FieldId.path, name: 'path', type: PropertyType.path, mode: PropertyMode.content, systemKey: 'path' },
+    { id: FieldId.createdAt, name: 'created_at', type: PropertyType.date, mode: PropertyMode.content, systemKey: 'created_at' },
+    { id: FieldId.imageCount, name: 'image_count', type: PropertyType.number, mode: PropertyMode.instance, systemKey: 'image_count' },
+]
 
 export interface PropertyValue {
     propertyId: number
@@ -74,53 +89,11 @@ export interface PropertyValue {
     unit?: DateUnit
 }
 
-export interface InstancePropertyValue {
-    propertyId: number
-    instanceId: number
-    value: any
-}
-
-export interface ImagePropertyValue {
-    propertyId: number
-    contentId: number
-    value: any
-}
-
-export interface FilePropertyValue {
-    propertyId: number
-    fileId: number
-    value: any
-}
-
-export interface ImageValuesArray {
-    propertyId: number
-    contentIds: number[]
-    values: any[]
-}
-
-export interface InstanceValuesArray {
+/** Cells of one property. `ids` are instances or contents, as the mode of the property says. */
+export interface PropertyValues {
     propertyId: number
     ids: number[]
     values: any[]
-}
-
-export interface PropertyRef extends PropertyValue {
-    type: PropertyType
-    imageId: number
-    mode: PropertyMode
-}
-
-export interface PropertyValueUpdate extends PropertyValue {
-    updatedIds: number[]
-}
-
-export enum PropertyID {
-    id = -1,
-    sha1 = -2,
-    ahash = -3,
-    folders = -4,
-    width = - 5,
-    height = - 6
 }
 
 export interface PropertyOption {

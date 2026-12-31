@@ -1,8 +1,0 @@
-{
-  "body": {
-    "message": "Refused: property 1001 has mode 'instance': no 'file' cells",
-    "name": "HTTPException"
-  },
-  "content_type": "application/json",
-  "status": 400
-}

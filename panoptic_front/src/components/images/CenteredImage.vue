@@ -7,8 +7,6 @@ const loadedUrlCache = new Set<string>()
 
 <script setup lang="ts">
 import { useRowEntryStore } from '@/data/composables/useRows'
-import { SERVER_PREFIX } from '@/data/api/panopticApi'
-import { usePanopticStore } from '@/data/stores/panopticStore'
 import { useDataStore } from '@/data/stores/dataStore'
 import { computed, ref, watch, onUnmounted } from 'vue'
 
@@ -22,12 +20,11 @@ const props = defineProps<{
     // Fill the whole box instead of fitting inside it: the image is scaled up until it covers
     // width AND height, and the overflow is cropped (centred, so it crops evenly on both sides).
     cover?:      boolean
-    // Another image of the instance (one of its files, by content id) instead of its cover. Its
+    // Another image of the instance (by content id) instead of its cover. Its
     // size is read from the loaded image.
     contentId?:  number
 }>()
 
-const panoptic   = usePanopticStore()
 const data       = useDataStore()
 const instanceStore = useRowEntryStore()
 const loadedUrl  = ref<string | null>(null)
@@ -38,34 +35,18 @@ const entryContent = computed(() => instanceStore.instanceData[props.instanceId]
 const contentId = computed(() => props.contentId ?? entryContent.value)
 // The entry's size is its cover's: another image of the instance has its own.
 const ownImage = computed(() => props.contentId === undefined || props.contentId === entryContent.value)
-const imageWidth  = computed(() => ownImage.value
-    ? instanceStore.instanceData[props.instanceId]?.width as number | undefined
-    : natural.value?.w)
-const imageHeight = computed(() => ownImage.value
-    ? instanceStore.instanceData[props.instanceId]?.height as number | undefined
-    : natural.value?.h)
-// Subimage rows: the rectangle of the file image shown, fractions of its EXIF-rotated frame
-// (the frame the thumbnails are stored in).
-const crop = computed(() => instanceStore.instanceData[props.instanceId]?.crop)
-// Pixel size of the loaded image, for the crop's aspect ratio (a subimage entry has no size).
+const entry = computed(() => ownImage.value ? instanceStore.instanceData[props.instanceId] : undefined)
+// Pixel size of the loaded image, for the ratio of an image whose entry has no size.
 const natural = ref<{ w: number, h: number } | null>(null)
+const imageWidth  = computed(() => entry.value?.width as number || natural.value?.w)
+const imageHeight = computed(() => entry.value?.height as number || natural.value?.h)
 
-// Size asked from the server, rounded up to a power of two. The server only stores a few
-// sizes (128/256/1024...), so this picks the same one, and gives an image the same URL in
-// cells a pixel apart (browser cache hits).
-const requestSize = computed(() => {
-    const c = crop.value
-    // A crop shows a part of the image: ask the whole image at the size that part needs, so a
-    // small crop gets a large thumbnail or the original (by_size serves it past the largest).
-    const px = c
-        ? Math.min(4096, Math.max((props.width || 0) / Math.max(c.x1 - c.x0, 1e-3), (props.height || 0) / Math.max(c.y1 - c.y0, 1e-3), 128))
-        : Math.max(props.width || 0, props.height || 0, 128)
-    return 2 ** Math.ceil(Math.log2(px))
-})
+// Size asked from the server, rounded up to a power of two: an image keeps the same URL in cells
+// a pixel apart (browser cache hits).
+const requestSize = computed(() => 2 ** Math.ceil(Math.log2(Math.max(props.width || 0, props.height || 0, 128))))
 
-function buildUrl(s: number, size: number): string {
-    const projectId = panoptic.connectionState?.connectedProject
-    return `${SERVER_PREFIX}/projects/${projectId}/image/by_size/${s}?size=${size}`
+function buildUrl(contentId: number, size: number): string {
+    return `${data.baseImgUrl}${contentId}?size=${size}`
 }
 
 // The image shown (or loading) and the size it was asked at.
@@ -116,23 +97,6 @@ onUnmounted(() => {
     activeUrl.value = ''
 })
 
-// The crop box (fit in the cell) and the whole image drawn behind it, shifted so only the
-// rectangle shows.
-const cropStyle = computed(() => {
-    const c = crop.value
-    if (!c) return null
-    const cw = Math.max(c.x1 - c.x0, 1e-3), ch = Math.max(c.y1 - c.y0, 1e-3)
-    const n = natural.value
-    const ratio = n ? (n.w * cw) / (n.h * ch) : cw / ch
-    const divRatio = props.width / props.height
-    const box = divRatio > ratio ? { w: props.height * ratio, h: props.height } : { w: props.width, h: props.width / ratio }
-    const imgW = box.w / cw, imgH = box.h / ch
-    return {
-        box: { width: box.w + 'px', height: box.h + 'px', visibility: (n ? 'visible' : 'hidden') as 'visible' | 'hidden' },
-        img: { width: imgW + 'px', height: imgH + 'px', left: -c.x0 * imgW + 'px', top: -c.y0 * imgH + 'px' },
-    }
-})
-
 const imageSize = computed(() => {
     if (!imageWidth.value || !imageHeight.value) return { w: 0, h: 0 }
     const imgRatio = imageWidth.value / imageHeight.value
@@ -174,12 +138,7 @@ function swapWhenDecoded(url: string) {
 <template>
     <div class="center-container" :class="{ 'cover-crop': props.cover }"
         :style="{ width: props.width + 'px', height: props.height + 'px', cursor: props.noClick ? 'inherit' : 'pointer' }">
-        <div v-if="cropStyle" class="crop-box"
-            :style="{ ...cropStyle.box, border: props.border > 0 ? (props.border + 'px solid var(--border-color)') : 'none' }">
-            <img v-if="loadedImageUrl" :src="loadedImageUrl" class="crop-img" :style="cropStyle.img"
-                decoding="async" @load="onVisibleLoad">
-        </div>
-        <div v-else class="center-content">
+        <div class="center-content">
             <img v-if="loadedImageUrl" :src="loadedImageUrl"
                 :style="{ width: imageSize.w + 'px', height: imageSize.h + 'px', border: props.border > 0 ? (props.border + 'px solid var(--border-color)') : 'none', borderRadius: props.border > 0 ? '3px' : '' }"
                 decoding="async" @load="onVisibleLoad">

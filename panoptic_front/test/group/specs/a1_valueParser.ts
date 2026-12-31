@@ -17,8 +17,6 @@ const NUMERIC: [string, PropertyType][] = [
     ['number', PropertyType.number],
     ['color', PropertyType.color],
     ['_id', PropertyType._id],
-    ['_height', PropertyType._height],
-    ['_width', PropertyType._width],
 ]
 
 for (const [name, type] of NUMERIC) {

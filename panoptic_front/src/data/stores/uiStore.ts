@@ -1,6 +1,6 @@
 /**
  * UI Store - Manages all UI state (panels, resizes, layout)
- * Persists UI preferences to backend using project store's apiSetUIData
+ * Persists UI preferences to backend (`layout`)
  */
 
 import { defineStore } from 'pinia'
@@ -8,8 +8,6 @@ import { reactive, watch, ref } from 'vue'
 import { apiGetUIData, apiSetUIData } from '../api/projectApi'
 import { UIDataKeys } from '../models'
 import { deepCopy } from '@/utils/utils'
-
-console.log('[uiStore] Module loaded')
 
 export type BottomPanel = 'properties' | null
 
@@ -79,32 +77,18 @@ export const useUiStore = defineStore('uiStore', () => {
         if (!loaded.value) return
 
         try {
-            console.log('[uiStore] Saving layout state:', layoutState)
-            const uiState = (await apiGetUIData(UIDataKeys.STATE)) || {}
-            uiState.layout = layoutState
-            const result = await apiSetUIData(UIDataKeys.STATE, uiState)
-            console.log('[uiStore] Saved successfully:', result)
+            await apiSetUIData({ [UIDataKeys.LAYOUT]: layoutState })
         } catch (e) {
-            console.error('[uiStore] Failed to save UI layout state:', e)
+            console.error('[uiStore] layout not saved', e)
         }
     }, { deep: true })
 
     async function init() {
         try {
-            console.log('[uiStore] Loading UI layout state from backend...')
-            const uiState = await apiGetUIData(UIDataKeys.STATE)
-            console.log('[uiStore] Loaded uiState:', uiState)
-
-            if (uiState?.layout) {
-                const layout = uiState.layout
-                console.log('[uiStore] Applying layout:', layout)
+            const layout = (await apiGetUIData())[UIDataKeys.LAYOUT]
+            if (layout) {
                 if (layout.panelStates) {
                     Object.assign(panelStates, layout.panelStates)
-                    // 'import'/'export' used to be bottom panels, they are modals now:
-                    // a stale saved value would open the sidebar on nothing.
-                    if (panelStates.activeBottomPanel !== 'properties') {
-                        panelStates.activeBottomPanel = null
-                    }
                 }
                 if (layout.resizeStates) {
                     Object.assign(resizeStates, layout.resizeStates)
@@ -112,15 +96,11 @@ export const useUiStore = defineStore('uiStore', () => {
                 if (layout.scrollStates) {
                     Object.assign(scrollStates, layout.scrollStates)
                 }
-                console.log('[uiStore] Layout state loaded successfully')
-            } else {
-                console.log('[uiStore] No layout state found in backend, using defaults')
             }
         } catch (e) {
-            console.error('[uiStore] Failed to load UI layout state from backend:', e)
+            console.error('[uiStore] layout not read', e)
         } finally {
             loaded.value = true
-            console.log('[uiStore] Init complete, ready to render')
         }
     }
 

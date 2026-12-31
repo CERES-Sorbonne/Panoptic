@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ParamDescription, PluginDescription } from '@/data/models';
+import { ParamDescription, PluginDescription, isJobActive } from '@/data/models';
 import { computed, ref, watch } from 'vue';
 import ParamInput from '@/components/inputs/ParamInput.vue';
 import SectionDivider from '../utils/SectionDivider.vue';
@@ -48,10 +48,10 @@ async function applyLocalParams() {
     }
 }
 
-// Starting a plugin queues a LoadPluginTask. Its state arrives through `tasks`,
-// and `plugins_info` follows once it is loaded (or failed to load).
+// Starting a plugin queues a LoadPluginTask. Its state arrives through the jobs,
+// and the plugins are read again once it is loaded (or failed to load).
 const busy = ref(false)
-const loading = computed(() => (project.state.tasks ?? []).some(t => t.key === 'LoadPluginTask' && !t.finished))
+const loading = computed(() => project.jobs.some(j => j.key === 'LoadPluginTask' && isJobActive(j)))
 
 async function toggleRunning() {
     busy.value = true

@@ -1,0 +1,1924 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Panoptic · How data.db works</title>
+<style>
+  :root {
+    --paper: #f5f1e8;
+    --paper-deep: #ece6d8;
+    --card: #fffdf8;
+    --ink: #1d2420;
+    --muted: #5f6a62;
+    --faint: #8a928b;
+    --line: #ddd5c5;
+    --line-soft: #eae4d8;
+    --accent: #0e6f66;
+    --accent-soft: #e3f1ee;
+    --accent-line: #a8cfc8;
+    --amber: #a9541a;
+    --amber-soft: #fbeee1;
+    --danger: #a33a2c;
+    --code-bg: #f1ede3;
+    --shadow: 0 18px 50px rgba(40, 34, 20, 0.16);
+    --radius: 12px;
+    --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+    --sans: "Avenir Next", "Segoe UI", system-ui, -apple-system, sans-serif;
+    --serif: Georgia, "Iowan Old Style", "Times New Roman", serif;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; scroll-padding-top: 28px; }
+  body {
+    margin: 0;
+    background:
+      radial-gradient(1100px 520px at 85% -8%, #fdf8e9 0%, rgba(253, 248, 233, 0) 62%),
+      radial-gradient(900px 500px at -10% 8%, #e9f3f0 0%, rgba(233, 243, 240, 0) 55%),
+      var(--paper);
+    color: var(--ink);
+    font-family: var(--sans);
+    font-size: 16px;
+    line-height: 1.62;
+    -webkit-font-smoothing: antialiased;
+  }
+  body.inspector-open { overflow: hidden; }
+  h1, h2, h3, h4 { margin: 0; line-height: 1.18; }
+  p { margin: 0; }
+  a { color: var(--accent); }
+  code, .mono { font-family: var(--mono); font-size: 0.88em; }
+  code { background: var(--code-bg); border: 1px solid var(--line-soft); border-radius: 5px; padding: 1px 5px; color: #22302a; }
+  button { font: inherit; }
+
+  /* ---------- top bar ---------- */
+  .topbar {
+    display: flex; align-items: center; justify-content: space-between; gap: 16px;
+    max-width: 1420px; margin: 0 auto; padding: 22px 32px 0;
+  }
+  .brand { display: flex; align-items: center; gap: 11px; font-weight: 650; letter-spacing: 0.01em; }
+  .brand-mark {
+    width: 30px; height: 30px; border-radius: 8px; display: grid; place-items: center;
+    background: var(--ink); color: #fdf9ef; font-family: var(--serif); font-size: 19px; line-height: 1;
+  }
+  .topbar-note { font-size: 12.5px; color: var(--muted); letter-spacing: 0.04em; text-transform: uppercase; }
+
+  /* ---------- hero ---------- */
+  .hero {
+    max-width: 1420px; margin: 0 auto; padding: 48px 32px 34px;
+    display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(300px, 0.65fr); gap: 44px; align-items: end;
+  }
+  .eyebrow {
+    display: inline-flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 700;
+    text-transform: uppercase; letter-spacing: 0.16em; color: var(--accent); margin-bottom: 18px;
+  }
+  .eyebrow::before { content: ""; width: 26px; height: 2px; background: var(--accent); display: block; }
+  .hero h1 {
+    font-family: var(--serif); font-weight: 500; font-size: clamp(40px, 5.1vw, 68px);
+    letter-spacing: -0.02em; line-height: 1.02; max-width: 14ch;
+  }
+  .hero h1 em { font-style: italic; color: var(--accent); }
+  .hero-lede { font-size: 18px; color: #3a453e; max-width: 62ch; margin-top: 22px; }
+  .hero-stats { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .stat {
+    background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
+    padding: 15px 16px;
+  }
+  .stat b { display: block; font-family: var(--serif); font-size: 27px; font-weight: 500; line-height: 1.05; }
+  .stat span { display: block; margin-top: 5px; font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.08em; }
+
+  /* ---------- layout ---------- */
+  .layout {
+    max-width: 1420px; margin: 0 auto; padding: 12px 32px 110px;
+    display: grid; grid-template-columns: 216px minmax(0, 1fr); gap: 48px;
+  }
+  .toc { position: sticky; top: 26px; align-self: start; padding-top: 8px; }
+  .toc-label { font-size: 11px; letter-spacing: 0.16em; text-transform: uppercase; color: var(--faint); margin-bottom: 12px; font-weight: 700; }
+  .toc a {
+    display: block; text-decoration: none; color: var(--muted); font-size: 13.5px;
+    padding: 6px 0 6px 13px; border-left: 2px solid var(--line); line-height: 1.35;
+  }
+  .toc a:hover { color: var(--ink); border-left-color: var(--accent); }
+  .toc .toc-sub { font-size: 12.5px; padding-left: 25px; }
+  .toc-foot { margin-top: 22px; padding-top: 16px; border-top: 1px solid var(--line); font-size: 12px; color: var(--faint); }
+
+  main { min-width: 0; }
+  section { margin-bottom: 56px; }
+  .section-head { display: flex; align-items: baseline; gap: 14px; margin-bottom: 18px; }
+  .section-num {
+    font-family: var(--mono); font-size: 12px; font-weight: 600; color: var(--accent);
+    border: 1px solid var(--accent-line); background: var(--accent-soft);
+    border-radius: 999px; padding: 2px 9px; letter-spacing: 0.04em; white-space: nowrap;
+  }
+  .section-head h2 { font-family: var(--serif); font-weight: 500; font-size: clamp(27px, 3vw, 36px); letter-spacing: -0.01em; }
+  .section-lede { font-size: 17px; color: #3c473f; max-width: 76ch; margin-bottom: 24px; }
+  .prose p + p { margin-top: 12px; }
+  .prose { max-width: 78ch; }
+  .prose strong { font-weight: 650; }
+
+  /* ---------- three ideas ---------- */
+  .idea-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin-top: 24px; }
+  .idea {
+    background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
+    padding: 20px 20px 18px; position: relative; overflow: hidden;
+  }
+  .idea::before { content: ""; position: absolute; inset: 0 0 auto 0; height: 3px; background: var(--line); }
+  .idea:nth-child(1)::before { background: var(--accent); }
+  .idea:nth-child(2)::before { background: #c08a2e; }
+  .idea:nth-child(3)::before { background: #6b5a9e; }
+  .idea-kicker { font-family: var(--mono); font-size: 11px; color: var(--faint); text-transform: uppercase; letter-spacing: 0.1em; margin-bottom: 8px; }
+  .idea h3 { font-size: 17px; margin-bottom: 8px; font-weight: 650; }
+  .idea p { font-size: 14px; color: var(--muted); }
+
+  /* ---------- diagram ---------- */
+  .diagram-card {
+    background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
+    padding: 20px 18px 14px; margin-top: 26px; overflow-x: auto;
+  }
+  .diagram-card svg { display: block; width: 100%; min-width: 680px; height: auto; }
+  .diagram text { font-family: var(--sans); fill: var(--ink); }
+  .diagram .dia-title { font-size: 14px; font-weight: 650; }
+  .diagram .dia-sub { font-size: 11px; fill: var(--muted); }
+  .diagram .dia-label { font-size: 10.5px; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; fill: var(--accent); }
+  .diagram .dia-note { font-size: 10.5px; fill: var(--faint); font-style: italic; }
+  .diagram .box { fill: #fffdf8; stroke: var(--line); stroke-width: 1.5; }
+  .diagram .box-accent { fill: #e7f2ef; stroke: #9cc9c1; stroke-width: 1.5; }
+  .diagram .box-warm { fill: #fbf1e4; stroke: #dcc19a; stroke-width: 1.5; }
+  .diagram .box-violet { fill: #f0eef8; stroke: #c5bde0; stroke-width: 1.5; }
+  .diagram .arrow { stroke: #7c887f; stroke-width: 1.5; fill: none; marker-end: url(#arrowhead); }
+  .diagram .arrow-dash { stroke: #b09a78; stroke-width: 1.5; fill: none; stroke-dasharray: 4 4; marker-end: url(#arrowhead-warm); }
+  .diagram .arrow-faint { stroke: #b6bdb7; stroke-width: 1.4; fill: none; stroke-dasharray: 3 4; }
+  .diagram-caption { font-size: 12.5px; color: var(--faint); margin-top: 10px; padding-left: 4px; }
+
+  /* ---------- lifecycle ---------- */
+  .steps { display: grid; gap: 0; margin-top: 20px; }
+  .step { display: grid; grid-template-columns: 42px minmax(0, 1fr); gap: 16px; padding: 0 0 20px; position: relative; }
+  .step:last-child { padding-bottom: 0; }
+  .step::before {
+    content: ""; position: absolute; left: 20px; top: 34px; bottom: -4px; width: 1px; background: var(--line);
+  }
+  .step:last-child::before { display: none; }
+  .step-num {
+    width: 42px; height: 42px; border-radius: 50%; display: grid; place-items: center;
+    background: var(--card); border: 1px solid var(--line); font-family: var(--serif); font-size: 19px; color: var(--accent);
+    position: relative; z-index: 1;
+  }
+  .step-body { padding-top: 5px; }
+  .step-body h3 { font-size: 16.5px; font-weight: 650; margin-bottom: 5px; }
+  .step-body p { font-size: 14.5px; color: var(--muted); max-width: 76ch; }
+  .step-body code { white-space: nowrap; }
+  .callout {
+    margin-top: 24px; background: var(--card); border: 1px solid var(--line);
+    border-left: 3px solid var(--accent); border-radius: 10px; padding: 16px 20px;
+  }
+  .callout h4 { font-size: 13px; text-transform: uppercase; letter-spacing: 0.1em; color: var(--accent); margin-bottom: 6px; }
+  .callout p { font-size: 14.5px; color: #3c473f; }
+  .callout.warm { border-left-color: #c08a2e; }
+  .callout.warm h4 { color: var(--amber); }
+
+  /* ---------- rules ---------- */
+  .rules-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 20px; }
+  .rule {
+    background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 15px 17px;
+  }
+  .rule h4 { font-size: 14.5px; font-weight: 650; margin-bottom: 4px; display: flex; gap: 8px; align-items: baseline; }
+  .rule h4 span { font-family: var(--mono); font-size: 11px; color: var(--faint); font-weight: 500; }
+  .rule p { font-size: 13.5px; color: var(--muted); }
+
+  /* ---------- code blocks ---------- */
+  pre {
+    margin: 0; background: #202823; color: #e9e5d9; border-radius: 10px; padding: 16px 18px;
+    overflow-x: auto; font-family: var(--mono); font-size: 12.5px; line-height: 1.65;
+  }
+  pre .k { color: #8ecfc4; }
+  pre .c { color: #8b9a90; font-style: italic; }
+  pre .s { color: #e6bd86; }
+  pre .n { color: #d9a5c5; }
+  .code-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 18px; }
+  .code-card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+  .code-title { padding: 9px 16px; font-size: 12px; font-weight: 650; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); border-bottom: 1px solid var(--line); background: #faf6ed; }
+  .code-card pre { border-radius: 0; }
+
+  /* ---------- worked example ---------- */
+  .trace { margin-top: 20px; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: var(--card); }
+  .trace-row { display: grid; grid-template-columns: 120px minmax(0, 1fr); border-bottom: 1px solid var(--line-soft); }
+  .trace-row:last-child { border-bottom: 0; }
+  .trace-label { padding: 15px 16px; background: #faf6ed; font-family: var(--mono); font-size: 11.5px; color: var(--muted); border-right: 1px solid var(--line-soft); }
+  .trace-body { padding: 13px 18px; font-size: 14px; }
+  .trace-body p + p { margin-top: 6px; }
+  .trace-body .tag { display: inline-block; font-family: var(--mono); font-size: 11.5px; padding: 1px 7px; border-radius: 5px; background: var(--accent-soft); color: var(--accent); margin-right: 5px; border: 1px solid var(--accent-line); }
+
+  /* ---------- filter + cards ---------- */
+  .filter-row { display: flex; align-items: center; gap: 14px; margin: 6px 0 26px; flex-wrap: wrap; }
+  .filter-input {
+    flex: 1; min-width: 230px; max-width: 430px; padding: 11px 14px 11px 38px; font: inherit; font-size: 14px;
+    border: 1px solid var(--line); border-radius: 9px; background: var(--card) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%235f6a62' stroke-width='2'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cpath d='m20 20-4-4'/%3E%3C/svg%3E") no-repeat 12px center;
+    color: var(--ink); outline: none;
+  }
+  .filter-input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(14, 111, 102, 0.12); }
+  .filter-count { font-size: 12.5px; color: var(--faint); font-family: var(--mono); }
+  .filter-hint { font-size: 12.5px; color: var(--faint); margin-left: auto; }
+  .table-group { margin-bottom: 32px; }
+  .table-card[hidden], .table-group[hidden] { display: none !important; }
+  .table-card.hidden { display: none !important; }
+  .group-head { margin-bottom: 13px; }
+  .group-head h3 { font-family: var(--serif); font-weight: 500; font-size: 22px; letter-spacing: -0.01em; }
+  .group-head p { font-size: 13.5px; color: var(--muted); max-width: 74ch; margin-top: 3px; }
+  .table-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 11px; }
+  .table-card {
+    display: block; width: 100%; text-align: left; cursor: pointer; padding: 15px 16px 13px;
+    background: var(--card); border: 1px solid var(--line); border-radius: 10px; color: var(--ink);
+    transition: transform 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+  }
+  .table-card:hover, .table-card:focus-visible {
+    border-color: var(--accent); transform: translateY(-1px); box-shadow: 0 8px 20px rgba(40, 34, 20, 0.09); outline: none;
+  }
+  .table-card.active { border-color: var(--accent); background: #f6fbf9; box-shadow: 0 0 0 2px rgba(14, 111, 102, 0.1); }
+  .card-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .card-name { font-family: var(--mono); font-size: 13.5px; font-weight: 650; color: #17352f; overflow-wrap: anywhere; }
+  .badge { font-family: var(--mono); font-size: 10px; letter-spacing: 0.05em; text-transform: uppercase; padding: 2px 7px; border-radius: 999px; white-space: nowrap; border: 1px solid transparent; }
+  .badge-logged { background: var(--accent-soft); color: var(--accent); border-color: var(--accent-line); }
+  .badge-unlogged { background: #f4efe2; color: #7d6b4a; border-color: #ddcfb3; }
+  .badge-log { background: #f0eef8; color: #5b4c96; border-color: #cdc4e6; }
+  .badge-view { background: #fbeee1; color: var(--amber); border-color: #e4c6a4; }
+  .card-role { display: block; font-size: 13px; color: var(--muted); line-height: 1.42; margin-top: 7px; min-height: 37px; }
+  .card-meta { display: flex; gap: 14px; margin-top: 10px; font-family: var(--mono); font-size: 10.5px; color: var(--faint); text-transform: uppercase; letter-spacing: 0.05em; }
+  .card-open { display: block; margin-top: 11px; padding-top: 9px; border-top: 1px solid var(--line-soft); font-size: 12px; font-weight: 650; color: var(--accent); }
+  .card-open span { display: inline-block; transition: transform 0.14s ease; }
+  .table-card:hover .card-open span { transform: translateX(3px); }
+  .empty-filter { padding: 26px; text-align: center; color: var(--faint); border: 1px dashed var(--line); border-radius: 10px; font-size: 14px; }
+
+  /* ---------- inspector ---------- */
+  .overlay {
+    position: fixed; inset: 0; background: rgba(24, 29, 25, 0.42); opacity: 0; pointer-events: none;
+    transition: opacity 0.2s ease; z-index: 60; backdrop-filter: blur(2px);
+  }
+  .overlay.open { opacity: 1; pointer-events: auto; }
+  .inspector {
+    position: fixed; top: 0; right: 0; height: 100dvh; width: min(760px, 100vw); z-index: 70;
+    background: var(--paper); border-left: 1px solid var(--line); box-shadow: var(--shadow);
+    transform: translateX(102%); transition: transform 0.24s cubic-bezier(0.22, 0.8, 0.3, 1);
+    display: flex; flex-direction: column; visibility: hidden;
+  }
+  .inspector.open { transform: translateX(0); visibility: visible; }
+  .inspector-head {
+    display: flex; align-items: flex-start; justify-content: space-between; gap: 18px;
+    padding: 24px 28px 18px; border-bottom: 1px solid var(--line); background: var(--card);
+  }
+  .inspector-kicker { display: flex; align-items: center; gap: 8px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.1em; color: var(--faint); margin-bottom: 7px; }
+  .inspector-head h2 { font-family: var(--mono); font-weight: 650; font-size: clamp(20px, 3.2vw, 26px); letter-spacing: -0.02em; color: #17352f; overflow-wrap: anywhere; }
+  .inspector-role { font-size: 14px; color: var(--muted); margin-top: 7px; max-width: 56ch; }
+  .close-btn {
+    flex: 0 0 auto; width: 36px; height: 36px; border-radius: 50%; border: 1px solid var(--line);
+    background: var(--paper); color: var(--ink); font-size: 21px; line-height: 1; cursor: pointer;
+    display: grid; place-items: center; transition: background 0.14s ease, border-color 0.14s ease;
+  }
+  .close-btn:hover { background: var(--ink); color: #fff; border-color: var(--ink); }
+  .inspector-body { padding: 22px 28px 40px; overflow-y: auto; flex: 1; }
+  .ins-section { margin-bottom: 26px; }
+  .ins-section:last-child { margin-bottom: 0; }
+  .ins-title { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.13em; color: var(--accent); margin-bottom: 10px; display: flex; align-items: center; gap: 9px; }
+  .ins-title::after { content: ""; flex: 1; height: 1px; background: var(--line); }
+  .data-table { width: 100%; border-collapse: collapse; background: var(--card); border: 1px solid var(--line); border-radius: 9px; overflow: hidden; font-size: 12.5px; }
+  .data-table-wrap { border: 1px solid var(--line); border-radius: 9px; overflow: auto; background: var(--card); }
+  .data-table-wrap .data-table { border: 0; border-radius: 0; }
+  .data-table th {
+    text-align: left; font-family: var(--mono); font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.06em;
+    color: var(--muted); font-weight: 600; padding: 9px 11px; background: #faf6ed; border-bottom: 1px solid var(--line);
+    white-space: nowrap; vertical-align: bottom;
+  }
+  .data-table td { padding: 9px 11px; border-bottom: 1px solid var(--line-soft); vertical-align: top; }
+  .data-table tr:last-child td { border-bottom: 0; }
+  .data-table td.col-name { font-family: var(--mono); font-size: 12px; font-weight: 600; color: #17352f; white-space: nowrap; }
+  .data-table td.col-type { font-family: var(--mono); font-size: 11.5px; color: #4a5a51; white-space: nowrap; }
+  .key-tag { display: inline-block; font-family: var(--mono); font-size: 9.5px; text-transform: uppercase; letter-spacing: 0.04em; background: var(--accent-soft); color: var(--accent); border: 1px solid var(--accent-line); border-radius: 4px; padding: 1px 5px; margin: 0 4px 3px 0; white-space: nowrap; }
+  .key-tag.pk { background: var(--ink); color: #f7f4ea; border-color: var(--ink); }
+  .key-tag.fk { background: #f0eef8; color: #5b4c96; border-color: #cdc4e6; }
+  .example-wrap { max-height: 300px; overflow: auto; }
+  .example-table td { font-family: var(--mono); font-size: 11.5px; white-space: nowrap; }
+  .example-table td.wrap { white-space: normal; min-width: 180px; overflow-wrap: anywhere; }
+  .example-table .null { color: var(--faint); font-style: italic; font-family: var(--mono); }
+  .example-table .num { color: #8a4f20; }
+  .example-table .str { color: #0d5d55; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip { font-family: var(--mono); font-size: 11.5px; background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 3px 8px; color: #3f4c44; }
+  .chip.rel { border-color: #cdc4e6; background: #f8f6fc; color: #4f427f; }
+  .chip.idx { border-color: var(--accent-line); background: #f4fbf9; color: #0b5b53; }
+  .notes { margin: 0; padding: 0; list-style: none; display: grid; gap: 7px; }
+  .notes li { position: relative; padding-left: 20px; font-size: 13.5px; color: #37433b; }
+  .notes li::before { content: "→"; position: absolute; left: 0; top: 0; color: var(--accent); font-family: var(--mono); font-size: 12px; }
+  .ddl-details { border: 1px solid var(--line); border-radius: 9px; overflow: hidden; background: var(--card); }
+  .ddl-details summary { padding: 10px 14px; cursor: pointer; font-size: 12.5px; font-weight: 650; color: var(--muted); list-style: none; display: flex; align-items: center; justify-content: space-between; }
+  .ddl-details summary::-webkit-details-marker { display: none; }
+  .ddl-details summary::after { content: "+"; font-family: var(--mono); font-size: 15px; color: var(--accent); }
+  .ddl-details[open] summary::after { content: "−"; }
+  .ddl-details pre { border-radius: 0; font-size: 11.5px; }
+  .ins-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+  .example-note { font-size: 12px; color: var(--faint); margin-top: 7px; }
+
+  /* ---------- footer ---------- */
+  .footer { border-top: 1px solid var(--line); margin-top: 20px; padding: 22px 0 0; font-size: 12.5px; color: var(--faint); }
+  .footer p + p { margin-top: 4px; }
+
+  /* ---------- responsive ---------- */
+  @media (max-width: 1080px) {
+    .hero { grid-template-columns: 1fr; gap: 26px; align-items: start; }
+    .hero-stats { max-width: 520px; }
+    .layout { grid-template-columns: 1fr; gap: 10px; }
+    .toc { position: static; display: flex; flex-wrap: wrap; gap: 4px 8px; padding: 0 0 14px; margin-bottom: 10px; border-bottom: 1px solid var(--line); }
+    .toc-label, .toc-foot { display: none; }
+    .toc a { border-left: 0; padding: 5px 10px; border: 1px solid var(--line); border-radius: 999px; background: var(--card); font-size: 12.5px; }
+    .toc .toc-sub { display: none; }
+    .idea-grid { grid-template-columns: 1fr; }
+    .rules-grid { grid-template-columns: 1fr; }
+    .code-pair { grid-template-columns: 1fr; }
+  }
+  @media (max-width: 680px) {
+    .topbar { padding: 18px 18px 0; }
+    .topbar-note { display: none; }
+    .hero { padding: 34px 18px 22px; }
+    .layout { padding: 8px 18px 80px; }
+    .table-grid { grid-template-columns: 1fr; }
+    .trace-row { grid-template-columns: 1fr; }
+    .trace-label { border-right: 0; border-bottom: 1px solid var(--line-soft); padding: 8px 16px; }
+    .ins-pair { grid-template-columns: 1fr; }
+    .inspector-head { padding: 18px 18px 14px; }
+    .inspector-body { padding: 18px 18px 32px; }
+    .filter-hint { display: none; }
+    .section-head { flex-direction: column; gap: 8px; align-items: flex-start; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    html { scroll-behavior: auto; }
+    *, *::before, *::after { transition: none !important; }
+  }
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand"><span class="brand-mark">P</span><span>Panoptic</span></div>
+  <div class="topbar-note">Data layer documentation · data.db</div>
+</header>
+
+<div class="hero">
+  <div>
+    <div class="eyebrow">Project database · logic &amp; reference</div>
+    <h1>How <em>data.db</em> works</h1>
+    <p class="hero-lede">
+      One SQLite file holds everything a project knows about its collection — what exists,
+      how it is described, and the full history of every change. This guide explains the model
+      from the log up. Every table is clickable: open one to inspect its structure and example rows.
+    </p>
+  </div>
+  <div class="hero-stats" aria-label="At a glance">
+    <div class="stat"><b>22</b><span>tables</span></div>
+    <div class="stat"><b>1 log</b><span>active commits = state</span></div>
+    <div class="stat"><b>4</b><span>built-in properties</span></div>
+    <div class="stat"><b>WAL</b><span>SQLite STRICT file</span></div>
+  </div>
+</div>
+
+<div class="layout">
+  <nav class="toc" aria-label="On this page">
+    <div class="toc-label">On this page</div>
+    <a href="#idea">The one idea</a>
+    <a href="#model">The model in one picture</a>
+    <a href="#write">Life of a write</a>
+    <a href="#read">Reading &amp; incremental sync</a>
+    <a href="#rules">Rules that keep it consistent</a>
+    <a href="#tables">The 22 tables</a>
+    <a href="#tables-collection" class="toc-sub">Collection objects</a>
+    <a href="#tables-schema" class="toc-sub">Properties &amp; tags</a>
+    <a href="#tables-cells" class="toc-sub">Value cells</a>
+    <a href="#tables-history" class="toc-sub">History &amp; bookkeeping</a>
+    <a href="#example">A worked example</a>
+    <a href="#maintenance">Compaction &amp; erasure</a>
+    <div class="toc-foot">Source of truth: <code>panoptic_databases/data/CONTRACT.md</code> and <code>schema.py</code>.</div>
+  </nav>
+
+  <main>
+    <!-- 01 -->
+    <section id="idea">
+      <div class="section-head"><span class="section-num">01</span><h2>The one idea</h2></div>
+      <div class="prose">
+        <p>
+          Panoptic never edits the tables you read in place. A change is a <strong>commit</strong>:
+          a list of small operations recorded in <code>entity_log</code>. The tables you query
+          (<code>contents</code>, <code>files</code>, <code>content_values</code>, …) are a
+          <strong>materialized view</strong> of the active commits, applied in order.
+        </p>
+        <p>
+          That gives the whole database three useful properties at once. Switching a commit off is
+          <strong>undo</strong> — the tables recompute without it. Switching it back on is
+          <strong>redo</strong>. And because every row carries the sequence number of the write that
+          last changed it, a reader can ask <strong>what changed since N</strong> instead of reloading.
+        </p>
+      </div>
+      <div class="idea-grid">
+        <div class="idea">
+          <div class="idea-kicker">01 · Objects</div>
+          <h3>The nouns</h3>
+          <p><strong>Content</strong> is what a file holds, known by its hash. <strong>Instance</strong> is an entry of the collection: an ordered list of contents. Sources, folders and files say where contents come from. Properties, tag lists and tags say how they are described.</p>
+        </div>
+        <div class="idea">
+          <div class="idea-kicker">02 · Cells</div>
+          <h3>The values</h3>
+          <p>A value is always <code>(property, row)</code>. The property’s <strong>mode</strong> chooses content or instance rows; its <strong>dtype</strong> chooses which of the four value tables holds the cell. One exception is zones: their labels are copied into <code>zone_labels</code> for tag search.</p>
+        </div>
+        <div class="idea">
+          <div class="idea-kicker">03 · History</div>
+          <h3>The truth</h3>
+          <p><code>commits</code> says which changes exist and whether they are active. <code>entity_log</code> says what each one did. <code>sequence</code> is the monotonic clock. The materialized tables are a cache of the folded history — and <code>replay()</code> can rebuild them from the log alone.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- 02 -->
+    <section id="model">
+      <div class="section-head"><span class="section-num">02</span><h2>The model in one picture</h2></div>
+      <p class="section-lede">
+        Read the diagram top to bottom: what exists in the collection, what describes it,
+        and how every change travels through the log into the tables.
+      </p>
+      <div class="diagram-card diagram">
+        <svg viewBox="0 0 960 476" role="img" aria-labelledby="diagTitle diagDesc">
+          <title id="diagTitle">Panoptic data.db in three layers</title>
+          <desc id="diagDesc">Sources point through folders to files, which point to contents. Instances hold ordered lists of contents; subcontents add a zone. Properties describe contents or instances with value tables. Every change is a commit logged in entity_log and applied by a resolver to the tables.</desc>
+          <defs>
+            <marker id="arrowhead" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#7c887f"/>
+            </marker>
+            <marker id="arrowhead-warm" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#b09a78"/>
+            </marker>
+          </defs>
+
+          <!-- layer 1 -->
+          <text x="22" y="20" class="dia-label">1 · What exists</text>
+          <rect class="box" x="22" y="34" width="118" height="54" rx="10"/>
+          <text x="81" y="56" text-anchor="middle" class="dia-title">source</text>
+          <text x="81" y="73" text-anchor="middle" class="dia-sub">local · iiif</text>
+          <path class="arrow" d="M140 61 H168"/>
+
+          <rect class="box" x="174" y="34" width="118" height="54" rx="10"/>
+          <text x="233" y="56" text-anchor="middle" class="dia-title">folder</text>
+          <text x="233" y="73" text-anchor="middle" class="dia-sub">name · parent</text>
+          <path class="arrow" d="M292 61 H320"/>
+
+          <rect class="box" x="326" y="34" width="118" height="54" rx="10"/>
+          <text x="385" y="56" text-anchor="middle" class="dia-title">file</text>
+          <text x="385" y="73" text-anchor="middle" class="dia-sub">name in folder</text>
+          <path class="arrow" d="M444 61 H472"/>
+
+          <rect class="box-accent" x="478" y="34" width="150" height="54" rx="10"/>
+          <text x="553" y="56" text-anchor="middle" class="dia-title">content</text>
+          <text x="553" y="73" text-anchor="middle" class="dia-sub">id · kind · hash</text>
+
+          <rect class="box" x="760" y="34" width="178" height="54" rx="10"/>
+          <text x="849" y="56" text-anchor="middle" class="dia-title">instance</text>
+          <text x="849" y="73" text-anchor="middle" class="dia-sub">ordered contents</text>
+          <path class="arrow" d="M760 61 H642"/>
+          <text x="701" y="50" text-anchor="middle" class="dia-note">0..n</text>
+          <text x="701" y="80" text-anchor="middle" class="dia-note">instance_contents</text>
+
+          <path class="arrow" d="M553 88 V112"/>
+          <rect class="box-accent" x="478" y="116" width="150" height="42" rx="10"/>
+          <text x="553" y="134" text-anchor="middle" class="dia-title">subcontent</text>
+          <text x="553" y="149" text-anchor="middle" class="dia-sub">+ zone · immutable</text>
+          <text x="640" y="142" class="dia-note">content_zones — not logged</text>
+
+          <!-- layer 2 -->
+          <text x="22" y="196" class="dia-label">2 · What describes it</text>
+          <rect class="box-warm" x="22" y="210" width="150" height="58" rx="10"/>
+          <text x="97" y="232" text-anchor="middle" class="dia-title">property</text>
+          <text x="97" y="249" text-anchor="middle" class="dia-sub">dtype · mode · writer</text>
+
+          <path class="arrow-dash" d="M172 239 H208"/>
+          <text x="190" y="231" text-anchor="middle" class="dia-note">tag types</text>
+          <rect class="box-warm" x="214" y="210" width="162" height="58" rx="10"/>
+          <text x="295" y="232" text-anchor="middle" class="dia-title">tag list → tags</text>
+          <text x="295" y="249" text-anchor="middle" class="dia-sub">name · color · parents</text>
+
+          <path class="arrow" d="M97 268 V286 H575 V274"/>
+          <text x="336" y="300" text-anchor="middle" class="dia-note">property_id</text>
+          <rect class="box" x="404" y="210" width="342" height="58" rx="10"/>
+          <text x="575" y="230" text-anchor="middle" class="dia-title">value tables</text>
+          <text x="575" y="246" text-anchor="middle" class="dia-sub">content_values · instance_values</text>
+          <text x="575" y="260" text-anchor="middle" class="dia-sub">content_tag_values · instance_tag_values</text>
+          <text x="762" y="236" class="dia-note">key: (property_id, row_id)</text>
+          <text x="762" y="252" class="dia-note">zone labels → zone_labels</text>
+
+          <!-- layer 3 -->
+          <text x="22" y="326" class="dia-label">3 · How it is remembered</text>
+          <rect class="box-violet" x="22" y="340" width="144" height="58" rx="10"/>
+          <text x="94" y="362" text-anchor="middle" class="dia-title">commit</text>
+          <text x="94" y="379" text-anchor="middle" class="dia-sub">source · author · active</text>
+          <path class="arrow" d="M166 369 H196"/>
+
+          <rect class="box-violet" x="202" y="340" width="212" height="58" rx="10"/>
+          <text x="308" y="362" text-anchor="middle" class="dia-title">entity_log</text>
+          <text x="308" y="379" text-anchor="middle" class="dia-sub">table_id · k1 k2 · op · value</text>
+          <path class="arrow" d="M414 369 H448"/>
+
+          <rect class="box-violet" x="454" y="340" width="150" height="58" rx="10"/>
+          <text x="529" y="362" text-anchor="middle" class="dia-title">resolver</text>
+          <text x="529" y="379" text-anchor="middle" class="dia-sub">active commits, in order</text>
+          <path class="arrow" d="M604 369 H640"/>
+
+          <rect class="box-accent" x="646" y="340" width="164" height="58" rx="10"/>
+          <text x="728" y="362" text-anchor="middle" class="dia-title">materialized tables</text>
+          <text x="728" y="379" text-anchor="middle" class="dia-sub">22 tables · stamped</text>
+          <path class="arrow" d="M810 369 H836"/>
+
+          <rect class="box-warm" x="842" y="340" width="96" height="58" rx="10"/>
+          <text x="890" y="362" text-anchor="middle" class="dia-title">sequence</text>
+          <text x="890" y="379" text-anchor="middle" class="dia-sub">+1 per write</text>
+
+          <text x="22" y="438" class="dia-note">One SQLite write transaction: bump sequence → insert commit + log rows → resolve affected rows → commit. Switching a commit off is the same resolver pass with the commit inactive.</text>
+          <text x="22" y="456" class="dia-note">content_zones, hidden_links, zone_labels, instance_contents, sequence, baseline and erasure are maintained without being logged themselves.</text>
+        </svg>
+        <div class="diagram-caption">The tables are downstream of the log. Nothing bypasses it except the immutable zone of a subcontent.</div>
+      </div>
+    </section>
+
+    <!-- 03 -->
+    <section id="write">
+      <div class="section-head"><span class="section-num">03</span><h2>Life of a write</h2></div>
+      <p class="section-lede">
+        One call to <code>Writer.commit(...)</code> is one transaction. Either every change lands, or none does —
+        including the sequence increment.
+      </p>
+      <div class="steps">
+        <div class="step">
+          <div class="step-num">1</div>
+          <div class="step-body">
+            <h3>Build the changes</h3>
+            <p>
+              The caller passes <code>Create</code>, <code>Update</code>, <code>Delete</code>, <code>Restore</code>,
+              <code>Value</code>, <code>AddTags</code> or <code>RemoveTags</code>. New ids come from
+              <code>reserve_ids(table, n)</code> or are chosen free; contents are looked up by hash with
+              <code>register_contents(hashes)</code>. Order inside the list does not matter.
+            </p>
+          </div>
+        </div>
+        <div class="step">
+          <div class="step-num">2</div>
+          <div class="step-body">
+            <h3>Validate as a whole</h3>
+            <p>
+              Types are checked, never converted (<code>"12"</code> is refused for a number). References must point
+              to alive rows; unique names and hashes are verified; tag loops are refused. A commit holds only
+              writes, or only deletes, or only restores, and touches each object or cell at most once.
+              Anything invalid rejects the entire commit with nothing written.
+            </p>
+          </div>
+        </div>
+        <div class="step">
+          <div class="step-num">3</div>
+          <div class="step-body">
+            <h3>Log it</h3>
+            <p>
+              The transaction bumps <code>sequence</code>, inserts a row in <code>commits</code> with
+              <code>active = 1</code>, and appends one <code>entity_log</code> row per object or cell touched.
+              Object fields go in <code>changes</code> as JSON; values and tag sets go in <code>value</code>.
+              A <code>group_id</code> joins several commits so they switch on and off together.
+            </p>
+          </div>
+        </div>
+        <div class="step">
+          <div class="step-num">4</div>
+          <div class="step-body">
+            <h3>Resolve into the tables</h3>
+            <p>
+              <code>Resolver</code> applies the new commit to the materialized tables, owners before dependents
+              (tag lists → properties → tags → contents → sources → folders → files → instances → cells).
+              Every row it rewrites gets the new <code>sequence</code>. Rows that disappear are marked
+              <code>deleted = 1</code>, not destroyed; links whose owner is hidden are parked in
+              <code>hidden_links</code>. A zones cell also refreshes its copies in <code>zone_labels</code>.
+            </p>
+          </div>
+        </div>
+        <div class="step">
+          <div class="step-num">5</div>
+          <div class="step-body">
+            <h3>Commit the transaction</h3>
+            <p>
+              Readers see the new snapshot. WAL mode lets reads continue against the previous snapshot while
+              the write finishes. A reader asks <code>changes_since(last_sequence)</code> to receive only what
+              moved — deleted rows first, then new and updated rows.
+            </p>
+          </div>
+        </div>
+      </div>
+      <div class="callout">
+        <h4>Undo is not a delete operation</h4>
+        <p>
+          <code>set_commit_active(commit, false)</code> flips <code>commits.active</code> for that commit and its
+          whole group, then runs the same resolver over the affected rows. The log is untouched, so redo is
+          simply flipping it back on. The application keeps each user’s undo/redo stack in memory; data.db
+          stores nothing for it.
+        </p>
+      </div>
+    </section>
+
+    <!-- 04 -->
+    <section id="read">
+      <div class="section-head"><span class="section-num">04</span><h2>Reading &amp; incremental sync</h2></div>
+      <p class="section-lede">
+        Reads come in two shapes: whole columns for the frontend’s columnar engine, and deltas since a sequence.
+      </p>
+      <div class="rules-grid">
+        <div class="rule">
+          <h4>Snapshot <span>read_transaction</span></h4>
+          <p>Every read inside one transaction sees the file at one fixed <code>sequence</code>. Outside it, each statement sees the latest state.</p>
+        </div>
+        <div class="rule">
+          <h4>Columns <span>Reader.load_column(pid)</span></h4>
+          <p>Returns <code>Column(property_id, dtype, mode, ids, values, skipped)</code> with row ids ascending. Because the property is the first key column, the cells are one contiguous range.</p>
+        </div>
+        <div class="rule">
+          <h4>Native storage</h4>
+          <p>Numbers stay integers/floats, checkboxes are 0/1, colors are 64-bit ints, dates are unix ms UTC, tag is a tag id, zones is JSON text, text stays text. A stored value of the wrong type reads as nothing and is counted in <code>skipped</code>.</p>
+        </div>
+        <div class="rule">
+          <h4>Deltas <span>changes_since(since)</span></h4>
+          <p>Returns dead rows to remove first, then changed values, tag rows, contents, instances (with their whole list), files, folders and any small schema table that moved. A reader older than the <code>erasure</code> horizon must reload everything.</p>
+        </div>
+        <div class="rule">
+          <h4>Hidden, not gone</h4>
+          <p>Dead rows (<code>deleted = 1</code>) never leave a query. Cells of a dead property or tag are filtered at read time; the stored cell keeps its own <code>deleted</code> flag so it returns when the owner does.</p>
+        </div>
+        <div class="rule">
+          <h4>Restoring</h4>
+          <p><code>Reader.deleted(table_id)</code> lists the deleted objects of a table that a <code>Restore</code> could bring back. <code>Restore</code> wins over all older deletes and over the switch of its creation.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- 05 -->
+    <section id="rules">
+      <div class="section-head"><span class="section-num">05</span><h2>Rules that keep it consistent</h2></div>
+      <p class="section-lede">
+        The short version of the contract. Each rule exists to keep replay exact and undo lossless.
+      </p>
+      <div class="rules-grid">
+        <div class="rule">
+          <h4><span>01</span>Every write is a commit</h4>
+          <p>Nothing is written without being logged. The single exception is a subcontent’s zone and <code>info</code>: immutable, written once with creation, removed only on erase — that table is its own history.</p>
+        </div>
+        <div class="rule">
+          <h4><span>02</span>State = active commits in order</h4>
+          <p>Replaying the active commits from zero reproduces the tables exactly. <code>replay()</code> rebuilds them from the log to check the stored result.</p>
+        </div>
+        <div class="rule">
+          <h4><span>03</span>Deleted means hidden</h4>
+          <p>A dead row keeps its id, hash and name in its folder — they stay reserved. A create can reuse an id only after the dead row is erased, and then it is a new object.</p>
+        </div>
+        <div class="rule">
+          <h4><span>04</span>Children hide with their owner</h4>
+          <p>Folders of a source, files of a folder, values of a content or instance, tags of a list, cells of a tag all disappear and return together. Contents and instances themselves never vanish because their children did.</p>
+        </div>
+        <div class="rule">
+          <h4><span>05</span>Values are checked, never converted</h4>
+          <p>Only a date string is parsed: <code>YYYY-MM-DD</code> with an optional <code>T</code> (or space) time, optional <code>.123</code> and <code>Z</code>, read as UTC. No other time zone is accepted. Lists never hold the same tag, parent, content or zone twice.</p>
+        </div>
+        <div class="rule">
+          <h4><span>06</span>Sequence is monotonic</h4>
+          <p>Every change takes the next sequence number, so readers can ask what changed since N. After a compaction or erase that did something, everyone reloads.</p>
+        </div>
+        <div class="rule">
+          <h4><span>07</span>Structure is create-or-delete</h4>
+          <p>Folders and files are never updated — a rename or move is a new row. Contents never change. A property never changes <code>dtype</code>, <code>mode</code> or its tag list. A file points to a root content.</p>
+        </div>
+        <div class="rule">
+          <h4><span>08</span>Tags have no loops</h4>
+          <p>A write that closes a parent loop is refused. A loop introduced by switching or restoring commits is accepted, then broken at read time: links are taken by smallest tag id, then parent id.</p>
+        </div>
+        <div class="rule">
+          <h4><span>09</span>Tag lists stand alone</h4>
+          <p>A list and its tags can exist with no property and outlive a property that used them; several properties may share a list. Tag-typed properties have exactly one list, fixed at creation.</p>
+        </div>
+        <div class="rule">
+          <h4><span>10</span>One writer per property</h4>
+          <p><code>properties.writer</code> limits value writes to commits from that source; <code>NULL</code> means anyone. Built-in properties are written by <code>system</code> and cannot be created, updated or deleted by a commit.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- 06 -->
+    <section id="tables">
+      <div class="section-head"><span class="section-num">06</span><h2>The 22 tables</h2></div>
+      <p class="section-lede">
+        Grouped by the job they do, not alphabetically. Click any card to open the inspector:
+        column structure, example rows, keys and the logic notes attached to that table.
+      </p>
+      <div class="filter-row">
+        <input class="filter-input" id="tableFilter" type="search" placeholder="Filter tables by name or role…" aria-label="Filter tables">
+        <span class="filter-count" id="tableCount">22 of 22 tables</span>
+        <span class="filter-hint">Click a table to inspect it</span>
+      </div>
+      <div id="tableGroups"></div>
+    </section>
+
+    <!-- 07 -->
+    <section id="example">
+      <div class="section-head"><span class="section-num">07</span><h2>A worked example</h2></div>
+      <p class="section-lede">
+        Follow one cell from a user edit to the tables, then undo and redo it.
+        Assume instance 1 already exists, a user property <code>rating</code> has id 101, and
+        commit 2 imported the folder.
+      </p>
+      <div class="trace">
+        <div class="trace-row">
+          <div class="trace-label">You call</div>
+          <div class="trace-body">
+            <p><code>writer.commit(source="ui", author="alice", changes=[Value(101, 1, 42)])</code></p>
+            <p>The commit is commit id 3. Nothing in the value tables is edited until the resolver runs.</p>
+          </div>
+        </div>
+        <div class="trace-row">
+          <div class="trace-label">Sequence</div>
+          <div class="trace-body">
+            <p><code>sequence.id</code> is raised from 2 to <strong>3</strong> inside the write transaction. Every row this write stamps carries sequence 3.</p>
+          </div>
+        </div>
+        <div class="trace-row">
+          <div class="trace-label">commits</div>
+          <div class="trace-body">
+            <p><span class="tag">new row</span><code>id = 3 · group_id = NULL · source = 'ui' · timestamp = … · active = 1 · author = 'alice'</code></p>
+          </div>
+        </div>
+        <div class="trace-row">
+          <div class="trace-label">entity_log</div>
+          <div class="trace-body">
+            <p><span class="tag">new row</span><code>table_id = 1 (instance_values) · k1 = 101 · k2 = 1 · commit_id = 3 · op = 1 (set) · value = 42 · changes = NULL</code></p>
+            <p>The log stores what was asked — not a diff — so the commit still means the same thing after older commits are switched off.</p>
+          </div>
+        </div>
+        <div class="trace-row">
+          <div class="trace-label">instance_values</div>
+          <div class="trace-body">
+            <p><span class="tag">resolved row</span><code>property_id = 101 · instance_id = 1 · value = 42 · sequence = 3 · deleted = 0</code></p>
+          </div>
+        </div>
+        <div class="trace-row">
+          <div class="trace-label">Undo</div>
+          <div class="trace-body">
+            <p><code>set_commit_active(3, false)</code> sets <code>commits.active = 0</code> and runs the resolver again. Sequence becomes 4; the cell in <code>instance_values</code> is gone (marked deleted or removed). <code>entity_log</code> still has the row.</p>
+          </div>
+        </div>
+        <div class="trace-row">
+          <div class="trace-label">Redo</div>
+          <div class="trace-body">
+            <p><code>set_commit_active(3, true)</code> flips <code>active</code> back to 1. The resolver replays the log row and <code>instance_values</code> shows <code>42</code> again, now stamped with sequence 5.</p>
+          </div>
+        </div>
+      </div>
+      <div class="callout warm">
+        <h4>Try it in the inspector</h4>
+        <p>
+          Open <code>entity_log</code>, <code>commits</code> and <code>instance_values</code> above to see the exact
+          shapes this trace writes. <code>zone_labels</code> is worth a look too: it is the one table derived
+          from another table’s cells rather than from its own log entries.
+        </p>
+      </div>
+    </section>
+
+    <!-- 08 -->
+    <section id="maintenance">
+      <div class="section-head"><span class="section-num">08</span><h2>Compaction &amp; erasure</h2></div>
+      <div class="prose">
+        <p>
+          History grows forever unless it is shortened. Two operations exist, and only one of them is destructive.
+        </p>
+      </div>
+      <div class="code-pair">
+        <div class="code-card">
+          <div class="code-title">compact(commit) — shortens history</div>
+          <pre><span class="c">-- fold active commits up to `commit` into baseline</span>
+baseline.horizon <span class="k">←</span> commit
+
+<span class="c">-- nothing changes for readers:</span>
+<span class="c">-- no object is removed or modified,</span>
+<span class="c">-- a group is never split.</span>
+<span class="c">-- commits ≤ horizon can no longer be</span>
+<span class="c">-- switched off (undo/redo).</span></pre>
+        </div>
+        <div class="code-card">
+          <div class="code-title">erase(objects) — removes dead rows</div>
+          <pre><span class="c">-- permanently delete rows with deleted = 1</span>
+<span class="c">-- and everything owned by them.</span>
+erasure.horizon <span class="k">←</span> sequence
+
+<span class="c">-- old commit ids may be reused afterwards.</span>
+<span class="c">-- cannot be undone.</span>
+<span class="c">-- readers below the horizon reload from 0.</span></pre>
+        </div>
+      </div>
+      <div class="prose" style="margin-top:18px">
+        <p>
+          Without an argument, <code>erase()</code> removes every deleted object and also clears cleared cells
+          (tombstones). What is not deleted stays. A commit left with nothing is dropped from history and can
+          no longer be switched. After an erasure that did something, the app drops affected rows from
+          <code>media.db</code>, <code>vectors.db</code> and <code>project.db</code> because those databases key
+          their rows by the ids of <code>data.db</code>.
+        </p>
+      </div>
+    </section>
+
+    <div class="footer">
+      <p>Built from <code>panoptic_back/panoptic/panoptic_databases/data/CONTRACT.md</code>, <code>schema.py</code> and <code>table_ids.py</code>.</p>
+      <p>data.db layout version 12 · SQLite STRICT tables · WAL · page size 8192.</p>
+    </div>
+  </main>
+</div>
+
+<!-- inspector -->
+<div class="overlay" id="overlay"></div>
+<aside class="inspector" id="inspector" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="inspectorTitle">
+  <header class="inspector-head">
+    <div>
+      <div class="inspector-kicker"><span id="inspectorGroup"></span><span>·</span><span id="inspectorBadge"></span></div>
+      <h2 id="inspectorTitle"></h2>
+      <p class="inspector-role" id="inspectorRole"></p>
+    </div>
+    <button class="close-btn" id="closeInspector" aria-label="Close inspector">×</button>
+  </header>
+  <div class="inspector-body" id="inspectorBody"></div>
+</aside>
+
+<script>
+/* =========================================================================
+   Table catalogue
+   Each column: [name, sql-type, key/constraint, description]
+   ========================================================================= */
+const GROUPS = [
+  {
+    id: "collection",
+    title: "Collection objects",
+    blurb: "The nouns of the collection: contents by hash, where they come from, and the ordered instances shown to the user."
+  },
+  {
+    id: "schema",
+    title: "Properties & tags",
+    blurb: "How a collection is described: columns with a type and level, grouped and backed by reusable tag lists."
+  },
+  {
+    id: "cells",
+    title: "Value cells",
+    blurb: "Where values live. One table per level and shape, keyed by property first so each column is a contiguous range."
+  },
+  {
+    id: "history",
+    title: "History & bookkeeping",
+    blurb: "The append-only log and counters that make every write undoable and every read incrementally updatable."
+  }
+];
+
+const TABLES = [
+  /* ---------------------------- collection ---------------------------- */
+  {
+    name: "contents",
+    group: "collection",
+    log: "logged",
+    role: "What a file holds — a picture identified by its hash.",
+    columns: [
+      ["id", "INTEGER", "PK · AUTOINCREMENT", "Content id. AUTOINCREMENT means an id is never handed out twice, even after erase."],
+      ["kind", "INTEGER", "NOT NULL", "1 = image (the only kind for now)."],
+      ["hash", "BLOB", "NOT NULL · UNIQUE", "Algorithm byte 0x01 followed by the 20-byte SHA-1 digest. For a subcontent: hash of the parent hash and its zone."],
+      ["sequence", "INTEGER", "NOT NULL", "Sequence of the write that last touched the row."],
+      ["deleted", "INTEGER", "NOT NULL · DEFAULT 0", "1 = dead row, hidden from reads. Still reserves its id and hash until erased."]
+    ],
+    indexes: ["contents_seq (sequence)", "contents_dead (deleted) WHERE deleted = 1"],
+    relations: ["files.content_id → contents.id", "instance_contents.content_id → contents.id", "content_zones.parent_id → contents.id", "*_values.content_id → contents.id"],
+    notes: [
+      "A content is never updated. New information arrives as values or tags keyed by its id.",
+      "Contents and instances never disappear on their own: a content outlives its last file.",
+      "A dead hash still blocks a new content with the same hash until the row is erased."
+    ],
+    examples: {
+      columns: ["id", "kind", "hash", "sequence", "deleted"],
+      rows: [
+        [1, 1, "0x01a3f9c4b2d8e6f1071a2b3c4d5e6f708192a3b4", 3, 0],
+        [2, 1, "0x0155d0e1c9a1b7f3e2d4c6a8b0f1e3d5c7a9b1d3", 3, 0],
+        [7, 1, "0x0199a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2", 3, 0],
+        [8, 1, "0x01c4f2e6a8b0d2f4e6c8a1b3d5f7e9c1a3b5d7f9", 6, 1]
+      ]
+    },
+    ddl: `CREATE TABLE contents (
+  id       INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind     INTEGER NOT NULL,
+  hash     BLOB NOT NULL UNIQUE,
+  sequence INTEGER NOT NULL,
+  deleted  INTEGER NOT NULL DEFAULT 0
+) STRICT;
+CREATE INDEX contents_seq ON contents(sequence);
+CREATE INDEX contents_dead ON contents(deleted) WHERE deleted = 1;`
+  },
+  {
+    name: "content_zones",
+    group: "collection",
+    log: "unlogged",
+    role: "The zone of a subcontent: box, optional outline and its source metadata.",
+    columns: [
+      ["content_id", "INTEGER", "PK · FK → contents.id", "The subcontent this zone belongs to."],
+      ["parent_id", "INTEGER", "NOT NULL · FK → contents.id", "The root content the zone is cut from."],
+      ["info", "TEXT", "nullable · JSON", "Free JSON object, e.g. label and confidence. Written once at creation."],
+      ["x0, y0, x1, y1", "INTEGER", "NOT NULL", "Box in 1/10000 of the parent frame, after EXIF rotation."],
+      ["polygon", "TEXT", "nullable · JSON", "Outline inside the box: [x, y, x, y, …] in the same unit. NULL means the zone is just the box."]
+    ],
+    indexes: ["content_zones_parent (parent_id)"],
+    relations: ["content_id → contents.id", "parent_id → contents.id"],
+    notes: [
+      "Immutable and not logged: written together with the subcontent, so this table is both history and result.",
+      "Kept while the subcontent is dead; removed only by erase().",
+      "A zone is a note on a content, not a content. Turning it into an image means creating a subcontent with the same box/outline, and the two never depend on each other."
+    ],
+    examples: {
+      columns: ["content_id", "parent_id", "info", "x0", "y0", "x1", "y1", "polygon"],
+      rows: [
+        [21, 1, '{"label":"face","confidence":0.97}', 1200, 800, 3600, 4200, null],
+        [22, 1, '{"label":"bird","confidence":0.81}', 2500, 1400, 4700, 3000, "[2500,1400,4700,1400,3600,3000,2500,3000]"]
+      ]
+    },
+    ddl: `CREATE TABLE content_zones (
+  content_id INTEGER PRIMARY KEY,
+  parent_id  INTEGER NOT NULL,
+  info       TEXT,
+  x0 INTEGER NOT NULL, y0 INTEGER NOT NULL,
+  x1 INTEGER NOT NULL, y1 INTEGER NOT NULL,
+  polygon    TEXT
+) STRICT;
+CREATE INDEX content_zones_parent ON content_zones(parent_id);`
+  },
+  {
+    name: "files",
+    group: "collection",
+    log: "logged",
+    role: "A name in a folder that points to one content.",
+    columns: [
+      ["id", "INTEGER", "PK · AUTOINCREMENT", "File id, never reused."],
+      ["folder_id", "INTEGER", "NOT NULL · FK → folders.id", "The folder holding this name."],
+      ["content_id", "INTEGER", "NOT NULL · FK → contents.id", "The root content this file points to."],
+      ["name", "TEXT", "NOT NULL", "File name. For a local source: not empty, not . or .., no / or null."],
+      ["created_at", "INTEGER", "nullable · unix ms", "File date, NULL when unknown."],
+      ["sequence", "INTEGER", "NOT NULL", "Sequence of the write that last touched the row."],
+      ["deleted", "INTEGER", "NOT NULL · DEFAULT 0", "1 = dead row. Still reserves its name in its folder."]
+    ],
+    indexes: ["files_location UNIQUE (folder_id, name) — dead rows included", "files_content (content_id) WHERE deleted = 0", "files_seq (sequence)", "files_dead (deleted) WHERE deleted = 1"],
+    relations: ["folder_id → folders.id", "content_id → contents.id"],
+    notes: [
+      "Created or deleted, never updated. A renamed or moved file is a new row after the old one dies.",
+      "Paths are not stored: walk folder parents to the root, then append the file name to source.root_url. If the name is itself a URL it is the whole path.",
+      "Several files may point to the same content; a content can have no file at all."
+    ],
+    examples: {
+      columns: ["id", "folder_id", "content_id", "name", "created_at", "sequence", "deleted"],
+      rows: [
+        [1, 1, 1, "IMG_2041.jpg", 1735689600000, 3, 0],
+        [2, 2, 2, "DJI_0012.DNG", 1735693200000, 3, 0],
+        [3, 1, 3, "scan-0003.tif", null, 3, 0],
+        [4, 2, 4, "old.jpg", 1735700000000, 6, 1]
+      ]
+    },
+    ddl: `CREATE TABLE files (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  folder_id  INTEGER NOT NULL,
+  content_id INTEGER NOT NULL,
+  name       TEXT NOT NULL,
+  created_at INTEGER,
+  sequence   INTEGER NOT NULL,
+  deleted    INTEGER NOT NULL DEFAULT 0
+) STRICT;
+CREATE UNIQUE INDEX files_location ON files(folder_id, name);
+CREATE INDEX files_content ON files(content_id) WHERE deleted = 0;
+CREATE INDEX files_seq ON files(sequence);
+CREATE INDEX files_dead ON files(deleted) WHERE deleted = 1;`
+  },
+  {
+    name: "folders",
+    group: "collection",
+    log: "logged",
+    role: "A folder of a source. Stores its name, not its path.",
+    columns: [
+      ["id", "INTEGER", "PK · AUTOINCREMENT", "Folder id, never reused."],
+      ["source_id", "INTEGER", "NOT NULL · FK → file_sources.id", "The source this folder belongs to."],
+      ["parent", "INTEGER", "nullable · FK → folders.id", "Parent folder. NULL means this is the root folder of its source."],
+      ["name", "TEXT", "NOT NULL", "Folder name; '' for the root folder."],
+      ["sequence", "INTEGER", "NOT NULL", "Sequence of the write that last touched the row."],
+      ["deleted", "INTEGER", "NOT NULL · DEFAULT 0", "1 = dead row. Hides the whole subtree until restored."]
+    ],
+    indexes: ["folders_location UNIQUE (parent, name)", "folders_root UNIQUE (source_id) WHERE parent IS NULL", "folders_seq (sequence)"],
+    relations: ["source_id → file_sources.id", "parent → folders.id"],
+    notes: [
+      "Created or deleted, never updated. Renaming or moving is a new folder.",
+      "A folder and its parent must be in the same source; parent chains to a root with parent IS NULL.",
+      "A dead folder hides all its subfolders and files; links are parked in hidden_links."
+    ],
+    examples: {
+      columns: ["id", "source_id", "parent", "name", "sequence", "deleted"],
+      rows: [
+        [1, 1, null, "", 3, 0],
+        [2, 1, 1, "2024-06", 3, 0],
+        [3, 1, 1, "favourites", 4, 0],
+        [4, 2, 1, "sub", 5, 1]
+      ]
+    },
+    ddl: `CREATE TABLE folders (
+  id        INTEGER PRIMARY KEY AUTOINCREMENT,
+  source_id INTEGER NOT NULL,
+  parent    INTEGER,
+  name      TEXT NOT NULL,
+  sequence  INTEGER NOT NULL,
+  deleted   INTEGER NOT NULL DEFAULT 0
+) STRICT;
+CREATE UNIQUE INDEX folders_location ON folders(parent, name);
+CREATE UNIQUE INDEX folders_root ON folders(source_id) WHERE parent IS NULL;
+CREATE INDEX folders_seq ON folders(sequence);`
+  },
+  {
+    name: "file_sources",
+    group: "collection",
+    log: "logged",
+    role: "Where folders and files come from: a local folder or an IIIF server.",
+    columns: [
+      ["id", "INTEGER", "PK · AUTOINCREMENT", "Source id."],
+      ["dtype", "TEXT", "NOT NULL", "Source type: 'local' or 'iiif'. Immutable."],
+      ["name", "TEXT", "nullable", "Display name."],
+      ["root_url", "TEXT", "NOT NULL", "Path of the root folder, or the IIIF base. Never empty."],
+      ["sequence", "INTEGER", "NOT NULL", "Sequence of the write that last touched the row."],
+      ["deleted", "INTEGER", "NOT NULL · DEFAULT 0", "1 = dead row. Hides its folder tree."]
+    ],
+    indexes: [],
+    relations: ["referenced by folders.source_id"],
+    notes: [
+      "A source can update its name and root_url, never its dtype.",
+      "root_url is where the source lives; scan results and sync_status stay outside data.db."
+    ],
+    examples: {
+      columns: ["id", "dtype", "name", "root_url", "sequence", "deleted"],
+      rows: [
+        [1, "local", "Photos", "/Users/dave/Pictures", 3, 0],
+        [2, "iiif", "Gallica", "https://gallica.bnf.fr/iiif/ark:/12148/btv1b", 5, 0]
+      ]
+    },
+    ddl: `CREATE TABLE file_sources (
+  id       INTEGER PRIMARY KEY AUTOINCREMENT,
+  dtype    TEXT NOT NULL,
+  name     TEXT,
+  root_url TEXT NOT NULL,
+  sequence INTEGER NOT NULL,
+  deleted  INTEGER NOT NULL DEFAULT 0
+) STRICT;`
+  },
+  {
+    name: "instances",
+    group: "collection",
+    log: "logged",
+    role: "One entry of the collection: an ordered list of contents.",
+    columns: [
+      ["id", "INTEGER", "PK · AUTOINCREMENT", "Instance id."],
+      ["sequence", "INTEGER", "NOT NULL", "Also moves when its instance_contents rows change."],
+      ["deleted", "INTEGER", "NOT NULL · DEFAULT 0", "1 = dead row, hidden from reads."]
+    ],
+    indexes: ["instances_seq (sequence)", "instances_dead (deleted) WHERE deleted = 1"],
+    relations: ["contents list stored in instance_contents", "cells in instance_values / instance_tag_values"],
+    notes: [
+      "The ordered list is stored in instance_contents but logged as the 'contents' field of instances.",
+      "An instance stays — with its values — when its contents are deleted or erased.",
+      "Updates replace the whole list; positions are rewritten with no gaps."
+    ],
+    examples: {
+      columns: ["id", "sequence", "deleted"],
+      rows: [
+        [1, 4, 0],
+        [2, 5, 0],
+        [3, 5, 0],
+        [4, 7, 1]
+      ]
+    },
+    ddl: `CREATE TABLE instances (
+  id       INTEGER PRIMARY KEY AUTOINCREMENT,
+  sequence INTEGER NOT NULL,
+  deleted  INTEGER NOT NULL DEFAULT 0
+) STRICT;
+CREATE INDEX instances_seq ON instances(sequence);
+CREATE INDEX instances_dead ON instances(deleted) WHERE deleted = 1;`
+  },
+  {
+    name: "instance_contents",
+    group: "collection",
+    log: "unlogged",
+    role: "The ordered contents of each instance, rewritten whole.",
+    columns: [
+      ["instance_id", "INTEGER", "PK · FK → instances.id", "Owning instance."],
+      ["position", "INTEGER", "PK", "0, 1, 2… with no gaps."],
+      ["content_id", "INTEGER", "FK → contents.id", "Content at this position."]
+    ],
+    indexes: ["instance_contents_content UNIQUE (content_id, instance_id)"],
+    relations: ["instance_id → instances.id", "content_id → contents.id"],
+    notes: [
+      "Not logged itself: the list is the 'contents' field of instances in entity_log.",
+      "No sequence or deleted column — the instance's sequence moves instead, so changes_since sends the whole list again.",
+      "One content can appear in several instances, but only once in the same instance."
+    ],
+    examples: {
+      columns: ["instance_id", "position", "content_id"],
+      rows: [
+        [1, 0, 1],
+        [1, 1, 7],
+        [2, 0, 2],
+        [3, 0, 3],
+        [3, 1, 4]
+      ]
+    },
+    ddl: `CREATE TABLE instance_contents (
+  instance_id INTEGER NOT NULL,
+  position    INTEGER NOT NULL,
+  content_id  INTEGER NOT NULL,
+  PRIMARY KEY (instance_id, position)
+) STRICT, WITHOUT ROWID;
+CREATE UNIQUE INDEX instance_contents_content
+  ON instance_contents(content_id, instance_id);`
+  },
+
+  /* ------------------------------ schema ------------------------------ */
+  {
+    name: "properties",
+    group: "schema",
+    log: "logged",
+    role: "A column of the collection: its type, level, group and writer.",
+    columns: [
+      ["id", "INTEGER", "PK · AUTOINCREMENT", "Property id. 1–100 reserved for built-ins (16 format, 17 width, 18 height, 20 size); others start above 100."],
+      ["dtype", "TEXT", "NOT NULL", "number · checkbox · date · color · text · url · path · image_link · tag · multi_tags · weighted_multi_tags · zones. Immutable."],
+      ["mode", "TEXT", "NOT NULL", "'content' (subcontents included) or 'instance'. Immutable."],
+      ["name", "TEXT", "nullable", "Display name."],
+      ["writer", "TEXT", "nullable", "Only commits with this source may write its values. NULL: any source. Built-ins: 'system'."],
+      ["tag_list_id", "INTEGER", "nullable · FK → tag_lists.id", "Required for tag-typed properties; no other type has one. Immutable."],
+      ["property_group_id", "INTEGER", "nullable · FK → property_groups.id", "Group the property appears in. A dead group simply stops showing."],
+      ["sequence", "INTEGER", "NOT NULL", "Sequence of the write that last touched the row."],
+      ["born", "INTEGER", "NOT NULL · DEFAULT 0", "Sequence at which it last came back, 0 if never: its cells are sent again."],
+      ["deleted", "INTEGER", "NOT NULL · DEFAULT 0", "1 = dead row. Its cells are hidden with it."]
+    ],
+    indexes: [],
+    relations: ["tag_list_id → tag_lists.id", "property_group_id → property_groups.id", "cells keyed by properties.id in the four value tables"],
+    notes: [
+      "Built-in properties (ids 16, 17, 18, 20) are written by the file itself under commit 0; no commit can create, update or delete one.",
+      "dtype, mode and tag_list_id never change. A dead property hides its cells; restore brings them back.",
+      "The property’s dtype decides which value table holds its cells; mode decides content vs instance rows."
+    ],
+    examples: {
+      columns: ["id", "dtype", "mode", "name", "writer", "tag_list_id", "property_group_id", "sequence", "born", "deleted"],
+      rows: [
+        [16, "text", "content", "format", "system", null, null, 1, 0, 0],
+        [17, "number", "content", "width", "system", null, null, 1, 0, 0],
+        [20, "number", "content", "size", "system", null, null, 1, 0, 0],
+        [101, "number", "instance", "rating", null, null, null, 4, 0, 0],
+        [102, "weighted_multi_tags", "content", "labels", null, 1, 2, 5, 0, 0]
+      ]
+    },
+    ddl: `CREATE TABLE properties (
+  id                INTEGER PRIMARY KEY AUTOINCREMENT,
+  dtype             TEXT NOT NULL,
+  mode              TEXT NOT NULL,
+  name              TEXT,
+  writer            TEXT,
+  tag_list_id       INTEGER,
+  property_group_id INTEGER,
+  sequence          INTEGER NOT NULL,
+  born              INTEGER NOT NULL DEFAULT 0,
+  deleted           INTEGER NOT NULL DEFAULT 0
+) STRICT;`
+  },
+  {
+    name: "property_groups",
+    group: "schema",
+    log: "logged",
+    role: "A named group of properties, for display organisation.",
+    columns: [
+      ["id", "INTEGER", "PK · AUTOINCREMENT", "Group id."],
+      ["name", "TEXT", "nullable", "Group name."],
+      ["sequence", "INTEGER", "NOT NULL", "Sequence of the write that last touched the row."],
+      ["deleted", "INTEGER", "NOT NULL · DEFAULT 0", "1 = dead row. Properties keep its id but no longer show it."]
+    ],
+    indexes: [],
+    relations: ["referenced by properties.property_group_id"],
+    notes: [
+      "The link is soft: a property survives its group's deletion and keeps the id, so restoring the group shows it again."
+    ],
+    examples: {
+      columns: ["id", "name", "sequence", "deleted"],
+      rows: [
+        [1, "Technical", 4, 0],
+        [2, "Editorial", 5, 0]
+      ]
+    },
+    ddl: `CREATE TABLE property_groups (
+  id       INTEGER PRIMARY KEY AUTOINCREMENT,
+  name     TEXT,
+  sequence INTEGER NOT NULL,
+  deleted  INTEGER NOT NULL DEFAULT 0
+) STRICT;`
+  },
+  {
+    name: "tag_lists",
+    group: "schema",
+    log: "logged",
+    role: "A standalone list of tags that one or more properties can share.",
+    columns: [
+      ["id", "INTEGER", "PK · AUTOINCREMENT", "Tag list id."],
+      ["name", "TEXT", "nullable", "List name."],
+      ["sequence", "INTEGER", "NOT NULL", "Sequence of the write that last touched the row."],
+      ["deleted", "INTEGER", "NOT NULL · DEFAULT 0", "1 = dead row. Hides its tags and the properties using it."]
+    ],
+    indexes: [],
+    relations: ["referenced by tags.list_id and properties.tag_list_id"],
+    notes: [
+      "Lists stand on their own: they can exist before any property and stay after a property that used them is deleted.",
+      "Several properties may share a list. A tag-typed property has exactly one list, fixed at creation.",
+      "A dead list hides its tags and the tag-typed properties that depend on it."
+    ],
+    examples: {
+      columns: ["id", "name", "sequence", "deleted"],
+      rows: [
+        [1, "Labels", 2, 0],
+        [2, "Mood", 2, 0],
+        [3, "Obsolete", 4, 1]
+      ]
+    },
+    ddl: `CREATE TABLE tag_lists (
+  id       INTEGER PRIMARY KEY AUTOINCREMENT,
+  name     TEXT,
+  sequence INTEGER NOT NULL,
+  deleted  INTEGER NOT NULL DEFAULT 0
+) STRICT;`
+  },
+  {
+    name: "tags",
+    group: "schema",
+    log: "logged",
+    role: "A tag inside a list: name, colour and optional parent tags.",
+    columns: [
+      ["id", "INTEGER", "PK · AUTOINCREMENT", "Tag id."],
+      ["list_id", "INTEGER", "NOT NULL · FK → tag_lists.id", "The list this tag belongs to, for good."],
+      ["parents", "TEXT", "NOT NULL · DEFAULT '[]'", "JSON array of parent tag ids, all in the same list."],
+      ["value", "TEXT", "nullable", "Display name / value of the tag."],
+      ["color", "INTEGER", "nullable", "64-bit integer colour."],
+      ["sequence", "INTEGER", "NOT NULL", "Sequence of the write that last touched the row."],
+      ["born", "INTEGER", "NOT NULL · DEFAULT 0", "Sequence at which it last came back; its cells are sent again to older readers."],
+      ["deleted", "INTEGER", "NOT NULL · DEFAULT 0", "1 = dead row. A dead tag hides its cells but leaves their own deleted flag alone."]
+    ],
+    indexes: ["tags_list (list_id) WHERE deleted = 0", "tags_seq (sequence)", "tags_dead (deleted) WHERE deleted = 1"],
+    relations: ["list_id → tag_lists.id", "tag_id in content_tag_values / instance_tag_values / zone_labels"],
+    notes: [
+      "No loops: a write that adds a parent link closing a loop is refused. A loop caused by a switch or restore is accepted and broken at read time (links taken by smallest tag id, then parent id).",
+      "A tag belongs to exactly one list, forever. A dead tag keeps its cells (which keep their own deleted flag), so restoring the tag brings them back.",
+      "The parents of a tag that name a hidden tag simply stop showing it."
+    ],
+    examples: {
+      columns: ["id", "list_id", "parents", "value", "color", "sequence", "born", "deleted"],
+      rows: [
+        [1, 1, "[]", "portrait", 4281557660, 2, 0, 0],
+        [2, 1, "[]", "landscape", 4291203811, 2, 0, 0],
+        [5, 1, "[1]", "studio portrait", null, 5, 0, 0],
+        [7, 2, "[]", "sunny", 4287329878, 6, 4, 0],
+        [8, 2, "[]", "archived", null, 7, 0, 1]
+      ]
+    },
+    ddl: `CREATE TABLE tags (
+  id       INTEGER PRIMARY KEY AUTOINCREMENT,
+  list_id  INTEGER NOT NULL,
+  parents  TEXT NOT NULL DEFAULT '[]',
+  value    TEXT,
+  color    INTEGER,
+  sequence INTEGER NOT NULL,
+  born     INTEGER NOT NULL DEFAULT 0,
+  deleted  INTEGER NOT NULL DEFAULT 0
+) STRICT;
+CREATE INDEX tags_list ON tags(list_id) WHERE deleted = 0;
+CREATE INDEX tags_seq ON tags(sequence);
+CREATE INDEX tags_dead ON tags(deleted) WHERE deleted = 1;`
+  },
+
+  /* ------------------------------- cells ------------------------------ */
+  {
+    name: "content_values",
+    group: "cells",
+    log: "logged",
+    role: "Scalar cells of content-mode properties (one value per content).",
+    columns: [
+      ["property_id", "INTEGER", "PK · FK → properties.id", "The property; first in the key so one column is contiguous."],
+      ["content_id", "INTEGER", "PK · FK → contents.id", "The content this cell belongs to."],
+      ["value", "ANY", "NOT NULL", "Native SQLite value: number, checkbox 0/1, date as unix ms, colour integer, text, tag id, or JSON list for zones."],
+      ["sequence", "INTEGER", "NOT NULL", "Sequence of the write that last touched the cell."],
+      ["deleted", "INTEGER", "NOT NULL · DEFAULT 0", "1 = cleared/dead cell kept for history; hidden from reads."]
+    ],
+    indexes: ["content_values_seq (sequence) WHERE deleted = 0", "content_values_dead (sequence) WHERE deleted = 1"],
+    relations: ["property_id → properties.id", "content_id → contents.id"],
+    notes: [
+      "Used by every content-mode property whose dtype is not multi_tags or weighted_multi_tags — including built-ins and tag.",
+      "For dtype tag the value is a tag id; for zones it is JSON [[x0,y0,x1,y1,polygon,[[tag,weight],…]], …] and an empty list clears the cell.",
+      "A cell can hold an invalid value only if it is hidden by a dead tag: for tag, a value pointing at a dead tag is filtered on read."
+    ],
+    examples: {
+      columns: ["property_id", "content_id", "value", "sequence", "deleted"],
+      rows: [
+        [16, 1, "image/jpeg", 3, 0],
+        [17, 1, 4032, 3, 0],
+        [18, 1, 3024, 3, 0],
+        [20, 1, 2841120, 3, 0],
+        [110, 1, "[[1200,800,3600,4200,null,[[7,0.97]]]]", 7, 0],
+        [112, 1, 1735732800000, 5, 1]
+      ]
+    },
+    ddl: `CREATE TABLE content_values (
+  property_id INTEGER NOT NULL,
+  content_id  INTEGER NOT NULL,
+  value       ANY NOT NULL,
+  sequence    INTEGER NOT NULL,
+  deleted     INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (property_id, content_id)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX content_values_seq ON content_values(sequence) WHERE deleted = 0;
+CREATE INDEX content_values_dead ON content_values(sequence) WHERE deleted = 1;`
+  },
+  {
+    name: "instance_values",
+    group: "cells",
+    log: "logged",
+    role: "Scalar cells of instance-mode properties (one value per instance).",
+    columns: [
+      ["property_id", "INTEGER", "PK · FK → properties.id", "The property."],
+      ["instance_id", "INTEGER", "PK · FK → instances.id", "The instance this cell belongs to."],
+      ["value", "ANY", "NOT NULL", "Same encoding rules as content_values: native SQLite value, date in unix ms, tag id, zones as JSON."],
+      ["sequence", "INTEGER", "NOT NULL", "Sequence of the write that last touched the cell."],
+      ["deleted", "INTEGER", "NOT NULL · DEFAULT 0", "1 = cleared/dead cell kept for history; hidden from reads."]
+    ],
+    indexes: ["instance_values_seq (sequence) WHERE deleted = 0", "instance_values_dead (sequence) WHERE deleted = 1"],
+    relations: ["property_id → properties.id", "instance_id → instances.id"],
+    notes: [
+      "Identical shape to content_values, one level up: the row key is an instance instead of a content.",
+      "The same property id never appears in both tables: properties.mode decides."
+    ],
+    examples: {
+      columns: ["property_id", "instance_id", "value", "sequence", "deleted"],
+      rows: [
+        [101, 1, 42, 4, 0],
+        [102, 1, "sunset", 4, 0],
+        [103, 2, 1735732800000, 5, 0],
+        [104, 2, 7, 5, 1]
+      ]
+    },
+    ddl: `CREATE TABLE instance_values (
+  property_id INTEGER NOT NULL,
+  instance_id INTEGER NOT NULL,
+  value       ANY NOT NULL,
+  sequence    INTEGER NOT NULL,
+  deleted     INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (property_id, instance_id)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX instance_values_seq ON instance_values(sequence) WHERE deleted = 0;
+CREATE INDEX instance_values_dead ON instance_values(sequence) WHERE deleted = 1;`
+  },
+  {
+    name: "content_tag_values",
+    group: "cells",
+    log: "logged",
+    role: "One row per tag of a content-mode multi_tags or weighted_multi_tags cell.",
+    columns: [
+      ["property_id", "INTEGER", "PK · FK → properties.id", "The tag-typed property."],
+      ["content_id", "INTEGER", "PK · FK → contents.id", "The content this tag belongs to."],
+      ["tag_id", "INTEGER", "PK · FK → tags.id", "The tag in the cell."],
+      ["sequence", "INTEGER", "NOT NULL", "Sequence of the write that last touched the row."],
+      ["weight", "REAL", "nullable", "0 to 1 for weighted_multi_tags; NULL for multi_tags."],
+      ["deleted", "INTEGER", "NOT NULL · DEFAULT 0", "1 = removed from the cell (kept for history)."]
+    ],
+    indexes: ["content_tag_values_tag (tag_id) WHERE deleted = 0", "content_tag_values_seq (sequence) WHERE deleted = 0", "content_tag_values_dead (sequence) WHERE deleted = 1"],
+    relations: ["property_id → properties.id", "content_id → contents.id", "tag_id → tags.id"],
+    notes: [
+      "entity_log holds one row per cell per commit, with all tag ids in value as JSON; AddTags and RemoveTags edit tags without replacing the rest of the cell.",
+      "A dead tag hides its rows here at read time but the row's own deleted flag is untouched.",
+      "The tag_id index answers 'how many cells carry this tag'."
+    ],
+    examples: {
+      columns: ["property_id", "content_id", "tag_id", "sequence", "weight", "deleted"],
+      rows: [
+        [104, 4, 1, 5, null, 0],
+        [104, 4, 2, 5, null, 0],
+        [105, 4, 7, 6, 0.82, 0],
+        [105, 4, 8, 7, 0.41, 1]
+      ]
+    },
+    ddl: `CREATE TABLE content_tag_values (
+  property_id INTEGER NOT NULL,
+  content_id  INTEGER NOT NULL,
+  tag_id      INTEGER NOT NULL,
+  sequence    INTEGER NOT NULL,
+  weight      REAL,
+  deleted     INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (property_id, content_id, tag_id)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX content_tag_values_tag ON content_tag_values(tag_id) WHERE deleted = 0;
+CREATE INDEX content_tag_values_seq ON content_tag_values(sequence) WHERE deleted = 0;
+CREATE INDEX content_tag_values_dead ON content_tag_values(sequence) WHERE deleted = 1;`
+  },
+  {
+    name: "instance_tag_values",
+    group: "cells",
+    log: "logged",
+    role: "One row per tag of an instance-mode multi_tags or weighted_multi_tags cell.",
+    columns: [
+      ["property_id", "INTEGER", "PK · FK → properties.id", "The tag-typed property."],
+      ["instance_id", "INTEGER", "PK · FK → instances.id", "The instance this tag belongs to."],
+      ["tag_id", "INTEGER", "PK · FK → tags.id", "The tag in the cell."],
+      ["sequence", "INTEGER", "NOT NULL", "Sequence of the write that last touched the row."],
+      ["weight", "REAL", "nullable", "0 to 1 for weighted_multi_tags; NULL for multi_tags."],
+      ["deleted", "INTEGER", "NOT NULL · DEFAULT 0", "1 = removed from the cell (kept for history)."]
+    ],
+    indexes: ["instance_tag_values_tag (tag_id) WHERE deleted = 0", "instance_tag_values_seq (sequence) WHERE deleted = 0", "instance_tag_values_dead (sequence) WHERE deleted = 1"],
+    relations: ["property_id → properties.id", "instance_id → instances.id", "tag_id → tags.id"],
+    notes: [
+      "Same design as content_tag_values, keyed by instance instead of content.",
+      "A tag can label an instance even when it is used on a property whose values are hidden by a dead tag."
+    ],
+    examples: {
+      columns: ["property_id", "instance_id", "tag_id", "sequence", "weight", "deleted"],
+      rows: [
+        [104, 1, 1, 5, null, 0],
+        [104, 1, 2, 5, null, 0],
+        [105, 1, 7, 6, 0.82, 0],
+        [105, 2, 8, 7, null, 0]
+      ]
+    },
+    ddl: `CREATE TABLE instance_tag_values (
+  property_id INTEGER NOT NULL,
+  instance_id INTEGER NOT NULL,
+  tag_id      INTEGER NOT NULL,
+  sequence    INTEGER NOT NULL,
+  weight      REAL,
+  deleted     INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (property_id, instance_id, tag_id)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX instance_tag_values_tag ON instance_tag_values(tag_id) WHERE deleted = 0;
+CREATE INDEX instance_tag_values_seq ON instance_tag_values(sequence) WHERE deleted = 0;
+CREATE INDEX instance_tag_values_dead ON instance_tag_values(sequence) WHERE deleted = 1;`
+  },
+  {
+    name: "zone_labels",
+    group: "cells",
+    log: "derived",
+    role: "Search copy of zone labels: one row per (zone, label tag).",
+    columns: [
+      ["property_id", "INTEGER", "PK · FK → properties.id", "The zones property."],
+      ["content_id", "INTEGER", "PK · FK → contents.id", "The content holding the zones cell."],
+      ["position", "INTEGER", "PK", "Index of the zone inside the cell list, from 0."],
+      ["tag_id", "INTEGER", "PK · FK → tags.id", "Label tag of that zone."],
+      ["weight", "REAL", "NOT NULL", "Label weight, 0 to 1."]
+    ],
+    indexes: ["zone_labels_tag (tag_id)"],
+    relations: ["property_id → properties.id", "content_id → contents.id", "tag_id → tags.id"],
+    notes: [
+      "Not logged: the resolver writes it together with the content_values cell of type zones, as a copy.",
+      "Labels of a dead tag are kept here and filtered at read time, so the tag can come back.",
+      "Answers 'which zones carry this tag' without parsing every zones JSON cell; cleared when the cell changes."
+    ],
+    examples: {
+      columns: ["property_id", "content_id", "position", "tag_id", "weight"],
+      rows: [
+        [110, 1, 0, 7, 0.97],
+        [110, 1, 0, 8, 0.55],
+        [110, 1, 1, 7, 0.88],
+        [110, 2, 0, 7, 0.61]
+      ]
+    },
+    ddl: `CREATE TABLE zone_labels (
+  property_id INTEGER NOT NULL,
+  content_id  INTEGER NOT NULL,
+  position    INTEGER NOT NULL,
+  tag_id      INTEGER NOT NULL,
+  weight      REAL NOT NULL,
+  PRIMARY KEY (property_id, content_id, position, tag_id)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX zone_labels_tag ON zone_labels(tag_id);`
+  },
+
+  /* ------------------------------ history ----------------------------- */
+  {
+    name: "commits",
+    group: "history",
+    log: "log",
+    role: "One row per change: who changed what, when, and whether it is currently active.",
+    columns: [
+      ["id", "INTEGER", "PK · AUTOINCREMENT", "Commit id. 0 is the baseline commit created with the file."],
+      ["group_id", "INTEGER", "nullable", "Commits of one group share this id (the first commit of the group) and switch together."],
+      ["source", "TEXT", "NOT NULL", "What wrote it, e.g. 'ui', 'import', 'system', 'baseline'."],
+      ["timestamp", "INTEGER", "NOT NULL", "Unix milliseconds, UTC."],
+      ["active", "INTEGER", "NOT NULL", "1 = active, 0 = switched off (undo). Flipped in groups, never for commit 0 or compacted commits."],
+      ["author", "TEXT", "nullable", "The user who made the change, or NULL."]
+    ],
+    indexes: [],
+    relations: ["entity_log.commit_id → commits.id", "group_id refers to a commit id (first of the group)"],
+    notes: [
+      "Switching active off does not delete anything: the resolver re-folds affected rows without this commit.",
+      "A group exists so multi-commit actions (e.g. merge tags: add to cells, then delete old tag) undo or redo atomically.",
+      "Compaction folds commits up to baseline.horizon into commit 0; those commits can no longer be switched."
+    ],
+    examples: {
+      columns: ["id", "group_id", "source", "timestamp", "active", "author"],
+      rows: [
+        [0, null, "baseline", 1735689600000, 1, null],
+        [1, null, "system", 1735689600100, 1, null],
+        [2, null, "import", 1735689602000, 1, null],
+        [3, null, "ui", 1735689610000, 1, "alice"],
+        [4, 4, "ui", 1735689610500, 1, "alice"],
+        [5, 4, "ui", 1735689610900, 1, "alice"],
+        [6, null, "ui", 1735689620000, 0, "bob"]
+      ]
+    },
+    ddl: `CREATE TABLE commits (
+  id        INTEGER PRIMARY KEY AUTOINCREMENT,
+  group_id  INTEGER,
+  source    TEXT NOT NULL,
+  timestamp INTEGER NOT NULL,
+  active    INTEGER NOT NULL,
+  author    TEXT
+) STRICT;`
+  },
+  {
+    name: "entity_log",
+    group: "history",
+    log: "log",
+    role: "The append-only history: one row per object or cell a commit touched.",
+    columns: [
+      ["table_id", "INTEGER", "PK", "Which table a row is about (see table_ids.py): 1 instance_values, 2 content_values, 4 instance_tag_values, 5 content_tag_values, 10 instances, 11 files, 12 folders, 13 file_sources, 14 contents, 20 properties, 21 property_groups, 22 tags, 23 tag_lists."],
+      ["k1", "INTEGER", "PK", "First key: object id, or property_id for a cell row."],
+      ["k2", "INTEGER", "PK · DEFAULT 0", "Second key: row id (instance_id or content_id) for cells; 0 for objects."],
+      ["commit_id", "INTEGER", "PK · FK → commits.id", "The commit that wrote this row."],
+      ["op", "INTEGER", "NOT NULL", "1 create or set · 2 update · 3 delete or clear · 4 add tags · 5 restore · 6 remove tags."],
+      ["value", "ANY", "nullable", "*_values: the value. *_tag_values: tag ids/weights as JSON (added, removed or whole set). Other tables: NULL."],
+      ["changes", "TEXT", "nullable · JSON", "Object tables: the fields set as a JSON object. For a delete NULL, or the last state once compacted."]
+    ],
+    indexes: ["entity_log_commit (commit_id)"],
+    relations: ["commit_id → commits.id", "table_id → table_ids.TABLES"],
+    notes: [
+      "The log stores what the caller asked for, not a diff with stored state — so it stays valid when older commits are switched off and re-applied.",
+      "For object tables the row is (table_id, object id, 0). For value tables one row per cell per commit; for tag-table cells the tags live in value as JSON.",
+      "Folding all active commits in commit_id order reproduces every materialized table exactly; replay() checks this.",
+      "Deletion rows are never removed until erase() (or compaction into baseline)."
+    ],
+    examples: {
+      columns: ["table_id", "k1", "k2", "commit_id", "op", "value", "changes"],
+      rows: [
+        [14, 1, 0, 2, 1, null, '{"kind":1,"hash":"01a3f9c4b2d8e6f1071a2b3c4d5e6f708192a3b4"}'],
+        [11, 1, 0, 2, 1, null, '{"folder_id":1,"content_id":1,"name":"IMG_2041.jpg","created_at":1735689600000}'],
+        [1, 101, 1, 3, 1, 42, null],
+        [4, 104, 1, 4, 1, "[1,2]", null],
+        [14, 8, 0, 5, 3, null, null],
+        [4, 104, 1, 6, 6, "[2]", null]
+      ]
+    },
+    ddl: `CREATE TABLE entity_log (
+  table_id  INTEGER NOT NULL,
+  k1        INTEGER NOT NULL,
+  k2        INTEGER NOT NULL DEFAULT 0,
+  commit_id INTEGER NOT NULL,
+  op        INTEGER NOT NULL,
+  value     ANY,
+  changes   TEXT,
+  PRIMARY KEY (table_id, k1, k2, commit_id)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX entity_log_commit ON entity_log(commit_id);`
+  },
+  {
+    name: "sequence",
+    group: "history",
+    log: "derived",
+    role: "The monotonic clock: one row with the last sequence number handed out.",
+    columns: [
+      ["id", "INTEGER", "NOT NULL", "Last sequence value. Incremented inside every write transaction (UPDATE … RETURNING id)."]
+    ],
+    indexes: [],
+    relations: ["stamped on every row written in the tables"],
+    notes: [
+      "Every write gets the next number; a rolled-back transaction also rolls back the increment.",
+      "Readers use it for snapshot identity and changes_since(since): 'send me everything stamped above N'.",
+      "After a compaction or an erasure that did something, readers reload everything."
+    ],
+    examples: {
+      columns: ["id"],
+      rows: [[6]]
+    },
+    ddl: `CREATE TABLE sequence (id INTEGER NOT NULL) STRICT;
+INSERT INTO sequence (id) VALUES (0);`
+  },
+  {
+    name: "baseline",
+    group: "history",
+    log: "derived",
+    role: "One row: the last commit folded by compaction.",
+    columns: [
+      ["horizon", "INTEGER", "NOT NULL", "Last compacted commit id. 0 means nothing compacted yet."]
+    ],
+    indexes: [],
+    relations: ["commits.id ≤ horizon are frozen"],
+    notes: [
+      "Compaction folds active commits up to the horizon into baseline commit 0 and raises this value.",
+      "A commit at or below the horizon can no longer be switched off or on, and cannot be used as a group id.",
+      "Only shortens history: no object is modified or removed, groups are never split."
+    ],
+    examples: {
+      columns: ["horizon"],
+      rows: [[0]]
+    },
+    ddl: `CREATE TABLE baseline (horizon INTEGER NOT NULL) STRICT;
+INSERT INTO baseline (horizon) VALUES (0);`
+  },
+  {
+    name: "erasure",
+    group: "history",
+    log: "derived",
+    role: "One row: the sequence of the last compaction or erasure for which readers must reload.",
+    columns: [
+      ["horizon", "INTEGER", "NOT NULL", "Sequence of the last destructive maintenance pass. 0 means none."]
+    ],
+    indexes: [],
+    relations: ["compared against a reader's last sequence"],
+    notes: [
+      "A reader whose last sequence is below this horizon must drop incremental state and reload from zero.",
+      "Raised by erase() and by a compaction that actually changed something."
+    ],
+    examples: {
+      columns: ["horizon"],
+      rows: [[0]]
+    },
+    ddl: `CREATE TABLE erasure (horizon INTEGER NOT NULL) STRICT;
+INSERT INTO erasure (horizon) VALUES (0);`
+  },
+  {
+    name: "hidden_links",
+    group: "history",
+    log: "unlogged",
+    role: "Links left out of the materialized tables because their owner is hidden.",
+    columns: [
+      ["owner_table", "INTEGER", "PK", "Table id of the owner: folder, source or content."],
+      ["owner_id", "INTEGER", "PK", "Id of the hidden owner."],
+      ["table_id", "INTEGER", "PK", "Table id of the row being hidden: instance, file or folder."],
+      ["id", "INTEGER", "PK", "Id of that row."]
+    ],
+    indexes: ["hidden_links_row (table_id, id)"],
+    relations: ["owner_table/owner_id → a dead owner", "table_id/id → a row alive by its own log"],
+    notes: [
+      "Not logged: a resolver scratchpad that is part of the result so restoring an owner can re-resolve exactly the rows that come back.",
+      "A link is resolved again when its owner returns; readers simply never see the linked row while it is parked here.",
+      "Example: a file whose folder is dead keeps its own alive log, so it sits here instead of in files."
+    ],
+    examples: {
+      columns: ["owner_table", "owner_id", "table_id", "id"],
+      rows: [
+        [12, 3, 11, 9],
+        [13, 2, 12, 4],
+        [14, 8, 10, 5]
+      ]
+    },
+    ddl: `CREATE TABLE hidden_links (
+  owner_table INTEGER NOT NULL,
+  owner_id    INTEGER NOT NULL,
+  table_id    INTEGER NOT NULL,
+  id          INTEGER NOT NULL,
+  PRIMARY KEY (owner_table, owner_id, table_id, id)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX hidden_links_row ON hidden_links(table_id, id);`
+  }
+];
+
+/* =========================================================================
+   Rendering
+   ========================================================================= */
+const BADGES = {
+  logged:   { label: "logged",   cls: "badge-logged",   text: "logged in entity_log" },
+  unlogged: { label: "not logged", cls: "badge-unlogged", text: "not logged — maintained by schema/resolver" },
+  log:      { label: "the log",  cls: "badge-log",      text: "part of the history itself" },
+  derived:  { label: "derived",  cls: "badge-view",     text: "derived / bookkeeping table" }
+};
+
+const esc = (value) => String(value)
+  .replaceAll("&", "&amp;")
+  .replaceAll("<", "&lt;")
+  .replaceAll(">", "&gt;")
+  .replaceAll('"', "&quot;");
+
+const byName = Object.fromEntries(TABLES.map(t => [t.name, t]));
+
+function cardHtml(t) {
+  const b = BADGES[t.log];
+  const key = t.columns.filter(c => c[2] && c[2].startsWith("PK")).map(c => c[0]).join(", ");
+  return `
+    <button class="table-card" type="button" data-table="${t.name}">
+      <span class="card-top">
+        <span class="card-name">${esc(t.name)}</span>
+        <span class="badge ${b.cls}">${b.label}</span>
+      </span>
+      <span class="card-role">${esc(t.role)}</span>
+      <span class="card-meta">
+        <span>${t.columns.length} ${t.columns.length === 1 ? "column" : "columns"}</span>
+        <span>PK ${esc(key || "—")}</span>
+        ${t.indexes.length ? `<span>${t.indexes.length} index${t.indexes.length === 1 ? "" : "es"}</span>` : ""}
+      </span>
+      <span class="card-open">Inspect structure &amp; example data <span aria-hidden="true">→</span></span>
+    </button>`;
+}
+
+function renderTables() {
+  const host = document.getElementById("tableGroups");
+  host.innerHTML = GROUPS.map(g => {
+    const tables = TABLES.filter(t => t.group === g.id);
+    return `
+      <section class="table-group" id="tables-${g.id}" data-group="${g.id}">
+        <div class="group-head">
+          <h3>${esc(g.title)}</h3>
+          <p>${esc(g.blurb)}</p>
+        </div>
+        <div class="table-grid">${tables.map(cardHtml).join("")}</div>
+      </section>`;
+  }).join("");
+}
+
+function keyTags(spec) {
+  if (!spec) return "";
+  return spec.split("·").map(part => part.trim()).filter(Boolean).map(part => {
+    const cls = part.startsWith("PK") ? "pk" : part.includes("FK") ? "fk" : "";
+    return `<span class="key-tag ${cls}">${esc(part)}</span>`;
+  }).join("");
+}
+
+function exampleCell(value) {
+  if (value === null || value === undefined) return `<td><span class="null">NULL</span></td>`;
+  if (typeof value === "number") return `<td><span class="num">${esc(value)}</span></td>`;
+  const text = String(value);
+  if (text.length > 34 || text.includes("\n")) {
+    return `<td class="wrap"><span class="str">${esc(text)}</span></td>`;
+  }
+  return `<td><span class="str">${esc(text)}</span></td>`;
+}
+
+let activeCard = null;
+
+function openInspector(name) {
+  const t = byName[name];
+  if (!t) return;
+  const b = BADGES[t.log];
+
+  document.getElementById("inspectorGroup").textContent = GROUPS.find(g => g.id === t.group).title;
+  document.getElementById("inspectorBadge").textContent = b.text;
+  document.getElementById("inspectorTitle").textContent = t.name;
+  document.getElementById("inspectorRole").textContent = t.role;
+
+  const columnsHtml = `
+    <div class="ins-section">
+      <div class="ins-title">Structure</div>
+      <div class="data-table-wrap">
+        <table class="data-table">
+          <thead><tr><th>Column</th><th>Type</th><th>Key / constraint</th><th>Meaning</th></tr></thead>
+          <tbody>
+            ${t.columns.map(([col, type, key, desc]) => `
+              <tr>
+                <td class="col-name">${esc(col)}</td>
+                <td class="col-type">${esc(type)}</td>
+                <td>${keyTags(key)}</td>
+                <td>${esc(desc)}</td>
+              </tr>`).join("")}
+          </tbody>
+        </table>
+      </div>
+    </div>`;
+
+  const examplesHtml = `
+    <div class="ins-section">
+      <div class="ins-title">Example data</div>
+      <div class="data-table-wrap example-wrap">
+        <table class="data-table example-table">
+          <thead><tr>${t.examples.columns.map(c => `<th>${esc(c)}</th>`).join("")}</tr></thead>
+          <tbody>
+            ${t.examples.rows.map(row => `<tr>${row.map(exampleCell).join("")}</tr>`).join("")}
+          </tbody>
+        </table>
+      </div>
+      <div class="example-note">Illustrative rows. Binary hashes are shown as 0x + hex; dates are unix milliseconds.</div>
+    </div>`;
+
+  const idxHtml = t.indexes.length
+    ? `<div class="chips">${t.indexes.map(i => `<span class="chip idx">${esc(i)}</span>`).join("")}</div>`
+    : `<div class="example-note">No secondary indexes — only the primary key.</div>`;
+
+  const relHtml = t.relations.length
+    ? `<div class="chips">${t.relations.map(r => `<span class="chip rel">${esc(r)}</span>`).join("")}</div>`
+    : `<div class="example-note">No references.</div>`;
+
+  const notesHtml = `
+    <div class="ins-section">
+      <div class="ins-title">Logic notes</div>
+      <ul class="notes">${t.notes.map(n => `<li>${esc(n)}</li>`).join("")}</ul>
+    </div>`;
+
+  const ddlHtml = `
+    <div class="ins-section">
+      <details class="ddl-details">
+        <summary>SQL definition</summary>
+        <pre>${esc(t.ddl)}</pre>
+      </details>
+    </div>`;
+
+  document.getElementById("inspectorBody").innerHTML = `
+    ${columnsHtml}
+    ${examplesHtml}
+    <div class="ins-section">
+      <div class="ins-pair">
+        <div>
+          <div class="ins-title">Indexes</div>
+          ${idxHtml}
+        </div>
+        <div>
+          <div class="ins-title">References</div>
+          ${relHtml}
+        </div>
+      </div>
+    </div>
+    ${notesHtml}
+    ${ddlHtml}`;
+
+  const inspector = document.getElementById("inspector");
+  const overlay = document.getElementById("overlay");
+  inspector.classList.add("open");
+  inspector.setAttribute("aria-hidden", "false");
+  overlay.classList.add("open");
+  document.body.classList.add("inspector-open");
+
+  if (activeCard) activeCard.classList.remove("active");
+  activeCard = document.querySelector(`.table-card[data-table="${name}"]`);
+  if (activeCard) activeCard.classList.add("active");
+
+  document.getElementById("inspectorBody").scrollTop = 0;
+  document.getElementById("closeInspector").focus({ preventScroll: true });
+}
+
+function closeInspector() {
+  const inspector = document.getElementById("inspector");
+  const overlay = document.getElementById("overlay");
+  inspector.classList.remove("open");
+  inspector.setAttribute("aria-hidden", "true");
+  overlay.classList.remove("open");
+  document.body.classList.remove("inspector-open");
+  if (activeCard) {
+    const card = activeCard;
+    card.classList.remove("active");
+    activeCard = null;
+    card.focus({ preventScroll: true });
+  }
+}
+
+function applyFilter() {
+  const q = document.getElementById("tableFilter").value.trim().toLowerCase();
+  let shown = 0;
+  document.querySelectorAll(".table-group").forEach(groupEl => {
+    let groupShown = 0;
+    groupEl.querySelectorAll(".table-card").forEach(card => {
+      const t = byName[card.dataset.table];
+      const hay = `${t.name} ${t.role} ${t.notes.join(" ")} ${t.columns.map(c => c[0]).join(" ")}`.toLowerCase();
+      const match = !q || hay.includes(q);
+      card.hidden = !match;
+      if (match) groupShown++;
+    });
+    groupEl.hidden = groupShown === 0;
+    shown += groupShown;
+  });
+  document.getElementById("tableCount").textContent = `${shown} of ${TABLES.length} tables`;
+  let empty = document.getElementById("emptyFilter");
+  if (shown === 0) {
+    if (!empty) {
+      empty = document.createElement("div");
+      empty.id = "emptyFilter";
+      empty.className = "empty-filter";
+      empty.textContent = "No table matches that filter. Try a table name, a column, or a concept like “zone” or “undo”.";
+      document.getElementById("tableGroups").appendChild(empty);
+    }
+  } else if (empty) {
+    empty.remove();
+  }
+}
+
+renderTables();
+
+document.getElementById("tableGroups").addEventListener("click", (event) => {
+  const card = event.target.closest(".table-card");
+  if (card) openInspector(card.dataset.table);
+});
+document.getElementById("overlay").addEventListener("click", closeInspector);
+document.getElementById("closeInspector").addEventListener("click", closeInspector);
+document.getElementById("tableFilter").addEventListener("input", applyFilter);
+
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && document.getElementById("inspector").classList.contains("open")) {
+    closeInspector();
+  }
+});
+</script>
+</body>
+</html>

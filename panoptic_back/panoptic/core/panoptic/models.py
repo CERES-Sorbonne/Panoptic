@@ -1,12 +1,11 @@
-import msgspec
+from dataclasses import dataclass
 
 
-class ProjectState(msgspec.Struct):
+@dataclass
+class ProjectState:
     id: str
-    path: str
+    folder: str
     name: str
     excluded_plugins: list[str]
     loaded: bool
-    #: ok | outdated (convertible) | incompatible | missing — see core/project/conversion.py
-    status: str = 'ok'
-    problem: str | None = None
+    missing: bool   # its folder, or its project.db, cannot be read now

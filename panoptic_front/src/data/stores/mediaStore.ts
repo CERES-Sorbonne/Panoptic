@@ -1,72 +1,58 @@
 import { defineStore } from 'pinia'
 import { computed, ref, shallowRef, triggerRef, watch } from 'vue'
 import { useProjectStore } from './projectStore'
-import { useColumnStore } from './columnStore'
-import { ImageAtlas, MapIndex, PointMap, TaskState, VectorStats, VectorType } from '../models'
+import { Job, MapIndex, VectorType, isJobActive } from '../models'
 import {
-    apiDeleteMap, apiDeleteVectorType, apiGenerateAtlas, apiGetAtlas, apiGetMap,
-    apiGetVectorStats, apiGetVectorTypes, apiListMaps,
+    apiDeleteMap, apiDeleteVectorType, apiGetMapPoints, apiGetVectorStats, apiGetVectorTypes, apiListMaps,
 } from '../api/projectApi'
 
+/** What is computed from the images: the vectors and the maps. */
 export const useMediaStore = defineStore('mediaStore', () => {
 
     const vectorTypes = ref<VectorType[]>([])
-    const vectorStats = ref<VectorStats>({ count: {}, contentCount: 0 })
+    // `types`: the vectors stored for each type
+    const vectorStats = ref<{ contents: number, types: Record<number, number> }>({ contents: 0, types: {} })
     // Whether `vectorStats` was loaded for this project: before that its zeros mean nothing
     const vectorStatsFetched = ref(false)
     const maps        = shallowRef<MapIndex>({})
-    const atlas       = ref<ImageAtlas>()
-    // Whether the atlas has been fetched at least once — `atlas` stays undefined both before
-    // that and when the project has none, and only the latter means "no atlas".
-    const atlasFetched = ref(false)
     const mapsFetched  = ref(false)
 
     const hasMaps  = computed(() => Object.values(maps.value).length > 0)
-    const hasAtlas = computed(() => atlas.value?.id !== undefined)
 
-    // The atlas build task, while one is queued or running (the task list keeps finished ones
-    // until dismissed). The `atlas` socket event reloads the atlas when it completes.
-    const atlasTask = computed(() => useProjectStore().state?.tasks?.find(t =>
-        t.key === 'GenerateAtlasTask' && !t.finished) ?? null)
-    const atlasTaskPercent = computed(() => {
-        const t = atlasTask.value
-        return t && t.total > 0 ? Math.round(100 * t.done / t.total) : 0
-    })
-
-    // Unfinished compute task of each vector type, by vector type id. Comes from the task
-    // list, so it survives page reloads and includes tasks the plugin queued by itself.
+    // Unfinished compute job of each vector type, by vector type id. Comes from the job list, so
+    // it survives page reloads and includes jobs the plugin queued by itself.
     const vectorTasks = computed(() => {
-        const res: Record<number, TaskState> = {}
-        for (const t of useProjectStore().state?.tasks ?? []) {
-            if (t.vectorTypeId != null && !t.finished) res[t.vectorTypeId] = t
+        const res: Record<number, Job> = {}
+        for (const j of useProjectStore().jobs) {
+            if (j.vectorTypeId != null && isJobActive(j)) res[j.vectorTypeId] = j
         }
         return res
     })
 
-    function vectorTask(typeId: number): TaskState | null {
+    function vectorTask(typeId: number): Job | null {
         return vectorTasks.value[typeId] ?? null
     }
 
-    // For each vector task, by task id: the part of its `done` that `vectorStats` already
-    // counts. Set to the task's `done` at each stats reload. A task without an entry is
-    // counted in full if it is finished, and not at all if it is still running.
+    // For each vector job, by id: the part of its `done` that `vectorStats` already counts. Set
+    // to the job's `done` at each stats reload. A job without an entry is counted in full while
+    // it runs, and not at all once it is finished.
     let statsCountedDone: Record<string, number> = {}
 
-    // Vectors stored for a vector type: the loaded stats plus what its tasks wrote since.
-    // Compute tasks only count vectors once they are written, so this matches the database.
+    // Vectors stored for a vector type: the loaded stats plus what its jobs wrote since.
+    // Compute jobs only count vectors once they are written, so this matches the database.
     function vectorCount(typeId: number): number {
-        let count = vectorStats.value.count[typeId] ?? 0
-        for (const t of useProjectStore().state?.tasks ?? []) {
-            if (t.vectorTypeId !== typeId) continue
-            const counted = statsCountedDone[t.id]
-            if (counted !== undefined) count += t.done - counted
-            else if (!t.finished) count += t.done
+        let count = vectorStats.value.types[typeId] ?? 0
+        for (const j of useProjectStore().jobs) {
+            if (j.vectorTypeId !== typeId) continue
+            const counted = statsCountedDone[j.id]
+            if (counted !== undefined) count += j.done - counted
+            else if (isJobActive(j)) count += j.done
         }
-        return Math.min(count, vectorStats.value.contentCount)
+        return Math.min(count, vectorStats.value.contents)
     }
 
-    // Reload the vector counts when a compute task finishes (or is dismissed). Until the
-    // reload returns, the finished task still adds its vectors to the old counts.
+    // Reload the vector counts when a compute job finishes (or is dismissed). Until the reload
+    // returns, the finished job still adds its vectors to the old counts.
     watch(() => Object.values(vectorTasks.value).map(t => t.id), (ids, oldIds) => {
         const gone = oldIds?.filter(id => !ids.includes(id)) ?? []
         if (!gone.length) return
@@ -74,55 +60,8 @@ export const useMediaStore = defineStore('mediaStore', () => {
         updateVectorStats()
     })
 
-    // How many of the project's distinct images the atlas holds. Walks every slot, so it only
-    // recounts when the atlas reloads or the instance count changes (imports), not on tree ticks.
-    const atlasCoverage = computed(() => {
-        const columnStore = useColumnStore()
-        void columnStore.instanceCount
-        const mapping = atlas.value?.mapping
-        const contents = columnStore.contentIds()
-        const deleted = columnStore.deletedMask()
-        const seen = new Set<number>()
-        let inAtlas = 0
-        for (let s = 0; s < columnStore.slotCount(); s++) {
-            const c = contents[s]
-            if (c <= 0 || deleted[s] || seen.has(c)) continue
-            seen.add(c)
-            if (mapping?.[c]) inAtlas++
-        }
-        return { inAtlas, total: seen.size, missing: seen.size - inAtlas }
-    })
-
-    // Set while the generate request is in flight, before the task shows up in the task list,
-    // so a double click can't queue two builds.
-    const atlasRequested = ref(false)
-    async function generateAtlas() {
-        if (atlasTask.value || atlasRequested.value) return
-        atlasRequested.value = true
-        try {
-            await apiGenerateAtlas()
-        } finally {
-            atlasRequested.value = false
-        }
-    }
-
-    function importVectorTypes(types: VectorType[]) {
-        vectorTypes.value = types
-    }
-
-    async function loadAtlas() {
-        const loaded = await apiGetAtlas(0)
-        // GenerateAtlasTask always rewrites atlas id 0 in place. The backend stamps a version
-        // from the sheet files, so the renderer drops cached sheets of a rebuilt atlas and the
-        // browser can keep the sheets of an unchanged one. Older backends send none: stamp one
-        // here so a rebuild is still noticed, at the cost of downloading the sheets every time.
-        if (loaded) loaded.version ??= Date.now()
-        atlas.value = loaded
-        atlasFetched.value = true
-    }
-
     async function updateVectorTypes() {
-        vectorTypes.value = await apiGetVectorTypes()
+        vectorTypes.value = (await apiGetVectorTypes()).vectorTypes
     }
 
     async function deleteVectorType(id: number) {
@@ -133,31 +72,24 @@ export const useMediaStore = defineStore('mediaStore', () => {
     async function updateVectorStats() {
         const stats = await apiGetVectorStats()
         const counted: Record<string, number> = {}
-        for (const t of useProjectStore().state?.tasks ?? []) {
-            if (t.vectorTypeId != null) counted[t.id] = t.done
+        for (const j of useProjectStore().jobs) {
+            if (j.vectorTypeId != null) counted[j.id] = j.done
         }
         statsCountedDone = counted
         vectorStats.value = stats
         vectorStatsFetched.value = true
     }
 
-    async function loadMaps(mapList?: PointMap[]) {
-        let idx = { ...maps.value }
-        if (!mapList) {
-            mapList = await apiListMaps()
-            idx = {}
-        }
-        if (!mapList) return
-        for (const m of mapList) {
-            if (!idx[m.id]) idx[m.id] = m
-        }
-        maps.value = idx
+    async function loadMaps() {
+        const old = maps.value
+        maps.value = Object.fromEntries((await apiListMaps()).map(m => [m.id, { ...m, data: old[m.id]?.data }]))
         mapsFetched.value = true
     }
 
     async function loadMapData(mapId: number) {
-        const map = await apiGetMap(mapId)
-        maps.value[map.id] = map
+        const data = await apiGetMapPoints(mapId)
+        if (!maps.value[mapId]) return
+        maps.value[mapId].data = data
         triggerRef(maps)
     }
 
@@ -166,42 +98,31 @@ export const useMediaStore = defineStore('mediaStore', () => {
         await loadMaps()
     }
 
+    /** The backend changed the vectors, their types or the maps. */
+    async function refresh() {
+        await Promise.all([
+            updateVectorTypes(),
+            mapsFetched.value ? loadMaps() : undefined,
+            vectorStatsFetched.value ? updateVectorStats() : undefined,
+        ])
+    }
+
     async function init() {
-        importVectorTypes(await apiGetVectorTypes())
-        // The atlas after the image rows, not with the open: on a large project its content map
-        // (one entry per image) takes the server's time the folders, properties and rows need.
-        // Only the map view reads it, and it waits for `atlasFetched`.
-        const rows = useColumnStore()
-        const load = () => { loadAtlas().catch(e => console.warn('[mediaStore] atlas load failed', e)) }
-        if (rows.isReady) load()
-        else {
-            const stop = watch(() => rows.isReady, ready => {
-                if (!ready) return
-                stop()
-                load()
-            })
-        }
+        await updateVectorTypes()
     }
 
     function clear() {
         vectorTypes.value = []
-        vectorStats.value = { count: {}, contentCount: 0 }
+        vectorStats.value = { contents: 0, types: {} }
         vectorStatsFetched.value = false
         statsCountedDone = {}
         maps.value        = {}
-        atlas.value       = undefined
-        atlasFetched.value = false
         mapsFetched.value = false
     }
 
     return {
-        // State
-        vectorTypes, vectorStats, vectorStatsFetched, vectorTasks, maps, atlas, atlasFetched, mapsFetched,
-        // Computed
-        hasMaps, hasAtlas, atlasTask, atlasTaskPercent, atlasCoverage, atlasRequested,
-        // Actions
-        init, clear, vectorTask, vectorCount,
-        importVectorTypes, loadAtlas, generateAtlas,
+        vectorTypes, vectorStats, vectorStatsFetched, vectorTasks, maps, mapsFetched, hasMaps,
+        init, clear, refresh, vectorTask, vectorCount,
         updateVectorTypes, deleteVectorType, updateVectorStats,
         loadMaps, loadMapData, deleteMap,
     }

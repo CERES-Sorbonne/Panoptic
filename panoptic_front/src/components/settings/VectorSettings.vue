@@ -30,7 +30,7 @@ onMounted(() => media.updateVectorStats())
         </div>
 
         <TypeCard v-for="vecType in media.vectorTypes" :key="vecType.id" :count="media.vectorCount(vecType.id)"
-            :total="media.vectorStats.contentCount" :loading="!media.vectorStatsFetched" :running="!!media.vectorTask(vecType.id)"
+            :total="media.vectorStats.contents" :loading="!media.vectorStatsFetched" :running="!!media.vectorTask(vecType.id)"
             :delete-question="$t('modals.settings.deleteVectorType')" :remove="() => media.deleteVectorType(vecType.id)">
             <template #name>
                 {{ vecType.source }}

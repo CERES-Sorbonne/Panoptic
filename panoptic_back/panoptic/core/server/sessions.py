@@ -11,7 +11,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 
-from panoptic.core.databases.panoptic.models import User
+from panoptic.panoptic_databases.panoptic.reader import User
 
 
 @dataclass

@@ -4,7 +4,6 @@ export enum ModalId {
     IMAGE = 'image',
     IMAGE_ZOOM = 'image_zoom',
     PROPERTY = 'property',
-    SHA1PILE = 'sha1pile',
     FOLDERTOPROP = 'folder_to_property',
     EXPORT = "export",
     FOLDERSELECTION = 'explorer',
@@ -15,7 +14,6 @@ export enum ModalId {
     NOTIF = "notif",
     FILESOURCE = "filesource",
     SELECTION = "selection",
-    LEGACY = "legacy",
     RENAME_TAG = "rename_tag"
 }
 
@@ -59,6 +57,7 @@ export const DateUnitFactor = {
 
 export enum UIDataKeys {
     STATE = 'uiState',
+    LAYOUT = 'layout',
     PROPERTY_ORDER = 'propertyOrder'
 }
 

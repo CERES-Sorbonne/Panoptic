@@ -5,7 +5,7 @@ import { GroupManager } from '@/core/GroupManager';
 import { useDataStore } from '@/data/stores/dataStore';
 import { useColumnStore } from '@/data/stores/columnStore';
 import { InstanceEntry } from '@/data/stores/instanceStore';
-import { PropertyID, PropertyMode } from '@/data/models';
+import { FieldId, PropertyMode } from '@/data/models';
 import { useTabStore } from '@/data/stores/tabStore';
 import { computed, onMounted, watch } from 'vue';
 
@@ -20,12 +20,12 @@ const props = defineProps<{
 }>()
 
 // Own GroupManager — not shared with Similarity to avoid async race conditions
-// when both views write to the same manager (sha1Mode, group).
+// when both views write to the same manager (stacked, group).
 const manager = new GroupManager()
 
 const properties = computed(() => {
-    const idProp = data.getProperty('id')
-    const rest = data.propertyList.filter(p => p.mode == PropertyMode.id && p.id != PropertyID.id)
+    const idProp = data.properties[FieldId.id]
+    const rest = data.propertyList.filter(p => p.mode == PropertyMode.instance && p.id != FieldId.id)
     return idProp ? [idProp, ...rest] : rest
 })
 

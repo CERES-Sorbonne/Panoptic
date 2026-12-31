@@ -199,6 +199,11 @@ class ActionPanel(ActionRegistry):
 
     def _launch(self, action: Action, ctx: ActionContext, origin: Any, key: str | None) -> Task:
         desc = action.description
+        # the client gives the id of a vector type, the action takes the type as it is now
+        for param in desc.params:
+            type_id = ctx.ui_inputs.get(param.name)
+            if param.type in ('own_vector_type', 'vector_type') and type_id is not None:
+                ctx.ui_inputs[param.name] = self._project.media.require_vector_type(type_id)
         queued = desc.run == 'queued'
         if action.makes_task:
             task = action.call(ctx)
@@ -231,7 +236,7 @@ class ActionPanel(ActionRegistry):
                 return call()
 
         job = ActionJob(desc.id, desc.label or desc.name.replace('_', ' ').capitalize(), fn,
-                        lambda returned: typed_result(self._project, returned, desc.hooks),
+                        lambda returned: typed_result(returned, desc.hooks),
                         listed=listed)
         ctx.progress = job.job.progress
         return job
@@ -250,7 +255,7 @@ class ActionPanel(ActionRegistry):
 
     def _unique_key(self, action: Action, ctx: ActionContext) -> str:
         version = getattr(action, 'version', None)
-        work = [action.id, ctx.ui_inputs, ctx.instance_ids, ctx.file_ids, ctx.subimage_ids,
+        work = [action.id, ctx.ui_inputs, ctx.instance_ids, ctx.content_ids, ctx.subcontent_ids,
                 version(self._project) if version else None]
         return hashlib.sha1(orjson.dumps(work, default=str, option=orjson.OPT_SORT_KEYS
                                          | orjson.OPT_NON_STR_KEYS

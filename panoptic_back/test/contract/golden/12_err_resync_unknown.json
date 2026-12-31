@@ -1,8 +1,0 @@
-{
-  "body": {
-    "message": "file source 9999 not found",
-    "name": "HTTPException"
-  },
-  "content_type": "application/json",
-  "status": 404
-}

@@ -9,10 +9,12 @@ import ParamInputRow from '../inputs/ParamInputRow.vue';
 import SectionDivider from '../utils/SectionDivider.vue';
 import { useProjectStore } from '@/data/stores/projectStore';
 import { useDataStore } from '@/data/stores/dataStore';
+import { useMediaStore } from '@/data/stores/mediaStore';
 
 const actions = useActionStore()
 const project = useProjectStore()
 const data = useDataStore()
+const media = useMediaStore()
 
 const props = defineProps<{
     action: string
@@ -80,12 +82,10 @@ async function call() {
         const context: ActionContext = { uiInputs }
         const req: ExecuteActionPayload = { function: localFunction.value, context: context }
         const res = await project.call(req)
-        const vecType = res.value
-
-        if (props.action == 'vector_type') {
-            if (res && options.value.autoCompute) {
-                await actions.callComputeVector(vecType)
-            }
+        if (res?.kind === 'vector_type_created') {
+            await media.updateVectorTypes()
+            const vecType = media.vectorTypes.find(v => v.id === res.vectorTypeId)
+            if (vecType && options.value.autoCompute) await actions.callComputeVector(vecType)
         }
 
     } catch (e) {

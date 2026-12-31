@@ -7,14 +7,13 @@ import SelectCircle from '@/components/inputs/SelectCircle.vue'
 import ClusterBadge from '@/components/cluster/ClusterBadge.vue'
 import { ClusterRequest, Group, GroupTree, GroupType } from '@/core/GroupManager'
 import type { GroupInspector } from '@/core/group/inspector'
-import { ImagePropertyValue, InstancePropertyValue, Property, PropertyMode, PropertyType, Tag, buildTag } from '@/data/models'
+import { Property, PropertyMode, PropertyType, Tag, buildTag } from '@/data/models'
 import { GroupLine } from '@/components/scrollers/types'
 import { useDataStore } from '@/data/stores/dataStore'
-import { allChildrenSha1Groups } from '@/utils/utils'
+import { allChildrenContentGroups } from '@/utils/utils'
 import ActionButton2 from '@/components/actions/ActionButton2.vue'
 import Dropdown from '@/components/dropdowns/Dropdown.vue'
 import WithToolTip from '../../tooltips/withToolTip.vue'
-import { apiAllocateTags } from '@/data/api/projectApi'
 import { clusterErrorText } from '@/core/group/ClusterManager'
 import { useI18n } from 'vue-i18n'
 
@@ -65,7 +64,7 @@ function getImages() {
     const ids = columnStore.instanceIds()
     const contents = columnStore.contentIds()
     const slots = props.item.data.slots ?? []
-    return slots.map(slot => ({ id: ids[slot], imageUrl: data.baseImgUrl + 'by_size/' + contents[slot], contentId: contents[slot] }))
+    return slots.map(slot => ({ id: ids[slot], imageUrl: data.baseImgUrl + contents[slot], contentId: contents[slot] }))
 }
 
 const subgroupCount = computed(() => (version.value, props.item.data.children?.length ?? 0))
@@ -163,47 +162,31 @@ async function saveClusters(saveMode: SaveMode) {
     saving.value = true
 
     const children = group().children
-    // File and subimage rows can only carry a file (sha1) property.
-    const mode = columnStore.rowKind !== 'instance' || allChildrenSha1Groups(group()) ? PropertyMode.sha1 : PropertyMode.id
+    // File and subcontent rows can only carry a content property.
+    const mode = columnStore.rowKind !== 'instance' || allChildrenContentGroups(group()) ? PropertyMode.content : PropertyMode.instance
 
     const property: Property = { id: -1, name: 'Clustering', type: PropertyType.multi_tags, mode: mode }
-    const [realTagIds, realPropId] = await Promise.all([
-        apiAllocateTags(countTags(children, saveMode)),
-        data.sendCommit({ properties: [property] }).then(res => res.properties[0].id),
-    ])
-
-    let idx = 0
-    const nextId = () => realTagIds[idx++]
+    let next = 0
+    const nextId = () => --next // new tags: the backend gives the real ids
     const imageTags: { id: number, tags: number[] }[] = []
-    const tags = childrenToTags(children, nextId, 'Clustering_' + children.length, undefined, [], imageTags, realPropId, saveMode)
+    const tags = childrenToTags(children, nextId, 'Clustering_' + children.length, undefined, [], imageTags, property.id, saveMode)
 
-    const instanceValues: InstancePropertyValue[] = []
-    const imageValues: ImagePropertyValue[] = []
+    // Instances with the same cover share the value of a content property.
+    const cells = new Map<number, number[]>()
     for (const img of imageTags) {
-        if (mode == PropertyMode.id) {
-            instanceValues.push({ propertyId: realPropId, instanceId: img.id, value: img.tags })
-        } else {
-            const slot = columnStore.slotMap.get(img.id)
-            const contentId = slot === undefined ? null : columnStore.contentOf(slot)
-            if (contentId !== null) imageValues.push({ propertyId: realPropId, contentId, value: img.tags })
-        }
+        const slot = columnStore.slotMap.get(img.id)
+        if (slot === undefined) continue
+        const row = mode == PropertyMode.instance ? img.id : columnStore.contentOf(slot)
+        if (row !== null) cells.set(row, img.tags)
     }
-
-    await data.sendCommit({ tags, instanceValues, imageValues })
-    saving.value = false
-}
-
-function countTags(children: Group[], saveMode: SaveMode): number {
-    let count = 0
-    for (const child of children) {
-        if (child.children.length) {
-            if (saveMode != 'leaves') count++
-            count += countTags(child.children, saveMode)
-        } else {
-            count++
-        }
+    try {
+        await data.commit({
+            properties: [property], tags,
+            values: [{ propertyId: property.id, ids: [...cells.keys()], values: [...cells.values()] }],
+        })
+    } finally {
+        saving.value = false
     }
-    return count
 }
 
 function childrenToTags(children: Group[], nextId: () => number, prefix: string, parentTag: Tag | undefined, ancestors: number[],

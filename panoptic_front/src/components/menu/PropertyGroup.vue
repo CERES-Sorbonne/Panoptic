@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useDataStore } from '@/data/stores/dataStore';
-import { DbCommit, ModalId, PropertyGroup, PropertyGroupId, PropertyGroupNode } from '@/data/models';
+import { ModalId, PropertyGroup, PropertyGroupId, PropertyGroupNode } from '@/data/models';
 import { computed, onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import PropertyOptions from './PropertyOptions.vue';
@@ -64,11 +64,10 @@ function deleteGroup() {
 async function deleteProperties() {
     const groupId = props.node.groupId
     const properties = data.propertyList.filter(p => p.propertyGroupId == groupId)
-    const commit: DbCommit = {
-        emptyProperties: properties.map(p => p.id),
-        emptyPropertyGroups: groupId >= 0 ? [groupId] : [],
-    }
-    await data.sendCommit(commit)
+    await data.commit({ delete: {
+        properties: properties.map(p => p.id),
+        property_groups: groupId >= 0 ? [groupId] : [],
+    } })
 }
 
 async function log(e) {

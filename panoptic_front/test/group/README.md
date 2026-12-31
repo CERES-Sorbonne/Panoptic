@@ -54,13 +54,13 @@ invariant report, so every cluster test carries the I1–I5 checks for free.
 | **A5** a view must not wipe collection state | `specs/a5_staticChecks.ts` | `A5: ...` (static source check — see below) |
 | **A6** `setAsRoot` is gone | `specs/a6_setAsRoot.ts` | `A6: GroupManager has no setAsRoot` |
 | **A7** `isCurrent` is false for an unresolved iterator | `specs/a7_isCurrent.ts` | `A7: ...` |
-| **A8** `computeSha1Piles` survives a sha1-less slot | `specs/a8_sha1Piles.ts` | `A8: ...` |
+| **A8** `computeContentPiles` survives a slot with no image | `specs/a8_piles.ts` | `A8: ...` |
 | **A9** `imageToGroups` holds only leaves | `specs/a9_imageToGroups.ts` | `A9: ...` |
 | **A10** dead vs detached cluster nodes | `specs/a10_deadNodes.ts` | `A10: ...` |
 | **A11** cluster runs have a lifetime | `specs/a11_clusterRuns.ts` | `A11: ...` |
 | **A12** an arrival reaches `root.slots` | `specs/a12_newArrivals.ts` | `A12: ...` |
 | **B2** `orderSlots` == the reference sort | `specs/b2_orderSlots.ts` | `B2: ...` |
-| **B4** scoped `applySha1Piles` == a full rebuild | `specs/b4_sha1PileScope.ts` | `B4: ...` |
+| **B4** scoped `applyPiles` == a full rebuild | `specs/b4_pileScope.ts` | `B4: ...` |
 | **B5** `resync` reports real change only | `specs/b5_resync.ts` | `B5: ...` |
 | **B6** the incremental path records a group's `key` | `specs/b6b7_keysAndPruning.ts` | `B6: ...` |
 | **B7** `valueIndex.delete` / `imageToGroups` pruning | `specs/b6b7_keysAndPruning.ts` | `B7: ...` |
@@ -78,7 +78,7 @@ invariant report, so every cluster test carries the I1–I5 checks for free.
 | **V1** ScrollLayout answers like a full line walk (offsets, locate, next/prev, measured lines), O(groups) at most | `specs/v1_scrollLayout.ts` | `V1: ...` |
 | **V2** the VirtualScroller slot pool: kept lines are not re-rendered, the top line stays put, paging, ranges | `specs/v2_virtualView.ts` | `V2: ...` |
 | **R1** a manager over file rows reads the file row store (columns, ids, selection), never the instance one with the same ids | `specs/r1_fileRows.ts` | `R1: ...` |
-| **R4** actions and clusters on the level: the context sends the ids of the level; a sha1 result maps back to rows of that level | `specs/r4_levelActions.ts` | `R4.1`, `R4.2` |
+| **R4** actions and clusters on the level: the context sends the ids of the level; a result by content maps back to rows of that level | `specs/r4_levelActions.ts` | `R4.1`, `R4.2` |
 | DEV invariants I1–I5 | `specs/invariants.ts` + `harness/hooks.ts` | `invariants: ...` |
 | the simulation, smoke-sized | `specs/sim_smoke.ts` | `sim: 3 runs x 50 ops ...` |
 
@@ -143,7 +143,7 @@ simulation checks the overlay's structural rules instead.
 `delInstances` · `groupAdd` / `groupAppend` / `groupDel` / `groupReorder` (0 to 3 levels;
 `groupAppend` goes through `setGroupOption` alone, so the clusters move down instead of clearing) · `groupOption`
 (`stepSize`, `stepUnit`, direction, `GroupSortType`) · `filterChange` · `sortChange` ·
-`sha1Toggle` · `clusterLeaf` (directly, through a real `cluster()` action run, or as the empty
+`pileToggle` · `clusterLeaf` (directly, through a real `cluster()` action run, or as the empty
 bucket) · `clusterStartAsync` / `clusterFinishAsync` (a clustering left in flight while the tree
 keeps changing) · `subCluster` · `delCustom` · `mergePiles` · `deletePile` · `moveImages` ·
 `drain` (value write first, as the view does it) · `clearCustom` · `toggleOpen` ·
@@ -163,8 +163,8 @@ keeps changing) · `subCluster` · `delCustom` · `mergePiles` · `deletePile` �
 - **order** — `orderedIds` is the DFS walk of the leaves, `start`/`end` bound each group's own
   subtree contiguously, and every group's slots follow the order the last full `group()` was
   handed
-- **piles** — off in sha1Mode: nothing in `pileIndex`; on: one layout per non-empty leaf, its
-  `order` a permutation of the leaf's slots, well-formed `bounds`, one sha1 per run
+- **piles** — off in stacked mode: nothing in `pileIndex`; on: one layout per non-empty leaf, its
+  `order` a permutation of the leaf's slots, well-formed `bounds`, one image per run
 - **clusters** — I1 (every image of a bucket in exactly one pile), I2, I3 (`owned` agrees with
   the owner array), a leftover wherever a level was split, and a dead node resolvable through
   neither `nodeOf` nor the tree index

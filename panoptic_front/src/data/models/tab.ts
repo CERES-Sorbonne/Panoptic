@@ -5,14 +5,13 @@ import { SortState } from "@/core/SortManager"
 import { PropertyOption } from "./property"
 
 // Bump when TabState changes shape: persisted tabs with another version are reset.
-export const TAB_MODEL_VERSION = 11
+export const TAB_MODEL_VERSION = 12
 
 export interface CollectionState {
     autoReload: boolean,
     filterBySelection?: boolean
-    // Rows of the collection: 'instance' (default, also for tabs saved before) or 'file'.
-    // Optional, so no TAB_MODEL_VERSION bump.
-    rowKind?: 'instance' | 'file' | 'subimage'
+    // What the rows of the collection are (default: contents).
+    rowKind?: 'instance' | 'content' | 'subcontent'
 }
 
 export interface ScoreInterval {
@@ -174,7 +173,6 @@ export interface GraphOptions {
 
 export interface TabData {
     id: string
-    user_id: string
     state: TabState | null
     selection: number[] | null
 }

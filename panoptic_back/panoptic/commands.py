@@ -86,7 +86,7 @@ def add(name: str, source: str | None, source_type: str | None):
     try:
         existing = panoptic.find_plugin(name, source, source_type.lower())
         if existing:
-            click.secho(f"✓ Plugin {existing.id} déjà installé", fg='green')
+            click.secho(f"✓ Plugin {existing.name} déjà installé", fg='green')
             return
         click.echo(f"Installation du plugin {name}...")
         panoptic.add_plugin(name, source, source_type.lower())
@@ -100,10 +100,10 @@ def list_plugins():
     """Lister les plugins installés"""
     panoptic = _open_panoptic()
     try:
-        for plugin in panoptic.get_plugins():
-            click.secho(f"Name: {plugin.id}", fg='green')
-            click.secho(f"Type: {plugin.source_type}", fg='green')
-            click.secho(f"Source: {plugin.source_path}", fg='green')
+        for plugin in panoptic.plugins():
+            click.secho(f"Name: {plugin.name}", fg='green')
+            click.secho(f"Type: {plugin.kind}", fg='green')
+            click.secho(f"Source: {plugin.location}", fg='green')
             click.secho("==================")
     finally:
         panoptic.close()

@@ -1,3 +1,2 @@
 # Development install, from this folder. The dependencies are in pyproject.toml.
--e ../panoptic_datadb
 -e .

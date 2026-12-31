@@ -19,7 +19,6 @@ const rowKind = useRowKind()
 const props = defineProps<{
     action: string
     images?: Instance[] | (() => Instance[])
-    propertyIds?: number[],
     autoCall?: boolean,
     noBorder?: boolean,
     // Hand-off mode: instead of awaiting the action itself, the button hands the chosen function +
@@ -95,10 +94,10 @@ async function call(): Promise<string | undefined> {
     let error: string | undefined
     try {
         const imageIds = imgs.map(i => i.id)
-        // ids of the rows' level: an entry carries its rowKind (file and subimage rows)
-        const context: ActionContext = levelContext(imgs[0]?.rowKind ?? rowKind, imageIds, { propertyIds: props.propertyIds })
+        // ids of the rows' level: an entry carries its rowKind (file and subcontent rows)
+        const context: ActionContext = levelContext(imgs[0]?.rowKind ?? rowKind, imageIds)
         const { result, groups } = await actions.executeAction(localFunction.value, props.action, context, localInputs.value)
-        // apiCallActions swallows backend errors (the axios interceptor already notified them)
+        // project.call told the user about the error
         // and yields no result: that is the only failure signal we get.
         if (!result) error = i18n.global.t('action_modal.no_result')
         if (groups) {

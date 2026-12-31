@@ -1,8 +1,0 @@
-{
-  "body": {
-    "message": "Refused: number: expected a number, got str 'x'",
-    "name": "HTTPException"
-  },
-  "content_type": "application/json",
-  "status": 400
-}

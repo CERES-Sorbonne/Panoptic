@@ -12,24 +12,14 @@ from panoptic.core.actions.job import CANCELLED, DONE, FAILED, RUNNING, job_stat
 from panoptic.core.actions.panel import ActionBusy, JobCancelled
 from panoptic.core.actions.progress import ProgressReporter
 from panoptic.core.actions.results import ActionError, Binary, Clusters, Counts, Done, MapCreated, Ranking, Value
-from panoptic.core.project.project import Project
+from panoptic.core.file_source.local_reader import LocalFileSourceReader
+from panoptic.core.project.project import Project, create_project
 from panoptic.core.task.task import Task
 from panoptic.models.action_models import ActionContext, ActionResult, Group, Score, ScoreList
 from route_client import ProjectClient
 
 IMAGES = Path(__file__).parent / 'data' / 'images'
 WAIT = 10
-
-
-@pytest.fixture
-def project(tmp_path):
-    p = Project(tmp_path / 'proj')
-    p.start()
-    for task in p.actions.jobs():   # the check of a file with no clean-close stamp
-        task.wait()
-    p.dismiss_finished_tasks()
-    yield p
-    p.close()
 
 
 @pytest.fixture
@@ -57,6 +47,16 @@ class Gate:
         while not self._open.wait(0.01):
             ctx.progress.check()
         return self.result
+
+
+def import_images(project) -> None:
+    task = project.import_task(LocalFileSourceReader(project, str(IMAGES)))
+    project.task_manager.add_task(task).wait()
+
+
+def commits(project) -> list[dict]:
+    with project.data.reader() as reader:
+        return reader.commits()
 
 
 def _until(condition):
@@ -111,17 +111,17 @@ def test_job_shows_progress_and_result(project):
 def test_quick_jobs_stay_off_the_task_list(project, monkeypatch):
     project.actions.add_core('t.quick', lambda ctx: Done())
     project.actions.start('t.quick').wait(WAIT)
-    assert project.get_task_states() == []
+    assert project.task_manager.get_states() == []
     monkeypatch.setattr(action_job, 'LIST_AFTER', 0.05)
     gate = Gate()
     project.actions.add_core('t.long', gate)
     job = project.actions.start('t.long')
-    _until(project.get_task_states)
+    _until(project.task_manager.get_states)
     gate.open()
     job.wait(WAIT)
-    assert [s.finished for s in project.get_task_states()] == [True]   # its result waits there
+    assert [s.finished for s in project.task_manager.get_states()] == [True]   # its result waits there
     project.actions.taken(job)
-    assert project.get_task_states() == []
+    assert project.task_manager.get_states() == []
 
 
 def test_unique_action_shares_the_running_job(project):
@@ -149,14 +149,16 @@ def test_versioned_result_is_reused_until_the_version_moves(project):
 
 
 def test_counts_follow_data_db(project):
-    assert project.actions.run('count.levels').result.values['files'] == 0
-    project.import_folder(str(IMAGES)).wait()
-    n = project.actions.run('count.levels').result.values['files']
+    assert project.actions.run('count.rows').result.values['files'] == 0
+    import_images(project)
+    n = project.actions.run('count.rows').result.values['files']
     assert n > 0
-    project.delete_files([project.get_files()[0].id])
-    assert project.actions.run('count.levels').result.values['files'] == n - 1
-    project.undo()
-    assert project.actions.run('count.levels').result.values['files'] == n
+    with project.data.reader() as reader:
+        file_id = reader.files()[0]['id']
+    project.user_commit({'delete': {'files': [file_id]}}, 'bob')
+    assert project.actions.run('count.rows').result.values['files'] == n - 1
+    project.data.undo('bob')
+    assert project.actions.run('count.rows').result.values['files'] == n
 
 
 def test_exclusive_group_refuses_a_second_action(project):
@@ -164,11 +166,11 @@ def test_exclusive_group_refuses_a_second_action(project):
     project.actions.add_core('t.a', gate, exclusive='data')
     job = project.actions.start('t.a')
     with pytest.raises(ActionBusy) as busy:
-        project.actions.start('data.vacuum')
+        project.actions.start('data.clean')
     assert busy.value.job is job
     gate.open()
     job.wait(WAIT)
-    assert project.actions.run('data.vacuum').result.count == 0
+    assert project.actions.run('data.clean').result.count == 0
 
 
 def test_stop_ends_the_job_and_its_waiters(project):
@@ -185,7 +187,7 @@ def test_stop_ends_the_job_and_its_waiters(project):
             raised.append(1)
     waiter = threading.Thread(target=wait)
     waiter.start()
-    assert project.stop_task(job.id)
+    assert project.task_manager.stop_task(job.id)
     waiter.join(WAIT)
     assert raised == [1] and job_status(job) == CANCELLED
     assert job.job.progress.steps()[0]['status'] == 'cancelled'
@@ -196,7 +198,7 @@ def test_unstoppable_action(project):
     project.actions.add_core('t.gate', gate, stoppable=False)
     job = project.actions.start('t.gate')
     assert gate.entered.acquire(timeout=WAIT)
-    assert not project.stop_task(job.id)
+    assert not project.task_manager.stop_task(job.id)
     gate.open()
     assert job.wait(WAIT) and job_status(job) == DONE
 
@@ -216,7 +218,7 @@ def test_error_reaches_the_caller_and_the_job(project):
 
 
 def test_task_run_inside_an_action_is_the_same_job(project):
-    iface = project.make_plugin_interface('plugin')
+    iface = project.plugin_host.make_interface('plugin')
     inside, go = threading.Event(), threading.Event()
 
     class Work(Task):
@@ -240,14 +242,14 @@ def test_task_run_inside_an_action_is_the_same_job(project):
 
 
 def test_action_that_makes_a_queued_task(project):
-    iface = project.make_plugin_interface('plugin')
-    prop = iface.add_property('label', 'text', 'id')
-    before = len(project.get_commits())
+    iface = project.plugin_host.make_interface('plugin')
+    prop = iface.add_property('label', 'text', 'instance')
+    before = len(commits(project))
 
     class Work(Task):
         def start(self):
-            iface.add_property('a', 'text', 'id')
-            iface.add_property('b', 'text', 'id')
+            iface.add_property('a', 'text', 'instance')
+            iface.add_property('b', 'text', 'instance')
 
     def act(context: ActionContext, n: int = 0):
         return Work() if n else None
@@ -255,23 +257,24 @@ def test_action_that_makes_a_queued_task(project):
     job = project.actions.start('plugin.act', ActionContext(ui_inputs={'n': 1}))
     assert job.job.queued and job.owner == 'plugin'
     job.wait(WAIT)
-    commits = project.get_commits()
-    assert prop and len(commits) == before + 2 and len({c.group_id for c in commits if c.id > before}) <= 2
+    made = commits(project)[:-before]
+    assert prop and len(made) == 2 and made[0]['group_id'] == made[1]['id']
     # nothing to do: said at once
     assert not project.actions.start('plugin.act').job.queued
 
 
 def test_connections_of_a_job_close_with_its_thread(project):
-    kept = lambda: len(project.conns._data._all) + len(project.conns.project._all)   # noqa: E731
+    kept = lambda: len(project.conns._data._all) + len(project.conns._project._all)   # noqa: E731
     for _ in range(3):
-        project.actions.run('count.levels')
+        project.actions.run('count.rows')
     before = kept()
     for i in range(10):
-        project.actions.run('count.tags', ActionContext(ui_inputs={'property_id': i, 'level': 'instance'}))
+        project.actions.run('count.folders', ActionContext(ui_inputs={'level': 'content'}))
     _until(lambda: kept() <= before)
 
 
 def test_close_waits_for_a_write_that_cannot_stop(tmp_path):
+    create_project(tmp_path / 'proj', 'Test')
     p = Project(tmp_path / 'proj')
     p.start()
     entered, ended = threading.Event(), []
@@ -279,7 +282,7 @@ def test_close_waits_for_a_write_that_cannot_stop(tmp_path):
     def write(ctx):
         entered.set()
         time.sleep(0.3)
-        p.set_name('written')
+        p.interface.set_name('written')
         ended.append(1)
     p.actions.add_core('t.write', write, stoppable=False)
     p.actions.start('t.write')
@@ -291,7 +294,7 @@ def test_close_waits_for_a_write_that_cannot_stop(tmp_path):
 # --- results -------------------------------------------------------------------------------------
 
 def test_hook_refuses_a_result_it_cannot_use(project):
-    iface = project.make_plugin_interface('plugin')
+    iface = project.plugin_host.make_interface('plugin')
 
     def group(context: ActionContext) -> MapCreated:
         return MapCreated(1)
@@ -304,21 +307,19 @@ def test_hook_refuses_a_result_it_cannot_use(project):
 
 
 def test_old_and_typed_results_are_the_same(project, client):
-    project.import_folder(str(IMAGES)).wait()
-    iface = project.make_plugin_interface('plugin')
-    files = iface.list_files()[:2]
-    ids, hashes = [f['file_id'] for f in files], [f['sha1'] for f in files]
+    import_images(project)
+    iface = project.plugin_host.make_interface('plugin')
+    ids = iface.contents_of(ActionContext())[:2]
     scores = ScoreList(min=0, max=1, values=[0.9, 0.5])
 
     def old_group(context: ActionContext) -> ActionResult:
-        return ActionResult(groups=[Group(sha1s=hashes, score=Score(1.0, 0, 1))])
+        return ActionResult(groups=[Group(content_ids=ids, score=Score(1.0, 0, 1))])
 
     def new_group(context: ActionContext) -> Clusters:
         return Clusters([Group(content_ids=ids, score=Score(1.0, 0, 1))])
 
     def old_similar(context: ActionContext) -> ActionResult:
-        return ActionResult(groups=[Group(sha1s=[*hashes, 'f' * 40],
-                                          scores=ScoreList(min=0, max=1, values=[0.9, 0.5, 0.1]))])
+        return ActionResult(groups=[Group(content_ids=ids, scores=scores)])
 
     def new_similar(context: ActionContext) -> Ranking:
         return Ranking(ids, scores)
@@ -419,28 +420,15 @@ def test_job_route_refusals(project, client):
     assert client.get('/jobs/none').status_code == 404
     r = client.post('/jobs', json={'action': 't.gate'})
     job_id = r.json()['job']['id']
-    assert start('data.vacuum') == 409
+    assert start('data.clean') == 409
     assert client.post(f'/jobs/{quote(job_id, safe="")}/stop').status_code == 409
     gate.open()
     project.actions.job(job_id).wait(WAIT)
 
 
-def test_data_actions(project, client):
-    assert client.run('data.integrity')['count'] == 0
-    pid = client.new_property('note')
-    for name in ('a', 'b', 'c'):
-        client.commit(properties=[{'id': pid, 'name': name}])
-    last = client.ok('GET', '/commits')[0]['id']
-    assert client.run('data.compact', {'commit_id': last})['kind'] == 'maintenance'
-    assert client.ok('GET', '/history')['undo'] == []
-    client.commit(delete={'properties': [pid]})
-    assert client.run('data.eraseDeleted')['count'] >= 1
-    client.refused(400, 'POST', '/undo')
-
-
 def test_stopped_export_leaves_nothing(project):
     from panoptic.core.task.task import TaskCancelled
-    project.import_folder(str(IMAGES)).wait()
+    import_images(project)
     calls = []
 
     def check():
@@ -448,6 +436,6 @@ def test_stopped_export_leaves_nothing(project):
         if len(calls) > 3:
             raise TaskCancelled()
     with pytest.raises(TaskCancelled):
-        project.exporter.export_data(path=str(project.folder), name='x', copy_images=True, level='file',
-                                     progress=ProgressReporter(check=check))
+        project.exporter.export(name='x', copy_images=True, level='content',
+                                progress=ProgressReporter(check=check))
     assert not (project.folder / 'exports' / 'x').exists()

@@ -77,7 +77,7 @@ async function paint(index: number, propertyId: number) {
                                     <i class="bi bi-paint-bucket"></i>
                                 </wTT>
                             </span>
-                            <span v-if="property.mode == PropertyMode.sha1"
+                            <span v-if="property.mode == PropertyMode.content"
                                 class="btn-icon" @click="toggleProperty(property)">
                                 <wTT message="modals.image.toggle_property_tooltip">
                                     <i class="bi bi-eye" :class="props.visibleProperties[property.id] ? 'text-primary' : ''" />

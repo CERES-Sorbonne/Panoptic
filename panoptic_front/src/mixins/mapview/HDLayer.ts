@@ -124,8 +124,7 @@ export class HDLayer {
     }
 
     private getResolutionUrl(contentId: number): string {
-        const resolution = this.zoomRef.value > 7 ? 'large' : 'medium'
-        return `${this.baseImgUrl}${resolution}/${contentId}`
+        return `${this.baseImgUrl}${contentId}?size=${this.zoomRef.value > 7 ? 1024 : 256}`
     }
 
     private createImage(p: PointData) {

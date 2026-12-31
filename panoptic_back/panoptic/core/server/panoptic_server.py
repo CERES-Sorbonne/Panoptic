@@ -3,35 +3,32 @@
 Responsibilities:
 - sessions: who each client is and its project (`sessions.py`)
 - the events: `changed` (a store has something new, below), `connection_state`, `jobs`, `notifs`,
-  `project_progress` (the steps of a project open or close, sent to every client), and the two of
-  the legacy migration
+  `project_progress` (the steps of a project open or close, sent to every client)
 - opens and closes of one project run one at a time; clients asking for a project that is
   already opening wait for that same open
 
 `changed` is `{project_id, store}`: the client reads the store again. Stores of a project, told to
-its clients: `data` (data.db; with `sequence`, `reset`, `rewritten`: ask `/delta`), `vectors` (vector
-types, vectors, maps), `media` (image types, atlas), `plugins` (its plugins and their actions),
+its clients: `data` (data.db; with `sequence` and `reset`: ask `/delta`), `vectors` (vector
+types, vectors, maps), `media` (image types), `plugins` (its plugins and their actions),
 `settings` (what every user of the project shares). Of the application, `project_id` null, told to
 everyone: `projects`, `plugins`, `users`.
 """
 
 import asyncio
 import logging
-import threading
 import time
 from typing import Callable
 
 import anyio
 import socketio
 
-from panoptic.core.databases.panoptic.models import User
-from panoptic.core.databases.panoptic.panoptic_db import DEFAULT_USER_ID
 from panoptic.core.actions.job import job_view
 from panoptic.models.models import TaskState
-from panoptic.core.panoptic.panoptic import Panoptic
+from panoptic.core.panoptic.panoptic import DEFAULT_USER_ID, Panoptic
+from panoptic.panoptic_databases.panoptic.reader import User
 from panoptic.core.project.load_progress import LoadProgress
 from panoptic.config import get_config
-from panoptic_datadb.errors import NotFoundError
+from panoptic.core.errors import NotFoundError
 from panoptic.core.plugin.plugin_watcher import PluginWatcher
 from panoptic.core.server.sessions import Session, Sessions
 
@@ -83,65 +80,6 @@ class PanopticServer:
     def on_startup(self) -> None:
         """Call from FastAPI/uvicorn startup hook to capture the running event loop."""
         self._loop = asyncio.get_running_loop()
-        self._start_legacy_scan()
-
-    # ------------------------------------------------------------------
-    # Legacy (0.x) project migration
-    # ------------------------------------------------------------------
-
-    def _start_legacy_scan(self) -> None:
-        """Discover old-Panoptic projects off the startup path.
-
-        Discovery must never block or crash startup, so it runs on its own
-        thread and every exception dies here.
-        """
-        service = getattr(self._panoptic, 'legacy', None)
-        if service is None:
-            return
-        service.on_migration_state = self._make_legacy_migration_callback()
-
-        def _scan() -> None:
-            try:
-                scan = service.discover()
-            except Exception:
-                logging.exception("legacy project discovery failed")
-                return
-            try:
-                self._loop.call_soon_threadsafe(
-                    lambda: asyncio.ensure_future(self._emit_legacy_projects(scan)))
-            except Exception:
-                logging.exception("could not broadcast legacy_projects")
-
-        threading.Thread(target=_scan, name='legacy-scan', daemon=True).start()
-
-    async def _emit_legacy_projects(self, scan=None) -> None:
-        from panoptic.routes.panoptic_routes import _legacy_scan_json
-        if scan is None:
-            service = getattr(self._panoptic, 'legacy', None)
-            scan = service.scan if service else None
-        await self._sio.emit('legacy_projects', _legacy_scan_json(scan))
-
-    def _make_legacy_migration_callback(self):
-        """sync (migration thread) -> async emit of `legacy_migration_state`."""
-        from panoptic.routes.panoptic_routes import _legacy_run_json
-
-        def on_state(run) -> None:
-            payload = _legacy_run_json(run)
-            finished = payload['status'] in ('done', 'failed')
-
-            async def _emit() -> None:
-                await self._sio.emit('legacy_migration_state', payload)
-                if payload['status'] == 'done':
-                    await self.changed('projects')
-                if finished:
-                    await self._emit_legacy_projects()
-
-            loop = self._loop
-            if loop is None:
-                return
-            loop.call_soon_threadsafe(lambda: asyncio.ensure_future(_emit()))
-
-        return on_state
 
     async def shutdown(self) -> None:
         """Tear down all watchers and bridges before the process exits, then
@@ -155,11 +93,11 @@ class PanopticServer:
         await anyio.to_thread.run_sync(self._checkpoint_all_projects)
 
     def _checkpoint_all_projects(self) -> None:
-        for project in self._panoptic._loaded_projects.values():
+        for project in self._panoptic.loaded():
             try:
-                project.conns.checkpoint_data()
+                project.conns.checkpoint()
             except Exception:
-                logging.exception("WAL checkpoint failed for %s", project.data_db_path)
+                logging.exception("WAL checkpoint failed for %s", project.folder)
 
     # ------------------------------------------------------------------
     # Socket.IO event registration
@@ -197,8 +135,7 @@ class PanopticServer:
     # ------------------------------------------------------------------
 
     def default_user(self) -> User:
-        users = self._panoptic.get_users()
-        return next((u for u in users if u.id == DEFAULT_USER_ID), users[0])
+        return self._panoptic.user(DEFAULT_USER_ID)
 
     async def resume(self, session: Session, project_id: str | None) -> None:
         """Open `project_id` for a session on no project, when it still exists. The client is
@@ -259,8 +196,7 @@ class PanopticServer:
         return self._project_locks.setdefault(id_, asyncio.Lock())
 
     def _project_name(self, id_: str) -> str | None:
-        key = next((k for k in self._panoptic.db.get_projects() if k.id == id_), None)
-        return key.name if key else None
+        return next((p.name for p in self._panoptic.projects() if p.id == id_), None)
 
     def _progress_emitter(self):
         """on_change for a LoadProgress: callable from any thread, keeps the order of snapshots."""
@@ -311,8 +247,7 @@ class PanopticServer:
         """The one open in flight for `id_`: after any close of it, with its progress."""
         progress = LoadProgress(id_, self._project_name(id_), on_change=self._progress_emitter())
         self._open_progress[id_] = progress
-        progress.plan('check', 'project_db', 'migrate', 'upkeep', 'media', 'setup',
-                      'watchers')
+        progress.plan('check', 'files', 'setup', 'watchers')
         try:
             lock = self._project_lock(id_)
             if lock.locked():
@@ -322,8 +257,6 @@ class PanopticServer:
                     lambda: self._panoptic.load_project(
                         id_, progress, prepare=lambda p: self._wire_project(id_, p)))
                 progress.step('watchers')
-                # a project opened outside the server (legacy migration) is wired here
-                self._wire_project(id_, project)
                 if id_ not in self._follower_unsubs:
                     self._follow(id_, project)
                 if get_config().watch_plugins and id_ not in self._plugin_watchers:
@@ -339,18 +272,11 @@ class PanopticServer:
             self._open_progress.pop(id_, None)
 
     def _wire_project(self, id_: str, project) -> None:
-        """Bridge the project's task, notification and plugin events to the clients (once), and
-        tell it which clients it has: only these hold its dead cells back (layout §7 readers
-        rule 4)."""
-        project.delta_floor.live = lambda: {s.id for s in self.sessions.on(id_)}
-        if project.task_manager._on_update is None:
-            project.task_manager._on_update = self._make_task_callback(id_, project)
-        if project._on_plugins_changed is None:
-            project._on_plugins_changed = lambda: self.changed_soon('plugins', id_)
-        if project.media.on_changed is None:
-            project.media.on_changed = lambda: self.changed_soon('media', id_)
-        if project._on_notifs is None:
-            project._on_notifs = self._make_notifs_callback(id_)
+        """Bridge what the project tells to its clients."""
+        project.task_manager._on_update = self._make_task_callback(id_, project)
+        project.plugin_host.on_changed = lambda: self.changed_soon('plugins', id_)
+        project.media.on_changed = lambda: self.changed_soon('media', id_)
+        project.on_notifs = self._make_notifs_callback(id_)
 
     async def close_project(self, id_: str, session: Session) -> None:
         """Take the session off project `id_` at once (also when it is still loading it), then
@@ -417,9 +343,9 @@ class PanopticServer:
 
     def _follow(self, id_: str, project) -> None:
         """Tell the project's clients each change of data.db and vectors.db, whoever wrote it."""
-        unsub_data = project.follower.subscribe(lambda change: self.changed_soon(
-            'data', id_, sequence=change.sequence, reset=change.reset, rewritten=change.rewritten))
-        unsub_vectors = project.vectors_follower.subscribe(lambda _change: self.changed_soon('vectors', id_))
+        unsub_data = project.conns.data_follower.subscribe(lambda change: self.changed_soon(
+            'data', id_, sequence=change.sequence, reset=change.reset))
+        unsub_vectors = project.conns.vectors_follower.subscribe(lambda _change: self.changed_soon('vectors', id_))
 
         def unsubscribe() -> None:
             unsub_data()
@@ -433,12 +359,12 @@ class PanopticServer:
 
     def _attach_plugin_watcher(self, id_: str, project) -> None:
         watcher = PluginWatcher(project)
-        for key in project._plugin_keys:
+        for key in project.plugin_host.enabled:
             watcher.watch(key)
         if not watcher._watching:
             logging.info(f"plugin watcher: nothing to watch in project {id_!r}")
             return
-        logging.info(f"plugin watcher: project {id_!r}, plugins {[k.id for k in project._plugin_keys]}")
+        logging.info(f"plugin watcher: project {id_!r}, plugins {[p.name for p in project.plugin_host.enabled]}")
         self._plugin_watchers[id_] = watcher
         task = asyncio.ensure_future(watcher.run())
         self._plugin_watcher_tasks[id_] = task

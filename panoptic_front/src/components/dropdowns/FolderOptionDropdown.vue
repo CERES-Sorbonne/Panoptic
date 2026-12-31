@@ -12,7 +12,9 @@ const props = defineProps<{
 const emit = defineEmits(['show', 'hide'])
 
 function reImport() {
-    data.reImportFolder(props.folder.id)
+    const sourceId = props.folder.sourceId
+    if (data.fileSources[sourceId]?.dtype === 'iiif') data.resyncFileSource(sourceId)
+    else data.addFolder(props.folder.path)
 }
 
 function deleteFolder() {

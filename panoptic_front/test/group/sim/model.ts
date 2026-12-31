@@ -57,7 +57,7 @@ export const DATES = [
     Date.UTC(2022, 5, 30), Date.UTC(2022, 5, 30, 13, 45),
 ]
 
-export const SHA1S = ['s0', 's1', 's2', 's3', 's4']
+export const HASHES = ['s0', 's1', 's2', 's3', 's4']
 
 // ── encoded values (serialisable, so an op log can be replayed) ──────────────
 
@@ -111,7 +111,7 @@ export class Model {
     groupBy: GroupLevel[] = []
     filter: Filter = { mode: 'none', values: [] }
     sortMode = 0
-    sha1Mode = false
+    stacked = false
 
     byId(id: number): SimInstance | undefined {
         return this.instances.find(i => i.id === id)

@@ -1,6 +1,6 @@
 import type { Group } from "@/core/group/types"
 import type { InstanceEntry } from "@/data/stores/instanceStore"
-import { deletedID, PropertyType, Tag, Folder, Property, Instance, TagIndex, ActionContext, GroupResult, ScoreIndex, InstanceIndex, ContentToInstances, GroupScoreList, LoadState, DbCommit } from "@/data/models"
+import { deletedID, PropertyType, Tag, Folder, Property, Instance, TagIndex, ActionContext, GroupResult, ScoreIndex, InstanceIndex, ContentToInstances, GroupScoreList } from "@/data/models"
 import { Ref, computed, inject, ref, watch } from "vue"
 import chroma from 'chroma-js';
 
@@ -18,8 +18,6 @@ export function isTag(type: PropertyType) {
 
 const NUMERIC_TYPES = new Set<PropertyType>([
     PropertyType.number,
-    PropertyType._width,
-    PropertyType._height,
     PropertyType._id,
 ])
 
@@ -271,39 +269,6 @@ export async function fileToBase64(file) {
     });
 }
 
-export function getComputedValues(instance: InstanceEntry) {
-    const res = [instance.id, instance.sha1, instance.ahash, instance.folderId, instance.width, instance.height, instance.url]
-    return res;
-}
-
-
-export function computeTagToInstance(instances: InstanceEntry[], properties: Property[], tags: Tag[], tagIndex: TagIndex) {
-    const res: { [tId: number]: InstanceEntry[] } = {}
-
-    for (let tag of tags) {
-        res[tag.id] = []
-    }
-
-    for (let instance of instances) {
-        for (let property of properties) {
-            let value = instance.properties[property.id]
-            if (value === undefined) continue
-            if (!Array.isArray(value)) {
-                value = [value]
-            }
-            const allTags = new Set<number>()
-            for (let tId of value) {
-                tagIndex[tId].allParents.forEach(p => allTags.add(p))
-                allTags.add(tId)
-            }
-            Array.from(allTags).forEach(tId => {
-                res[tId].push(instance)
-            })
-        }
-    }
-    return res
-}
-
 export const sum = arr => arr.reduce((a, num) => a + num, 0);
 
 export function numberToString(number: number, minLength: number) {
@@ -328,13 +293,13 @@ export function adjustForTimezone(date: Date): Date {
     return date
 }
 
-export function allChildrenSha1Groups(group: Group) {
+export function allChildrenContentGroups(group: Group) {
     function recursive(child: Group) {
-        if (!child.isSha1Group) {
+        if (!child.isContentGroup) {
             return false
         }
         if (child.children) {
-            return child.children.every(allChildrenSha1Groups)
+            return child.children.every(allChildrenContentGroups)
         }
         return true
     }
@@ -367,17 +332,6 @@ export function convertScoreListToGroupScoreList(group: GroupResult, contentInde
     return scores
 }
 
-export function isFinished(state: LoadState): boolean {
-    if (!state) return false
-
-    return state.finishedProperty &&
-        state.finishedInstance &&
-        state.finishedTags &&
-        state.finishedInstanceValues &&
-        state.finishedImageValues &&
-        state.finishedPropertyGroups
-}
-
 export function isParamVisible(input: { visibleIf?: { param: string, values: any[] }[] | null },
                                inputs: { name: string, defaultValue: any }[]) {
     return (input.visibleIf ?? []).every(c => c.values.includes(inputs.find(i => i.name == c.param)?.defaultValue))
@@ -391,10 +345,6 @@ export function sourceFromFunction(func: string) {
 export function prettifyName(name: string) {
     const s = (name ?? '').replace(/_/g, ' ').trim()
     return s.charAt(0).toUpperCase() + s.slice(1)
-}
-
-export function hasPropertyChanges(commit: DbCommit) {
-    return commit.properties?.length || commit.emptyProperties?.length || commit.propertyGroups?.length || commit.emptyPropertyGroups?.length
 }
 
 export function useEventSignal() {

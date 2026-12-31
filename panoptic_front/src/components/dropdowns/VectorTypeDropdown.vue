@@ -5,16 +5,16 @@ import { useMediaStore } from '@/data/stores/mediaStore';
 import { SelectOption, VectorType } from '@/data/models';
 
 const media = useMediaStore()
+// modelValue: id of the vector type. source: only the types of this plugin
 const props = defineProps<{
-    modelValue?: VectorType
+    modelValue?: number
     source?: string
-    filterBySource?: boolean
     width?: number
 }>()
 const emits = defineEmits(['update:modelValue'])
 
 const vectorOptions = ref<SelectOption[]>([])
-const selectedVector = ref(props.modelValue.id)
+const selectedVector = ref(props.modelValue)
 
 function vectorName(vectorType: VectorType) {
     return '' + vectorType.id + ' ' + vectorType.source + '.' + Object.keys(vectorType.params).filter(k => vectorType.params[k]).map(k => k + '_' + vectorType.params[k]).join('_')
@@ -23,8 +23,7 @@ function vectorName(vectorType: VectorType) {
 function updateVectorOptions() {
     let vectors = media.vectorTypes
     
-    // Filter by source if needed
-    if (props.filterBySource && props.source) {
+    if (props.source) {
         vectors = vectors.filter(v => v.source == props.source)
     }
     
@@ -39,8 +38,8 @@ function updateVectorOptions() {
 }
 
 watch(() => media.vectorTypes, () => updateVectorOptions())
-watch(selectedVector, (val) => emits('update:modelValue', media.vectorTypes.find(v => v.id == val)))
-watch(() => props.modelValue, (val) => selectedVector.value = val.id)
+watch(selectedVector, (val) => emits('update:modelValue', val))
+watch(() => props.modelValue, (val) => selectedVector.value = val)
 watch(() => props.source, () => updateVectorOptions())
 
 onMounted(() => {

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ModalId, Property, PropertyID, PropertyMode, PropertyType } from '@/data/models';
+import { ModalId, Property, FieldId, PropertyMode, PropertyType } from '@/data/models';
 import { computed, nextTick, ref, watch } from 'vue';
 import PropertyIcon from '../properties/PropertyIcon.vue';
 import wTT from '../tooltips/withToolTip.vue';
@@ -48,7 +48,7 @@ const filterId = computed(() => {
     return props.tab.collection.filterManager.state.filter.filters.find((f) => !f.isGroup && (f as Filter).propertyId == props.property.id).id
 })
 const filterManager = () => props.tab.collection.filterManager
-const sha1Mode = computed(() => props.tab.getSha1Mode())
+const stacked = computed(() => props.tab.getStacked())
 
 // Icons that stay visible without hover. They overlay the name, so the name reserves
 // just enough room for them (19px per icon) and keeps the rest of the row.
@@ -146,7 +146,7 @@ watch(() => props.property, () => {
                 <span v-else class="prop-name" :style="{ paddingRight: (pinnedCount * 19) + 'px' }">{{
                     props.property.name }}</span>
 
-                <span v-if="props.property.mode == PropertyMode.id" class="prop-indicator">
+                <span v-if="props.property.mode == PropertyMode.instance" class="prop-indicator">
                     <wTT :click="false" message="main.nav.properties.linked_property_tooltip">
                         <i class="bi bi-link-45deg"></i>
                     </wTT>
@@ -168,7 +168,7 @@ watch(() => props.property, () => {
                             <i class="bi bi-arrows-fullscreen"></i>
                         </wTT>
                     </span>
-                    <span v-if="property.id != PropertyID.folders" class="prop-act" :class="{ active: isInFilter }"
+                    <span v-if="property.id != FieldId.folder" class="prop-act" :class="{ active: isInFilter }"
                         @click="setFilter">
                         <wTT :click="false" message="main.menu.filters"><i class="bi bi-funnel-fill"></i></wTT>
                     </span>

@@ -1,12 +1,15 @@
 <script setup lang="ts">
 import { ref } from 'vue';
-import { FileSource } from '@/data/models';
+import { FileSource, FileSourceStatus } from '@/data/models';
 import Dropdown from './Dropdown.vue';
 import NumText from '@/components/utils/NumText.vue';
 import { i18n } from '@/locales/i18n';
 import { useDataStore } from '@/data/stores/dataStore';
+import { useProjectStore } from '@/data/stores/projectStore';
+import { apiGetSourceStatus } from '@/data/api/projectApi';
 
 const data = useDataStore()
+const project = useProjectStore()
 
 const props = defineProps<{
     source: FileSource
@@ -21,16 +24,17 @@ const testLabel: Record<typeof testStatus.value, string> = {
     error: 'Connection failed',
 }
 
-function testConnection() {
+async function testConnection() {
     testStatus.value = 'checking'
-    // TODO: replace with a real API call once the backend exposes a connection-test endpoint
-    setTimeout(() => {
-        testStatus.value = 'connected'
-    }, 800)
+    const res = await project.call({ function: 'iiif.test', context: { uiInputs: { url: props.source.rootUrl } } })
+    testStatus.value = res?.kind === 'value' && res.value.success ? 'connected' : 'error'
 }
 
-function formatSyncDate(iso: string) {
-    return new Date(iso).toLocaleString()
+// its last scan and its missing files, read when the menu opens
+const status = ref<FileSourceStatus>()
+async function onShow() {
+    testStatus.value = 'idle'
+    status.value = await apiGetSourceStatus(props.source.id)
 }
 
 function resyncFileSource(hide: () => void) {
@@ -48,7 +52,7 @@ function deleteFileSource(hide: () => void) {
 </script>
 
 <template>
-    <Dropdown :teleport="true">
+    <Dropdown :teleport="true" @show="onShow">
         <template #button><i class="bi bi-three-dots-vertical base-hover"></i></template>
         <template #popup="{ hide }">
             <div class="project-menu">
@@ -59,12 +63,13 @@ function deleteFileSource(hide: () => void) {
                         <span>{{ testLabel[testStatus] }}</span>
                     </div>
                 </template>
-                <div class="sync-row" v-if="source.syncStatus">
-                    <div><NumText keypath="main.nav.fileSources.sync.counts" :values="{
-                        folders: source.syncStatus.folderCount, files: source.syncStatus.fileCount
-                    }" /></div>
+                <div class="sync-row" v-if="status?.lastScan?.finishedAt">
                     <div><NumText keypath="main.nav.fileSources.sync.lastSynced" :values="{
-                        date: formatSyncDate(source.syncStatus.lastSyncedAt)
+                        date: new Date(status.lastScan.finishedAt).toLocaleString()
+                    }" /></div>
+                    <div v-if="status.lastScan.error" class="text-danger">{{ status.lastScan.error }}</div>
+                    <div v-if="status.missing.length"><NumText keypath="main.nav.fileSources.sync.missing" :values="{
+                        count: status.missing.length
                     }" /></div>
                 </div>
                 <div class="sync-row" v-else>{{ $t('main.nav.fileSources.sync.neverSynced') }}</div>

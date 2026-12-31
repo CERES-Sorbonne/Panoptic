@@ -2,7 +2,7 @@
 import { useRowColumnStore, useRowKind } from '@/data/composables/useRows'
 import { rowStore } from '@/data/stores/columnStore'
 import { ref, shallowRef, reactive, onMounted, onUnmounted, watch, computed, toRaw } from 'vue'
-import { Colors, greyColor, ImageAtlas, Instance, MapOptions, PointData, PropertyType } from '@/data/models'
+import { Colors, greyColor, Instance, MapOptions, PointData, PropertyType } from '@/data/models'
 import { useI18n } from 'vue-i18n'
 import { useDataStore } from '@/data/stores/dataStore'
 import { useMediaStore } from '@/data/stores/mediaStore'
@@ -22,7 +22,7 @@ import { isCellTool, nextBrushSize } from '@/mixins/mapview/GridBrush'
 import { paintableProperty, paintTag } from './paintTag'
 import { keyState } from '@/data/composables/keyState'
 import { newZoomOwner, zoomModal } from '../modals/zoomModal'
-import { AtlasLayerManager, type AtlasLoadProgress } from '@/mixins/mapview/AtlasLayerManager'
+import type { SheetProgress } from '@/mixins/mapview/AtlasLayerManager'
 import { applyScoreThreshold, effectiveThreshold, isPointHidden, scoreBounds, scoreQuality, type ScoreBounds } from '@/mixins/mapview/ScoreFilter'
 
 // Components
@@ -206,17 +206,17 @@ onUnmounted(() => zoomModal.hide(zoomOwner))
 // hovered image (and not at all during the find game).
 const zoomedId = computed(() => zoomModal.open && zoomModal.owner === zoomOwner ? zoomModal.image?.id : null)
 
-// The map is keyed by content id (one point per image) or, for an instance map on instance
-// rows, by instance id (`pointsPerInstance`); the tree by slot.
+// The map is keyed by content id, one point per image; the tree by slot.
 let contentToPoint = new Map<number, PointData>()
-let keyToPoint = new Map<number, PointData>()
-let pointsPerInstance = false
-// The point drawing a slot: its instance's in an instance map, else its content's.
-function slotPoint(slot: number, perInstance = pointsPerInstance, byKey = keyToPoint,
-    byContent = contentToPoint): PointData | undefined {
-    if (perInstance) return byKey.get(columnStore.instanceIds()[slot])
-    const c = columnStore.contentOf(slot)
-    return c !== null ? byContent.get(c) : undefined
+// The entry of the map a slot is drawn at: its content's, or for a part of an image that has no
+// entry of its own, the whole image's.
+function slotEntry(slot: number, has: (contentId: number) => boolean): number | null {
+    const content = columnStore.contentOf(slot)
+    if (content === null || has(content)) return content
+    return columnStore.parentOf(slot)
+}
+function slotPoint(slot: number, points = contentToPoint): PointData | undefined {
+    return points.get(slotEntry(slot, c => points.has(c))!)
 }
 // Display leaves of the current tree, with the colour they paint their points with. A ref (not a
 // plain let) since the group-list island reads it directly in the template.
@@ -240,44 +240,17 @@ let gridCells: { cols: number, rows: number, cellPoint: Int32Array } | null = nu
 let timeline: MapTimeline | null = null
 // The time axis is drawn along the bottom of the map (the HUDs move up to clear it).
 const hasTimeAxis = ref(false)
-// Index in `points` of each map key's point.
+// Index in `points` of each content's point.
 let pointIndex = new Map<number, number>()
 // For each point, the index in `leaves` of the group whose colour it takes (-1: none).
 let pointLeaf = new Int32Array(0)
 
-// ── Atlas status ──────────────────────────────────────────────────────────────
+// ── Status ────────────────────────────────────────────────────────────────────
 
-// Sheet-load progress of the renderer's latest atlas load (null until a load starts).
-const atlasLoad = ref<AtlasLoadProgress | null>(null)
-// Points on the current map whose content has no atlas cell. The atlas layers skip them, so they
-// are not drawn at all — in image mode or point mode.
-const mapMissingCount = ref(0)
-
-// Nothing on the map can be drawn: no atlas, or one holding none of the project's images.
-// Shown as a message in the middle of the map instead of an empty canvas. Waits for the atlas
-// fetch and for the project to have images, so it neither flashes on load nor asks an empty
-// project to build an atlas.
-const atlasUnusable = computed(() => media.atlasFetched && media.atlasCoverage.total > 0
-    && (!media.hasAtlas || media.atlasCoverage.inAtlas === 0))
-// Atlas ready but no map yet: points to the toolbar's create button instead of an empty canvas.
+// Loading of the small images of the map (null until it starts).
+const imageLoad = ref<SheetProgress | null>(null)
+// No map yet: points to the toolbar's create button instead of an empty canvas.
 const noMaps = computed(() => media.mapsFetched && !media.hasMaps)
-
-// Above this many images, a cold atlas load (sheet download + GPU upload) can freeze the UI for
-// a while, so the map asks before loading instead of doing it as soon as the view opens.
-const LARGE_ATLAS_IMAGES = 20000
-// The user agreed to load the atlas (or it was cheap enough to load without asking).
-const atlasLoadAllowed = ref(false)
-// The atlas load is waiting for the user to agree to it.
-const atlasLoadDeferred = ref(false)
-
-function shouldDeferAtlas(atlas: ImageAtlas) {
-    if (atlasLoadAllowed.value) return false
-    if (media.atlasCoverage.total <= LARGE_ATLAS_IMAGES || AtlasLayerManager.wasAtlasLoaded(atlas)) {
-        atlasLoadAllowed.value = true
-        return false
-    }
-    return true
-}
 
 // Data the map waits for before it can place its points: the map's positions and the width /
 // height columns. Shown as a progress bar in the middle while any of it loads.
@@ -300,13 +273,7 @@ const prepPercent = computed(() => {
     return Math.round(sum / steps.length * 100)
 })
 
-function loadDeferredAtlas() {
-    atlasLoadAllowed.value = true
-    atlasLoadDeferred.value = false
-    showMap(props.mapOptions.selectedMap, true)
-}
-
-const showMinimap = computed(() => points.value.length > 0 && !atlasUnusable.value)
+const showMinimap = computed(() => points.value.length > 0)
 
 // Right panel: resized by dragging its left edge, never narrower than its min width.
 const SIDE_PANEL_MIN = 240
@@ -348,7 +315,7 @@ const noMatch = ref(false)
 // Tracks the latest showMap call to cancel stale concurrent invocations
 let showMapToken = 0
 // Stores args needed to call createMap once the renderer is ready
-let pendingCreateMap: { atlas: any; points: PointData[]; frame: boolean } | null = null
+let pendingCreateMap: { contentIds: number[]; points: PointData[]; frame: boolean } | null = null
 
 // Geometry cache: what the current `points` array was built from. A point can only move when
 // the map changes or the root's membership changes — every other tree tick (open/close, sort,
@@ -474,7 +441,7 @@ function updateColors() {
         for (const point of ls[li].points) {
             point.border = borderWidth.value
             point.borderColor = ls[li].color
-            const i = pointIndex.get(point.key)
+            const i = pointIndex.get(point.contentId)
             if (i !== undefined) pointLeaf[i] = li
         }
     }
@@ -674,7 +641,7 @@ function applyLayout(pts: PointData[], mapId: number) {
         const size = imageWorldSize(props.imageSize)
         const cellPoint = new Int32Array(grid.cols * grid.rows).fill(-1)
         pts.forEach((p, i) => {
-            const cell = grid.cells.get(p.key)!
+            const cell = grid.cells.get(p.contentId)!
             cellPoint[cell] = i
             ;[p.x, p.y] = cellCenter(grid, cell, size)
         })
@@ -688,24 +655,26 @@ function applyLayout(pts: PointData[], mapId: number) {
     }
 }
 
-// Value of the time property for each point of the map ([key, x, y, ...]), NaN when it has none.
-// Several instances of one image take the first value found.
-function mapTimes(mapData: any[], propId: number): Float64Array {
+// Value of the time property for each point of the map ([content id, x, y, ...]), NaN when it has
+// none. Several rows drawn at one point: the first value found.
+function mapTimes(mapData: number[], propId: number): Float64Array {
     const { buf, index } = columnStore.rawColumn(propId)
     const raw = buf as Float64Array | undefined
-    // keyed like the map: by content id, or by instance id for an instance map on instance rows
-    const keys: ArrayLike<number> = pointsPerInstance ? columnStore.instanceIds() : columnStore.contentIds()
+    const n = Math.floor(mapData.length / 3)
+    const entries = new Set<number>()
+    for (let i = 0; i < n; i++) entries.add(mapData[i * 3])
     const deleted = columnStore.deletedMask()
-    const byKey = new Map<number, number>()
+    const found = new Map<number, number>()
     if (raw) {
         for (let s = 0; s < columnStore.slotCount(); s++) {
-            const key = keys[s], v = raw[index ? index[s] : s]
-            if (key > 0 && Number.isFinite(v) && !deleted[s] && !byKey.has(key)) byKey.set(key, v)
+            const v = raw[index ? index[s] : s]
+            if (!Number.isFinite(v) || deleted[s]) continue
+            const entry = slotEntry(s, c => entries.has(c))
+            if (entry !== null && !found.has(entry)) found.set(entry, v)
         }
     }
-    const n = Math.floor(mapData.length / 3)
     const times = new Float64Array(n)
-    for (let i = 0; i < n; i++) times[i] = byKey.get(mapData[i * 3]) ?? NaN
+    for (let i = 0; i < n; i++) times[i] = found.get(mapData[i * 3]) ?? NaN
     return times
 }
 
@@ -815,16 +784,8 @@ function rescaleGrid(imageSize: number, previous: number) {
 
 async function showMap(mapId: number, force = false) {
     if (mapId == null || !media.maps[mapId]) return
-    // Build nothing (points, layout, borders) until the atlas is known and, for a large
-    // project, until the user agreed to load it. The image count is only final once the column
-    // store has streamed every instance. The atlas and isReady watchers call back when they are.
-    if (!atlasLoadAllowed.value) {
-        if (!media.atlasFetched || !columnStore.isReady) return
-        if (media.atlas && shouldDeferAtlas(media.atlas)) {
-            atlasLoadDeferred.value = true
-            return
-        }
-    }
+    // The points are made from the rows: the isReady watcher calls back once they are all read.
+    if (!columnStore.isReady) return
 
     const root = props.collection.result?.root
     const slots = root?.slots ?? null
@@ -840,9 +801,7 @@ async function showMap(mapId: number, force = false) {
     const token = ++showMapToken
     const mapChanged = mapId !== builtMapId
 
-    // Points need real width/height to get their true aspect ratio — the column store only
-    // holds a property's data once something requires it (registering a single hovered instance
-    // via InstanceData isn't enough to cover every point on the map).
+    // The points need the size of the images for their aspect ratio.
     const widthPropId = data.getSysId('width')
     const heightPropId = data.getSysId('height')
     const loads: Promise<unknown>[] = []
@@ -853,11 +812,9 @@ async function showMap(mapId: number, force = false) {
     }
     if (!media.maps[mapId].data) track(reactive({ done: false }), media.loadMapData(mapId))
     const timePropId = layout.value === 'timeline' ? timeProperty.value?.id : undefined
-    // File and subimage rows: a point's aspect is its file's,
-    // read from the file rows (a subimage sits at its file's point).
-    const files = rowStore('file')
-    const sizeStore = columnStore.rowKind === 'instance' ? columnStore : files
-    for (const [store, propId] of [[sizeStore, widthPropId], [sizeStore, heightPropId], [columnStore, timePropId]] as const) {
+    // The size of an image is a field of the content rows, whatever the rows of the view.
+    const contentRows = rowStore('content')
+    for (const [store, propId] of [[contentRows, widthPropId], [contentRows, heightPropId], [columnStore, timePropId]] as const) {
         if (propId === undefined || store.fullColumnStatus[propId] === 'loaded') continue
         track(reactive({ propId, done: false }), store.requireFullColumn(propId))
     }
@@ -878,78 +835,48 @@ async function showMap(mapId: number, force = false) {
         if (token !== showMapToken) return
         // Runs once the synchronous build below has finished.
         setTimeout(() => { if (token === showMapToken) prepSteps.value = null })
+    } else prepSteps.value = null   // of a call this one replaces
+    const partRows = rowStore('subcontent')
+    const ratioOf = (contentId: number): number => {
+        const slot = contentRows.slotMap.get(contentId)
+        if (slot !== undefined) {
+            const width = contentRows.readSlot(widthPropId, slot), height = contentRows.readSlot(heightPropId, slot)
+            return width && height ? width / height : 1
+        }
+        // A part of an image: its box, in fractions of the whole.
+        const part = partRows.slotMap.get(contentId)
+        if (part === undefined) return 1
+        const { x0, y0, x1, y1 } = partRows.boxOf(part)
+        return ratioOf(partRows.parentOf(part)) * (x1 - x0) / (y1 - y0) || 1
     }
-    const sizeIds = [widthPropId, heightPropId]
 
     const values = media.maps[mapId].data
-    const allContents = columnStore.contentIds()
+    const mapContents: number[] = []
+    for (let i = 0; i < values.length; i += 3) mapContents.push(values[i])
+    const entries = new Set(mapContents)
+
+    // The map draws exactly what the tree holds: the root's slots (one point per image, which takes
+    // the first row's id). No second membership source — this is the same set the scrollers
+    // iterate. A filter matching nothing draws nothing.
     const allIds = columnStore.instanceIds()
-
-    // The map draws exactly what the tree holds: the root's slots, mapped to content (one point
-    // per image, first slot wins). No second membership source — this is the same set the
-    // scrollers iterate. A filter matching nothing draws nothing.
-    const contentToId = new Map<number, number>()
-    if (slots) {
-        for (let i = 0; i < slots.length; i++) {
-            const c = allContents[slots[i]]
-            if (c > 0 && !contentToId.has(c)) contentToId.set(c, allIds[slots[i]])
-        }
-    } else {
-        for (let s = 0; s < columnStore.slotCount(); s++) {
-            const c = allContents[s]
-            if (c > 0 && !contentToId.has(c)) contentToId.set(c, allIds[s])
-        }
-    }
-
-    // An instance map ([instance id, x, y, ...]) draws one point per instance, so an image with
-    // several instances shows several times. Only instance rows have those ids: on file or
-    // subimage rows its points fall back to one per image, through the instances' content.
-    const byInstance = media.maps[mapId].key === 'instance'
-    const perInstance = byInstance && columnStore.rowKind === 'instance'
-    const instanceRows = byInstance && !perInstance ? rowStore('instance') : null
-    const drawn = perInstance && slots ? new Set(slots) : null
     const deleted = columnStore.deletedMask()
+    const entryToId = new Map<number, number>()
+    const addSlot = (slot: number) => {
+        const entry = slotEntry(slot, c => entries.has(c))
+        if (entry !== null && !deleted[slot] && !entryToId.has(entry)) entryToId.set(entry, allIds[slot])
+    }
+    if (slots) slots.forEach(addSlot)
+    else for (let s = 0; s < columnStore.slotCount(); s++) addSlot(s)
 
     const newContentToPoint = new Map<number, PointData>()
-    const newKeyToPoint = new Map<number, PointData>()
-    const keyToIndex = new Map<number, number>()
+    const contentToIndex = new Map<number, number>()
     const res: PointData[] = []
     for (let i = 0; i < values.length; i += 3) {
-        const key: number = values[i]
-        let contentId: number | null, instanceId: number | undefined
-        if (perInstance) {
-            const slot = columnStore.slotMap.get(key)
-            if (slot === undefined || deleted[slot] || (drawn && !drawn.has(slot)) || keyToIndex.has(key)) continue
-            contentId = columnStore.contentOf(slot)
-            instanceId = key
-            if (contentId === null) continue
-        } else {
-            if (instanceRows) {
-                const slot = instanceRows.slotMap.get(key)
-                contentId = slot === undefined ? null : instanceRows.contentOf(slot)
-                if (contentId === null) continue
-            } else contentId = key
-            instanceId = contentToId.get(contentId)
-            if (instanceId === undefined || newContentToPoint.has(contentId)) continue
-        }
-
-        // `Instance` (data.instances) carries no width/height — those are system columns,
-        // read through the column store keyed by instance id.
-        let width, height
-        if (columnStore.rowKind === 'instance') {
-            width = data.getSysField(instanceId, 'width')
-            height = data.getSysField(instanceId, 'height')
-        } else {
-            const fslot = files.slotMap.get(contentId)
-            if (fslot !== undefined && sizeIds[0] !== undefined) {
-                width = files.readSlot(sizeIds[0], fslot)
-                height = files.readSlot(sizeIds[1], fslot)
-            }
-        }
-        const ratio = (width && height) ? width / height : 1
-
+        const contentId = values[i]
+        const id = entryToId.get(contentId)
+        if (id === undefined || newContentToPoint.has(contentId)) continue
         const p: PointData = {
-            id: instanceId,
+            id,
             x: values[i + 1] * mapSpread.value,
             y: values[i + 2] * mapSpread.value,
             sx: values[i + 1],
@@ -957,32 +884,28 @@ async function showMap(mapId: number, force = false) {
             z: BASE_Z,
             color: defaultColor,
             contentId,
-            ratio,
+            ratio: ratioOf(contentId),
             order: 1,
             border: 0.0,
             tintAlpha: 0.0,
             desaturate: 0.0,
             opacity: 1.0,
             borderColor: defaultColor,
-            key,
         }
-        keyToIndex.set(key, res.length)
+        contentToIndex.set(contentId, res.length)
         res.push(p)
-        newKeyToPoint.set(key, p)
-        if (!newContentToPoint.has(contentId)) newContentToPoint.set(contentId, p)
+        newContentToPoint.set(contentId, p)
     }
 
     const newPointOfSlot = new Int32Array(columnStore.slotCount()).fill(-1)
     const drawnSlots = slots ?? newPointOfSlot.keys()
     for (const slot of drawnSlots) {
-        const point = slotPoint(slot, perInstance, newKeyToPoint, newContentToPoint)
-        if (point) newPointOfSlot[slot] = keyToIndex.get(point.key)!
+        const point = slotPoint(slot, newContentToPoint)
+        if (point) newPointOfSlot[slot] = contentToIndex.get(point.contentId)!
     }
 
     contentToPoint = newContentToPoint
-    keyToPoint = newKeyToPoint
-    pointsPerInstance = perInstance
-    pointIndex = keyToIndex
+    pointIndex = contentToIndex
     applyLayout(res, mapId)
     pointOfSlot = newPointOfSlot
     points.value = res
@@ -995,42 +918,33 @@ async function showMap(mapId: number, force = false) {
     noMatch.value = slots?.length === 0
     buildLeaves()
 
-    const atlas = media.atlas
-    if (!atlas) {
-        mapMissingCount.value = 0
-        atlasLoad.value = null
-        return
-    }
-    let missing = 0
-    for (const p of res) if (!atlas.mapping[p.contentId]) missing++
-    mapMissingCount.value = missing
-
     // If the renderer isn't ready yet, store args so the renderer watcher can call createMap
     if (renderer.value) {
-        renderer.value.createMap(atlas, points.value, props.mapOptions.showPoints)
+        renderer.value.createMap(mapContents, points.value, props.mapOptions.showPoints)
         // A new map is framed whatever the layout: neither the grid's extent nor the
         // projection's range (scaled by the spread) is centred on the default camera.
         if (mapChanged) lookAtPoints(res)
     } else {
-        pendingCreateMap = { atlas, points: points.value, frame: mapChanged }
+        pendingCreateMap = { contentIds: mapContents, points: points.value, frame: mapChanged }
     }
 }
 
 // ── Actions ───────────────────────────────────────────────────────────────────
 
-// A point stands for its image, so this takes every instance of it; in an instance map a point
-// is its one instance.
+// The rows of the view drawn at these points.
+function pointSlots(selectedPoints: PointData[]): number[] {
+    const wanted = new Set(selectedPoints.map(p => pointIndex.get(p.contentId)))
+    const slots: number[] = []
+    pointOfSlot.forEach((i, slot) => { if (i >= 0 && wanted.has(i)) slots.push(slot) })
+    return slots
+}
+
 function selectPoints(selectedPoints: PointData[], remove: boolean) {
-    const ids: number[] = []
-    for (const point of selectedPoints) {
-        if (pointsPerInstance) { ids.push(point.id!); continue }
-        const instanceIds = columnStore.getInstancesByContent(point.contentId)
-        if (instanceIds.length) ids.push(...instanceIds)
-    }
+    const rowIds = columnStore.instanceIds()
+    const ids = pointSlots(selectedPoints).map(slot => rowIds[slot])
     if (remove) props.collection.unselectImages(ids)
     else props.collection.selectImages(ids)
 }
-
 
 // ── Tag brush ─────────────────────────────────────────────────────────────────
 
@@ -1061,8 +975,7 @@ async function paintPoints(selectedPoints: PointData[], remove: boolean) {
     for (const p of selectedPoints) paintPending.set(p, !remove)
     refreshPaint()
     try {
-        await paintTag(property.id, tag.id, selectedPoints.map(p => p.contentId), remove, columnStore,
-            pointsPerInstance ? new Set(selectedPoints.map(p => p.id!)) : undefined)
+        await paintTag(property.id, tag.id, pointSlots(selectedPoints), remove, columnStore)
     } catch (e) {
         console.error('tag brush: commit failed', e)
     } finally {
@@ -1107,10 +1020,6 @@ watch([mouseMode, paintTagValue, paintColor, renderer], ([mode, tag, color]) => 
 function choosePaintProperty(id: number) {
     props.mapOptions.paintPropertyId = id
     props.mapOptions.paintTagId = null
-}
-
-async function deleteMap(mapId: number) {
-    await media.deleteMap(mapId)
 }
 
 // Scroll/zoom the camera to frame a group clicked in the group-list island, and solo it the same
@@ -1191,7 +1100,7 @@ function startSnake() {
     const size = imageWorldSize(props.imageSize)
     const images: Cell[] = []
     for (const p of points.value) {
-        const cell = grid.cells.get(p.key)
+        const cell = grid.cells.get(p.contentId)
         if (cell != null) images.push({ c: cell % grid.cols, r: Math.floor(cell / grid.cols) })
     }
     const view = renderer.value.getCameraRect()
@@ -1285,9 +1194,7 @@ const REVEAL_AREA = 30
 let findFeedbackTimer: number | undefined
 
 function nextFindTarget() {
-    // Only images the atlas draws can be found on the map.
-    const mapping = media.atlas?.mapping
-    const pts = points.value.filter(p => !isPointHidden(p) && (!mapping || mapping[p.contentId]))
+    const pts = points.value.filter(p => !isPointHidden(p))
     if (!pts.length) { stopFind(); return }
     let next = pts[Math.floor(Math.random() * pts.length)]
     if (pts.length > 1) while (next === findTarget.value) next = pts[Math.floor(Math.random() * pts.length)]
@@ -1311,7 +1218,7 @@ function stopFind() {
 
 function onFindClick(point: PointData) {
     if (!findTarget.value) return
-    const hit = point.key === findTarget.value.key
+    const hit = point.contentId === findTarget.value.contentId
     if (hit) {
         findScore.value++
         nextFindTarget()
@@ -1340,8 +1247,8 @@ function revealFindTarget() {
 // The target left the map (filter, map switch): draw another one.
 watch(points, (pts) => {
     if (!findTarget.value) return
-    const key = findTarget.value.key
-    const same = pts.find(p => p.key === key)
+    const { contentId } = findTarget.value
+    const same = pts.find(p => p.contentId === contentId)
     if (same) findTarget.value = same
     else nextFindTarget()
 })
@@ -1424,7 +1331,7 @@ watch(renderer, (r) => {
         r.onBrushResize = (dir) => { brushSize.value = nextBrushSize(brushSize.value, dir) }
         r.setBrushSize(brushSize.value)
         r.setMouseMode(mouseMode.value)
-        r.atlasLayers.onProgress = (p) => { atlasLoad.value = p }
+        r.atlasLayers.onProgress = (p) => { imageLoad.value = p }
         r.setImageSize(props.imageSize)
         r.setHoverScale(hoverScale.value)
         r.setPointSize(pointSize.value)
@@ -1436,7 +1343,7 @@ watch(renderer, (r) => {
         syncTimeAxis()
         syncGroupRegions()
         if (pendingCreateMap) {
-            r.createMap(pendingCreateMap.atlas, pendingCreateMap.points, props.mapOptions.showPoints)
+            r.createMap(pendingCreateMap.contentIds, pendingCreateMap.points, props.mapOptions.showPoints)
             if (pendingCreateMap.frame) lookAtPoints(pendingCreateMap.points)
             pendingCreateMap = null
         } else if (points.value.length > 0 && r.atlasLayers) {
@@ -1452,7 +1359,6 @@ apiGetImageTypes()
     .catch(e => console.error('map: could not load the image types', e))
 watch([renderer, detailSizes], ([r, sizes]) => r?.setDetailSizes(sizes))
 
-watch(() => media.atlas, () => showMap(props.mapOptions.selectedMap, true))
 watch(() => columnStore.isReady, (ready) => { if (ready) showMap(props.mapOptions.selectedMap, true) })
 
 // React to tree changes via the version tick — geometry is only rebuilt when it can have moved.
@@ -1478,10 +1384,10 @@ onMounted(async () => {
             :grid-density="cellLayout ? gridDensity : null"
             @update:grid-density="props.mapOptions.gridDensity = $event"
             :map-spread="cellLayout || props.mapOptions.showPoints ? null : mapSpread"
-            @update:map-spread="props.mapOptions.mapSpread = $event" @delete:map="deleteMap"
+            @update:map-spread="props.mapOptions.mapSpread = $event"
             :time-properties="layout == 'timeline' ? timeProperties : null" :time-property-id="timeProperty?.id ?? null"
             @update:time-property-id="props.mapOptions.timePropertyId = $event"
-            :atlas-load="atlasLoad" :map-missing="mapMissingCount" :score-filter="scoreFilter"
+            :image-load="imageLoad" :score-filter="scoreFilter"
             @update:score-threshold="props.mapOptions.scoreThreshold = $event" />
 
         <div class="map-body">
@@ -1577,61 +1483,34 @@ onMounted(async () => {
                     <span class="snake-hint">{{ $t('map.snake.' + (snakeState === 'running' ? 'hint' : snakeState)) }}</span>
                 </div>
 
-                <div v-if="atlasUnusable" class="atlas-empty">
-                    <i class="bi bi-grid-3x3-gap atlas-empty-icon"></i>
-                    <div class="atlas-empty-title">
-                        {{ media.hasAtlas ? $t('map.atlas_empty') : $t('map.atlas_none_title') }}
-                    </div>
-                    <div class="atlas-empty-text">{{ $t('map.atlas_none') }}</div>
-                    <template v-if="media.atlasTask">
-                        <div class="atlas-empty-progress">
-                            <span>{{ $t('map.atlas_generating') }}</span>
-                            <span class="num">{{ media.atlasTaskPercent }}%</span>
-                        </div>
-                        <div class="atlas-bar"><div :style="{ width: media.atlasTaskPercent + '%' }"></div></div>
-                    </template>
-                    <button v-else class="atlas-generate" :disabled="media.atlasRequested" @click="media.generateAtlas()">
-                        {{ media.hasAtlas ? $t('map.atlas_regenerate') : $t('map.atlas_generate') }}
-                    </button>
+                <div v-if="noMaps" class="map-message">
+                    <i class="bi bi-boxes map-message-icon"></i>
+                    <div class="map-message-title">{{ $t('map.no_map') }}</div>
+                    <div class="map-message-text">{{ $t('map.no_map_help') }}</div>
                 </div>
 
-                <div v-else-if="noMaps" class="atlas-empty">
-                    <i class="bi bi-boxes atlas-empty-icon"></i>
-                    <div class="atlas-empty-title">{{ $t('map.no_map') }}</div>
-                    <div class="atlas-empty-text">{{ $t('map.no_map_help') }}</div>
-                </div>
-
-                <div v-else-if="atlasLoadDeferred" class="atlas-empty">
-                    <i class="bi bi-images atlas-empty-icon"></i>
-                    <div class="atlas-empty-title">{{ $t('map.atlas_deferred_title') }}</div>
-                    <div class="atlas-empty-text">
-                        <NumText keypath="map.atlas_deferred" :values="{ count: media.atlasCoverage.total.toLocaleString() }" />
-                    </div>
-                    <button class="atlas-generate" @click="loadDeferredAtlas">{{ $t('map.atlas_load') }}</button>
-                </div>
-
-                <div v-else-if="prepSteps" class="atlas-empty">
-                    <div class="atlas-empty-title">{{ $t('map.prep_loading') }}</div>
-                    <div v-if="prepBuilding" class="atlas-empty-text">{{ $t('map.prep_building') }}</div>
+                <div v-else-if="prepSteps" class="map-message">
+                    <div class="map-message-title">{{ $t('map.prep_loading') }}</div>
+                    <div v-if="prepBuilding" class="map-message-text">{{ $t('map.prep_building') }}</div>
                     <template v-else>
-                        <div class="atlas-empty-progress">
+                        <div class="map-message-progress">
                             <span>{{ $t('map.prep_loading_text') }}</span>
                             <span class="num">{{ prepPercent }}%</span>
                         </div>
-                        <div class="atlas-bar"><div :style="{ width: prepPercent + '%' }"></div></div>
+                        <div class="map-bar"><div :style="{ width: prepPercent + '%' }"></div></div>
                     </template>
                 </div>
 
-                <div v-else-if="layout == 'timeline' && !timeProperty" class="atlas-empty">
-                    <i class="bi bi-clock-history atlas-empty-icon"></i>
-                    <div class="atlas-empty-title">{{ $t('map.no_time_property_title') }}</div>
-                    <div class="atlas-empty-text">{{ $t('map.no_time_property') }}</div>
+                <div v-else-if="layout == 'timeline' && !timeProperty" class="map-message">
+                    <i class="bi bi-clock-history map-message-icon"></i>
+                    <div class="map-message-title">{{ $t('map.no_time_property_title') }}</div>
+                    <div class="map-message-text">{{ $t('map.no_time_property') }}</div>
                 </div>
 
-                <div v-else-if="noMatch" class="atlas-empty">
-                    <i class="bi bi-funnel atlas-empty-icon"></i>
-                    <div class="atlas-empty-title">{{ $t('map.no_match_title') }}</div>
-                    <div class="atlas-empty-text">{{ $t('map.no_match') }}</div>
+                <div v-else-if="noMatch" class="map-message">
+                    <i class="bi bi-funnel map-message-icon"></i>
+                    <div class="map-message-title">{{ $t('map.no_match_title') }}</div>
+                    <div class="map-message-text">{{ $t('map.no_match') }}</div>
                 </div>
 
                 </div>
@@ -2111,7 +1990,7 @@ onMounted(async () => {
     margin: 0;
 }
 
-.atlas-empty {
+.map-message {
     position: absolute;
     left: 50%;
     top: 50%;
@@ -2132,20 +2011,20 @@ onMounted(async () => {
     box-shadow: var(--island-shadow);
 }
 
-.atlas-empty-icon {
+.map-message-icon {
     font-size: 24px;
     color: var(--text-tertiary);
 }
 
-.atlas-empty-title {
+.map-message-title {
     font-weight: var(--font-weight-semibold);
 }
 
-.atlas-empty-text {
+.map-message-text {
     color: var(--text-secondary);
 }
 
-.atlas-empty-progress {
+.map-message-progress {
     display: flex;
     justify-content: space-between;
     align-self: stretch;
@@ -2153,7 +2032,7 @@ onMounted(async () => {
     font-size: 12px;
 }
 
-.atlas-bar {
+.map-bar {
     align-self: stretch;
     height: 4px;
     border-radius: 2px;
@@ -2161,25 +2040,10 @@ onMounted(async () => {
     overflow: hidden;
 }
 
-.atlas-bar > div {
+.map-bar > div {
     height: 100%;
     background: var(--primary);
     transition: width 0.2s ease;
-}
-
-.atlas-generate {
-    margin-top: 8px;
-    padding: 5px 12px;
-    border: none;
-    border-radius: var(--radius-sm);
-    color: var(--text-inverse);
-    background: var(--primary);
-    cursor: pointer;
-}
-
-.atlas-generate:disabled {
-    opacity: 0.6;
-    cursor: default;
 }
 
 .snake-hud {

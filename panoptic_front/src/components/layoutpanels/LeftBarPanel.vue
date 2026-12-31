@@ -4,15 +4,13 @@
 import { useUiStore, type BottomPanel } from '@/data/stores/uiStore'
 import { usePanopticStore } from '@/data/stores/panopticStore'
 import { ModalId } from '@/data/models'
-import { useProjectStore } from '@/data/stores/projectStore'
 import wTT from '@/components/tooltips/withToolTip.vue'
 
 const uiStore = useUiStore()
 const panoptic = usePanopticStore()
-const project = useProjectStore()
 
 function closeProject() {
-    panoptic.closeProject(project.state.id)
+    panoptic.closeProject(panoptic.connectionState.connectedProject)
 }
 
 // Activity-bar panel toggles: Folders, separated from Properties + Import/Export.

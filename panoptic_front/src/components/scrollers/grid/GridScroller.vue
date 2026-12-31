@@ -49,7 +49,7 @@ const hearderHeight = ref(30)
 const scrollbarWidth = ref(0)
 const currentGroup = reactive({} as Group)
 const visibleProperties = computed(() => props.selectedProperties.filter(p => {
-    return p.mode == PropertyMode.sha1 || !props.manager.sha1Mode
+    return p.mode == PropertyMode.content || !props.manager.stacked
 }))
 
 const tabState = computed(() => props.tab.state)

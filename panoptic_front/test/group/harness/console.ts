@@ -3,7 +3,7 @@
  *
  * ClusterOverlay.checkInvariants (I1-I5) runs only in a DEV build and reports through
  * console.error, so the suite runs with import.meta.env.DEV on and treats any such line as a
- * failure. cluster() and computeSha1Piles report through console.warn; those are captured too,
+ * failure. cluster() and computeContentPiles report through console.warn; those are captured too,
  * because several tests assert on them, and kept out of the transcript either way.
  */
 
