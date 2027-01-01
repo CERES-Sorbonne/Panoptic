@@ -473,20 +473,6 @@ defineExpose({ focusInitial, getValue })
     box-shadow: 0 0 0 1px var(--bg-primary), 0 0 0 2px var(--primary);
 }
 
-.cd-danger .cd-confirm {
-    border-color: var(--error);
-    background: var(--error);
-}
-
-.cd-danger .cd-confirm:hover:not(:disabled) {
-    border-color: color-mix(in srgb, var(--error) 82%, black);
-    background: color-mix(in srgb, var(--error) 82%, black);
-}
-
-.cd-danger .cd-confirm:focus-visible {
-    box-shadow: 0 0 0 1px var(--bg-primary), 0 0 0 2px var(--error);
-}
-
 .cd-warning .cd-confirm {
     border-color: var(--accent-orange);
     background: var(--accent-orange);

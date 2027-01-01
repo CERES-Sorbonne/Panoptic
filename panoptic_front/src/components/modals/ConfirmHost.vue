@@ -51,7 +51,6 @@ function onKeydown(e: KeyboardEvent) {
     }
     if (e.key === 'Enter') {
         const target = e.target as HTMLElement | null
-        if (target?.tagName === 'BUTTON') return
         if (target?.tagName === 'TEXTAREA' && !(e.metaKey || e.ctrlKey)) return
         e.preventDefault()
         const button = panelWrap.value?.querySelector<HTMLButtonElement>('.cd-confirm')
