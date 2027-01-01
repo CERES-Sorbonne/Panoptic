@@ -173,9 +173,9 @@ function toggleFolderExpansion(folderId: number) {
     else state[folderId] = true
 }
 
-// A source is open until it is closed: its folders are what the panel is for.
+// A source starts closed (including newly added ones) until opened.
 function isSourceExpanded(sourceId: number): boolean {
-    return found.value != null || uiStore.panelStates.sourceExpansions[sourceId] !== false
+    return found.value != null || uiStore.panelStates.sourceExpansions[sourceId] === true
 }
 
 function toggleSourceExpansion(sourceId: number) {
