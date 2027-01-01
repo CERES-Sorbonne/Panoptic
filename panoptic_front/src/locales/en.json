@@ -118,17 +118,35 @@
                 "del": "Remove",
                 "reimport": "Re-import",
                 "del_alert": "Removing this folder will delete every images from this folder from panoptic",
-                "local_source": "Local disk"
+                "search": "Search a folder",
+                "search_clear": "Clear the search",
+                "no_match": "No folder found",
+                "empty": "No folders yet",
+                "expand_all": "Expand all",
+                "collapse_all": "Collapse all",
+                "show_only": "Show only this folder",
+                "select": "Select",
+                "unselect": "Unselect",
+                "clear_selection": "Show all",
+                "subfolders": "{count} subfolder | {count} subfolders",
+                "selected": "{count} folder selected | {count} folders selected"
             },
             "fileSources": {
                 "del": "Remove",
-                "del_alert": "Removing this file source will delete every image from this source from panoptic",
+                "del_alert": "Removing this file source will delete every image that only comes from this source.",
+                "delete_failed": "Delete failed",
                 "sync": {
                     "lastSynced": "Last synced {date}",
-                    "neverSynced": "Not synced yet",
+                    "neverSynced": "Not read again since its import",
+                    "stopped": "The last sync was stopped",
+                    "failed": "Sync failed",
+                    "import_failed": "Import failed",
                     "resync": "Resync",
-                    "missing": "{count} missing files"
-                }
+                    "missing": "{count} missing file | {count} missing files",
+                    "missing_short": "{count} missing",
+                    "missing_info": "Files that were not there at the last sync. They stay in Panoptic."
+                },
+                "show_only": "Show only this source"
             },
             "tasks": {
                 "title": "Background task",
@@ -155,9 +173,11 @@
             "vector_type": "Vector type",
             "settings": "Cluster map settings",
             "fill_screen": "Fill the screen",
+            "fill_images": "Image count",
             "fill_groups": "Fixed group count",
-            "fill_tooltip": "Fill the screen: as many groups per map as fit the view. Fixed group count: the same number of groups on every map.",
+            "fill_tooltip": "Fill the screen: as many groups per map as fit the view. Image count: only this many images per map (at least 2), resized to fill the view. Fixed group count: the same number of groups on every map, at the image size.",
             "groups_per_map": "Groups per map",
+            "images_per_map": "Images per map",
             "split_largest": "Split largest",
             "split_spread": "Split widest",
             "split_tooltip": "How a group is split into the groups of its map: always the largest group first, or the group with the widest spread first",
@@ -916,6 +936,7 @@
             "names": {
                 "LoadPluginTask": "Loading plugins",
                 "ImportSourceTask": "Importing images",
+                "DeleteSourceTask": "Removing source",
                 "ImportCsvTask": "Importing CSV",
                 "GenerateThumbnailsTask": "Creating the images of a new size"
             },
@@ -924,6 +945,9 @@
                 "Scanning folder structure": "Scanning folders",
                 "Importing files": "Importing files",
                 "Importing values": "Importing values",
+                "Finding images": "Finding images",
+                "Deleting images": "Deleting images",
+                "Deleting source": "Deleting source",
                 "Loading vectors": "Loading vectors",
                 "Clustering": "Clustering",
                 "Building groups": "Building groups"

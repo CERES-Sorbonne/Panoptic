@@ -40,6 +40,12 @@ export const useDataStore = defineStore('dataStore', () => {
     const properties     = shallowRef<PropertyIndex>({})
     const tags           = shallowRef<TagIndex>({})
     const folders        = shallowRef<FolderIndex>({})
+    // Bumped whenever the folder structure is replaced, so views that virtualize it can rebuild.
+    const foldersRevision = ref(0)
+    // Derived from the rows, by `count.folders`: kept apart so a count refresh does not rebuild the tree.
+    const folderCounts   = shallowRef<Record<number, number>>({})
+    // Bumped when the folders change: a count answer started before must not be kept.
+    let folderCountsVersion = 0
     const fileSources    = shallowRef<FileSourceIndex>({})
     const propertyGroups = shallowRef<PropertyGroupIndex>({})
     const propertyOrder  = shallowRef<PropertyGroupOrder>(buildPropertyGroupOrder())
@@ -88,9 +94,10 @@ export const useDataStore = defineStore('dataStore', () => {
             })
         }
 
-        // Add top-level folders not belonging to any file source
+        // Add top-level folders that belong to no file source. A folder naming a source
+        // that is gone belongs to a deleted source: it stays hidden, never promoted to a root.
         for (const folder of Object.values(folders.value)) {
-            if (folder.parent == null && !(folder.sourceId != null && fileSources.value[folder.sourceId!])) {
+            if (folder.parent == null && folder.sourceId == null) {
                 result.push({
                     id: folder.id,
                     name: folder.name || `Folder ${folder.id}`,
@@ -106,9 +113,10 @@ export const useDataStore = defineStore('dataStore', () => {
     // ── Structure ───────────────────────────────────────────────────────────
 
     function importFolders(list: Folder[]) {
-        const nodes = buildFolderNodes(list)
-        for (const f of objValues(nodes)) f.count = folders.value[f.id]?.count ?? 0
-        folders.value = nodes
+        // Fresh objects: the rows may be sent again by another delta, and the index must not share them.
+        folders.value = buildFolderNodes(list.map(f => ({ ...f })))
+        folderCountsVersion++
+        foldersRevision.value++
     }
 
     function importFileSources(list: FileSource[]) {
@@ -269,6 +277,29 @@ export const useDataStore = defineStore('dataStore', () => {
 
     // ── Following the backend ───────────────────────────────────────────────
 
+    // A big deletion leaves the deleted mask holding mostly dead slots: reload the rows instead of
+    // keeping them. Small edits keep their slots (stable scroll, selection, overlays).
+    const SPARSE_DEAD_RATIO = 0.25
+    const SPARSE_DEAD_MIN = 10_000
+
+    function reloadIfSparse(ratio = SPARSE_DEAD_RATIO, minDead = SPARSE_DEAD_MIN): boolean {
+        if (!isLoaded.value) return false
+        for (const kind of ROW_KINDS) {
+            const store = rowStore(kind)
+            const count = store.slotCount()
+            if (!count) continue
+            const mask = store.deletedMask()
+            let dead = 0
+            for (let s = 0; s < count; s++) if (mask[s]) dead++
+            if (dead >= minDead && dead / count >= ratio) {
+                console.warn('[dataStore] many deleted rows: reloading')
+                location.reload()
+                return true
+            }
+        }
+        return false
+    }
+
     let syncing: Promise<void> | null = null
     let syncAgain = false
     let baseRows: Promise<unknown> = Promise.resolve()
@@ -370,15 +401,16 @@ export const useDataStore = defineStore('dataStore', () => {
                 })
             }
         }
-        lastSequence.value = delta.sequence
-
         for (const ref of [properties, tags, folders, propertyGroups]) triggerRef(ref)
         if (delta.properties || delta.propertyGroups) buildPropertyTree()
+        // Publish the sequence after every listener saw the change: if one throws, the next sync
+        // reads the same delta again instead of leaving the other stores unnotified.
         emitChanges()
+        lastSequence.value = delta.sequence
 
         const rowsChanged = !!(rows.instance || rows.content || rows.subcontent || delta.deleted.instance?.length || goneContents.length)
         if (rowsChanged) fetchLevelCounts()
-        if (rowsChanged || rows.file || delta.deleted.file?.length || delta.folders) fetchFolderCounts()
+        if (rowsChanged || rows.file || delta.deleted.file?.length || delta.folders || delta.fileSources) fetchFolderCounts()
         if (rowsChanged || tagged || delta.tags) fetchTagCounts()
     }
 
@@ -409,12 +441,15 @@ export const useDataStore = defineStore('dataStore', () => {
     }, COUNTS_MIN_GAP_MS)
 
     const fetchFolderCounts = coalesced(async () => {
+        if (!isLoaded.value) return
+        const level = countsLevel.value
+        const version = folderCountsVersion
+        const project = epoch
         try {
-            const level = countsLevel.value
             const counts = await apiGetFolderCounts(level)
-            if (level !== countsLevel.value) return
-            for (const folder of Object.values(folders.value)) folder.count = counts[folder.id] ?? 0
-            triggerRef(folders)
+            // The project closed, or the folders or level changed: this answer is stale.
+            if (project !== epoch || !isLoaded.value || level !== countsLevel.value || version !== folderCountsVersion) return
+            folderCounts.value = counts
         } catch { /* project closed */ }
     }, COUNTS_MIN_GAP_MS)
 
@@ -427,6 +462,8 @@ export const useDataStore = defineStore('dataStore', () => {
         const progress = useProjectLoadStore()
         const state = await progress.track('data', () => apiGetState())
         registerFields()
+        folderCountsVersion++
+        folderCounts.value = {}
         importFileSources(state.fileSources ?? [])
         importFolders(state.folders ?? [])
         propertyGroups.value = Object.fromEntries((state.propertyGroups ?? []).map(g => [g.id, g]))
@@ -468,6 +505,9 @@ export const useDataStore = defineStore('dataStore', () => {
         properties.value     = {}
         tags.value           = {}
         folders.value        = {}
+        foldersRevision.value++
+        folderCountsVersion++     // drop an in-flight count answer from the closed project
+        folderCounts.value   = {}
         fileSources.value    = {}
         propertyGroups.value = {}
         propertyTree.value   = []
@@ -490,7 +530,7 @@ export const useDataStore = defineStore('dataStore', () => {
         }))
         const res = await apiCommit({ ...change, values })
         await sync()
-        await getHistory()
+        if (!reloadIfSparse()) await getHistory()
         return res
     }
 
@@ -673,7 +713,7 @@ export const useDataStore = defineStore('dataStore', () => {
     }
 
     async function deleteFileSource(sourceId: number) {
-        await commit({ delete: { sources: [sourceId] } })
+        await apiStartAction('source.delete', { source_id: sourceId })
     }
 
     // ── History ─────────────────────────────────────────────────────────────
@@ -792,7 +832,7 @@ export const useDataStore = defineStore('dataStore', () => {
         init, clear, isLoaded, lastSequence, sync, commit,
         countsLevel, setCountsLevel, levelCounts,
 
-        folders, fileSources, rootNodes, instances: useInstanceStore().instanceData, properties, tags, history,
+        folders, foldersRevision, folderCounts, fileSources, rootNodes, instances: useInstanceStore().instanceData, properties, tags, history,
         propertyGroups, propertyGroupsList, propertyTree, propertyOrder,
         folderRoots, tagList, propertyList,
 
@@ -801,7 +841,7 @@ export const useDataStore = defineStore('dataStore', () => {
         onUndo, historyChanged, getHistory, baseImgUrl,
 
         setValues, setPropertyValue, setTagPropertyValue, createInstances,
-        addFolder, importIiif, deleteFolder, deleteFileSource, resyncFileSource,
+        addFolder, importIiif, deleteFolder, deleteFileSource, resyncFileSource, reloadIfSparse,
         addProperty, updateProperty, deleteProperty,
         addTag, addTagParent, deleteTagParent, updateTag, deleteTag, mergeTags,
         addPropertyGroup, updatePropertyGroup, deletePropertyGroup,

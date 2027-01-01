@@ -67,6 +67,11 @@ A negative id is a new object, usable in the whole payload; a null value clears 
 `{commit_id, sequence, ids}`, `ids` giving the real id of each new object, by part. `{"merge_tags": [keep, other]}`
 is a commit of its own.
 
+Deleting sources also deletes the contents that have files only in the deleted sources, not in another alive source.
+Deleting a folder or a file alone leaves its contents. A rescan flags missing files but deletes nothing, so their
+contents stay. Undo brings a deleted source back with its contents; a `restore` of the source alone does not restore
+the contents deleted with it.
+
 ### Applying a delta
 
 1. `reset`: load everything again.
@@ -92,6 +97,7 @@ The actions of the backend (`core/actions/core_actions.py`):
 | Action | What it does |
 |---|---|
 | `import.folder`, `import.iiif`, `import.resync` | Import a source, or read it again |
+| `source.delete` | Remove a source and the contents that have files only in it, in one undo group |
 | `import.check`, `import.csv`, `import.tags` | Check an uploaded CSV, write its values, add its tags |
 | `iiif.test` | Try a IIIF address |
 | `export.data` | Write a CSV and images in `exports` |
@@ -99,6 +105,9 @@ The actions of the backend (`core/actions/core_actions.py`):
 | `count.rows`, `count.tags`, `count.folders`, `count.images`, `count.vectors` | Counts |
 | `dendro.tree` | Build a dendrogram |
 | `data.compact`, `data.eraseDeleted`, `data.clean`, `data.integrity` | Upkeep of the files |
+
+The job of an import or source deletion says the source it works on in `source`: `{id, dtype, root}`, null for other
+jobs. `id` is the source that holds `root`, null as long as an import has not made it yet.
 
 An action refused at the start is an HTTP error. One that fails later is a job of status `failed`,
 with its `error`.

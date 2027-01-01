@@ -12,12 +12,16 @@ The payload has these parts, all optional. A negative id is a new object, which 
   mode of the property says.
 - `add_tags`, `remove_tags`: `[{property_id, ids, tags}]`, the same tags for every row
 - `merge_tags`: `[tag id, ...]`, alone in its commit: the others become the first
-- `delete`, `restore`: `{part: [id, ...]}` for the parts of `TABLE_OF`
+- `delete`, `restore`: `{part: [id, ...]}` for the parts of `TABLE_OF`. Deleting sources also deletes the
+  contents whose files are only in the deleted sources, not in another alive source. Missing files are not
+  deleted (they are only flagged by a scan), so their contents stay. Restoring a source alone does not restore
+  its contents; undo brings both back.
 
 data.db checks everything else: a refused change writes nothing.
 """
 from typing import Any, Callable
 
+from panoptic.core.project import data_queries
 from panoptic.panoptic_databases.data import codec
 from panoptic.panoptic_databases.data.errors import WriteError
 from panoptic.panoptic_databases.data.reader import Reader
@@ -157,6 +161,11 @@ class UserCommit:
             kept = {tag_list for pid, tag_list in self.lists.items() if pid not in gone}
             lists = {self.lists.get(pid) for pid in gone} - kept - {None}
             ids['tag_lists'] = list(dict.fromkeys([*ids.get('tag_lists', ()), *sorted(lists)]))
+        if ids.get('sources'):
+            # a content goes with its only source; missing files are alive rows, so a rescan keeps them
+            only = data_queries.contents_only_in_sources(self.reader.conn, ids['sources'])
+            if only:
+                ids['contents'] = list(dict.fromkeys([*ids.get('contents', ()), *only]))
         return [Delete(TABLE_OF[part], i) for part, rows in ids.items() for i in rows]
 
 

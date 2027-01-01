@@ -98,6 +98,7 @@ def job_view(task: Task) -> dict:
         'total': state.total,
         'workers': state.workers,
         'vector_type_id': state.vector_type_id,
+        'source': task.source,
         'eta_seconds': state.eta_seconds if status == RUNNING and state.total else None,
         'steps': steps,
         'created_at': job.created_at,

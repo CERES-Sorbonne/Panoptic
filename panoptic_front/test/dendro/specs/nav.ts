@@ -130,6 +130,56 @@ test('cells: W*H with one center, map and flat', () => {
   for (const c of cells) if (c.node >= 0) assert.equal(c.node, c.leaf)
 })
 
+test("'images' mode shows only X images, resized to the box", () => {
+  for (const [count, width, height] of [[2, 1500, 900], [15, 1500, 900], [7, 900, 1200], [30, 1400, 500]]) {
+    const sel = spy(tree)
+    const nav = new DendroNav(tree, prefs({ fill: 'images', groups: count }), { width, height }, sel)
+    const mp = nav.here()
+    assert.equal(mp.groups.length, count)
+    assert.ok(nav.fixed() && nav.mouseMode())
+    assert.equal(nav.screen.W, mp.cols)
+    assert.equal(nav.screen.H, mp.rows)
+    assert.equal(nav.screen.offX, 0)
+    assert.equal(nav.screen.offY, 0)
+    assert.ok(Math.abs(nav.screen.cw * mp.cols - width) < 1e-9)
+    assert.ok(Math.abs(nav.screen.ch * mp.rows - height) < 1e-9)
+    const cells = nav.cells()
+    assert.equal(cells.length, nav.screen.W * nav.screen.H)
+    const shown = new Set(cells.filter(c => c.node >= 0).map(c => c.node))
+    assert.equal(shown.size, count)
+    // every group of the map is on screen and can be highlighted
+    for (const [x, y] of mp.cellOf.values()) {
+      nav.select(x - nav.cam[0], y - nav.cam[1])
+      assert.equal(nav.hiGroup(), nav.groupAt(x, y))
+    }
+    assert.ok(nav.preloadLeaves().length >= count)
+    nav.setBox({ width: height, height: width })
+    assert.equal(nav.screen.W, nav.here().cols)
+    assert.equal(nav.screen.H, nav.here().rows)
+  }
+})
+
+test("'images' mode clamps to at least 2 and to the level's images", () => {
+  const one = new DendroNav(tree, prefs({ fill: 'images', groups: 1 }), box, spy(tree))
+  assert.equal(one.here().groups.length, 2)
+  const small = synthTree(5, 2)
+  const nav = new DendroNav(small, prefs({ fill: 'images', groups: 40 }), box, spy(small))
+  assert.equal(nav.here().groups.length, 5)
+  assert.equal(nav.screen.W, nav.here().cols)
+  assert.equal(nav.screen.H, nav.here().rows)
+})
+
+test("'images' mode keeps fitting after going deeper", () => {
+  const { nav } = make({ fill: 'images', groups: 12 })
+  assert.ok(nav.deeper())
+  assert.equal(nav.screen.W, nav.here().cols)
+  assert.equal(nav.screen.H, nav.here().rows)
+  assert.equal(new Set(nav.cells().filter(c => c.node >= 0).map(c => c.node)).size, nav.here().groups.length)
+  assert.ok(nav.back())
+  assert.equal(nav.screen.W, nav.here().cols)
+  assert.equal(nav.screen.H, nav.here().rows)
+})
+
 test("'groups' mode: pan clamps", () => {
   const { nav } = make({ fill: 'groups' })
   const mp = nav.here()

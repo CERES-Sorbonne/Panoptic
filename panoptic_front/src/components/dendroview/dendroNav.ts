@@ -2,11 +2,12 @@
 // (cam), the highlight (sel), the flat plane, and every move between them.
 // "No group" is -1 (leaf 0 is a valid group). Every move returns true when the view changed.
 import { DendroTree, size, rep, start, holds, levelSize, levelRep } from './dendroTree'
-import { Screen, computeScreen } from './dendroScreen'
-import { DendroMap, MapCache, MapOpts, SplitKey, mapGroupAt, cellHolding, mod } from './dendroMap'
+import { Screen, computeScreen, fitScreen } from './dendroScreen'
+import { DendroMap, MapCache, MapOpts, SplitKey, dims, mapGroupAt, cellHolding, mod } from './dendroMap'
 import { FlatPlane, flatOf, flatAt, flatGroup, similarOf } from './dendroFlat'
 
-export type FillMode = 'screen' | 'groups'
+// 'images': exactly `groups` images/groups per map, resized to fill the view (at least 2).
+export type FillMode = 'screen' | 'images' | 'groups'
 export interface NavPrefs { cellSize: number; gap: number; fill: FillMode; groups: number; split: SplitKey }
 export interface NavBox { width: number; height: number }
 // picked(v): how many images of node v are selected
@@ -44,20 +45,37 @@ export class DendroNav {
     this.openAt(tree.posOf[rep(tree, tree.root)])
   }
 
+  private imageTarget(): number {
+    return Math.max(2, Math.floor(Number(this.prefs.groups) || 2))
+  }
   private mapOpts(): MapOpts {
     return {
-      fixed: this.fixed(), MW: this.screen.MW, MH: this.screen.MH,
-      groups: this.prefs.groups, split: this.prefs.split, aspect: this.box.width / this.box.height,
+      fixed: this.prefs.fill === 'screen', MW: this.screen.MW, MH: this.screen.MH,
+      groups: this.prefs.fill === 'images' ? this.imageTarget() : this.prefs.groups,
+      split: this.prefs.split, aspect: this.box.width / this.box.height,
       score: this.score,
     }
   }
+  // groups actually cut from the current level's roots: never more than the images there
+  private imageCount(): number {
+    const want = this.imageTarget(), roots = this.top()
+    return Math.min(levelSize(this.tree, roots), Math.max(roots.length, want))
+  }
   private computeScreen(): Screen {
-    return computeScreen(this.box.width, this.box.height, this.prefs.cellSize, this.prefs.gap, this.fixed() && !this.flat)
+    const w = this.box.width, h = this.box.height, gap = this.prefs.gap
+    if (this.flat) return computeScreen(w, h, this.prefs.cellSize, gap, false)
+    if (this.prefs.fill === 'images') {
+      const n = this.imageCount()
+      const aspect = w > 0 && h > 0 ? w / h : 1
+      const [cols, rows] = dims(n, { fixed: false, MW: 0, MH: 0, groups: n, split: this.prefs.split, aspect, score: null })
+      return fitScreen(w, h, cols, rows, gap)
+    }
+    return computeScreen(w, h, this.prefs.cellSize, gap, this.fixed())
   }
   private setupView(): void { this.screen = this.computeScreen() }
 
   // one group per screen cell: no panning, the keys move the highlight
-  fixed(): boolean { return this.prefs.fill === 'screen' }
+  fixed(): boolean { return this.prefs.fill !== 'groups' }
   mouseMode(): boolean { return this.fixed() && !this.flat }
   private top(): number[] { return this.path[this.path.length - 1] }
   here(): DendroMap { return this.maps.get(this.top()) }
@@ -76,8 +94,8 @@ export class DendroNav {
   }
   // move the highlight on a screen that does not pan
   select(x: number, y: number): boolean {
-    const { hx, hy } = this.screen
-    x = Math.max(-hx, Math.min(hx, x)); y = Math.max(-hy, Math.min(hy, y))
+    const { hx, hy, W, H } = this.screen
+    x = Math.max(-hx, Math.min(W - 1 - hx, x)); y = Math.max(-hy, Math.min(H - 1 - hy, y))
     if (this.groupAt(this.cam[0] + x, this.cam[1] + y) < 0) return false
     if (same(this.sel, x, y)) return false
     this.sel = [x, y]
@@ -206,6 +224,7 @@ export class DendroNav {
     if (!nx) return false
     this.saved[this.path.length - 1] = { cam: [this.cam[0], this.cam[1]], sel: [this.sel[0], this.sel[1]] }
     this.path.push(nx.roots)
+    this.setupView()
     this.selection.clear()
     this.openAt(typeof p === 'number' && nx.roots.some(v => holds(this.tree, v, p)) ? p : nx.p)
     this.lastZoom = 'in'
@@ -217,6 +236,7 @@ export class DendroNav {
     const t = this.tree, g = this.hiGroup()
     this.saved[this.path.length - 1] = { cam: [this.cam[0], this.cam[1]], sel: [this.sel[0], this.sel[1]] }
     this.path.push([v])
+    this.setupView()
     this.selection.clear()
     this.openAt(g >= 0 && holds(t, v, start(t, g)) ? t.posOf[rep(t, g)] : t.posOf[rep(t, v)])
     this.lastZoom = 'in'
@@ -228,10 +248,11 @@ export class DendroNav {
   // back to map `level` (0 = top), as it was when we left it
   goTo(level: number): boolean {
     if (level < 0 || level >= this.path.length - 1) return false
-    if (this.flat) { this.flat = null; this.setupView() }
+    if (this.flat) this.flat = null
     const from = this.path[level + 1], s = this.saved[level]
     this.path = this.path.slice(0, level + 1)
     this.saved.length = level
+    this.setupView()
     this.selection.clear()
     if (s) { this.cam = s.cam; this.sel = s.sel } else this.openAt(start(this.tree, from[0]))
     this.lastZoom = 'out'
@@ -327,15 +348,16 @@ export class DendroNav {
 
   // the images the next move may show: the cells around the screen, and the next map near its centre
   preloadLeaves(): number[] {
-    const t = this.tree, { hx, hy } = this.screen, out: number[] = []
+    const t = this.tree, { W, H, hx, hy } = this.screen, out: number[] = []
+    const x1 = W - 1 - hx, y1 = H - 1 - hy
     if (this.flat) {
-      for (let y = -hy - 2; y <= hy + 2; y++) for (let x = -hx - 2; x <= hx + 2; x++) {
+      for (let y = -hy - 2; y <= y1 + 2; y++) for (let x = -hx - 2; x <= x1 + 2; x++) {
         const id = flatAt(this.flat, this.cam[0] + x, this.cam[1] + y)
         if (id >= 0) out.push(id)
       }
       return out
     }
-    for (let y = -hy - 2; y <= hy + 2; y++) for (let x = -hx - 2; x <= hx + 2; x++) {
+    for (let y = -hy - 2; y <= y1 + 2; y++) for (let x = -hx - 2; x <= x1 + 2; x++) {
       const g = this.groupAt(this.cam[0] + x, this.cam[1] + y)
       if (g >= 0) out.push(rep(t, g))
     }
@@ -345,8 +367,8 @@ export class DendroNav {
       for (let k = 0; k < mp.grid.length; k++) {
         const u = mp.grid[k]
         if (u < 0) continue
-        const x = k % mp.cols, y = Math.floor(k / mp.cols)
-        if (Math.abs(x - c[0]) <= hx + 1 && Math.abs(y - c[1]) <= hy + 1) out.push(rep(t, u))
+        const x = k % mp.cols, y = Math.floor(k / mp.cols), dx = x - c[0], dy = y - c[1]
+        if (dx >= -hx - 1 && dx <= x1 + 1 && dy >= -hy - 1 && dy <= y1 + 1) out.push(rep(t, u))
       }
     }
     return out

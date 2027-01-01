@@ -5,7 +5,6 @@ export function buildFolderNodes(folders: Array<Folder>) {
     folders.forEach(f => {
         f.children = []
         res[f.id] = f
-        f.count = 0
     })
 
     let parentMap = {} as { [key: number]: Array<Folder> }
@@ -22,10 +21,25 @@ export function buildFolderNodes(folders: Array<Folder>) {
         if (parentId == undefined) {
             return
         }
+        // A folder whose parent is not here is not reachable from a root: leave it out.
+        const parent = res[parentId]
+        if (!parent) return
         parentMap[parentId].forEach(f => {
-            res[parentId].children.push(f)
+            parent.children.push(f)
         })
     })
+    // Only keep folders reachable from a root: a folder whose parent is missing, or a loop
+    // with no root, must not stay in the index and be picked up by searches or "expand all".
+    const reachable = new Set<number>()
+    const visit = (f: Folder) => {
+        if (reachable.has(f.id)) return
+        reachable.add(f.id)
+        f.children.forEach(visit)
+    }
+    Object.values(res).forEach(f => { if (f.parent == null) visit(f) })
+    for (const id of Object.keys(res).map(Number)) {
+        if (!reachable.has(id)) delete res[id]
+    }
     return res
 }
 

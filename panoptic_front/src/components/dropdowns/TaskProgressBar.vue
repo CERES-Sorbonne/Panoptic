@@ -8,7 +8,8 @@ import { useProjectStore } from '@/data/stores/projectStore'
 import Dropdown from '@/components/dropdowns/Dropdown.vue'
 import wTT from '@/components/tooltips/withToolTip.vue'
 import NumText from '@/components/utils/NumText.vue'
-import { isJobActive, type Job } from '@/data/models'
+import { isJobActive, jobPercent, type Job } from '@/data/models'
+import { jobStepLabel } from '@/utils/jobs'
 
 const project = useProjectStore()
 const { t: $t, te } = useI18n()
@@ -21,36 +22,25 @@ const finished = computed(() => tasks.value.filter(t => !isJobActive(t)))
 const activePrimary = computed(() => running.value[0] ?? null)
 const remainingCount = computed(() => tasks.value.filter(isJobActive).length - (activePrimary.value ? 1 : 0))
 
-const primaryPct = computed(() => {
-    const t = activePrimary.value
-    if (!t || !t.total) return 0
-    return Math.min(100, Math.round((t.done / t.total) * 100))
-})
+const primaryPct = computed(() => activePrimary.value ? taskPct(activePrimary.value) : 0)
 
 const showAny = computed(() => tasks.value.length > 0)
 
 function taskPct(t: Job) {
-    if (!t.total) return 0
-    return Math.min(100, Math.round((t.done / t.total) * 100))
+    return jobPercent(t) ?? 0
 }
 
-// The backend sends task keys and step names in English. Show the translated
-// label when one exists. Otherwise show the raw value (for example, plugin
-// tasks have no translation).
+// The backend sends task keys in English. Show the translated label when one exists.
+// Otherwise show the raw value (for example, plugin tasks have no translation).
 function taskLabel(t: Job) {
     const key = `dropdown.tasks.names.${t.key}`
     return te(key) ? $t(key) : t.name
 }
 
-function stepLabel(step: string) {
-    const key = `dropdown.tasks.steps.${step}`
-    return te(key) ? $t(key) : step
-}
-
 // Progress text from the backend: the current step, then the detail if there is one.
 function taskMessage(t: Job) {
     if (!t.step) return ''
-    const step = stepLabel(t.step)
+    const step = jobStepLabel(t.step)
     return t.detail ? `${step}: ${t.detail}` : step
 }
 
@@ -93,7 +83,8 @@ function formatEta(seconds: number) {
                 <div class="task-progress-btn" :class="{ 'task-progress-btn--active': activePrimary }">
                     <i class="bi bi-cpu" />
                     <span v-if="activePrimary" class="task-progress-name">{{ taskLabel(activePrimary) }}</span>
-                    <span v-if="remainingCount > 0" class="task-progress-queue num">+{{ remainingCount }}</span>
+                    <span v-if="activePrimary || remainingCount > 0" class="task-progress-queue num"
+                        :class="{ 'task-progress-queue--empty': remainingCount <= 0 }">+{{ remainingCount > 0 ? remainingCount : 0 }}</span>
                     <div v-if="activePrimary" class="task-progress-track">
                         <div class="task-progress-fill" :style="{ width: primaryPct + '%' }" />
                     </div>
@@ -201,20 +192,32 @@ function formatEta(seconds: number) {
 }
 
 .task-progress-name {
+    flex: 0 0 120px;
+    width: 120px;
     font-size: 11px;
     color: #666;
-    max-width: 120px;
     overflow: hidden;
     text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
+/* A fixed slot: the +N badge can come and go without moving the track and percentage. */
 .task-progress-queue {
+    flex: 0 0 26px;
+    width: 26px;
     font-size: 10px;
+    font-variant-numeric: tabular-nums;
+    text-align: right;
     color: #aaa;
+}
+
+.task-progress-queue--empty {
+    visibility: hidden;
 }
 
 .task-progress-track {
     position: relative;
+    flex-shrink: 0;
     width: 60px;
     height: 5px;
     background: #e9ecef;
@@ -233,10 +236,12 @@ function formatEta(seconds: number) {
 }
 
 .task-progress-pct {
+    flex: 0 0 30px;
+    width: 30px;
     font-size: 10px;
-    color: #888;
-    min-width: 28px;
+    font-variant-numeric: tabular-nums;
     text-align: right;
+    color: #888;
 }
 
 /* Popup with the task list */

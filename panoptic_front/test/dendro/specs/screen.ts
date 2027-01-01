@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { computeScreen, cellAt, cellRect } from '../../../src/components/dendroview/dendroScreen'
+import { computeScreen, fitScreen, cellAt, cellRect } from '../../../src/components/dendroview/dendroScreen'
 
 test('whole cells on 1920x1080 at 150', () => {
     const s = computeScreen(1920, 1080, 150, 4, true)
@@ -40,6 +40,22 @@ test('cellAt', () => {
     const s = computeScreen(1920, 1080, 150, 4, true)
     assert.equal(cellAt(s, s.offX - 1, 540), null)
     assert.equal(cellAt(s, 960, s.offY + s.H * s.cs + 1), null)
+})
+
+test('fitScreen stretches an even grid over the box', () => {
+    const s = fitScreen(1200, 800, 4, 3, 6)
+    assert.equal(s.W, 4); assert.equal(s.H, 3)
+    assert.equal(s.cw, 300); assert.equal(s.ch, 800 / 3)
+    assert.equal(s.offX, 0); assert.equal(s.offY, 0)
+    assert.equal(s.hx, 1); assert.equal(s.hy, 1)
+    assert.deepEqual(cellAt(s, 10, 10), [-1, -1])
+    assert.deepEqual(cellAt(s, 1190, 790), [2, 1])
+    const r = cellRect(s, 0)
+    assert.equal(r.left, 3); assert.equal(r.width, 294)
+    assert.deepEqual(cellAt(s, 1190, 790), [2, 1])
+    const two = fitScreen(1500, 900, 2, 1, 0)
+    assert.equal(two.W, 2); assert.equal(two.hx, 0)
+    assert.deepEqual(cellAt(two, 1400, 400), [1, 0])
 })
 
 test('cellRect', () => {

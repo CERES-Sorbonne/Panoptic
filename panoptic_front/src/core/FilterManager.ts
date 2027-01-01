@@ -608,6 +608,12 @@ export class FilterManager {
         if (full || !this.scores) this.scores = scores
         else if (scores) Object.assign(this.scores.valueIndex, scores.valueIndex)
 
+        // Deletion is a mask in columnStore: dead slots are never valid rows.
+        const deleted = col.deletedMask()
+        for (let i = 0; i < n; i++) {
+            if (mask[i] && deleted[slots[i]]) mask[i] = 0
+        }
+
         if (this.state.folders.length > 0) {
             const folderSet = new Set(this.state.folders)
             for (let i = 0; i < n; i++) {

@@ -17,10 +17,12 @@ from pydantic import Field
 from panoptic.config import require_allowed_path
 from panoptic.core.actions.results import ActionError, Binary, Counts, Exported, Maintenance, Value
 from panoptic.core.dendro.cache import tree_response
+from panoptic.core.errors import NotFoundError
 from panoptic.core.file_source.iiif_config import IIIFSourceConfig
 from panoptic.core.file_source.iiif_reader import IIIFFileSourceReader
 from panoptic.core.file_source.local_reader import LocalFileSourceReader
 from panoptic.core.project import data_queries
+from panoptic.core.task.delete_source_task import DeleteSourceTask
 from panoptic.core.task.generate_thumbnails_task import GenerateThumbnailsTask
 from panoptic.models.action_models import ActionContext
 from panoptic.panoptic_databases.integrity import check_integrity
@@ -47,6 +49,8 @@ def add_core_actions(panel: ActionPanel, project: Project) -> None:
                    unique=True, makes_task=True)
     panel.add_core('import.resync', core.resync, label='Resync', run='queued',
                    unique=True, makes_task=True)
+    panel.add_core('source.delete', core.delete_source, label='Delete source', run='queued',
+                   unique=True, stoppable=False, makes_task=True)
     panel.add_core('import.csv', core.import_csv, label='Import CSV', run='queued', makes_task=True)
     panel.add_core('thumbnails.generate', core.generate_thumbnails, label='Generate thumbnails',
                    run='queued', unique=True, makes_task=True)
@@ -123,8 +127,17 @@ class CoreActions:
         return Value(IIIFFileSourceReader(self.project, url, config).probe())
 
     def resync(self, ctx: ActionContext, source_id: int):
-        """Read the root of a file source again."""
+        """Read the root of a file source again. Missing files are flagged, not deleted: their contents stay."""
         return self.project.import_task(self.project.source_reader(source_id))
+
+    def delete_source(self, ctx: ActionContext, source_id: int):
+        """Remove a source and the contents that have files only in it."""
+        with self.project.data.reader() as reader:
+            source = reader.file_sources().get(source_id)
+        if source is None:
+            raise NotFoundError('file source', [source_id])
+        return DeleteSourceTask(self.project, {'id': source_id, 'dtype': source['dtype'],
+                                               'root': source['root_url']})
 
     def generate_thumbnails(self, ctx: ActionContext, type_ids: list[int] | None = None):
         """Make the missing images: the small ones, and the large ones of the given types (all of them by default)."""

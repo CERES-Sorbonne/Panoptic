@@ -126,6 +126,8 @@ export interface Job {
     workers: number | null
     /** The vector type it computes vectors for. */
     vectorTypeId: number | null
+    /** The source an import reads or a deletion removes. `id`: the source `root` is in, null until a new one is made. */
+    source: { id: number | null, dtype: string, root: string } | null
     etaSeconds: number | null
     steps: ProgressStep[]
     startedAt: number | null
@@ -138,4 +140,9 @@ export interface Job {
 
 export function isJobActive(job: Job): boolean {
     return job.status === 'queued' || job.status === 'running' || job.status === 'stopping'
+}
+
+/** How far a job is, 0 to 100. Null while it does not know how much there is to do. */
+export function jobPercent(job: Job): number | null {
+    return job.total ? Math.min(100, Math.round((job.done / job.total) * 100)) : null
 }

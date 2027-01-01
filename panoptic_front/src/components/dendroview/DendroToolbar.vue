@@ -61,6 +61,7 @@ function setVectorType(value: string | number) {
 
 const fills: { value: DendroOptions['fill']; label: string }[] = [
     { value: 'screen', label: 'main.dendro.fill_screen' },
+    { value: 'images', label: 'main.dendro.fill_images' },
     { value: 'groups', label: 'main.dendro.fill_groups' },
 ]
 
@@ -95,9 +96,9 @@ const splits: { value: DendroOptions['split']; label: string }[] = [
                         </div>
                     </wTT>
 
-                    <div v-if="props.options.fill === 'groups'" class="row-setting">
-                        <span class="label">{{ $t('main.dendro.groups_per_map') }}</span>
-                        <RangeInput :min="4" :max="600" :step="1" v-model="props.options.groups" />
+                    <div v-if="props.options.fill !== 'screen'" class="row-setting">
+                        <span class="label">{{ $t(props.options.fill === 'images' ? 'main.dendro.images_per_map' : 'main.dendro.groups_per_map') }}</span>
+                        <RangeInput :min="2" :max="600" :step="1" v-model="props.options.groups" />
                         <span class="num value">{{ props.options.groups }}</span>
                     </div>
 

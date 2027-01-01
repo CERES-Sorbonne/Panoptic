@@ -98,8 +98,18 @@ export const useProjectStore = defineStore('projectStore', () => {
         }
     }
 
+    let activeJobIds = new Set<string>()
+
     /** Every listed job of the project, pushed by the backend. */
     function importJobs(list: Job[]) {
+        const active = new Set(list.filter(j => j.status === 'queued' || j.status === 'running' || j.status === 'stopping').map(j => j.id))
+        // A job can end after the last `changed` event we saw (or while the socket was quiet):
+        // catching up on data once it is over closes that gap.
+        const ended = [...activeJobIds].filter(id => !active.has(id))
+        if (dataStore.isLoaded && ended.length) {
+            dataStore.sync().then(() => dataStore.reloadIfSparse()).catch(() => {})
+        }
+        activeJobIds = active
         jobs.value = list
     }
 

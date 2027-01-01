@@ -152,8 +152,8 @@ export interface ClusterOptions {
 // Per-view options for the cluster map (dendro) view. Cell size is the view's imageSize.
 export interface DendroOptions {
     vectorTypeId: number | null     // null = the first vector type
-    fill: 'screen' | 'groups'       // groups per map: as many as fit the screen, or `groups`
-    groups: number                  // 4..600
+    fill: 'screen' | 'images' | 'groups' // screen: as many groups as fit; images: `groups` images fitted; groups: `groups` groups at imageSize
+    groups: number                  // 2..600 images/groups per map (at least 2 in 'images' mode)
     split: 'largest' | 'spread'     // which group is split first
     gap: number                     // 0..30 px between cells
     cover: boolean

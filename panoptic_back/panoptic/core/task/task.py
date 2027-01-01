@@ -31,6 +31,9 @@ class Task(ABC):
         self.owner: str | None = None
         # Vector type the task computes vectors for, None for other tasks
         self.vector_type_id: int | None = None
+        # What an import reads, `{id, dtype, root}`, None for other tasks. `id`: the source `root` is
+        # in, None until a new one is made
+        self.source: dict | None = None
         self.state = TaskState(id='unregistered', name=self.name, key=self.key)
         # Who started it, how it ended, what it returned (`ActionPanel`)
         self.job = JobInfo()

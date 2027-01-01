@@ -118,17 +118,35 @@
                 "del": "Retirer",
                 "reimport": "Réimporter",
                 "del_alert": "Retirer le dossier supprimera toutes les instances associées aux images contenues dans le dossier.",
-                "local_source": "Disque local"
+                "search": "Chercher un dossier",
+                "search_clear": "Effacer la recherche",
+                "no_match": "Aucun dossier trouvé",
+                "empty": "Pas encore de dossier",
+                "expand_all": "Tout déplier",
+                "collapse_all": "Tout replier",
+                "show_only": "Afficher seulement ce dossier",
+                "select": "Sélectionner",
+                "unselect": "Désélectionner",
+                "clear_selection": "Tout afficher",
+                "subfolders": "{count} sous-dossier | {count} sous-dossiers",
+                "selected": "{count} dossier sélectionné | {count} dossiers sélectionnés"
             },
             "fileSources": {
                 "del": "Retirer",
-                "del_alert": "Retirer la source supprimera toutes les instances associées aux images contenues dans cette source.",
+                "del_alert": "Retirer cette source supprimera toutes les images qui ne proviennent que de cette source.",
+                "delete_failed": "Échec de la suppression",
                 "sync": {
                     "lastSynced": "Dernière synchro {date}",
-                    "neverSynced": "Pas encore synchronisé",
+                    "neverSynced": "Pas relu depuis son import",
+                    "stopped": "La dernière synchro a été arrêtée",
+                    "failed": "Échec de la synchro",
+                    "import_failed": "Échec de l'import",
                     "resync": "Resynchroniser",
-                    "missing": "{count} fichiers manquants"
-                }
+                    "missing": "{count} fichier manquant | {count} fichiers manquants",
+                    "missing_short": "{count} manquant | {count} manquants",
+                    "missing_info": "Fichiers introuvables à la dernière synchro. Ils restent dans Panoptic."
+                },
+                "show_only": "Afficher seulement cette source"
             },
             "tasks": {
                 "title": "Tâche de fond",
@@ -155,9 +173,11 @@
             "vector_type": "Type de vecteur",
             "settings": "Réglages de la carte des groupes",
             "fill_screen": "Remplir l'écran",
+            "fill_images": "Nombre d'images",
             "fill_groups": "Nombre de groupes fixe",
-            "fill_tooltip": "Remplir l'écran : autant de groupes par carte que la vue en contient. Nombre fixe : le même nombre de groupes sur chaque carte.",
+            "fill_tooltip": "Remplir l'écran : autant de groupes par carte que la vue en contient. Nombre d'images : seulement ces images par carte (2 minimum), redimensionnées pour remplir la vue. Nombre fixe : le même nombre de groupes sur chaque carte, à la taille d'image choisie.",
             "groups_per_map": "Groupes par carte",
+            "images_per_map": "Images par carte",
             "split_largest": "Diviser le plus grand",
             "split_spread": "Diviser le plus étalé",
             "split_tooltip": "Comment un groupe est divisé en groupes de sa carte : toujours le plus grand groupe d'abord, ou le groupe le plus étalé d'abord",
@@ -920,6 +940,7 @@
             "names": {
                 "LoadPluginTask": "Chargement des plugins",
                 "ImportSourceTask": "Import des images",
+                "DeleteSourceTask": "Suppression de la source",
                 "ImportCsvTask": "Import du CSV",
                 "GenerateThumbnailsTask": "Création des images d'une nouvelle taille"
             },
@@ -928,6 +949,9 @@
                 "Scanning folder structure": "Analyse des dossiers",
                 "Importing files": "Import des fichiers",
                 "Importing values": "Import des valeurs",
+                "Finding images": "Recherche des images",
+                "Deleting images": "Suppression des images",
+                "Deleting source": "Suppression de la source",
                 "Loading vectors": "Chargement des vecteurs",
                 "Clustering": "Clustering",
                 "Building groups": "Création des groupes"

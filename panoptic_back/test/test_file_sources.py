@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from panoptic.core.actions.job import CANCELLED, DONE, FAILED, job_status
+from panoptic.core.actions.job import CANCELLED, DONE, FAILED, job_status, job_view
 from panoptic.core.file_source import iiif_reader
 from panoptic.core.file_source.base import ScanError
 from panoptic.core.file_source.iiif_config import IIIFAuth, IIIFSourceConfig
@@ -441,6 +441,190 @@ def test_iiif_error_page_is_not_an_image(project, host):
     host.images['/m/1.png'] = good
     assert resync(project, source(project))[1] == DONE
     assert statuses(project) == {'0.png': 0, '1.png': 0}
+
+
+def test_deleted_files_are_not_missing(project, client, tmp_path):
+    root = pictures(tmp_path / 'imgs', {'.': [0], 'sub': [1]})
+    assert ended(import_folder(project, root)) == DONE
+    sid = source(project, 'local')
+    (root / '0.png').unlink()
+    shutil.rmtree(root / 'sub')
+    assert resync(project, sid)[1] == DONE
+    assert len(client.ok('GET', f'/sources/{sid}')['missing']) == 2
+    with project.data.reader() as r:
+        sub, = (i for i, f in r.folders().items() if f['name'] == 'sub')
+    client.ok('POST', '/commit', json={'delete': {'folders': [sub]}})
+    assert len(client.ok('GET', f'/sources/{sid}')['missing']) == 1
+
+
+def _content_rows(client) -> set[int]:
+    response = client.request('GET', '/rows/content')
+    assert response.status_code == 200
+    lines = [json.loads(line) for line in response.text.splitlines()]
+    return {i for part in lines[1:] for i in part['ids']}
+
+
+def test_deleting_a_source_hides_the_contents_only_there(project, client, tmp_path):
+    first = pictures(tmp_path / 'first', {'.': [0, 1]})
+    second = pictures(tmp_path / 'second', {'.': [1, 2]})
+    assert ended(import_folder(project, first)) == DONE
+    assert ended(import_folder(project, second)) == DONE
+    with project.data.reader() as r:
+        sources = {s['root_url']: i for i, s in r.file_sources().items()}
+        files = r.files()
+        paths = r.file_paths(files)
+        by_path = {paths[f['id']]: f['content_id'] for f in files}
+        contents = set(r.content_hashes())
+    unique, shared = by_path[str(first / '0.png')], by_path[str(second / '1.png')]
+    assert len(contents) == 3
+    instance = client.ok('POST', '/commit', json={'instances': [{'id': -1, 'contents': [unique]}]})['ids']['instances']['-1']
+    seq = client.ok('GET', '/state')['sequence']
+    client.ok('POST', '/commit', json={'delete': {'sources': [sources[str(first)]]}})
+    with project.data.reader() as r:
+        assert set(r.content_hashes()) == contents - {unique}
+        assert len(r.files()) == 2 and r.content_hashes().get(shared) is not None
+        assert r.instances(ids=[instance])[0]['contents'] == []
+    delta = client.ok('GET', f'/delta?since={seq}')
+    assert set(delta['deleted']['content']) == {unique}
+    assert _content_rows(client) == contents - {unique}
+
+    client.ok('POST', '/undo')
+    with project.data.reader() as r:
+        assert set(r.content_hashes()) == contents and len(r.files()) == 4
+        assert r.instances(ids=[instance])[0]['contents'] == [unique]
+    client.ok('POST', '/redo')
+    with project.data.reader() as r:
+        assert set(r.content_hashes()) == contents - {unique}
+    client.run('data.eraseDeleted')
+    with project.data.reader() as r:
+        assert set(r.content_hashes()) == contents - {unique}
+    with project.conns.data() as conn:
+        assert conn.execute('SELECT count(*) FROM contents WHERE id = ?', (unique,)).fetchone()[0] == 0
+
+
+def test_deleting_several_sources_hides_contents_shared_only_by_them(project, client, tmp_path):
+    first = pictures(tmp_path / 'first', {'.': [0, 1]})
+    second = pictures(tmp_path / 'second', {'.': [1, 2]})
+    assert ended(import_folder(project, first)) == DONE
+    assert ended(import_folder(project, second)) == DONE
+    with project.data.reader() as r:
+        sources = [i for i, s in r.file_sources().items() if s['root_url'] in (str(first), str(second))]
+    client.ok('POST', '/commit', json={'delete': {'sources': sources}})
+    assert not _content_rows(client)
+
+
+def test_deleting_a_source_after_a_folder_delete_hides_its_contents(project, client, tmp_path):
+    root = pictures(tmp_path / 'imgs', {'.': [0], 'sub': [1]})
+    assert ended(import_folder(project, root)) == DONE
+    with project.data.reader() as r:
+        sid = source(project, 'local')
+        sub, = (i for i, f in r.folders().items() if f['name'] == 'sub')
+        gone = r.files(folder_ids=[sub])[0]['content_id']
+    client.ok('POST', '/commit', json={'delete': {'folders': [sub]}})
+    with project.data.reader() as r:
+        assert gone in r.content_hashes()   # deleting a folder leaves its contents
+    client.ok('POST', '/commit', json={'delete': {'sources': [sid]}})
+    with project.data.reader() as r:
+        assert gone not in r.content_hashes()
+
+
+def test_restoring_a_source_alone_does_not_restore_its_contents(project, client, tmp_path):
+    root = pictures(tmp_path / 'imgs', {'.': [0]})
+    assert ended(import_folder(project, root)) == DONE
+    with project.data.reader() as r:
+        sid = source(project, 'local')
+        content, = r.content_hashes()
+    client.ok('POST', '/commit', json={'delete': {'sources': [sid]}})
+    client.ok('POST', '/commit', json={'restore': {'sources': [sid]}})
+    with project.data.reader() as r:
+        assert sid in r.file_sources() and content not in r.content_hashes() and not r.files()
+
+
+def test_missing_files_on_rescan_keep_their_contents(project, client, tmp_path):
+    first = pictures(tmp_path / 'imgs', {'.': [0, 1]})
+    second = pictures(tmp_path / 'second', {'.': [1]})
+    assert ended(import_folder(project, first)) == DONE
+    assert ended(import_folder(project, second)) == DONE
+    (first / '0.png').unlink()
+    sid = source(project, 'local')
+    assert resync(project, sid)[1] == DONE
+    with project.data.reader() as r:
+        files = r.files()
+        paths = r.file_paths(files)
+        missing = next(f['content_id'] for f in files if paths[f['id']] == str(first / '0.png'))
+        shared = next(f['content_id'] for f in files if paths[f['id']] == str(first / '1.png'))
+        assert len(r.content_hashes()) == 2 and len(r.files()) == 3
+    assert len(project.interface.source_status(sid)['missing']) == 1
+    client.ok('POST', '/commit', json={'delete': {'sources': [sid]}})
+    with project.data.reader() as r:
+        assert set(r.content_hashes()) == {shared}
+        assert missing not in r.content_hashes()
+
+
+# --- the source a job tells -------------------------------------------------------------------------
+
+def test_an_import_tells_its_source(project, client, tmp_path, host):
+    root = pictures(tmp_path / 'imgs', {'.': [0], 'sub': [1]})
+    gate = threading.Event()
+
+    class Hold(Task):
+        def start(self):
+            gate.wait(30)
+
+    def start(action, **inputs):
+        return client.ok('POST', '/jobs', json={'action': action, 'context': {'ui_inputs': inputs}})['job']
+
+    project.task_manager.add_task(Hold())
+    try:
+        first = start('import.folder', path=str(root) + '/')
+        inside = start('import.folder', path=str(root / 'sub'))
+        assert first['source'] == {'id': None, 'dtype': 'local', 'root': str(root)}
+        assert inside['source'] == {'id': None, 'dtype': 'local', 'root': str(root / 'sub')}
+    finally:
+        gate.set()
+    done = [ended(project.actions.job(j['id'])) for j in (first, inside)]
+    assert done == [DONE, DONE]
+    sid = source(project, 'local')
+    told = {j['id']: j['source'] for j in client.ok('GET', '/jobs')}
+    assert told[first['id']]['id'] == told[inside['id']]['id'] == sid
+    assert start('import.resync', source_id=sid)['source'] == {'id': sid, 'dtype': 'local', 'root': str(root)}
+
+    url = f'{host.url}/none'
+    job = start('import.iiif', url=url)
+    assert ended(project.actions.job(job['id'])) == FAILED
+    told = {j['id']: j['source'] for j in client.ok('GET', '/jobs')}
+    assert told[job['id']] == {'id': None, 'dtype': 'iiif', 'root': url}
+
+
+# --- the delete action ----------------------------------------------------------------------------
+
+def test_deleting_a_source_is_a_task_with_progress(project, client, tmp_path, monkeypatch):
+    from panoptic.core.task import delete_source_task
+    monkeypatch.setattr(delete_source_task, 'BATCH_SIZE', 2)
+    root = pictures(tmp_path / 'imgs', {'.': [0, 1, 2, 3]})
+    assert ended(import_folder(project, root)) == DONE
+    sid = source(project, 'local')
+    with project.data.reader() as r:
+        content_ids = set(r.content_hashes())
+    seq = client.ok('GET', '/state')['sequence']
+    started = client.ok('POST', '/jobs', json={
+        'action': 'source.delete', 'context': {'ui_inputs': {'source_id': sid}}})
+    job = started['job']
+    assert job['action'] == 'source.delete' and job['key'] == 'DeleteSourceTask'
+    assert job['source'] == {'id': sid, 'dtype': 'local', 'root': str(root)}
+    assert ended(project.actions.job(job['id'])) == DONE
+    view = job_view(project.actions.job(job['id']))
+    assert view['status'] == DONE and view['done'] == view['total'] == 5
+    delta = client.ok('GET', f'/delta?since={seq}')
+    assert set(delta['deleted']['content']) == content_ids
+    assert delta['file_sources'] == [] and delta['folders'] == []
+    with project.data.reader() as r:
+        assert not r.file_sources() and not r.content_hashes() and not r.files()
+    client.ok('POST', '/undo')
+    with project.data.reader() as r:
+        assert sid in r.file_sources() and len(r.content_hashes()) == 4 and len(r.files()) == 4
+    assert client.post('/jobs', json={
+        'action': 'source.delete', 'context': {'ui_inputs': {'source_id': 999}}}).status_code == 404
 
 
 # --- the resync action ----------------------------------------------------------------------------

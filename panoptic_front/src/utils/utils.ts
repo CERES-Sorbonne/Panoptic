@@ -78,7 +78,13 @@ export class EventEmitter {
     }
 
     emit(value?: any) {
-        this.listeners.forEach(listener => listener(value));
+        for (const listener of this.listeners.slice()) {
+            try {
+                listener(value)
+            } catch (e) {
+                console.error('[EventEmitter] listener failed', e)
+            }
+        }
     }
 
     clear() {

@@ -55,7 +55,12 @@ cd ~/PanopticML && PYTHONPATH=<Panoptic>/panoptic_back PANOPTICML_TEST_MODELS=cl
 ## Behaviours to know
 
 - A property with tags is deleted with its tag list, when no other property uses that list.
+- Deleting a source is a queued task (`source.delete`), shown over the source with its progress; it deletes the
+  contents whose files are only in that source, not in another alive source, in one undo group. Deleting a folder
+  or a file alone leaves its contents. Missing files on a rescan are flagged, not deleted: their contents stay.
+  Undo brings a deleted source back with its contents; restoring the source alone does not.
 - A scan that fails does not mark files as missing.
+- On the front, small deletions stay on the slot deletion mask; a large deletion (over 10,000 dead slots and 25% of a row store, checked when a job ends or after a commit) reloads the data to rebuild fresh slots.
 - In a CSV, an empty cell clears the value, unless `ignore_empty` is set. The front must show that option.
 - A plugin added while a project is open is loaded only when the project is given it (`/update_project`).
 - `import_project` of a project already known elsewhere is a 409: the user says if it moved (`moved`).

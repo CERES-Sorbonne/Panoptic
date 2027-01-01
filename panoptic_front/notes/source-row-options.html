@@ -1,0 +1,327 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Folder panel — source row options</title>
+<style>
+  :root {
+    --row: 26px;
+    --indent: 8px;
+    --check: 20px;
+    --caret: 14px;
+    --text: #1f2328;
+    --muted: #8a9099;
+    --primary: #2563eb;
+    --hover: #f2f4f7;
+    --border: #e5e7eb;
+    --bg: #ffffff;
+    --font: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 28px;
+    background: #f6f7f9;
+    color: var(--text);
+    font-family: var(--font);
+  }
+  h1 { margin: 0 0 6px; font-size: 18px; font-weight: 600; }
+  .sub { margin: 0 0 24px; font-size: 13px; color: var(--muted); }
+  .cols { display: flex; gap: 28px; align-items: flex-start; flex-wrap: wrap; }
+  .col { flex: 1 1 360px; max-width: 420px; }
+  .col h2 { margin: 0 0 8px; font-size: 14px; font-weight: 600; }
+  .col p { margin: 0 0 10px; font-size: 12px; line-height: 1.5; color: var(--muted); }
+  .panel {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 6px 4px;
+    box-shadow: 0 1px 2px rgba(0,0,0,.04);
+  }
+
+  /* Shared row primitives */
+  .row {
+    display: flex;
+    align-items: center;
+    height: var(--row);
+    padding: 0 4px 0 0;
+    border-radius: 4px;
+    white-space: nowrap;
+    overflow: hidden;
+    cursor: pointer;
+  }
+  .row:hover { background: var(--hover); }
+  .check {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    width: var(--check);
+    height: 100%;
+    color: #9aa1aa;
+    font-size: 14px;
+  }
+  .indent { flex-shrink: 0; width: var(--indent); }
+  .caret {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    width: var(--caret);
+    height: 100%;
+    font-size: 10px;
+    color: #9aa1aa;
+  }
+  .label {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-size: 13px;
+  }
+  .count {
+    flex-shrink: 0;
+    min-width: 7ch;
+    margin-left: 8px;
+    font-family: var(--mono);
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+    color: var(--muted);
+  }
+
+  /* Option 1: single-line source rows, one height everywhere */
+  .o1 .source-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    width: 20px;
+    margin-right: 4px;
+    font-size: 15px;
+    color: #6b7280;
+  }
+  .o1 .source-name { font-weight: 600; flex: 0 1 auto; }
+  .o1 .source-path {
+    flex: 1 1 auto;
+    min-width: 0;
+    margin-left: 6px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-size: 11px;
+    color: var(--muted);
+  }
+  .o1 .source-row { position: relative; }
+  .o1 .progress {
+    position: absolute;
+    left: 0; right: 0; bottom: 0;
+    height: 3px;
+    border-radius: 2px;
+    background: #e8ebef;
+    overflow: hidden;
+  }
+  .o1 .progress > div { height: 100%; width: 62%; background: var(--primary); }
+
+  /* Option 2: source as section header outside the tree */
+  .o2 .source-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 8px 6px;
+    border-bottom: 1px solid var(--border);
+  }
+  .o2 .source-head:not(:first-child) { margin-top: 6px; }
+  .o2 .source-head .icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 18px;
+    font-size: 15px;
+    color: #6b7280;
+  }
+  .o2 .source-head .txt { flex: 1; min-width: 0; }
+  .o2 .source-head .name {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    font-size: 13px;
+    font-weight: 600;
+    min-width: 0;
+  }
+  .o2 .source-head .name span:first-child {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .o2 .source-head .path {
+    font-size: 11px;
+    color: var(--muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .o2 .source-head .count {
+    margin-left: 0;
+  }
+  .o2 .source-head .chev {
+    flex-shrink: 0;
+    font-size: 10px;
+    color: #9aa1aa;
+  }
+  .o2 .tree { padding: 4px 0; }
+  .o2 .header-row { cursor: default; }
+
+  /* ruler / guide */
+  .guide { position: relative; }
+  .ticks { position: absolute; top: 0; bottom: 0; left: 0; pointer-events: none; }
+  .tick {
+    position: absolute;
+    left: 0;
+    width: 4px;
+    height: 4px;
+    border-radius: 50%;
+    background: var(--primary);
+  }
+  .note {
+    margin-top: 8px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .note b { color: var(--text); font-weight: 600; }
+</style>
+</head>
+<body>
+  <h1>Source + folder rows: two options</h1>
+  <p class="sub">The dots on the left mark each row's checkbox center. Equal spacing = one row height for everything.</p>
+
+  <div class="cols">
+    <!-- OPTION 1 -->
+    <div class="col">
+      <h2>1 · Single-line source rows (26px)</h2>
+      <p>Everything is one 26px row. Source path moves to a muted inline label / tooltip, progress bar overlays the bottom 3px, errors become a small icon. Checkboxes sit on an even 26px grid.</p>
+      <div class="panel o1">
+        <div class="row source-row">
+          <span class="check">☐</span>
+          <span class="caret">▾</span>
+          <span class="source-icon">🖴</span>
+          <span class="label source-name">animals</span>
+          <span class="source-path">/Volumes/Photos/animals</span>
+          <span class="count">5 399</span>
+          <div class="progress"><div></div></div>
+        </div>
+        <div class="row">
+          <span class="check">☐</span>
+          <span class="indent"></span>
+          <span class="caret">▾</span>
+          <span class="label">cats</span>
+          <span class="count">1 204</span>
+        </div>
+        <div class="row">
+          <span class="check">☐</span>
+          <span class="indent"></span>
+          <span class="indent"></span>
+          <span class="caret">▸</span>
+          <span class="label">persian</span>
+          <span class="count">312</span>
+        </div>
+        <div class="row">
+          <span class="check">☐</span>
+          <span class="indent"></span>
+          <span class="caret">▾</span>
+          <span class="label">dogs</span>
+          <span class="count">2 101</span>
+        </div>
+        <div class="row">
+          <span class="check">☐</span>
+          <span class="indent"></span>
+          <span class="indent"></span>
+          <span class="caret">▸</span>
+          <span class="label">shepherds</span>
+          <span class="count">845</span>
+        </div>
+        <div class="row source-row">
+          <span class="check">☐</span>
+          <span class="caret">▾</span>
+          <span class="source-icon">🖴</span>
+          <span class="label source-name">herbarium</span>
+          <span class="source-path">/Volumes/Archive/herbarium-iiif</span>
+          <span class="count">18 240</span>
+        </div>
+        <div class="row">
+          <span class="check">☐</span>
+          <span class="indent"></span>
+          <span class="caret">▾</span>
+          <span class="label">ferns</span>
+          <span class="count">3 002</span>
+        </div>
+      </div>
+      <div class="note"><b>Trade-off:</b> source paths are truncated inline (or hidden behind a tooltip).</div>
+    </div>
+
+    <!-- OPTION 2 -->
+    <div class="col">
+      <h2>2 · Source as a section header</h2>
+      <p>Sources leave the checkbox tree and become full-width headers (no checkbox, or selection moved into the header menu). Folder rows keep the 26px grid; the gap between source and tree reads as hierarchy.</p>
+      <div class="panel o2">
+        <div class="source-head">
+          <span class="chev">▾</span>
+          <span class="icon">🖴</span>
+          <span class="txt">
+            <div class="name"><span>animals</span><span class="count">5 399</span></div>
+            <div class="path">/Volumes/Photos/animals</div>
+          </span>
+        </div>
+        <div class="tree">
+          <div class="row">
+            <span class="check">☐</span>
+            <span class="indent"></span>
+            <span class="caret">▾</span>
+            <span class="label">cats</span>
+            <span class="count">1 204</span>
+          </div>
+          <div class="row">
+            <span class="check">☐</span>
+            <span class="indent"></span>
+            <span class="indent"></span>
+            <span class="caret">▸</span>
+            <span class="label">persian</span>
+            <span class="count">312</span>
+          </div>
+          <div class="row">
+            <span class="check">☐</span>
+            <span class="indent"></span>
+            <span class="caret">▾</span>
+            <span class="label">dogs</span>
+            <span class="count">2 101</span>
+          </div>
+          <div class="row">
+            <span class="check">☐</span>
+            <span class="indent"></span>
+            <span class="indent"></span>
+            <span class="caret">▸</span>
+            <span class="label">shepherds</span>
+            <span class="count">845</span>
+          </div>
+        </div>
+        <div class="source-head">
+          <span class="chev">▾</span>
+          <span class="icon">🖴</span>
+          <span class="txt">
+            <div class="name"><span>herbarium</span><span class="count">18 240</span></div>
+            <div class="path">/Volumes/Archive/herbarium-iiif</div>
+          </span>
+        </div>
+        <div class="tree">
+          <div class="row">
+            <span class="check">☐</span>
+            <span class="indent"></span>
+            <span class="caret">▾</span>
+            <span class="label">ferns</span>
+            <span class="count">3 002</span>
+          </div>
+        </div>
+      </div>
+      <div class="note"><b>Trade-off:</b> sources can no longer be selected/checked as one block in the same list (or need a separate control in the header).</div>
+    </div>
+  </div>
+</body>
+</html>

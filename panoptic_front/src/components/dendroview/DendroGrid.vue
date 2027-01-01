@@ -243,27 +243,43 @@ function onPointerEnter() {
     root.value?.focus({ preventScroll: true })
 }
 
-// one step per wheel gesture: trackpads send many small events
-let wheelSum = 0, wheelQuiet = 0
+// one step per wheel gesture: trackpads send many small events, followed by momentum events
+// that can outlast a fixed cooldown. So after a step, wait until the wheel stream has been
+// quiet for this long before accepting another one.
+const WHEEL_STEP = 40, WHEEL_QUIET_MS = 200
+let wheelSum = 0, wheelOpp = 0, wheelDir = 0, wheelReady = true, wheelTimer = 0
 function onWheel(e: WheelEvent) {
     const n = nav.value
     if (!n.mouseMode()) return
     e.preventDefault()
-    const now = performance.now()
-    if (now < wheelQuiet) return
-    wheelSum += e.deltaY
-    if (Math.abs(wheelSum) < 40) return
+    clearTimeout(wheelTimer)
+    wheelTimer = window.setTimeout(() => { wheelReady = true; wheelSum = 0; wheelOpp = 0 }, WHEEL_QUIET_MS)
+    const dir = Math.sign(e.deltaY)
+    let delta: number
+    if (!wheelReady) {
+        // reversing during the quiet tail is a new gesture (e.g. zooming straight back out)
+        if (!dir || dir === wheelDir) { wheelOpp = 0; return }
+        wheelOpp += e.deltaY
+        if (Math.abs(wheelOpp) < WHEEL_STEP) return
+        delta = wheelOpp
+    } else {
+        wheelSum += e.deltaY
+        if (Math.abs(wheelSum) < WHEEL_STEP) return
+        delta = wheelSum
+    }
     const [x, y] = local(e)
     const c = cellAt(x, y)
     let changed = c ? n.hover(c[0], c[1]) : false
     // in: the selection when there is one, else the hovered image's group with cmd / ctrl,
     // else the innermost cluster box under the pointer (the hovered group when no box holds it)
-    if (wheelSum >= 0) changed = n.back() || changed
+    if (delta >= 0) changed = n.back() || changed
     else if (props.selection.picked(props.tree.root) > 0 || e.metaKey || e.ctrlKey || !openBoxAt(x, y)) changed = n.deeper() || changed
     else changed = true
     run(changed)
+    wheelDir = dir
     wheelSum = 0
-    wheelQuiet = now + 350
+    wheelOpp = 0
+    wheelReady = false
 }
 
 // ---------- keys (only while the view has focus) ----------
@@ -337,6 +353,7 @@ onBeforeUnmount(() => {
     window.removeEventListener('keyup', onModKey)
     stopKeys()
     clearTimeout(preloadTimer)
+    clearTimeout(wheelTimer)
 })
 
 function toggleFlat() { run(nav.value.toggleFlat()) }

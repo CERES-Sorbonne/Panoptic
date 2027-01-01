@@ -172,7 +172,10 @@ class CommitIn(_Part):
 
 @data_router.post('/commit')
 def commit(req: CommitIn, project: OpenProject, user_id: UserId):
-    """The change of a user, undone in one step, all or nothing. `{commit_id, sequence, ids}`."""
+    """The change of a user, undone in one step, all or nothing. `{commit_id, sequence, ids}`.
+
+    Deleting sources also deletes the contents that have files only in them, not in another alive source.
+    Missing files from a scan are not deleted, so their contents stay."""
     return json_response(project.user_commit(req.model_dump(exclude_unset=True), user_id))
 
 

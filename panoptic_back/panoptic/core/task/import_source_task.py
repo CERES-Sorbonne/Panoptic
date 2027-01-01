@@ -27,11 +27,13 @@ class ImportSourceTask(Task):
         self._reader = reader
         self._scan: int | None = None
         reader.is_cancelled = self._cancel_event.is_set
+        self._tell_source(reader.known_source())
 
     def start(self):
         with self._project.data.reader() as reader:
             last = max(data_queries.known(reader.conn, 'contents'), default=0)
-        source_id = self._reader.known_source()
+        source_id = self._reader.known_source()   # an import queued before this one may have made it
+        self._tell_source(source_id)
         root_folder_id = None
         try:
             if source_id is not None:
@@ -49,6 +51,11 @@ class ImportSourceTask(Task):
             self._reader.close()
         self._project.plugin_host.trigger_import_complete(root_folder_id)
         self._project.plugin_host.trigger_new_contents(last)
+
+    def _tell_source(self, source_id: int | None) -> None:
+        """Tell the clients the source this import is of."""
+        self.source = {'id': source_id, 'dtype': self._reader.dtype, 'root': self._reader.root}
+        self._notify()
 
     def _scan_failed(self, error: str) -> None:
         if self._scan is not None:
@@ -68,6 +75,7 @@ class ImportSourceTask(Task):
         if self.is_cancelled():   # an unfinished scan says nothing of what is missing
             raise TaskCancelled()
         source_id = reader.ensure_source()
+        self._tell_source(source_id)
         folder_of = import_folders(self._project, source_id, nodes)
         read = {folder_of[n.path] for n in nodes if n.path in folder_of and not n.unread}
 

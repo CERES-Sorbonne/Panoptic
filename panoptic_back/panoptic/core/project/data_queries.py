@@ -35,6 +35,23 @@ def root_contents(conn, after: int = 0) -> list[int]:
         'ORDER BY id', (after,))]
 
 
+def contents_only_in_sources(conn, source_ids) -> list[int]:
+    """Alive contents that have a file in these sources and no file in another alive source.
+
+    File and folder rows count whether deleted or not: a folder deleted in Panoptic leaves its source
+    the only one of its contents."""
+    sources = _json(source_ids)
+    return [r[0] for r in conn.execute(
+        'SELECT f.content_id FROM files f '
+        'JOIN contents c ON c.id = f.content_id AND c.deleted = 0 '
+        'JOIN folders fo ON fo.id = f.folder_id '
+        'JOIN file_sources s ON s.id = fo.source_id AND s.deleted = 0 '
+        'GROUP BY f.content_id '
+        'HAVING SUM(s.id IN (SELECT value FROM json_each(?))) > 0 '
+        'AND SUM(s.id NOT IN (SELECT value FROM json_each(?))) = 0 '
+        'ORDER BY f.content_id', (sources, sources))]
+
+
 def counts(conn) -> dict[str, int]:
     """`{instances, contents, subcontents, files, contents_with_instance}`, what is alive."""
     one = lambda sql: conn.execute(sql).fetchone()[0]

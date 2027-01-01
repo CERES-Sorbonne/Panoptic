@@ -29,6 +29,19 @@ export function computeScreen(width: number, height: number, cellSize: number, g
     }
 }
 
+// A whole map fitted to the box: its cols × rows cells stretch to fill the box, even sides
+// allowed (the anchor cell is the top/left one of the middle pair).
+export function fitScreen(width: number, height: number, cols: number, rows: number, gap: number): Screen {
+    const W = Math.max(1, cols), H = Math.max(1, rows)
+    const cw = width / W, ch = height / H
+    return {
+        MW: W, MH: H, W, H, cs: Math.max(cw, ch), cw, ch, gap,
+        offX: 0, offY: 0,
+        hx: Math.floor((W - 1) / 2),
+        hy: Math.floor((H - 1) / 2),
+    }
+}
+
 // The screen cell under a box point, as an offset from the centre cell, or null outside the grid.
 export function cellAt(s: Screen, x: number, y: number): [number, number] | null {
     const cx = Math.floor((x - s.offX) / s.cw)

@@ -7,7 +7,9 @@ export interface FileSource {
 
 /** The state of a source: `GET /sources/{id}`. */
 export interface FileSourceStatus {
+    /** its files that are no longer there */
     missing: number[]
+    /** null: never read again since its import. `error`: 'stopped' when the user stopped it */
     lastScan: { finishedAt: number | null, error: string | null } | null
     [key: string]: any
 }

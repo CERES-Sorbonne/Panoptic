@@ -1,94 +1,57 @@
 <script setup lang="ts">
 // One row of the folder tree. The tree itself is flattened and virtualized by FolderPanel,
-// so this renders a single folder at the given depth and never recurses.
-import { FilterManager } from '@/core/FilterManager'
+// so this renders a single folder at the given depth and never recurses. FolderPanel owns the
+// selection and the expansion: the row only says what was clicked.
+import { computed, ref } from 'vue'
 import { Folder } from '@/data/models'
-import { getFolderChildren, getFolderAndParents } from '@/utils/folders'
 import { useDataStore } from '@/data/stores/dataStore'
-import { TabManager } from '@/core/TabManager'
-import { useUiStore } from '@/data/stores/uiStore'
 import FolderOptionDropdown from '../dropdowns/FolderOptionDropdown.vue'
-import { ref } from 'vue'
 
 const data = useDataStore()
-const uiStore = useUiStore()
 const props = defineProps<{
     folder: Folder
     depth: number
     selected: boolean
-    filterManager?: FilterManager
-    tab?: TabManager
+    /** not selected, but one of its subfolders is */
+    partial: boolean
+    expanded: boolean
 }>()
+const emit = defineEmits<{ toggle: [], expand: [], only: [] }>()
 
 const menuOpen = ref(false)
 
-function toggleVisible(folderId: number) {
-    const visibleFolders = uiStore.panelStates.folderExpansions
-    if (visibleFolders[folderId]) {
-        delete visibleFolders[folderId]
-    } else {
-        visibleFolders[folderId] = true
-    }
-}
-
-function toggleSelect(folderId: number) {
-    if (!props.filterManager || !props.tab) return
-
-    const selected = new Set(props.filterManager.state.folders)
-    const folder = data.folders[folderId]
-    if (!folder) return
-
-    if (selected.has(folderId)) {
-        selected.delete(folderId)
-        getFolderChildren(folderId).forEach(c => selected.delete(c.id))
-    } else {
-        getFolderAndParents(folder).forEach(c => selected.delete(c.id))
-        selected.add(folderId)
-        getFolderChildren(folderId).forEach(c => selected.add(c.id))
-    }
-
-    props.filterManager.setFolders(Array.from(selected))
-    props.tab.setSelectedFolder(new Set(selected))
-}
-
-function isExpanded(folderId: number): boolean {
-    return !!uiStore.panelStates.folderExpansions[folderId]
-}
-
-function hasChildren(folderId: number): boolean {
-    return (data.folders[folderId]?.children?.length ?? 0) > 0
-}
-
-function getCount(folderId: number): number {
-    return data.folders[folderId]?.count ?? 0
-}
-
-function handleToggle(e: MouseEvent) {
-    if ((e.target as HTMLElement).closest('.folder-option')) return
-    toggleSelect(props.folder.id)
-}
-
-function handleExpand(e: MouseEvent) {
-    e.stopPropagation()
-    toggleVisible(props.folder.id)
-}
+// Read through the store: the count is derived from the rows and kept apart from the folder index.
+const count = computed(() => data.folderCounts[props.folder.id] ?? 0)
+const hasChildren = computed(() => (data.folders[props.folder.id]?.children?.length ?? 0) > 0)
 </script>
 
 <template>
-    <div
-        class="tree-node"
-        :class="{ selected, 'menu-open': menuOpen }"
-        :style="{ paddingLeft: 8 + depth * 14 + 'px' }"
-        @click="handleToggle($event)"
-    >
-        <span class="tree-caret" @click.capture="handleExpand($event)">
-            <i v-if="hasChildren(folder.id)" :class="isExpanded(folder.id) ? 'bi bi-chevron-down' : 'bi bi-chevron-right'" style="font-size: 10px;"></i>
-            <span v-else class="tree-caret-spacer">&nbsp;</span>
+    <div class="tree-node" :class="{ selected, partial, 'menu-open': menuOpen }" :title="folder.path || folder.name"
+        role="treeitem" tabindex="0"
+        :aria-expanded="hasChildren ? (expanded ? 'true' : 'false') : undefined"
+        @click="emit('expand')"
+        @keydown.enter.prevent="emit('expand')"
+        @keydown.space.prevent="emit('expand')">
+        <!-- Explicit selection control, always at the row's left edge. The rest of the row opens / closes. -->
+        <button type="button" class="tree-select" :class="{ checked: selected, mixed: partial }"
+            role="checkbox" :aria-checked="partial ? 'mixed' : (selected ? 'true' : 'false')"
+            :aria-label="folder.name" :title="$t(selected ? 'main.nav.folders.unselect' : 'main.nav.folders.select')"
+            @click.stop="emit('toggle')" @keydown.stop>
+            <i class="bi" aria-hidden="true"
+                :class="partial ? 'bi-dash-square-fill' : selected ? 'bi-check-square-fill' : 'bi-square'" />
+        </button>
+        <span v-for="i in depth" :key="i" class="tree-indent" aria-hidden="true" />
+        <span v-if="hasChildren" class="tree-caret" aria-hidden="true">
+            <i class="bi" :class="expanded ? 'bi-chevron-down' : 'bi-chevron-right'" />
         </span>
+        <span v-else class="tree-caret-spacer" aria-hidden="true" />
         <span class="tree-label">{{ folder.name }}</span>
-        <span v-if="getCount(folder.id) > 0" class="tree-count num">{{ getCount(folder.id) }}</span>
-        <span class="folder-option">
-            <FolderOptionDropdown :folder="folder" @show="menuOpen = true" @hide="menuOpen = false" />
+        <span class="tree-end">
+            <span class="tree-count num">{{ count.toLocaleString() }}</span>
+            <span class="folder-option" @click.stop>
+                <FolderOptionDropdown :folder="folder" @only="emit('only')" @show="menuOpen = true"
+                    @hide="menuOpen = false" />
+            </span>
         </span>
     </div>
 </template>
@@ -97,12 +60,14 @@ function handleExpand(e: MouseEvent) {
 .tree-node {
     display: flex;
     align-items: center;
-    gap: 4px;
-    height: 24px;
-    padding: 0 var(--spacing-sm);
+    height: 26px;
+    margin: 0;
+    padding: 0 6px;
+    border-radius: 0;
     cursor: pointer;
     white-space: nowrap;
-    position: relative;
+    user-select: none;
+    overflow: hidden;
 }
 
 .tree-node:hover,
@@ -111,66 +76,112 @@ function handleExpand(e: MouseEvent) {
 }
 
 .tree-node.selected {
-    background-color: rgba(38, 117, 191, 0.18);
+    background-color: var(--primary-light);
 }
 
 .tree-node.selected:hover,
 .tree-node.selected.menu-open {
-    background-color: rgba(38, 117, 191, 0.10);
+    background-color: color-mix(in srgb, var(--primary) 16%, white);
+}
+
+
+
+.tree-indent {
+    flex-shrink: 0;
+    width: 8px;
+}
+
+.tree-select {
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    align-self: stretch;
+    width: 20px;
+    padding: 0;
+    border: none;
+    border-radius: 0;
+    background: none;
+    font-size: 14px;
+    color: var(--text-tertiary);
+    cursor: pointer;
+}
+
+.tree-select:hover {
+    color: var(--text-secondary);
+}
+
+.tree-select.checked,
+.tree-select.mixed {
+    color: var(--primary);
+}
+
+.tree-select:focus-visible,
+.tree-node:focus-visible {
+    outline: 2px solid var(--primary);
+    outline-offset: -2px;
+}
+
+.tree-caret,
+.tree-caret-spacer {
+    flex-shrink: 0;
+    width: 14px;
 }
 
 .tree-caret {
-    width: 14px;
     display: inline-flex;
     align-items: center;
     justify-content: center;
+    height: 100%;
+    border-radius: var(--radius-sm);
     font-size: 10px;
     color: var(--text-tertiary);
-    flex-shrink: 0;
-}
-
-.tree-caret-spacer {
-    width: 8px;
-    display: inline-block;
-}
-
-.tree-icon {
-    color: var(--primary);
-    font-size: 10px;
-    flex-shrink: 0;
 }
 
 .tree-label {
-    color: var(--text-primary);
-    font-size: var(--font-size-xs);
+    flex: 1;
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
+    font-size: 13px;
+    color: var(--text-primary);
+}
+
+.selected .tree-label {
+    font-weight: var(--font-weight-medium);
+}
+
+/* The count gives its place to the menu button on hover */
+.tree-end {
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: flex-end;
+    min-width: 20px;
+    margin-left: 8px;
 }
 
 .tree-count {
-    color: var(--text-secondary);
-    font-size: var(--font-size-xs);
+    display: inline-block;
+    min-width: 7ch;
     font-family: var(--font-mono);
-    margin-left: auto;
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+    color: var(--text-tertiary);
 }
 
-.tree-label {
-    min-width: 0;
+.selected .tree-count {
+    color: var(--primary);
 }
 
-/* Overlays the end of the row on hover, like PropertyOptions .prop-actions */
 .folder-option {
-    position: absolute;
-    top: 0;
-    bottom: 0;
-    right: var(--spacing-sm);
     display: none;
-    align-items: center;
-    background-color: inherit;
 }
 
 .tree-node:hover .folder-option,
 .tree-node.menu-open .folder-option {
-    display: flex;
+    display: inline-flex;
+    margin-left: 4px;
 }
 </style>

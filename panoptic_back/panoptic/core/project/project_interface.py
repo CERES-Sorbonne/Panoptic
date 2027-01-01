@@ -7,6 +7,7 @@ from typing import Any, Iterator
 from panoptic.core.errors import NotFoundError
 from panoptic.core.file_source.iiif_config import masked_access
 from panoptic.core.project.project_conns import ProjectConns
+from panoptic.panoptic_databases.data.reader import Reader as DataReader
 from panoptic.panoptic_databases.project.reader import Project, Reader
 from panoptic.panoptic_databases.project.writer import Writer
 
@@ -72,11 +73,11 @@ class ProjectInterface:
 
     def source_status(self, source_id: int) -> dict:
         """`{access, missing, last_scan}`: how the source is reached, without its secrets, the ids of its missing
-        files, and its last recorded scan."""
-        with self._open() as (reader, _writer):
+        files, those deleted in Panoptic left out, and its last recorded scan."""
+        with self._open() as (reader, _writer), self._conns.data() as data:
             scans = reader.scans(source_id)
             last = scans[0] if scans else None
             return {'access': masked_access(reader.source_access(source_id)),
-                    'missing': reader.missing_files(source_id),
+                    'missing': [f['id'] for f in DataReader(data).files(ids=reader.missing_files(source_id))],
                     'last_scan': last and {'started_at': last.started_at, 'finished_at': last.finished_at,
                                            'result': last.result, 'error': last.error}}
