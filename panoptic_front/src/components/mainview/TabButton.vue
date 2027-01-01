@@ -5,6 +5,8 @@ import { ref, computed, onMounted, watch, nextTick } from 'vue';
 import wTT from '../tooltips/withToolTip.vue'
 import { TabManager } from '@/core/TabManager';
 import { useTabStore } from '@/data/stores/tabStore';
+import { confirmDialog } from '@/data/stores/confirmStore';
+import { i18n } from '@/locales/i18n';
 
 const tabStore = useTabStore()
 
@@ -70,7 +72,13 @@ function focusOut() {
 }
 
 async function deleteTab() {
-    let ok = confirm('Are you sure to delete Tab: ' + props.tab.state.name)
+    const name = props.tab.state.name
+    const ok = await confirmDialog({
+        message: i18n.global.t('modals.confirm.delete_tab.message', { name }),
+        confirmLabel: i18n.global.t('main.menu.delete_tab_tooltip'),
+        variant: 'danger',
+        icon: 'bi-x-square',
+    })
     if (!ok) return
     tabStore.deleteTab(props.tab.state.id)
 }

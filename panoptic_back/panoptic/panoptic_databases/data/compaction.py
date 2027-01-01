@@ -61,9 +61,12 @@ def effective_horizon(conn, horizon: int) -> int:
 
 @dataclass(frozen=True)
 class Erased:
-    """The number of objects (or commits) erased, and the ids of the contents erased, sorted."""
+    """The number of objects (or commits) erased, and the ids of the contents, files and skipped
+    contents, sorted."""
     count: int
     content_ids: tuple[int, ...] = ()
+    file_ids: tuple[int, ...] = ()
+    skipped_content_ids: tuple[int, ...] = ()
 
 
 def compact(conn, horizon: int, batch_size: int = BATCH) -> int | None:
@@ -406,14 +409,15 @@ def _drop_empty_commits(cur, commits) -> None:
         [(c, c) for c in commits])
 
 
-def erase(conn, objects=None) -> Erased:
+def erase(conn, objects=None, *, erase_dead_cells: bool = True) -> Erased:
     """Erase the objects whose row is deleted, with what they own and what refers to them
     (`_REF_RULES`). An object that is not deleted always stays. It is not a commit and cannot be switched off. An erased
     tag leaves the cells that held it, the zones and the parents of other tags.
 
     `objects`: the `(table_id, id)` to erase, default every deleted object; those that are not
-    deleted are ignored. The dead cells are removed too, whatever `objects` says.
-    With `objects`, `Erased.count` does not include what was erased along with them."""
+    deleted are ignored. `erase_dead_cells`: the dead cells are removed too, whatever `objects`
+    says; a scoped erase keeps those of other objects. With `objects`, `Erased.count` does not
+    include what was erased along with them."""
     if objects is not None:
         objects = [tuple(o) if isinstance(o, (list, tuple)) else o for o in objects]
         for o in objects:
@@ -426,12 +430,80 @@ def erase(conn, objects=None) -> Erased:
         if objects is not None:
             wanted = {(*o, 0) for o in objects}
             markers = [m for m in markers if m in wanted]
-        content_ids = []
+        content_ids, file_ids = [], []
         if markers:
-            content_ids = _erase_objects(cur, markers)
-        if _erase_dead_cells(cur) or markers:
+            content_ids, file_ids = _erase_objects(cur, markers)
+        dead = _erase_dead_cells(cur) if erase_dead_cells else 0
+        if dead or markers:
             _reload(cur)
-    return Erased(len(markers), tuple(content_ids))
+    return Erased(len(markers), tuple(content_ids), tuple(file_ids))
+
+
+def erase_source(conn, source_id: int, content_ids=None) -> Erased:
+    """Erase a deleted source with its folders and files, and the deleted root contents that belong
+    only to it, with their subcontents and cells. It is one transaction and cannot be switched off.
+
+    `content_ids`: the root contents captured before the deletion; None derives the roots that have
+    a file under this source and no file in any other source. A content that is a subcontent, is not
+    deleted, or still has a file in another source is skipped. Subcontents are never selected on their
+    own: erasing a root erases its subcontents through `content_zones.parent_id`.
+    A missing source is a no-op without a reload; a source that is not deleted raises WriteError.
+    Unlike `erase`, dead cells of other objects are kept."""
+    if type(source_id) is not int:
+        raise WriteError(f"erase_source: expected a source id, got {source_id!r}")
+    candidates = None
+    if content_ids is not None:
+        candidates = list(dict.fromkeys(content_ids))
+        for content_id in candidates:
+            if type(content_id) is not int:
+                raise WriteError(f"erase_source: expected content ids, got {content_id!r}")
+    for ddl in (_DEAD_DDL, _GONE_DDL):
+        conn.execute(ddl)
+    with plain_transaction(conn) as cur:
+        row = cur.execute("SELECT deleted FROM file_sources WHERE id = ?", (source_id,)).fetchone()
+        if row is None:
+            return Erased(0)
+        if row[0] != 1:
+            raise WriteError(f"erase_source: source {source_id} is not deleted")
+        skipped = []
+        if candidates is None:
+            roots = _source_root_contents(cur, source_id)
+        else:
+            roots = []
+            for content_id in candidates:
+                if _erasable_root(cur, source_id, content_id):
+                    roots.append(content_id)
+                else:
+                    skipped.append(content_id)
+        markers = [(FILE_SOURCES, source_id, 0), *((CONTENTS, c, 0) for c in roots)]
+        erased_contents, erased_files = _erase_objects(cur, markers)
+        _reload(cur)
+    return Erased(len(markers), tuple(erased_contents), tuple(erased_files), tuple(sorted(skipped)))
+
+
+def _erasable_root(cur, source_id: int, content_id: int) -> bool:
+    """Whether `content_id` is a deleted root content with no file in another source."""
+    row = cur.execute("SELECT deleted FROM contents WHERE id = ?", (content_id,)).fetchone()
+    if row is None or row[0] != 1:
+        return False
+    if cur.execute("SELECT 1 FROM content_zones WHERE content_id = ?", (content_id,)).fetchone() is not None:
+        return False
+    return cur.execute(
+        "SELECT 1 FROM files f JOIN folders fo ON fo.id = f.folder_id "
+        "WHERE f.content_id = ? AND fo.source_id != ? LIMIT 1", (content_id, source_id)).fetchone() is None
+
+
+def _source_root_contents(cur, source_id: int) -> list[int]:
+    """The deleted root contents with a file under this source and no file in another source."""
+    return [r[0] for r in cur.execute(
+        "SELECT DISTINCT f.content_id FROM files f "
+        "JOIN folders fo ON fo.id = f.folder_id "
+        "JOIN contents c ON c.id = f.content_id AND c.deleted = 1 "
+        "WHERE fo.source_id = ? "
+        "AND NOT EXISTS (SELECT 1 FROM content_zones z WHERE z.content_id = c.id) "
+        "AND NOT EXISTS (SELECT 1 FROM files f2 JOIN folders fo2 ON fo2.id = f2.folder_id "
+        "WHERE f2.content_id = f.content_id AND fo2.source_id != ?) "
+        "ORDER BY f.content_id", (source_id, source_id)).fetchall()]
 
 
 def _deleted_objects(cur) -> list[tuple]:
@@ -441,9 +513,9 @@ def _deleted_objects(cur) -> list[tuple]:
             for i, in cur.execute(f"SELECT id FROM {TABLES[t].table} WHERE deleted = 1 ORDER BY id").fetchall()]
 
 
-def _erase_objects(cur, objects) -> list[int]:
+def _erase_objects(cur, objects) -> tuple[list[int], list[int]]:
     """Erase `objects`, what they own and what refers to them: log rows, rows, and the references left
-    in the survivors. Returns the ids of the contents erased, sorted."""
+    in the survivors. Returns the ids of the contents and files erased, sorted."""
     cur.execute("DELETE FROM temp.compact_gone")
     owners = {}
     for t, *k in objects:
@@ -473,8 +545,10 @@ def _erase_objects(cur, objects) -> list[int]:
         commits = {r[0] for r in cur.execute(f"SELECT DISTINCT commit_id {gone_rows}")}
         cur.execute(f"DELETE {gone_rows}")
     _drop_empty_commits(cur, cleared.union(commits))
+    files = [r[0] for r in cur.execute(
+        f"SELECT k1 FROM temp.compact_gone WHERE table_id = {FILES}")]
     _remove_erased(cur)
-    return sorted(contents)
+    return sorted(contents), sorted(files)
 
 
 # Above this many owners, their rows are found with one pass per table instead of one probe each.

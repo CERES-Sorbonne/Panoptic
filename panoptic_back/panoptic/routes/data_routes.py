@@ -175,7 +175,9 @@ def commit(req: CommitIn, project: OpenProject, user_id: UserId):
     """The change of a user, undone in one step, all or nothing. `{commit_id, sequence, ids}`.
 
     Deleting sources also deletes the contents that have files only in them, not in another alive source.
-    Missing files from a scan are not deleted, so their contents stay."""
+    Missing files from a scan are not deleted, so their contents stay. A delete through this route is
+    soft and undoable; the `source.delete` action additionally purges a source for good (and
+    `source.purge` retries it)."""
     return json_response(project.user_commit(req.model_dump(exclude_unset=True), user_id))
 
 

@@ -48,6 +48,13 @@ class ProjectData:
         finally:
             self.conns.data_follower.check()
 
+    @contextmanager
+    def coalesce_changes(self) -> Iterator[None]:
+        """Tell the subscribers of data.db once, when the block ends, for all its commits. For a
+        unit whose intermediate commits are not a state to show, such as a batched deletion."""
+        with self.conns.data_follower.defer():
+            yield
+
     # --- Commits
 
     def commit(self, source: str, changes: Iterable[Any], author: str | None = None,

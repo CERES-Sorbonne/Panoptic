@@ -847,6 +847,39 @@
         },
         "project": {
             "moved": "This project is already known in another folder:\n{folder}\n\nDid it move?"
+        },
+        "confirm": {
+            "header": "Confirmation request",
+            "delete_source": {
+                "title": "Remove this file source?",
+                "details": "This removes the source and its folders from Panoptic. Files on disk are left untouched."
+            },
+            "delete_folder": {
+                "title": "Remove this folder?",
+                "details": "Images that only belong to this folder will be removed from the project. Files on disk are left untouched."
+            },
+            "delete_tab": {
+                "title": "Delete this tab?",
+                "message": "Closes the tab “{name}” and its current view settings."
+            },
+            "delete_property": {
+                "title": "Delete this property?",
+                "message": "The property “{name}” and all of its values will be removed from the project."
+            },
+            "delete_tag": {
+                "title": "Delete this tag?",
+                "message": "Delete the tag {name}?"
+            },
+            "delete_project": {
+                "title": "Delete this project?",
+                "message": "“{name}” will be removed from the project list.",
+                "delete_files": "Also delete the project files from disk"
+            },
+            "import_moved": {
+                "title": "Import this project?",
+                "message": "This project is already known in another folder:",
+                "confirm": "Yes, it moved"
+            }
         }
     },
     "tutorial": {

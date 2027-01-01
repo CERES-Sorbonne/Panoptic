@@ -8,6 +8,7 @@ import { usePanopticStore } from './data/stores/panopticStore';
 import { useKeyState } from './data/composables/keyState';
 import { isEmbeddedUi, isTauri, useTauriLauncherStore } from './data/tauriLauncherStore';
 import TauriLauncher from './components/tauri/TauriLauncher.vue';
+import ConfirmHost from './components/modals/ConfirmHost.vue';
 
 const panoptic = usePanopticStore()
 useKeyState()
@@ -38,4 +39,5 @@ document.title = 'Panoptic'
 <template>
     <TauriLauncher v-if="!backendReady" />
     <RouterView v-else />
+    <ConfirmHost />
 </template>

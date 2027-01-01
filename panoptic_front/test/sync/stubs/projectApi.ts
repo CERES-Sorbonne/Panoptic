@@ -55,3 +55,13 @@ export async function apiStartAction() { return {} as any }
 export async function apiGetValues() { return [] }
 export async function apiRunAction() { return { kind: 'done', message: null, name: null } }
 export function resultGroups() { return [] }
+
+export class JobError extends Error {}
+export async function apiDismissFinishedJobs() {}
+export async function apiDismissJob(_id: string) {}
+export async function apiGetJobs() { return [] as any[] }
+export async function apiGetPluginsInfo() { return [] as any[] }
+export async function apiSetPluginParams(_plugin: string, _params: any) { return [] as any[] }
+export async function apiStartPlugin(_name: string) { return [] as any[] }
+export async function apiStopJob(_id: string) {}
+export async function apiStopPlugin(_name: string) { return [] as any[] }

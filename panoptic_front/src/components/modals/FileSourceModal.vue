@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ModalId } from '@/data/models';
+import { ModalId, NotifType } from '@/data/models';
 import { ref } from 'vue';
 import Modal2 from './Modal2.vue';
 import PageWindow from '../utils/PageWindow.vue';
@@ -103,7 +103,11 @@ async function importIiif() {
         await apiStartAction('import.iiif', iiifInputs())
         close()
     } catch (error: any) {
-        alert(errorText(error, 'modals.filesource.error_import'))
+        panoptic.notify({
+            type: NotifType.ERROR,
+            name: t('modals.filesource.error_import'),
+            message: errorText(error, 'modals.filesource.error_import'),
+        })
     } finally {
         iiifSubmitting.value = false
     }

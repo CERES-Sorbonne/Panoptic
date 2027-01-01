@@ -133,7 +133,7 @@
             },
             "fileSources": {
                 "del": "Retirer",
-                "del_alert": "Retirer cette source supprimera toutes les images qui ne proviennent que de cette source.",
+                "del_alert": "Cette action est définitive.\nRetirer la source du projet supprimera définitivement tous les fichiers importés par cette source dans Panoptic.",
                 "delete_failed": "Échec de la suppression",
                 "sync": {
                     "lastSynced": "Dernière synchro {date}",
@@ -847,6 +847,40 @@
         },
         "project": {
             "moved": "Ce projet est déjà connu dans un autre dossier :\n{folder}\n\nA-t-il été déplacé ?"
+        },
+        "confirm": {
+            "header": "Demande de confirmation",
+            "delete_source": {
+                "title": "Retirer cette source de fichiers ?",
+                "warning": "Cette action est définitive.",
+                "details": "Les données sur votre disque restent intactes."
+            },
+            "delete_folder": {
+                "title": "Retirer ce dossier ?",
+                "details": "Les images qui n'appartiennent qu'à ce dossier seront retirées du projet. Les fichiers sur le disque ne sont pas modifiés."
+            },
+            "delete_tab": {
+                "title": "Supprimer cet onglet ?",
+                "message": "Ferme l'onglet « {name} » et ses réglages de vue."
+            },
+            "delete_property": {
+                "title": "Supprimer cette propriété ?",
+                "message": "La propriété « {name} » et toutes ses valeurs seront retirées du projet."
+            },
+            "delete_tag": {
+                "title": "Supprimer ce tag ?",
+                "message": "Supprimer le tag {name} ?"
+            },
+            "delete_project": {
+                "title": "Supprimer ce projet ?",
+                "message": "« {name} » sera retiré de la liste des projets.",
+                "delete_files": "Supprimer aussi les fichiers du projet sur le disque"
+            },
+            "import_moved": {
+                "title": "Importer ce projet ?",
+                "message": "Ce projet est déjà connu dans un autre dossier :",
+                "confirm": "Oui, il a été déplacé"
+            }
         }
     },
     "tutorial": {

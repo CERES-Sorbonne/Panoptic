@@ -6,9 +6,10 @@ import logging
 import os
 import sqlite3
 import threading
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterator
 
 from panoptic.panoptic_databases.data.reader import Reader as DataReader
 from panoptic.panoptic_databases.data.schema import open_data_db
@@ -41,6 +42,25 @@ class _Follower:
         self._state = None
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        self._defer_lock = threading.Lock()
+        self._deferred = 0                       # checks held back by `defer()`
+
+    @contextmanager
+    def defer(self) -> Iterator[None]:
+        """Tell the writes of the block as one change, when it ends. The commits still happen and
+        `check()` calls (from the project's writes or from the poll thread) are not wasted: the
+        last exit checks once. For an operation whose intermediate commits are not a state
+        anyone should see, such as a batched deletion."""
+        with self._defer_lock:
+            self._deferred += 1
+        try:
+            yield
+        finally:
+            with self._defer_lock:
+                self._deferred -= 1
+                last = self._deferred == 0
+            if last:
+                self.check()
 
     # --- subscribers ---------------------------------------------------------------------------
 
@@ -128,6 +148,9 @@ class _Follower:
         with self._lock:
             if self._state is None:   # not started, or stopped
                 return
+            with self._defer_lock:
+                if self._deferred:   # held back until the deferred block ends
+                    return
             try:
                 change = self._compare()
             except Exception:   # a missing or unreadable file: reopened at the next check

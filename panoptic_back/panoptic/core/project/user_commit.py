@@ -15,7 +15,8 @@ The payload has these parts, all optional. A negative id is a new object, which 
 - `delete`, `restore`: `{part: [id, ...]}` for the parts of `TABLE_OF`. Deleting sources also deletes the
   contents whose files are only in the deleted sources, not in another alive source. Missing files are not
   deleted (they are only flagged by a scan), so their contents stay. Restoring a source alone does not restore
-  its contents; undo brings both back.
+  its contents; undo brings both back. This is a soft delete: the permanent path is `source.delete`
+  (scoped erase of the source and of its owned contents), retried by `source.purge`.
 
 data.db checks everything else: a refused change writes nothing.
 """

@@ -3,6 +3,8 @@ import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import Dropdown from './Dropdown.vue';
 import { useDataStore } from '@/data/stores/dataStore';
 import ColorInput from '../property_inputs/ColorInput.vue';
+import { confirmDialog } from '@/data/stores/confirmStore';
+import { i18n } from '@/locales/i18n';
 const data = useDataStore()
 
 const props = defineProps({
@@ -43,11 +45,19 @@ function setName(name: string) {
     data.updateTag(props.tagId, name)
 }
 
-function deleteTag() {
-    data.deleteTag(props.tagId)
+async function deleteTag() {
+    const name = tag.value?.value ?? ''
+    const ok = await confirmDialog({
+        message: i18n.global.t('modals.confirm.delete_tag.message', { name }),
+        highlightTag: { id: props.tagId, name, color: tag.value?.color },
+        confirmLabel: i18n.global.t('modals.settings.delete'),
+        variant: 'danger',
+        icon: 'bi-tag',
+    })
+    if (!ok) return
+    await data.deleteTag(props.tagId)
     emits('delete', props.tagId)
     dropdown.value.hide()
-    
 }
 
 function onShow() {

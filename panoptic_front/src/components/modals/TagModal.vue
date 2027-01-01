@@ -13,6 +13,8 @@ import TagTree from '@/components/tags/TagTree.vue';
 import Modal2 from './Modal2.vue';
 import TagImagesPreview from '../images/TagImagesPreview.vue';
 import { useModalStore } from '@/data/stores/modalStore';
+import { confirmDialog } from '@/data/stores/confirmStore';
+import { i18n } from '@/locales/i18n';
 
 const panoptic = usePanopticStore()
 const data = useDataStore()
@@ -140,12 +142,20 @@ async function addParent(tag: Tag) {
 }
 
 async function deleteTag(t: Tag) {
+    const name = t.value
+    const ok = await confirmDialog({
+        message: i18n.global.t('modals.confirm.delete_tag.message', { name }),
+        highlightTag: { id: t.id, name, color: t.color },
+        confirmLabel: i18n.global.t('modals.settings.delete'),
+        variant: 'danger',
+        icon: 'bi-tag',
+    })
+    if (!ok) return
+    await data.deleteTag(t.id)
     const index = selectedTags.value.findIndex(tag => tag.id == t.id)
     if (index >= 0) {
         selectedTags.value.splice(index, 1)
     }
-    await data.deleteTag(t.id)
-
 }
 
 async function removeTagParent(tag: Tag) {

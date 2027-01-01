@@ -1,0 +1,614 @@
+/* Shared styles for the UI showcase page (synthetic data, light island theme). */
+
+.showcase-page {
+    height: 100vh;
+    overflow-y: auto;
+    box-sizing: border-box;
+    padding: 10px 14px 30px;
+    background: var(--island-canvas);
+    color: var(--text-primary);
+    font-family: var(--font-family);
+    font-size: 13px;
+}
+
+.showcase-topbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px;
+    max-width: 1480px;
+    margin: 0 auto 10px;
+    padding: 9px 12px 9px 14px;
+    background: var(--island-surface);
+    border: 1px solid var(--island-border);
+    border-radius: var(--island-radius);
+    box-shadow: var(--island-shadow);
+}
+
+.showcase-brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+}
+
+.showcase-brand-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    border-radius: 7px;
+    background: var(--primary-light);
+    color: var(--primary);
+    font-size: 15px;
+}
+
+.showcase-brand-title {
+    margin: 0;
+    font-size: 14px;
+    font-weight: var(--font-weight-semibold);
+    line-height: 1.25;
+}
+
+.showcase-brand-sub {
+    margin: 1px 0 0;
+    font-size: 11.5px;
+    color: var(--text-tertiary);
+}
+
+.showcase-top-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin-left: auto;
+}
+
+.showcase-layout {
+    display: grid;
+    grid-template-columns: 190px minmax(0, 1fr);
+    gap: 10px;
+    align-items: start;
+    max-width: 1480px;
+    margin: 0 auto;
+}
+
+.showcase-nav {
+    position: sticky;
+    top: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 6px;
+    background: var(--island-surface);
+    border: 1px solid var(--island-border);
+    border-radius: var(--island-radius);
+    box-shadow: var(--island-shadow);
+}
+
+.showcase-nav-label {
+    padding: 4px 8px 6px;
+    font-size: 10.5px;
+    font-weight: var(--font-weight-semibold);
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--text-tertiary);
+}
+
+.showcase-nav-item {
+    display: flex !important;
+    align-items: center !important;
+    justify-content: flex-start !important;
+    gap: 8px;
+    width: 100%;
+    height: 30px;
+    padding: 0 8px;
+    border: none;
+    border-radius: 6px !important;
+    background: none;
+    color: var(--text-secondary);
+    font-size: 12.5px !important;
+    text-align: left;
+    cursor: pointer;
+}
+
+.showcase-nav-item:hover {
+    background: var(--hover-bg);
+    color: var(--text-primary);
+}
+
+.showcase-nav-item.active {
+    background: var(--primary-light);
+    color: var(--primary);
+    font-weight: var(--font-weight-medium);
+}
+
+.showcase-nav-item .bi {
+    font-size: 13px;
+}
+
+.showcase-main {
+    display: flex;
+    flex-direction: column;
+    gap: 26px;
+    min-width: 0;
+}
+
+/* Section heading */
+.sc-section {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    scroll-margin-top: 10px;
+}
+
+.sc-section-head {
+    padding: 2px 4px 0;
+}
+
+.sc-eyebrow {
+    margin-bottom: 2px;
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--primary);
+}
+
+.sc-section-head h2 {
+    margin: 0;
+    font-size: 18px;
+    font-weight: var(--font-weight-semibold);
+    letter-spacing: -0.01em;
+}
+
+.sc-section-head p {
+    margin: 3px 0 0;
+    max-width: 760px;
+    font-size: 12.5px;
+    line-height: 1.45;
+    color: var(--text-secondary);
+}
+
+/* Layout helpers */
+.sc-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    min-width: 0;
+}
+
+.sc-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 12px;
+    align-items: start;
+}
+
+.sc-grid-2 {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+    align-items: start;
+}
+
+.sc-grid-3 {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px;
+    align-items: start;
+}
+
+.sc-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}
+
+.sc-row-between {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.sc-spacer {
+    flex: 1;
+}
+
+/* Cards */
+.sc-card {
+    min-width: 0;
+    padding: 14px 16px;
+    background: var(--island-surface);
+    border: 1px solid var(--island-border);
+    border-radius: var(--island-radius);
+    box-shadow: var(--island-shadow);
+}
+
+.sc-card--flat {
+    box-shadow: none;
+}
+
+.sc-card--tinted {
+    background: var(--bg-secondary);
+    box-shadow: none;
+}
+
+.sc-card-head {
+    margin-bottom: 12px;
+}
+
+.sc-card-title {
+    margin: 0;
+    font-size: 13px;
+    font-weight: var(--font-weight-semibold);
+    color: var(--text-primary);
+}
+
+.sc-card-hint {
+    margin: 3px 0 0;
+    font-size: 12px;
+    line-height: 1.45;
+    color: var(--text-secondary);
+}
+
+.sc-label {
+    font-size: 10.5px;
+    font-weight: var(--font-weight-semibold);
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--text-tertiary);
+}
+
+.sc-code {
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: var(--bg-secondary);
+    color: var(--text-secondary);
+    font-family: var(--font-mono);
+    font-size: 11px;
+    overflow-wrap: anywhere;
+}
+
+.sc-muted {
+    color: var(--text-tertiary);
+}
+
+.sc-num {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+}
+
+.sc-divider {
+    height: 1px;
+    margin: 10px 0;
+    background: var(--border-light);
+}
+
+/* Chips / badges */
+.sc-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 21px;
+    padding: 0 7px;
+    border-radius: 5px;
+    background: var(--bg-secondary);
+    color: var(--text-secondary);
+    font-size: 11.5px;
+    line-height: 1;
+    white-space: nowrap;
+}
+
+.sc-chip--primary {
+    background: var(--primary-light);
+    color: var(--primary-dark);
+}
+
+.sc-chip--success {
+    background: color-mix(in srgb, var(--success) 12%, white);
+    color: var(--success);
+}
+
+.sc-chip--warning {
+    background: color-mix(in srgb, var(--accent-orange) 13%, white);
+    color: var(--accent-orange);
+}
+
+.sc-chip--danger {
+    background: color-mix(in srgb, var(--error) 11%, white);
+    color: var(--error);
+}
+
+.sc-dot {
+    display: inline-block;
+    width: 7px;
+    height: 7px;
+    flex: 0 0 auto;
+    border-radius: 50%;
+    background: currentColor;
+}
+
+/* Buttons (global `button` rules are quite opinionated, hence the !important bits) */
+.sc-btn {
+    display: inline-flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    gap: 6px;
+    height: 30px;
+    padding: 0 12px;
+    box-sizing: border-box;
+    border: 1px solid var(--border-color);
+    border-radius: 6px !important;
+    background: var(--bg-primary);
+    color: var(--text-primary);
+    font-size: 13px !important;
+    font-weight: var(--font-weight-medium);
+    line-height: 1;
+    white-space: nowrap;
+    text-decoration: none;
+    cursor: pointer;
+    transition: background-color var(--transition-fast), border-color var(--transition-fast);
+}
+
+.sc-btn:hover:not(:disabled) {
+    background: var(--hover-bg);
+    text-decoration: none;
+}
+
+.sc-btn:focus-visible {
+    border-color: var(--focus-ring);
+    box-shadow: 0 0 0 1px var(--focus-ring);
+    outline: none;
+}
+
+.sc-btn:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
+.sc-btn--sm {
+    height: 26px;
+    padding: 0 9px;
+    font-size: 12px !important;
+}
+
+.sc-btn--icon {
+    width: 28px;
+    padding: 0;
+}
+
+.sc-btn--ghost {
+    border-color: transparent;
+    background: none;
+    color: var(--text-secondary);
+}
+
+.sc-btn--ghost:hover:not(:disabled) {
+    background: var(--hover-bg);
+    color: var(--text-primary);
+}
+
+.sc-btn--primary {
+    border-color: var(--primary);
+    background: var(--primary);
+    color: var(--text-inverse);
+}
+
+.sc-btn--primary:hover:not(:disabled) {
+    border-color: var(--primary-dark);
+    background: var(--primary-dark);
+}
+
+.sc-btn--danger {
+    border-color: color-mix(in srgb, var(--error) 35%, white);
+    background: var(--island-surface);
+    color: var(--error);
+}
+
+.sc-btn--danger:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--error) 7%, white);
+}
+
+.sc-btn--danger-solid {
+    border-color: var(--error);
+    background: var(--error);
+    color: var(--text-inverse);
+}
+
+.sc-btn--danger-solid:hover:not(:disabled) {
+    border-color: color-mix(in srgb, var(--error) 82%, black);
+    background: color-mix(in srgb, var(--error) 82%, black);
+}
+
+.sc-key {
+    display: inline-block;
+    min-width: 16px;
+    margin: 0 -4px 0 2px;
+    padding: 0 4px;
+    border-radius: 3px;
+    background: var(--bg-tertiary);
+    color: var(--text-tertiary);
+    font-family: inherit;
+    font-size: 10.5px;
+    line-height: 16px;
+    text-align: center;
+}
+
+.sc-btn--primary .sc-key {
+    background: rgba(255, 255, 255, 0.18);
+    color: rgba(255, 255, 255, 0.88);
+}
+
+/* Form fields */
+.sc-field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+}
+
+.sc-field-label {
+    font-size: 11.5px;
+    font-weight: var(--font-weight-medium);
+    color: var(--text-secondary);
+}
+
+.sc-input,
+.sc-select,
+.sc-textarea {
+    box-sizing: border-box;
+    width: 100%;
+    min-width: 0;
+    height: 30px;
+    padding: 4px 8px;
+    border: 1px solid var(--border-color);
+    border-radius: 6px;
+    background: var(--bg-primary);
+    color: var(--text-primary);
+    font-family: inherit;
+    font-size: 13px !important;
+    line-height: normal;
+    outline: none;
+    transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
+}
+
+.sc-textarea {
+    height: auto;
+    min-height: 64px;
+    padding: 6px 8px;
+    line-height: 1.45;
+    resize: vertical;
+}
+
+.sc-input:hover,
+.sc-select:hover,
+.sc-textarea:hover {
+    border-color: var(--border-dark);
+}
+
+.sc-input:focus,
+.sc-select:focus,
+.sc-textarea:focus {
+    border-color: var(--focus-ring);
+    box-shadow: 0 0 0 1px var(--focus-ring);
+}
+
+.sc-input::placeholder,
+.sc-textarea::placeholder {
+    color: var(--text-tertiary);
+}
+
+.sc-hint {
+    font-size: 11.5px;
+    line-height: 1.4;
+    color: var(--text-tertiary);
+}
+
+.sc-switch {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12.5px;
+    color: var(--text-primary);
+    cursor: pointer;
+}
+
+.sc-switch input {
+    margin: 0;
+    cursor: pointer;
+}
+
+/* Progress */
+.sc-meter {
+    position: relative;
+    width: 100%;
+    height: 6px;
+    overflow: hidden;
+    border-radius: 999px;
+    background: var(--bg-tertiary);
+}
+
+.sc-meter > span {
+    display: block;
+    height: 100%;
+    border-radius: inherit;
+    background: var(--primary);
+    transition: width 0.25s ease-out;
+}
+
+.sc-meter--success > span {
+    background: var(--success);
+}
+
+.sc-meter--warning > span {
+    background: var(--accent-orange);
+}
+
+.sc-meter--danger > span {
+    background: var(--error);
+}
+
+.sc-meter--thin {
+    height: 4px;
+}
+
+.sc-meter--thick {
+    height: 8px;
+}
+
+.sc-meter--indeterminate > span {
+    width: 32%;
+    animation: sc-indeterminate 1.2s ease-in-out infinite;
+}
+
+@keyframes sc-indeterminate {
+    from { transform: translateX(-110%); }
+    to { transform: translateX(330%); }
+}
+
+@media (max-width: 1050px) {
+    .sc-grid-3 {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+
+@media (max-width: 820px) {
+    .showcase-layout {
+        grid-template-columns: 1fr;
+    }
+
+    .showcase-nav {
+        position: static;
+        flex-direction: row;
+        flex-wrap: wrap;
+    }
+
+    .showcase-nav-label {
+        display: none;
+    }
+
+    .showcase-nav-item {
+        width: auto;
+    }
+
+    .sc-grid-2,
+    .sc-grid-3 {
+        grid-template-columns: 1fr;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .sc-meter > span {
+        transition: none;
+    }
+
+    .sc-meter--indeterminate > span {
+        animation: none;
+        width: 100%;
+    }
+}

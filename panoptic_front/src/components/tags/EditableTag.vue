@@ -6,6 +6,8 @@ import { findSameNameTag } from '@/data/lib/tree';
 import { ref, nextTick } from 'vue'
 import ColorDropdown from '../dropdowns/ColorDropdown.vue';
 import TagBadge from '../tagtree/TagBadge.vue';
+import { confirmDialog } from '@/data/stores/confirmStore';
+import { i18n } from '@/locales/i18n';
 
 const data = useDataStore()
 
@@ -57,6 +59,20 @@ function merge() {
     if (target) emits('merge', target.id, props.tag.id)
 }
 
+async function removeTag() {
+    const name = props.tag.value
+    const ok = await confirmDialog({
+        message: i18n.global.t('modals.confirm.delete_tag.message', { name }),
+        highlightTag: { id: props.tag.id, name, color: props.tag.color },
+        confirmLabel: i18n.global.t('modals.settings.delete'),
+        variant: 'danger',
+        icon: 'bi-tag',
+    })
+    if (!ok) return
+    await data.deleteTag(props.tag.id)
+    emits('unselect', props.tag.id)
+}
+
 async function updateTagColor(color: number) {
     await data.updateTag(props.tag.id, undefined, color)
 }
@@ -85,7 +101,7 @@ async function updateTagColor(color: number) {
                 </div>
                 <div class="flex-grow-1"></div>
                 <div class="bb me-1">
-                    <i class="bi bi-trash" @click="data.deleteTag(tag.id); emits('unselect', tag.id)" />
+                    <i class="bi bi-trash" @click="removeTag" />
                 </div>
                 <div class="bb me-1">
                     <i class="bi bi-x" @click="emits('unselect', tag.id)" />

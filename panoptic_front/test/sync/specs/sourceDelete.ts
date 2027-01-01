@@ -123,6 +123,7 @@ test('a large deletion asks for a real reload; a small one keeps the mask', asyn
         })
         await data.sync()
         assert.equal(data.reloadIfSparse(0.4, 2), true, 'half the rows dead: reload')
+        assert.equal(data.reloadIfSparse(0.4, 2), false, 'a reload already on its way is not asked twice')
         assert.equal(reloaded, 1)
     } finally {
         if (previous === undefined) delete (globalThis as any).location

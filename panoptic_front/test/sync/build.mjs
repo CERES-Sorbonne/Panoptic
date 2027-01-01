@@ -15,6 +15,8 @@ const redirects = [
     ['data/stores/projectLoadStore', 'projectLoadStore.ts'],
     ['data/stores/tabStore', 'tabStore.ts'],
     ['data/stores/actionStore', 'actionStore.ts'],
+    ['data/stores/mediaStore', 'mediaStore.ts'],
+    ['data/stores/uiStore', 'uiStore.ts'],
 ].map(([from, to]) => [path.join(src, from), path.join(stubs, to)])
 
 function stubPlugin() {
@@ -43,7 +45,10 @@ await build({
     logLevel: 'warn',
     plugins: [stubPlugin()],
     resolve: {
-        alias: [{ find: /^@\//, replacement: src + '/' }],
+        alias: [
+            { find: /^vue-i18n$/, replacement: path.join(stubs, 'vueI18n.ts') },
+            { find: /^@\//, replacement: src + '/' },
+        ],
     },
     define: {
         'import.meta.env.DEV': 'true',

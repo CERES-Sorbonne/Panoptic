@@ -99,6 +99,30 @@ export const useProjectStore = defineStore('projectStore', () => {
     }
 
     let activeJobIds = new Set<string>()
+    let catchingUp: Promise<void> | null = null
+    let catchUpAgain = false
+
+    /** Catch up on data after jobs ended, once for all of them that ended together. */
+    function catchUp() {
+        if (!dataStore.isLoaded) return
+        if (catchingUp) {
+            catchUpAgain = true
+            return
+        }
+        catchingUp = (async () => {
+            do {
+                catchUpAgain = false
+                await dataStore.sync()
+                // A job can end before the last `changed` event is applied, and a deletion in
+                // batches grows the dead mask while its job is still running. Reload only once
+                // nothing runs anymore: every run would start the same deletion's reload over.
+                if (!activeJobIds.size && dataStore.isLoaded) dataStore.reloadIfSparse()
+            } while (catchUpAgain)
+        })().catch(() => {}).finally(() => {
+            catchingUp = null
+            if (catchUpAgain) catchUp()
+        })
+    }
 
     /** Every listed job of the project, pushed by the backend. */
     function importJobs(list: Job[]) {
@@ -106,10 +130,8 @@ export const useProjectStore = defineStore('projectStore', () => {
         // A job can end after the last `changed` event we saw (or while the socket was quiet):
         // catching up on data once it is over closes that gap.
         const ended = [...activeJobIds].filter(id => !active.has(id))
-        if (dataStore.isLoaded && ended.length) {
-            dataStore.sync().then(() => dataStore.reloadIfSparse()).catch(() => {})
-        }
         activeJobIds = active
+        if (ended.length) catchUp()
         jobs.value = list
     }
 

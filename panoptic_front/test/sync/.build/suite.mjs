@@ -4152,6 +4152,25 @@ async function apiRunAction() {
 function resultGroups() {
 	return [];
 }
+var JobError = class extends Error {};
+async function apiDismissFinishedJobs() {}
+async function apiDismissJob(_id) {}
+async function apiGetJobs() {
+	return [];
+}
+async function apiGetPluginsInfo() {
+	return [];
+}
+async function apiSetPluginParams(_plugin, _params) {
+	return [];
+}
+async function apiStartPlugin(_name) {
+	return [];
+}
+async function apiStopJob(_id) {}
+async function apiStopPlugin(_name) {
+	return [];
+}
 //#endregion
 //#region src/data/models/instance.ts
 var deletedID = -999999999;
@@ -4256,6 +4275,15 @@ var PropertyGroupId = /* @__PURE__ */ function(PropertyGroupId) {
 	PropertyGroupId[PropertyGroupId["DEFAULT"] = -1] = "DEFAULT";
 	PropertyGroupId[PropertyGroupId["METADATA"] = -2] = "METADATA";
 	return PropertyGroupId;
+}({});
+//#endregion
+//#region src/data/models/notif.ts
+var NotifType = /* @__PURE__ */ function(NotifType) {
+	NotifType["DEBUG"] = "debug";
+	NotifType["INFO"] = "info";
+	NotifType["WARNING"] = "warning";
+	NotifType["ERROR"] = "error";
+	return NotifType;
 }({});
 //#endregion
 //#region src/data/models/ui.ts
@@ -7855,6 +7883,32 @@ function getTagParents(tag, tags) {
 function objValues(obj) {
 	return Object.keys(obj).map((key) => obj[key]);
 }
+function deepCopy(source) {
+	if (source === null || typeof source !== "object") return source;
+	if (Array.isArray(source)) {
+		const copy = [];
+		for (const element of source) copy.push(deepCopy(element));
+		return copy;
+	}
+	if (source instanceof Date) return new Date(source.getTime());
+	if (source instanceof Map) {
+		const copy = /* @__PURE__ */ new Map();
+		source.forEach((value, key) => {
+			copy.set(deepCopy(key), deepCopy(value));
+		});
+		return copy;
+	}
+	if (source instanceof Set) {
+		const copy = /* @__PURE__ */ new Set();
+		source.forEach((value) => {
+			copy.add(deepCopy(value));
+		});
+		return copy;
+	}
+	const copy = {};
+	for (const key in source) if (source.hasOwnProperty(key)) copy[key] = deepCopy(source[key]);
+	return copy;
+}
 /** Wraps a refresh so calls never overlap: a call made while one runs (or within `minGapMs`
 *  after it ended) schedules a single trailing run. Every caller's promise settles when a run
 *  started after its call has finished. */
@@ -9275,8 +9329,16 @@ var useDataStore = defineStore("dataStore", () => {
 	}
 	const SPARSE_DEAD_RATIO = .25;
 	const SPARSE_DEAD_MIN = 1e4;
+	let reloadRequested = false;
+	function reloadPage(reason) {
+		if (reloadRequested) return false;
+		reloadRequested = true;
+		console.warn(`[dataStore] ${reason}: reloading`);
+		location.reload();
+		return true;
+	}
 	function reloadIfSparse(ratio = SPARSE_DEAD_RATIO, minDead = SPARSE_DEAD_MIN) {
-		if (!isLoaded.value) return false;
+		if (!isLoaded.value || reloadRequested) return false;
 		for (const kind of ROW_KINDS) {
 			const store = rowStore(kind);
 			const count = store.slotCount();
@@ -9284,11 +9346,7 @@ var useDataStore = defineStore("dataStore", () => {
 			const mask = store.deletedMask();
 			let dead = 0;
 			for (let s = 0; s < count; s++) if (mask[s]) dead++;
-			if (dead >= minDead && dead / count >= ratio) {
-				console.warn("[dataStore] many deleted rows: reloading");
-				location.reload();
-				return true;
-			}
+			if (dead >= minDead && dead / count >= ratio) return reloadPage("many deleted rows");
 		}
 		return false;
 	}
@@ -9318,8 +9376,7 @@ var useDataStore = defineStore("dataStore", () => {
 				const delta = await apiGetDelta(lastSequence.value);
 				if (at !== epoch) return;
 				if (delta.reset === true) {
-					console.warn("[dataStore] too far behind the backend, reloading");
-					location.reload();
+					reloadPage("too far behind the backend");
 					return;
 				}
 				await applyDelta(delta);
@@ -9459,6 +9516,7 @@ var useDataStore = defineStore("dataStore", () => {
 	}
 	function clear() {
 		epoch++;
+		reloadRequested = false;
 		baseRows = Promise.resolve();
 		for (const kind of ROW_KINDS) {
 			rowStore(kind).clear();
@@ -9632,10 +9690,6 @@ var useDataStore = defineStore("dataStore", () => {
 		}] });
 	}
 	async function deleteTag(tagId, dontAsk) {
-		if (!dontAsk) {
-			const tag = tags.value[tagId];
-			if (!confirm("Delete tag: " + tag.value + " (ID: " + tagId + ") ?")) return;
-		}
 		await commit({ delete: { tags: [tagId] } });
 	}
 	async function updateTag(tagId, value, color) {
@@ -13957,11 +14011,474 @@ var CollectionManager = class {
 };
 //#endregion
 //#region test/sync/specs/sourceDelete.ts
-function freshStores() {
+function freshStores$1() {
 	setActivePinia(createPinia());
 	return {
 		data: useDataStore(),
 		column: useColumnStore()
+	};
+}
+function setupProject$1() {
+	resetMock();
+	mock.state = {
+		sequence: 10,
+		fileSources: [{
+			id: 1,
+			dtype: "local",
+			name: "animals",
+			rootUrl: "/animals"
+		}],
+		folders: [{
+			id: 1,
+			sourceId: 1,
+			parent: null,
+			name: "animals",
+			path: "/animals"
+		}],
+		propertyGroups: [],
+		properties: [],
+		tags: []
+	};
+	mock.rows = {
+		content: {
+			ids: [
+				1,
+				2,
+				3,
+				4
+			],
+			hashes: [
+				"a",
+				"b",
+				"c",
+				"d"
+			]
+		},
+		file: {
+			ids: [
+				1,
+				2,
+				3,
+				4
+			],
+			folderIds: [
+				1,
+				1,
+				1,
+				1
+			],
+			contentIds: [
+				1,
+				2,
+				3,
+				4
+			],
+			names: [
+				"1.png",
+				"2.png",
+				"3.png",
+				"4.png"
+			],
+			createdAt: [
+				null,
+				null,
+				null,
+				null
+			]
+		},
+		instance: {
+			ids: [],
+			offsets: [0],
+			contentIds: []
+		},
+		subcontent: {
+			ids: [],
+			parentIds: [],
+			boxes: [],
+			polygons: [],
+			infos: []
+		}
+	};
+	mock.deltas = [];
+}
+test("source deletion delta removes deleted contents from the collection without reload", async () => {
+	setupProject$1();
+	const { data } = freshStores$1();
+	await data.init();
+	await data.sync();
+	const manager = new CollectionManager(/* @__PURE__ */ reactive(createCollectionState()));
+	await manager.update();
+	assert.deepEqual([...manager.result.root.slots].sort(), [
+		0,
+		1,
+		2,
+		3
+	]);
+	assert.equal(rowStore("content").slotCount(), 4);
+	mock.deltas.push({
+		reset: false,
+		sequence: 20,
+		fileSources: [],
+		folders: [],
+		rows: {},
+		deleted: {
+			content: [
+				1,
+				2,
+				3,
+				4
+			],
+			file: [
+				1,
+				2,
+				3,
+				4
+			]
+		},
+		values: []
+	});
+	await data.sync();
+	await manager.settle();
+	assert.deepEqual([...manager.result.root.slots], [], "deleted contents must leave the collection");
+});
+test("FilterManager updateSelection treats deleted rows as removed", async () => {
+	setupProject$1();
+	const { data, column } = freshStores$1();
+	await data.init();
+	await data.sync();
+	const contents = rowStore("content");
+	const ids = contents.instanceIds();
+	const filter = new FilterManager({
+		get properties() {
+			return data.properties;
+		},
+		get tags() {
+			return data.tags;
+		},
+		get folders() {
+			return data.folders;
+		}
+	}, createFilterState());
+	filter.rowKind = "content";
+	const slots = new Int32Array([
+		0,
+		1,
+		2,
+		3
+	]);
+	await filter.filter(slots);
+	assert.deepEqual([...filter.result.slots], [
+		0,
+		1,
+		2,
+		3
+	]);
+	const removedId = ids[1];
+	contents.removeRows([removedId]);
+	const update = await filter.updateSelection(new Set([removedId]));
+	assert.deepEqual([...filter.result.slots], [
+		0,
+		2,
+		3
+	]);
+	assert.equal(update.removed.has(removedId), true);
+	assert.equal(update.updated.has(removedId), false);
+});
+test("overlapping sync calls apply every delta in order", async () => {
+	setupProject$1();
+	const { data } = freshStores$1();
+	await data.init();
+	await data.sync();
+	const manager = new CollectionManager(/* @__PURE__ */ reactive(createCollectionState()));
+	await manager.update();
+	assert.deepEqual([...manager.result.root.slots].sort(), [
+		0,
+		1,
+		2,
+		3
+	]);
+	mock.deltas.push({
+		reset: false,
+		sequence: 15,
+		rows: {},
+		deleted: {
+			content: [1],
+			file: [1]
+		},
+		values: []
+	}, {
+		reset: false,
+		sequence: 20,
+		rows: {},
+		deleted: {
+			content: [2],
+			file: [2]
+		},
+		values: []
+	});
+	const first = data.sync();
+	const second = data.sync();
+	await Promise.all([first, second]);
+	await manager.settle();
+	assert.equal(data.lastSequence, 20);
+	const ids = rowStore("content").instanceIds();
+	assert.deepEqual([...manager.result.root.slots].map((s) => ids[s]).sort(), [3, 4]);
+});
+test("a large deletion asks for a real reload; a small one keeps the mask", async () => {
+	const previous = globalThis.location;
+	let reloaded = 0;
+	globalThis.location = { reload: () => {
+		reloaded++;
+	} };
+	try {
+		setupProject$1();
+		const { data } = freshStores$1();
+		await data.init();
+		await data.sync();
+		mock.deltas.push({
+			reset: false,
+			sequence: 15,
+			rows: {},
+			deleted: {
+				content: [1, 2],
+				file: [1, 2]
+			},
+			values: []
+		});
+		await data.sync();
+		assert.equal(data.reloadIfSparse(.4, 2), true, "half the rows dead: reload");
+		assert.equal(data.reloadIfSparse(.4, 2), false, "a reload already on its way is not asked twice");
+		assert.equal(reloaded, 1);
+	} finally {
+		if (previous === void 0) delete globalThis.location;
+		else globalThis.location = previous;
+	}
+	let smallReloaded = 0;
+	globalThis.location = { reload: () => {
+		smallReloaded++;
+	} };
+	try {
+		setupProject$1();
+		const { data } = freshStores$1();
+		await data.init();
+		await data.sync();
+		mock.deltas.push({
+			reset: false,
+			sequence: 15,
+			rows: {},
+			deleted: {
+				content: [1],
+				file: [1]
+			},
+			values: []
+		});
+		await data.sync();
+		assert.equal(data.reloadIfSparse(.4, 2), false, "one removed row stays on the mask");
+		assert.equal(smallReloaded, 0);
+	} finally {
+		delete globalThis.location;
+	}
+});
+//#endregion
+//#region test/sync/stubs/vueI18n.ts
+function useI18n() {
+	return { locale: { value: "en" } };
+}
+//#endregion
+//#region test/sync/stubs/mediaStore.ts
+function useMediaStore() {
+	return {
+		init: async () => {},
+		clear() {}
+	};
+}
+//#endregion
+//#region test/sync/stubs/uiStore.ts
+function useUiStore() {
+	return {
+		init: async () => {},
+		reset() {}
+	};
+}
+//#endregion
+//#region src/data/stores/projectStore.ts
+/** The open project: opening it, its jobs, its plugins and the preferences of the user in it. */
+var useProjectStore = defineStore("projectStore", () => {
+	const dataStore = useDataStore();
+	const tabStore = useTabStore();
+	const actionStore = useActionStore();
+	const { locale } = useI18n();
+	const loaded = /* @__PURE__ */ ref(false);
+	const showTutorial = /* @__PURE__ */ ref(false);
+	const jobs = /* @__PURE__ */ ref([]);
+	const plugins = /* @__PURE__ */ ref([]);
+	const uiState = /* @__PURE__ */ ref();
+	async function init() {
+		if (loaded.value) return;
+		if (!usePanopticStore().isProjectLoaded) return;
+		const progress = useProjectLoadStore();
+		progress.planFront("state", "ui_state", "data", "vectors", "interface", "tabs", "tree", "history", "actions");
+		try {
+			await progress.track("state", async () => {
+				[jobs.value, plugins.value] = await Promise.all([apiGetJobs(), apiGetPluginsInfo()]);
+			});
+			await progress.track("ui_state", () => loadUiState());
+			if (localStorage.getItem("tutorialFinished") != "true") showTutorial.value = true;
+			loaded.value = true;
+			await Promise.all([
+				dataStore.init(),
+				progress.track("vectors", () => useMediaStore().init()),
+				progress.track("interface", () => useUiStore().init())
+			]);
+			await progress.track("actions", () => actionStore.init());
+		} catch (e) {
+			console.error("[projectStore] the project did not open", e);
+			progress.fail(e?.response?.data?.message || e?.message || String(e));
+			return;
+		}
+		progress.reset();
+	}
+	function clear() {
+		loaded.value = false;
+		jobs.value = [];
+		plugins.value = [];
+		uiState.value = void 0;
+		dataStore.clear();
+		useMediaStore().clear();
+		tabStore.clear();
+		actionStore.clear();
+		useUiStore().reset();
+	}
+	/** Run an action to its end. Undefined when it failed or was stopped: the user is told why. */
+	async function call(req) {
+		const panoptic = usePanopticStore();
+		try {
+			const { job, result } = await apiRunAction(req);
+			if (job.notifs?.length) panoptic.notify(job.notifs);
+			if (result.kind === "done" && result.message) panoptic.notify({
+				type: NotifType.INFO,
+				name: result.name ?? req.function,
+				message: result.message
+			});
+			await dataStore.sync();
+			return result;
+		} catch (e) {
+			if (!(e instanceof JobError)) return void 0;
+			if (e.job.notifs?.length) panoptic.notify(e.job.notifs);
+			else if (!e.cancelled) panoptic.notify({
+				type: NotifType.ERROR,
+				name: req.function,
+				message: e.message
+			});
+			return;
+		}
+	}
+	let activeJobIds = /* @__PURE__ */ new Set();
+	let catchingUp = null;
+	let catchUpAgain = false;
+	/** Catch up on data after jobs ended, once for all of them that ended together. */
+	function catchUp() {
+		if (!dataStore.isLoaded) return;
+		if (catchingUp) {
+			catchUpAgain = true;
+			return;
+		}
+		catchingUp = (async () => {
+			do {
+				catchUpAgain = false;
+				await dataStore.sync();
+				if (!activeJobIds.size && dataStore.isLoaded) dataStore.reloadIfSparse();
+			} while (catchUpAgain);
+		})().catch(() => {}).finally(() => {
+			catchingUp = null;
+			if (catchUpAgain) catchUp();
+		});
+	}
+	/** Every listed job of the project, pushed by the backend. */
+	function importJobs(list) {
+		const active = new Set(list.filter((j) => j.status === "queued" || j.status === "running" || j.status === "stopping").map((j) => j.id));
+		const ended = [...activeJobIds].filter((id) => !active.has(id));
+		activeJobIds = active;
+		if (ended.length) catchUp();
+		jobs.value = list;
+	}
+	function getJob(id) {
+		return jobs.value.find((j) => j.id === id) ?? null;
+	}
+	async function stopJob(id) {
+		await apiStopJob(id);
+	}
+	async function dismissJob(id) {
+		await apiDismissJob(id);
+	}
+	async function dismissFinishedJobs() {
+		await apiDismissFinishedJobs();
+	}
+	async function setPluginParams(plugin, params) {
+		plugins.value = await apiSetPluginParams(plugin, params);
+	}
+	/** The plugins changed: they and their actions are read again. */
+	async function fetchPluginsInfo() {
+		if (!loaded.value) return;
+		plugins.value = await apiGetPluginsInfo();
+		await actionStore.reload();
+	}
+	async function stopPlugin(name) {
+		plugins.value = await apiStopPlugin(name);
+	}
+	async function startPlugin(name) {
+		plugins.value = await apiStartPlugin(name);
+	}
+	async function loadUiState() {
+		const saved = (await apiGetUIData())[UIDataKeys.STATE] ?? {};
+		if (saved.lang) locale.value = saved.lang;
+		uiState.value = {
+			...saved,
+			similarityIntervals: saved.similarityIntervals ?? {},
+			similarityImageSize: saved.similarityImageSize || 70
+		};
+	}
+	async function setLang(lang) {
+		uiState.value.lang = lang;
+		await saveUiState();
+	}
+	async function saveUiState() {
+		await apiSetUIData({ [UIDataKeys.STATE]: uiState.value });
+	}
+	async function updateScoreInterval(funcId, interval) {
+		uiState.value.similarityIntervals[funcId] = deepCopy(interval);
+		await saveUiState();
+	}
+	return {
+		loaded,
+		jobs,
+		plugins,
+		uiState,
+		showTutorial,
+		init,
+		clear,
+		call,
+		importJobs,
+		getJob,
+		stopJob,
+		dismissJob,
+		dismissFinishedJobs,
+		setPluginParams,
+		fetchPluginsInfo,
+		stopPlugin,
+		startPlugin,
+		saveUiState,
+		setLang,
+		updateScoreInterval
+	};
+});
+//#endregion
+//#region test/sync/specs/jobCatchUp.ts
+function freshStores() {
+	setActivePinia(createPinia());
+	return {
+		data: useDataStore(),
+		project: useProjectStore()
 	};
 }
 function setupProject() {
@@ -14047,181 +14564,81 @@ function setupProject() {
 	};
 	mock.deltas = [];
 }
-test("source deletion delta removes deleted contents from the collection without reload", async () => {
-	setupProject();
-	const { data } = freshStores();
-	await data.init();
-	await data.sync();
-	const manager = new CollectionManager(/* @__PURE__ */ reactive(createCollectionState()));
-	await manager.update();
-	assert.deepEqual([...manager.result.root.slots].sort(), [
-		0,
-		1,
-		2,
-		3
-	]);
-	assert.equal(rowStore("content").slotCount(), 4);
-	mock.deltas.push({
-		reset: false,
-		sequence: 20,
-		fileSources: [],
-		folders: [],
-		rows: {},
-		deleted: {
-			content: [
-				1,
-				2,
-				3,
-				4
-			],
-			file: [
-				1,
-				2,
-				3,
-				4
-			]
-		},
-		values: []
-	});
-	await data.sync();
-	await manager.settle();
-	assert.deepEqual([...manager.result.root.slots], [], "deleted contents must leave the collection");
+var job = (id, status, action) => ({
+	id,
+	status,
+	action
 });
-test("FilterManager updateSelection treats deleted rows as removed", async () => {
+var flush = () => new Promise((r) => setTimeout(r, 20));
+test("a deletion still running does not reload when another job ends or it progresses", async () => {
 	setupProject();
-	const { data, column } = freshStores();
+	const { data, project } = freshStores();
 	await data.init();
 	await data.sync();
-	const contents = rowStore("content");
-	const ids = contents.instanceIds();
-	const filter = new FilterManager({
-		get properties() {
-			return data.properties;
-		},
-		get tags() {
-			return data.tags;
-		},
-		get folders() {
-			return data.folders;
-		}
-	}, createFilterState());
-	filter.rowKind = "content";
-	const slots = new Int32Array([
-		0,
-		1,
-		2,
-		3
-	]);
-	await filter.filter(slots);
-	assert.deepEqual([...filter.result.slots], [
-		0,
-		1,
-		2,
-		3
-	]);
-	const removedId = ids[1];
-	contents.removeRows([removedId]);
-	const update = await filter.updateSelection(new Set([removedId]));
-	assert.deepEqual([...filter.result.slots], [
-		0,
-		2,
-		3
-	]);
-	assert.equal(update.removed.has(removedId), true);
-	assert.equal(update.updated.has(removedId), false);
+	let reloads = 0;
+	data.reloadIfSparse = () => {
+		reloads++;
+		return false;
+	};
+	const deleting = job("DeleteSourceTask#1", "queued", "source.delete");
+	const counting = job("count.folders#1", "running", "count.folders");
+	project.importJobs([deleting]);
+	project.importJobs([{
+		...deleting,
+		status: "running"
+	}]);
+	project.importJobs([{
+		...deleting,
+		status: "running",
+		done: 4,
+		total: 8
+	}]);
+	project.importJobs([{
+		...deleting,
+		status: "running"
+	}, counting]);
+	project.importJobs([{
+		...deleting,
+		status: "running"
+	}]);
+	await flush();
+	assert.equal(reloads, 0, "a running deletion must not reload the page");
+	project.importJobs([{
+		...deleting,
+		status: "done"
+	}]);
+	await flush();
+	assert.equal(reloads, 1, "the settled deletion asks for the sparse reload");
 });
-test("overlapping sync calls apply every delta in order", async () => {
+test("jobs that end together coalesce their data catch-up and reload", async () => {
 	setupProject();
-	const { data } = freshStores();
+	const { data, project } = freshStores();
 	await data.init();
 	await data.sync();
-	const manager = new CollectionManager(/* @__PURE__ */ reactive(createCollectionState()));
-	await manager.update();
-	assert.deepEqual([...manager.result.root.slots].sort(), [
-		0,
-		1,
-		2,
-		3
-	]);
-	mock.deltas.push({
-		reset: false,
-		sequence: 15,
-		rows: {},
-		deleted: {
-			content: [1],
-			file: [1]
-		},
-		values: []
+	let syncs = 0, reloads = 0;
+	const sync = data.sync.bind(data);
+	data.sync = () => {
+		syncs++;
+		return sync();
+	};
+	data.reloadIfSparse = () => {
+		reloads++;
+		return true;
+	};
+	const deleting = job("DeleteSourceTask#1", "running", "source.delete");
+	const counting = job("count.rows#1", "running", "count.rows");
+	project.importJobs([deleting, counting]);
+	await flush();
+	assert.equal(syncs, 0);
+	project.importJobs([{
+		...deleting,
+		status: "done"
 	}, {
-		reset: false,
-		sequence: 20,
-		rows: {},
-		deleted: {
-			content: [2],
-			file: [2]
-		},
-		values: []
-	});
-	const first = data.sync();
-	const second = data.sync();
-	await Promise.all([first, second]);
-	await manager.settle();
-	assert.equal(data.lastSequence, 20);
-	const ids = rowStore("content").instanceIds();
-	assert.deepEqual([...manager.result.root.slots].map((s) => ids[s]).sort(), [3, 4]);
-});
-test("a large deletion asks for a real reload; a small one keeps the mask", async () => {
-	const previous = globalThis.location;
-	let reloaded = 0;
-	globalThis.location = { reload: () => {
-		reloaded++;
-	} };
-	try {
-		setupProject();
-		const { data } = freshStores();
-		await data.init();
-		await data.sync();
-		mock.deltas.push({
-			reset: false,
-			sequence: 15,
-			rows: {},
-			deleted: {
-				content: [1, 2],
-				file: [1, 2]
-			},
-			values: []
-		});
-		await data.sync();
-		assert.equal(data.reloadIfSparse(.4, 2), true, "half the rows dead: reload");
-		assert.equal(reloaded, 1);
-	} finally {
-		if (previous === void 0) delete globalThis.location;
-		else globalThis.location = previous;
-	}
-	let smallReloaded = 0;
-	globalThis.location = { reload: () => {
-		smallReloaded++;
-	} };
-	try {
-		setupProject();
-		const { data } = freshStores();
-		await data.init();
-		await data.sync();
-		mock.deltas.push({
-			reset: false,
-			sequence: 15,
-			rows: {},
-			deleted: {
-				content: [1],
-				file: [1]
-			},
-			values: []
-		});
-		await data.sync();
-		assert.equal(data.reloadIfSparse(.4, 2), false, "one removed row stays on the mask");
-		assert.equal(smallReloaded, 0);
-	} finally {
-		delete globalThis.location;
-	}
+		...counting,
+		status: "done"
+	}]);
+	await flush();
+	assert.equal(syncs, 1, "one catch-up for the jobs that ended together");
+	assert.equal(reloads, 1);
 });
 //#endregion

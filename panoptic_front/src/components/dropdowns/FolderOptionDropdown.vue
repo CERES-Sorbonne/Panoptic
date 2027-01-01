@@ -6,6 +6,7 @@ import { getFolderChildren } from '@/utils/folders';
 import Dropdown from './Dropdown.vue';
 import { i18n } from '@/locales/i18n';
 import { useDataStore } from '@/data/stores/dataStore';
+import { confirmDialog } from '@/data/stores/confirmStore';
 
 const data = useDataStore()
 
@@ -22,10 +23,18 @@ function reImport() {
     else data.addFolder(props.folder.path)
 }
 
-function deleteFolder() {
-    const ok = confirm(i18n.global.t("main.nav.folders.del_alert"))
-    if(ok) {
-        data.deleteFolder(props.folder.id)
+async function deleteFolder() {
+    const ok = await confirmDialog({
+        subject: props.folder.path || props.folder.name,
+        subjectIcon: 'bi-folder',
+        message: i18n.global.t('main.nav.folders.del_alert'),
+        details: i18n.global.t('modals.confirm.delete_folder.details'),
+        confirmLabel: i18n.global.t('main.nav.folders.del'),
+        variant: 'danger',
+        icon: 'bi-folder-x',
+    })
+    if (ok) {
+        await data.deleteFolder(props.folder.id)
     }
 }
 

@@ -14,6 +14,7 @@ import { useI18n } from 'vue-i18n';
 import Dropdown from '../dropdowns/Dropdown.vue';
 import { TabManager } from '@/core/TabManager';
 import { useHoverStore } from '@/data/stores/hoverStore';
+import { confirmDialog } from '@/data/stores/confirmStore';
 
 const { t } = useI18n(({ useScope: 'global' }))
 
@@ -96,9 +97,15 @@ function setGroup() {
     }
 }
 
-function deleteProperty() {
-    if (confirm(t('common.properties.delete') + ': ' + props.property.name + ' ?   ' + props.property.id))
-        data.deleteProperty(props.property.id)
+async function deleteProperty() {
+    const name = props.property.name
+    const ok = await confirmDialog({
+        message: t('modals.confirm.delete_property.message', { name }),
+        confirmLabel: t('modals.settings.delete'),
+        variant: 'danger',
+        icon: 'bi-trash3',
+    })
+    if (ok) await data.deleteProperty(props.property.id)
 }
 
 async function renameProperty() {

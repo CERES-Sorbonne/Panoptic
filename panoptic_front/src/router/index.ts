@@ -12,6 +12,13 @@ const router = createRouter({
       path: '/view',
       name: 'view',
       component: () => import('../views/ProjectView.vue')
+    },
+    {
+      path: '/showcase',
+      alias: '/ui',
+      name: 'showcase',
+      meta: { keepOnConnection: true },
+      component: () => import('../views/UiShowcaseView.vue')
     }
   ]
 })

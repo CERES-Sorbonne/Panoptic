@@ -604,25 +604,37 @@ def test_deleting_a_source_is_a_task_with_progress(project, client, tmp_path, mo
     root = pictures(tmp_path / 'imgs', {'.': [0, 1, 2, 3]})
     assert ended(import_folder(project, root)) == DONE
     sid = source(project, 'local')
-    with project.data.reader() as r:
-        content_ids = set(r.content_hashes())
     seq = client.ok('GET', '/state')['sequence']
-    started = client.ok('POST', '/jobs', json={
-        'action': 'source.delete', 'context': {'ui_inputs': {'source_id': sid}}})
-    job = started['job']
-    assert job['action'] == 'source.delete' and job['key'] == 'DeleteSourceTask'
-    assert job['source'] == {'id': sid, 'dtype': 'local', 'root': str(root)}
-    assert ended(project.actions.job(job['id'])) == DONE
-    view = job_view(project.actions.job(job['id']))
-    assert view['status'] == DONE and view['done'] == view['total'] == 5
-    delta = client.ok('GET', f'/delta?since={seq}')
-    assert set(delta['deleted']['content']) == content_ids
-    assert delta['file_sources'] == [] and delta['folders'] == []
-    with project.data.reader() as r:
-        assert not r.file_sources() and not r.content_hashes() and not r.files()
-    client.ok('POST', '/undo')
-    with project.data.reader() as r:
-        assert sid in r.file_sources() and len(r.content_hashes()) == 4 and len(r.files()) == 4
+    changes = []
+    unsubscribe = project.conns.data_follower.subscribe(changes.append)
+    try:
+        started = client.ok('POST', '/jobs', json={
+            'action': 'source.delete', 'context': {'ui_inputs': {'source_id': sid}}})
+        job = started['job']
+        assert job['action'] == 'source.delete' and job['key'] == 'DeleteSourceTask'
+        assert job['source'] == {'id': sid, 'dtype': 'local', 'root': str(root)}
+        assert ended(project.actions.job(job['id'])) == DONE
+        view = job_view(project.actions.job(job['id']))
+        assert view['status'] == DONE and view['done'] == view['total'] == 6
+        # The batches are only intermediate: one notification for the soft delete, then one reset
+        # because the scoped erase bumped the sequence and the erasure horizon.
+        final_seq = client.ok('GET', '/state')['sequence']
+        assert len(changes) == 2 and not changes[0].reset and changes[1].reset
+        assert changes[1].sequence == final_seq
+        delta = client.ok('GET', f'/delta?since={seq}')
+        assert delta == {'reset': True, 'sequence': final_seq}
+        with project.data.reader() as r:
+            assert not r.file_sources() and not r.content_hashes() and not r.files()
+        with project.conns.data() as conn:
+            for table in ('file_sources', 'folders', 'files', 'contents'):
+                assert conn.execute(f'SELECT count(*) FROM {table}').fetchone()[0] == 0
+        with project.conns.media() as conn:
+            from panoptic.panoptic_databases.media.reader import Reader as MediaReader
+            assert MediaReader(conn).content_ids() == []
+    finally:
+        unsubscribe()
+    # The permanent path leaves nothing to undo.
+    assert client.post('/undo').status_code == 400
     assert client.post('/jobs', json={
         'action': 'source.delete', 'context': {'ui_inputs': {'source_id': 999}}}).status_code == 404
 
@@ -655,3 +667,238 @@ def test_one_resync_of_a_source_at_a_time(project, client, tmp_path):
     jobs = [j for j in project.actions.jobs() if j.job.action == 'import.resync']
     assert len(jobs) == 2 and ended(jobs[1]) == DONE
     assert resync_job(999).status_code == 404
+
+
+# --- the permanent delete, the retry action and crash recovery ------------------------------------
+
+def test_deleting_a_source_purges_media_vectors_and_project_data(project, client, tmp_path):
+    from panoptic.panoptic_databases.media.reader import Reader as MediaReader
+    from panoptic.panoptic_databases.project.reader import SourceAccess
+    from panoptic.panoptic_databases.project.writer import Writer as ProjectWriter
+    from panoptic.panoptic_databases.vectors.reader import Reader as VectorsReader
+    from panoptic.panoptic_databases.vectors.writer import Writer as VectorsWriter
+
+    root = pictures(tmp_path / 'imgs', {'.': [0, 1]})
+    assert ended(import_folder(project, root)) == DONE
+    sid = source(project, 'local')
+    with project.data.reader() as r:
+        content_ids = sorted(r.content_hashes())
+        file_ids = sorted(f['id'] for f in r.files())
+    with project.conns.project() as conn:
+        writer = ProjectWriter(conn)
+        writer.set_source_access(sid, SourceAccess(host='example.test',
+                                                    auth={'type': 'bearer', 'token': 'secret'}))
+        scan = writer.start_scan(sid)
+        writer.finish_scan(scan, missing=[file_ids[0]], found=[], result={'new': 0})
+    with project.conns.vectors() as conn:
+        writer = VectorsWriter(conn)
+        vector_type = writer.add_type('test', {})
+        writer.put_vectors(vector_type, {c: b'\x00\x00\x80?' for c in content_ids})
+    with project.conns.media() as conn:
+        assert all(c in MediaReader(conn).content_ids() for c in content_ids)
+    # another deleted object, not tied to the source: it must stay listed and restorable
+    pid = client.ok('POST', '/commit', json={
+        'properties': [{'id': -1, 'name': 'keep', 'dtype': 'text', 'mode': 'instance'}]})['ids']['properties']['-1']
+    client.ok('POST', '/commit', json={'delete': {'properties': [pid]}})
+    seq = client.ok('GET', '/state')['sequence']
+
+    client.run('source.delete', {'source_id': sid})
+
+    with project.data.reader() as r:
+        assert not r.file_sources() and not r.content_hashes() and not r.files()
+    with project.conns.data() as conn:
+        for table in ('file_sources', 'folders', 'files', 'contents'):
+            assert conn.execute(f'SELECT count(*) FROM {table}').fetchone()[0] == 0
+    with project.conns.media() as conn:
+        assert MediaReader(conn).content_ids() == []
+    with project.conns.vectors() as conn:
+        assert VectorsReader(conn).content_ids() == []
+        assert VectorsReader(conn).types()[vector_type].vector_count == 0
+    with project.conns.project() as conn:
+        reader = ProjectReader(conn)
+        assert reader.source_access(sid) is None
+        assert reader.scans(sid) == [] and reader.missing_files(sid) == []
+    assert client.ok('GET', f'/delta?since={seq}')['reset'] is True
+    assert [d['id'] for d in client.ok('GET', '/deleted/properties')] == [pid]
+    client.ok('POST', '/commit', json={'restore': {'properties': [pid]}})
+    assert pid in {p['id'] for p in client.ok('GET', '/state')['properties']}
+
+
+def test_source_purge_action_erases_a_soft_deleted_source(project, client, tmp_path):
+    root = pictures(tmp_path / 'imgs', {'.': [0, 1]})
+    assert ended(import_folder(project, root)) == DONE
+    sid = source(project, 'local')
+    client.ok('POST', '/commit', json={'delete': {'sources': [sid]}})
+    with project.data.reader() as r:
+        assert not r.file_sources() and not r.content_hashes()
+    with project.conns.data() as conn:
+        assert conn.execute('SELECT deleted FROM file_sources WHERE id = ?', (sid,)).fetchone() == (1,)
+        assert conn.execute('SELECT count(*) FROM contents WHERE deleted = 1').fetchone()[0] == 2
+    seq = client.ok('GET', '/state')['sequence']
+    done = client.run('source.purge', {'source_id': sid})
+    assert done['kind'] == 'maintenance' and done['count'] == 3 and done['reload'] is True
+    with project.data.reader() as r:
+        assert not r.file_sources() and not r.content_hashes() and not r.files()
+    with project.conns.data() as conn:
+        for table in ('file_sources', 'folders', 'files', 'contents'):
+            assert conn.execute(f'SELECT count(*) FROM {table}').fetchone()[0] == 0
+    assert client.ok('GET', f'/delta?since={seq}')['reset'] is True
+    # already gone: nothing to do, no reload
+    again = client.run('source.purge', {'source_id': sid})
+    assert again['count'] == 0 and again['reload'] is False
+    # an alive source is refused
+    from panoptic.models.action_models import ActionContext
+    root2 = pictures(tmp_path / 'imgs2', {'.': [2]})
+    assert ended(import_folder(project, root2)) == DONE
+    alive = source(project, 'local')
+    job = project.actions.start('source.purge', ActionContext(ui_inputs={'source_id': alive}), user_id='alice')
+    assert job.wait(60) and job_status(job) == FAILED and 'not deleted' in job.job.error.message
+    assert source(project, 'local') == alive
+
+
+def test_a_source_delete_that_fails_before_erase_resumes_on_open(tmp_path, monkeypatch):
+    from panoptic.core.actions.job import FAILED, job_status
+    from panoptic.core.project.project import Project, create_project
+    from panoptic.core.project import data_queries
+    from panoptic.models.action_models import ActionContext
+    from panoptic.panoptic_databases.data import compaction
+    from panoptic.panoptic_databases.media.reader import Reader as MediaReader
+
+    folder = tmp_path / 'crash_before'
+    create_project(folder, 'Test')
+    p = Project(folder)
+    p.start()
+    try:
+        root = pictures(tmp_path / 'imgs', {'.': [0, 1, 2]})
+        assert ended(import_folder(p, root)) == DONE
+        sid = source(p, 'local')
+        with p.data.reader() as r:
+            contents = data_queries.contents_only_in_sources(r.conn, [sid])
+        original = compaction.erase_source
+
+        def fail_erase(conn, source_id, content_ids=None):
+            raise RuntimeError('crash before erase')
+        monkeypatch.setattr(compaction, 'erase_source', fail_erase)
+        task = p.actions.start('source.delete', ActionContext(ui_inputs={'source_id': sid}), user_id='alice')
+        assert task.wait(60) and job_status(task) == FAILED and 'crash before erase' in task.job.error.message
+        with p.conns.project() as conn:
+            pending = ProjectReader(conn).settings('system').get('purge_sources')
+        assert pending == {str(sid): sorted(contents)}
+        with p.conns.data() as conn:
+            assert conn.execute('SELECT deleted FROM file_sources WHERE id = ?', (sid,)).fetchone() == (1,)
+            assert conn.execute('SELECT count(*) FROM contents WHERE deleted = 1').fetchone()[0] == len(contents)
+        with p.data.reader() as r:
+            assert not r.file_sources() and not r.content_hashes() and not r.files()
+        with p.conns.media() as conn:
+            assert set(MediaReader(conn).content_ids()) == set(contents)
+        monkeypatch.setattr(compaction, 'erase_source', original)
+        p.close()
+        p = None
+        with Project(folder) as reopened:
+            with reopened.data.reader() as r:
+                assert not r.file_sources() and not r.content_hashes() and not r.files()
+            with reopened.conns.data() as conn:
+                for table in ('file_sources', 'folders', 'files', 'contents'):
+                    assert conn.execute(f'SELECT count(*) FROM {table}').fetchone()[0] == 0
+            with reopened.conns.media() as conn:
+                assert MediaReader(conn).content_ids() == []
+            with reopened.conns.project() as conn:
+                assert ProjectReader(conn).settings('system').get('purge_sources') is None
+    finally:
+        if p is not None:
+            p.close()
+
+
+def test_a_source_delete_that_fails_after_erase_finishes_cleanup_on_open(tmp_path, monkeypatch):
+    from panoptic.core.actions.job import FAILED, job_status
+    from panoptic.core.project.project import Project, create_project
+    from panoptic.models.action_models import ActionContext
+    from panoptic.panoptic_databases.media.reader import Reader as MediaReader
+    from panoptic.panoptic_databases.project.reader import SourceAccess
+    from panoptic.panoptic_databases.project.writer import Writer as ProjectWriter
+    from panoptic.panoptic_databases.vectors.reader import Reader as VectorsReader
+    from panoptic.panoptic_databases.vectors.writer import Writer as VectorsWriter
+
+    folder = tmp_path / 'crash_after'
+    create_project(folder, 'Test')
+    p = Project(folder)
+    p.start()
+    try:
+        root_a = pictures(tmp_path / 'a', {'.': [0, 1]})
+        root_b = pictures(tmp_path / 'b', {'.': [2]})
+        assert ended(import_folder(p, root_a)) == DONE
+        assert ended(import_folder(p, root_b)) == DONE
+        with p.data.reader() as r:
+            sources = {s['root_url']: i for i, s in r.file_sources().items()}
+            files = r.files()
+            paths = r.file_paths(files)
+            a_sid, b_sid = sources[str(root_a)], sources[str(root_b)]
+            a_contents = sorted({f['content_id'] for f in files if paths[f['id']].startswith(str(root_a))})
+            b_contents = sorted({f['content_id'] for f in files if paths[f['id']].startswith(str(root_b))})
+            a_files = sorted(f['id'] for f in files if paths[f['id']].startswith(str(root_a)))
+            b_files = sorted(f['id'] for f in files if paths[f['id']].startswith(str(root_b)))
+        with p.conns.project() as conn:
+            writer = ProjectWriter(conn)
+            for sid, missing in ((a_sid, a_files[:1]), (b_sid, b_files[:1])):
+                writer.set_source_access(sid, SourceAccess(host=f'{sid}.test'))
+                scan = writer.start_scan(sid)
+                writer.finish_scan(scan, missing=missing, found=[], result={'new': 0})
+        with p.conns.vectors() as conn:
+            writer = VectorsWriter(conn)
+            vector_type = writer.add_type('test', {})
+            writer.put_vectors(vector_type, {c: b'\x00\x00\x80?' for c in a_contents + b_contents})
+
+        def fail_cleanup(source_id, erased):
+            raise RuntimeError('crash after erase')
+        monkeypatch.setattr(p.erasure, '_cleanup_source', fail_cleanup)
+        task = p.actions.start('source.delete', ActionContext(ui_inputs={'source_id': a_sid}), user_id='alice')
+        assert task.wait(60) and job_status(task) == FAILED and 'crash after erase' in task.job.error.message
+        with p.conns.data() as conn:
+            assert conn.execute('SELECT 1 FROM file_sources WHERE id = ?', (a_sid,)).fetchone() is None
+            assert conn.execute('SELECT count(*) FROM contents WHERE id IN (SELECT value FROM json_each(?))',
+                                (json.dumps(a_contents),)).fetchone()[0] == 0
+        with p.conns.media() as conn:
+            assert set(a_contents) <= set(MediaReader(conn).content_ids())
+        with p.conns.vectors() as conn:
+            assert set(a_contents) <= set(VectorsReader(conn).content_ids())
+        with p.conns.project() as conn:
+            assert ProjectReader(conn).settings('system').get('purge_sources') == {str(a_sid): a_contents}
+        p.close()
+        p = None
+        with Project(folder) as reopened:
+            with reopened.data.reader() as r:
+                assert a_sid not in r.file_sources() and b_sid in r.file_sources()
+                assert set(r.content_hashes()) == set(b_contents)
+                assert {f['id'] for f in r.files()} == set(b_files)
+            with reopened.conns.media() as conn:
+                media_ids = set(MediaReader(conn).content_ids())
+                assert not media_ids & set(a_contents) and set(b_contents) <= media_ids
+            with reopened.conns.vectors() as conn:
+                assert set(VectorsReader(conn).content_ids()) == set(b_contents)
+            with reopened.conns.project() as conn:
+                reader = ProjectReader(conn)
+                assert reader.source_access(a_sid) is None
+                assert reader.scans(a_sid) == [] and reader.missing_files(a_sid) == []
+                assert reader.source_access(b_sid) is not None
+                assert len(reader.scans(b_sid)) == 1 and reader.missing_files(b_sid) == b_files[:1]
+                assert reader.settings('system').get('purge_sources') is None
+    finally:
+        if p is not None:
+            p.close()
+
+
+def test_deleting_a_source_without_purge_stays_undoable(project, client, tmp_path):
+    root = pictures(tmp_path / 'imgs', {'.': [0, 1]})
+    assert ended(import_folder(project, root)) == DONE
+    sid = source(project, 'local')
+    client.run('source.delete', {'source_id': sid, 'purge': False})
+    with project.data.reader() as r:
+        assert not r.file_sources() and not r.content_hashes() and not r.files()
+    with project.conns.data() as conn:
+        assert conn.execute('SELECT deleted FROM file_sources WHERE id = ?', (sid,)).fetchone() == (1,)
+        assert conn.execute('SELECT count(*) FROM contents WHERE deleted = 1').fetchone()[0] == 2
+    with project.conns.project() as conn:
+        assert 'purge_sources' not in ProjectReader(conn).settings('system')
+    client.ok('POST', '/undo')
+    with project.data.reader() as r:
+        assert sid in r.file_sources() and len(r.content_hashes()) == 2 and len(r.files()) == 2

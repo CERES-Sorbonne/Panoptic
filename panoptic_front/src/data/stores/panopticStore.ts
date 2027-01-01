@@ -27,6 +27,7 @@ import { i18n } from "@/locales/i18n"
 import { useModalStore } from "./modalStore"
 import { useSocketStore } from "./socketStore"
 import { useProjectLoadStore } from "./projectLoadStore"
+import { askConfirm, confirmDialog } from "./confirmStore"
 
 
 const LAST_USER_KEY = 'panoptic_last_user_id'
@@ -136,6 +137,11 @@ export const usePanopticStore = defineStore('panopticStore', () => {
         }
         connectionState.value = state
         if (state) fetchVersion()
+        // Standalone pages (e.g. the UI showcase) do not follow the open project automatically.
+        // Also resolve the hash: a socket event can arrive before the router's first navigation.
+        const hashPath = window.location.hash.startsWith('#/') ? window.location.hash.slice(1) : '/'
+        const keepRoute = !!router.currentRoute.value.meta.keepOnConnection
+            || !!router.resolve(hashPath).meta.keepOnConnection
         const pendingReconnect = !hasAttemptedUserReconnect.value && !!localStorage.getItem(LAST_USER_KEY)
         if (projectId) {
             projectLoad.serverAcknowledged(projectId)
@@ -143,12 +149,12 @@ export const usePanopticStore = defineStore('panopticStore', () => {
             if (!state.connectedProject && projectLoad.projectId !== projectId) {
                 projectLoad.begin(projectId, projects.value.find(p => p.id === projectId)?.name)
             }
-            router.push('/view')
+            if (!keepRoute) router.push('/view')
         } else if (state && projectLoad.error) {
             // the open failed: the loading screen shows why until the user goes back
         } else if (state && !pendingReconnect) {
             projectLoad.reset()
-            router.push('/')
+            if (!keepRoute) router.push('/')
         }
     }
 
@@ -179,8 +185,19 @@ export const usePanopticStore = defineStore('panopticStore', () => {
     }
 
     async function deleteProject(projectId: string) {
-        const deleteFiles: boolean = window.confirm("Would you also like to delete the associated files?")
-        await apiDeleteProject(projectId, deleteFiles)
+        const ref = projects.value.find(p => p.id === projectId)
+        const name = ref?.name ?? projectId
+        const res = await askConfirm({
+            message: i18n.global.t('modals.confirm.delete_project.message', { name }),
+            confirmLabel: i18n.global.t('modals.settings.delete'),
+            variant: 'danger',
+            icon: 'bi-trash3',
+            checkbox: {
+                label: i18n.global.t('modals.confirm.delete_project.delete_files'),
+            },
+        })
+        if (!res.confirmed) return
+        await apiDeleteProject(projectId, res.checked)
         await fetchProjects()
     }
 
@@ -193,7 +210,13 @@ export const usePanopticStore = defineStore('panopticStore', () => {
 
     async function importProject(folder: string) {
         if (await apiImportProject(folder)) return
-        if (confirm(i18n.global.t('modals.project.moved', { folder }))) await apiImportProject(folder, true)
+        const ok = await confirmDialog({
+            details: i18n.global.t('modals.project.moved', { folder }),
+            confirmLabel: i18n.global.t('modals.confirm.import_moved.confirm'),
+            variant: 'warning',
+            icon: 'bi-folder-symlink',
+        })
+        if (ok) await apiImportProject(folder, true)
     }
 
     async function updateProject(proj: ProjectRef) {

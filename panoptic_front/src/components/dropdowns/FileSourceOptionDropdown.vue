@@ -6,7 +6,8 @@ import NumText from '@/components/utils/NumText.vue';
 import { i18n } from '@/locales/i18n';
 import { useDataStore } from '@/data/stores/dataStore';
 import { useProjectStore } from '@/data/stores/projectStore';
-import { getFolderChildren } from '@/utils/folders';
+import { confirmDialog } from '@/data/stores/confirmStore';
+import { getFolderChildren, sourcePlace } from '@/utils/folders';
 
 const data = useDataStore()
 const project = useProjectStore()
@@ -52,12 +53,22 @@ function resyncFileSource(hide: () => void) {
     hide()
 }
 
-function deleteFileSource(hide: () => void) {
-    const ok = confirm(i18n.global.t("main.nav.fileSources.del_alert"))
-    if (ok) {
-        data.deleteFileSource(props.source.id)
-    }
+async function deleteFileSource(hide: () => void) {
     hide()
+    const place = sourcePlace(props.source)
+    const ok = await confirmDialog({
+        subject: props.source.rootUrl ?? place.name,
+        subjectIcon: props.source.dtype === 'iiif' ? 'bi-globe2' : 'bi-hdd',
+        message: i18n.global.t('main.nav.fileSources.del_alert'),
+        emphasis: i18n.global.t('modals.confirm.delete_source.warning'),
+        details: i18n.global.t('modals.confirm.delete_source.details'),
+        confirmLabel: i18n.global.t('main.nav.fileSources.del'),
+        variant: 'danger',
+        icon: 'bi-trash3',
+    })
+    if (ok) {
+        await data.deleteFileSource(props.source.id)
+    }
 }
 </script>
 

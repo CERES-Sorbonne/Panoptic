@@ -6,10 +6,10 @@ import shutil
 import pytest
 
 from harness import AppWriter, Db, Content, add_contents, assert_ids_kept
-from test_structure import import_tree, add_sub
+from test_structure import H, import_tree, add_sub
 from panoptic.panoptic_databases.data import compaction
 from panoptic.panoptic_databases.data.codec import ValueTypeError
-from panoptic.panoptic_databases.data.errors import WriteError
+from panoptic.panoptic_databases.data.errors import ConflictError, WriteError
 from panoptic.panoptic_databases.data.reader import Reader
 from panoptic.panoptic_databases.data.replay import result_rows
 from panoptic.panoptic_databases.data.schema import open_data_db
@@ -782,3 +782,277 @@ def test_a_compacted_commit_leaves_its_group(db):
     compaction.compact(db.conn, db.commit_ids()[-1])
     groups = db.conn.execute("SELECT group_id FROM commits WHERE id > 0").fetchall()
     assert groups and set(groups) == {(None,)}
+
+
+# `erase_source`: a scoped erase keeps everything that is not the source's own
+
+def _source_with_files(db, root, content_ids, author='u1'):
+    """A source with root and sub folder and one file per content, in one commit."""
+    w = [Create(FILE_SOURCES, -1, {'dtype': 'local', 'name': root, 'root_url': root}),
+         Create(FOLDERS, -1, {'source_id': -1, 'parent': None, 'name': ''}),
+         Create(FOLDERS, -2, {'source_id': -1, 'parent': -1, 'name': 'sub'})]
+    for i, content_id in enumerate(content_ids, 1):
+        w.append(Create(FILES, -i, {'folder_id': -1 if i % 2 else -2, 'content_id': content_id,
+                                    'name': f'f{i}.jpg'}))
+    c = db.commit(*w, author=author)
+    n = c.new_ids
+    return {'commit': c, 'source': n[(FILE_SOURCES, -1)], 'root': n[(FOLDERS, -1)], 'sub': n[(FOLDERS, -2)],
+            'files': [n[(FILES, -i)] for i in range(1, len(content_ids) + 1)]}
+
+
+def _log_of_key(db, table_id, key):
+    return db.conn.execute("SELECT * FROM entity_log WHERE table_id = ? AND k1 = ? ORDER BY k2, commit_id",
+                           (table_id, key)).fetchall()
+
+
+def test_a_scoped_erase_of_a_source_leaves_everything_else(db):
+    hashes = [codec.hash_from_hex(H[i]) for i in range(1, 8)]
+    c1, c2, c3, c4, c5 = (add_contents(db.writer, [h])[h] for h in hashes[:5])
+    sub1 = add_sub(db, parent=c1)[1]
+    sub1b = add_sub(db, parent=c1, coords=(1, 1, 2, 2))[1]
+    sub5 = add_sub(db, parent=c5)[1]
+    sub4 = add_sub(db, parent=c4)[1]
+    db.commit(Value(db.DATE, c1, '2024-01-01'), Value(db.IMG_TAGS, sub1, [db.I1]),
+              Value(db.DATE, sub5, '2024-02-02'), author='u1')
+    inst = db.commit(Create(INSTANCES, -1, {'contents': [c1, sub1]}), author='u1').new_ids[(INSTANCES, -1)]
+
+    a = _source_with_files(db, '/a', [c1, c2, c5])
+    b = _source_with_files(db, '/b', [c2, c3])
+    c = _source_with_files(db, '/c', [c4])
+    dead_b_file = b['files'][1]
+    b_file = db.conn.execute("SELECT folder_id, name FROM files WHERE id = ?", (dead_b_file,)).fetchone()
+    db.commit(Delete(FILES, dead_b_file), author='u3')
+
+    # unrelated deleted objects: an instance, a tag, a property, a content and source C
+    del_inst = db.commit(Delete(INSTANCES, 2), author='u2')
+    del_tag = db.commit(Delete(TAGS, db.M3), author='u2')
+    prop = db.commit(Create(PROPERTIES, -1, {'dtype': 'number', 'mode': 'instance', 'name': 'gone'}),
+                     author='u2').new_ids[(PROPERTIES, -1)]
+    db.commit(Value(prop, 3, 9), author='u2')
+    del_prop = db.commit(Delete(PROPERTIES, prop), author='u2')
+    del_c = db.remove(sources=[c['source']], contents=[c4], author='u2')
+    # an unrelated cleared cell (dead cell)
+    db.set_num(5, instance=3)
+    db.set_num(None, instance=3)
+    assert one(db, "SELECT count(*) FROM instance_values WHERE property_id = ? AND instance_id = 3 "
+                   "AND deleted = 1", db.NUM) == 1
+
+    # soft delete source A and its contents only there (c2 is shared with alive B)
+    db.remove(sources=[a['source']], contents=[c1, c5], author='u1')
+    assert one(db, "SELECT deleted FROM contents WHERE id = ?", c2) == 0
+
+    # snapshots of the unrelated rows, logs and commits that the scoped erase must not touch
+    unrelated_keys = [(INSTANCES, 2), (TAGS, db.M3), (PROPERTIES, prop), (CONTENTS, c4),
+                      (CONTENTS, sub4), (FILE_SOURCES, c['source']), (FILES, dead_b_file)]
+    before_rows = {k: db.conn.execute(
+        f"SELECT * FROM {TABLES[k[0]].table} WHERE id = ?", (k[1],)).fetchall() for k in unrelated_keys}
+    before_logs = {k: _log_of_key(db, *k) for k in unrelated_keys}
+    unrelated_commits = [del_inst.id, del_tag.id, del_prop.id, del_c.commit.id, b['commit'].id, c['commit'].id]
+    before_dead = _log_of_key(db, INSTANCES, inst)
+
+    done = compaction.erase_source(db.conn, a['source'], [c1, c5])
+    assert done.count == 3
+    assert done.content_ids == tuple(sorted([c1, c5, sub1, sub1b, sub5]))
+    assert done.file_ids == tuple(sorted(a['files']))
+    assert done.skipped_content_ids == ()
+
+    # A, its folders/files, its root contents and their subcontents/values/log rows are gone
+    for table_id, ids in ((FILE_SOURCES, [a['source']]), (FOLDERS, [a['root'], a['sub']]),
+                          (FILES, a['files']), (CONTENTS, [c1, c5, sub1, sub1b, sub5])):
+        for i in ids:
+            assert _forgotten(db.conn, table_id, i), (table_id, i)
+    assert one(db, "SELECT count(*) FROM content_values WHERE content_id IN (?, ?, ?)", c1, sub1, sub5) == 0
+    assert one(db, "SELECT count(*) FROM content_tag_values WHERE content_id = ?", sub1) == 0
+    assert one(db, "SELECT count(*) FROM content_zones WHERE content_id IN (?, ?, ?)",
+               sub1, sub1b, sub5) == 0
+    # surviving shared content and B's files stay alive
+    assert one(db, "SELECT deleted FROM contents WHERE id = ?", c2) == 0
+    assert one(db, "SELECT count(*) FROM files WHERE deleted = 0 AND content_id = ?", c2) == 1
+    assert one(db, "SELECT deleted FROM contents WHERE id = ?", c3) == 0
+    # the instance stays with the erased content stripped
+    assert one(db, "SELECT deleted FROM instances WHERE id = ?", inst) == 0
+    assert [r[0] for r in db.conn.execute(
+        "SELECT content_id FROM instance_contents WHERE instance_id = ?", (inst,))] == []
+    assert _log_of_key(db, INSTANCES, inst) != before_dead   # its log row was stripped
+
+    # unrelated deleted objects keep their rows, logs and commits
+    for k in unrelated_keys:
+        assert db.conn.execute(f"SELECT * FROM {TABLES[k[0]].table} WHERE id = ?", (k[1],)).fetchall() == before_rows[k]
+        assert _log_of_key(db, *k) == before_logs[k]
+    kept_commits = {r[0] for r in db.conn.execute("SELECT id FROM commits")}
+    assert set(unrelated_commits) <= kept_commits
+    assert _log_of_key(db, INSTANCES, 2) == before_logs[(INSTANCES, 2)]
+    assert one(db, "SELECT count(*) FROM instance_values WHERE property_id = ? AND instance_id = 3 "
+                   "AND deleted = 1", db.NUM) == 1
+    # its unique key stays taken
+    with pytest.raises(ConflictError, match='keeps its place'):
+        db.commit(Create(FILES, -1, {'folder_id': b_file[0], 'content_id': c3, 'name': b_file[1]}), author='u3')
+    # an unrelated deleted object is still restorable
+    db.undo('u2')   # source C and its content
+    assert one(db, "SELECT deleted FROM file_sources WHERE id = ?", c['source']) == 0
+    assert one(db, "SELECT deleted FROM contents WHERE id = ?", c4) == 0
+    db.check()
+
+    # re-purge is a no-op without a reload; a missing source too
+    seq = db.seq()
+    assert compaction.erase_source(db.conn, a['source'], [c1, c5]) == compaction.Erased(0)
+    assert compaction.erase_source(db.conn, 10_000, [c1]) == compaction.Erased(0)
+    assert db.seq() == seq
+    # an alive source is refused, and an explicit subcontent is skipped
+    with pytest.raises(WriteError, match='not deleted'):
+        compaction.erase_source(db.conn, b['source'])
+    assert db.seq() == seq
+
+
+def test_a_content_shared_with_a_deleted_source_is_skipped_and_reported(db):
+    hx, hy = (codec.hash_from_hex(H[i]) for i in (10, 11))
+    ids = add_contents(db.writer, [hx, hy])
+    x, y = ids[hx], ids[hy]
+    a = _source_with_files(db, '/a', [x, y])
+    b = _source_with_files(db, '/b', [x])
+    db.remove(sources=[b['source']], author='u2')          # B is deleted, its file row and folder stay
+    db.remove(sources=[a['source']], contents=[x, y], author='u1')
+
+    before_b_file = db.conn.execute("SELECT * FROM files WHERE id = ?", (b['files'][0],)).fetchall()
+    before_b_log = _log_of_key(db, FILES, b['files'][0])
+    before_x_log = _log_of_key(db, CONTENTS, x)
+    done = compaction.erase_source(db.conn, a['source'], [x, y])
+    assert done.skipped_content_ids == (x,)
+    assert done.content_ids == (y,)
+    assert done.file_ids == tuple(sorted(a['files']))
+    # y and source A's tree are gone; x, its B file and B's deleted source stay
+    assert _forgotten(db.conn, CONTENTS, y)
+    for table_id, ids in ((FILE_SOURCES, [a['source']]), (FOLDERS, [a['root'], a['sub']]),
+                          (FILES, a['files'])):
+        for i in ids:
+            assert _forgotten(db.conn, table_id, i)
+    assert one(db, "SELECT deleted FROM contents WHERE id = ?", x) == 1
+    assert one(db, "SELECT deleted FROM file_sources WHERE id = ?", b['source']) == 1
+    assert db.conn.execute("SELECT * FROM files WHERE id = ?", (b['files'][0],)).fetchall() == before_b_file
+    assert _log_of_key(db, FILES, b['files'][0]) == before_b_log
+    assert _log_of_key(db, CONTENTS, x) == before_x_log
+    db.check()
+    # once B is the only remaining source owner of x, B's purge can take it
+    done = compaction.erase_source(db.conn, b['source'], [x])
+    assert done.content_ids == (x,) and done.skipped_content_ids == ()
+    assert _forgotten(db.conn, CONTENTS, x)
+    db.check()
+
+
+def test_subcontents_are_never_selected_on_their_own(db):
+    hashes = [codec.hash_from_hex(H[i]) for i in range(20, 26)]
+    root_u, sub_u, root_r, sub_r1, sub_r2, root_d = (add_contents(db.writer, [h])[h] for h in hashes)
+    sub_u = add_sub(db, parent=root_u)[1]
+    sub_r1 = add_sub(db, parent=root_r)[1]
+    sub_r2 = add_sub(db, parent=root_r, coords=(2, 2, 5, 5))[1]
+    sub_d = add_sub(db, parent=root_d)[1]
+    db.commit(Value(db.DATE, sub_r1, '2024-03-03'), Value(db.IMG_TAGS, sub_r2, [db.I2]),
+              Value(db.DATE, sub_u, '2024-04-04'), author='u1')
+    inst = db.commit(Create(INSTANCES, -1, {'contents': [root_r, sub_r1]}), author='u1').new_ids[(INSTANCES, -1)]
+
+    alive = _source_with_files(db, '/alive', [root_u])     # owns root_u; sub_u is independently deleted
+    a = _source_with_files(db, '/a', [root_r])
+    d = _source_with_files(db, '/d', [root_d])
+    db.commit(Delete(CONTENTS, sub_u), author='u2')        # zero files, deleted subcontent of a live root
+
+    db.remove(sources=[a['source']], contents=[root_r], author='u1')
+    db.remove(sources=[d['source']], contents=[root_d], author='u1')
+
+    # an explicit subcontent id is skipped; the root cascades to its own subcontents
+    done = compaction.erase_source(db.conn, a['source'], [root_r, sub_u])
+    assert done.skipped_content_ids == (sub_u,)
+    assert done.content_ids == tuple(sorted([root_r, sub_r1, sub_r2]))
+    assert done.file_ids == tuple(sorted(a['files']))
+    assert _forgotten(db.conn, CONTENTS, root_r)
+    for sub in (sub_r1, sub_r2):
+        assert _forgotten(db.conn, CONTENTS, sub)
+        assert one(db, "SELECT count(*) FROM content_zones WHERE content_id = ?", sub) == 0
+    assert one(db, "SELECT count(*) FROM content_values WHERE content_id = ?", sub_r1) == 0
+    assert one(db, "SELECT count(*) FROM content_tag_values WHERE content_id = ?", sub_r2) == 0
+    # the instance is kept, stripped of the erased contents
+    assert one(db, "SELECT deleted FROM instances WHERE id = ?", inst) == 0
+    assert one(db, "SELECT count(*) FROM instance_contents WHERE instance_id = ?", inst) == 0
+    # the unrelated deleted subcontent with no file is untouched
+    assert one(db, "SELECT deleted FROM contents WHERE id = ?", sub_u) == 1
+    assert one(db, "SELECT count(*) FROM content_zones WHERE content_id = ?", sub_u) == 1
+    assert _log_of_key(db, CONTENTS, sub_u) != []
+    db.check()
+
+    # fallback selection (content_ids=None) selects roots only, not zero-file subcontents
+    seq = db.seq()
+    done = compaction.erase_source(db.conn, d['source'])
+    assert done.content_ids == tuple(sorted([root_d, sub_d]))
+    assert _forgotten(db.conn, CONTENTS, root_d) and _forgotten(db.conn, CONTENTS, sub_d)
+    assert one(db, "SELECT deleted FROM contents WHERE id = ?", sub_u) == 1
+    assert one(db, "SELECT deleted FROM contents WHERE id = ?", root_u) == 0
+    assert db.seq() > seq
+    db.check()
+
+
+@pytest.mark.parametrize('seed', range(4))
+def test_random_scoped_source_erases_keep_the_model_valid(tmp_path, seed):
+    rng = random.Random(100 + seed)
+    db = Db(tmp_path / f'scoped{seed}.db')
+    made = 0
+
+    def new_source():
+        nonlocal made
+        hs = [codec.hash_from_hex('%040x' % (10 ** 6 + seed * 1000 + made + k)) for k in range(3)]
+        made += 3
+        ids = add_contents(db.writer, hs)
+        roots = [ids[h] for h in hs[:2]]
+        a = _source_with_files(db, f'/r{seed}/{made}', roots)
+        add_sub(db, parent=roots[0])
+        add_sub(db, parent=roots[1], coords=(1, 2, 3, 4))
+        return a
+
+    try:
+        for _ in range(4):
+            new_source()
+        for _ in range(30):
+            op = rng.choices(['new_source', 'soft_delete', 'delete_sub', 'purge', 'undo', 'redo'],
+                             [1, 3, 2, 3, 2, 1])[0]
+            try:
+                if op == 'new_source':
+                    new_source()
+                elif op == 'soft_delete':
+                    sources = [r[0] for r in db.conn.execute(
+                        "SELECT id FROM file_sources WHERE deleted = 0")]
+                    if sources:
+                        sid = rng.choice(sources)
+                        roots = [r[0] for r in db.conn.execute(
+                            "SELECT DISTINCT f.content_id FROM files f JOIN folders fo ON fo.id = f.folder_id "
+                            "WHERE fo.source_id = ? AND f.deleted = 0", (sid,))]
+                        db.remove(sources=[sid], contents=roots, author=rng.choice(['u1', 'u2']))
+                elif op == 'delete_sub':
+                    subs = [r[0] for r in db.conn.execute(
+                        "SELECT c.id FROM contents c JOIN content_zones z ON z.content_id = c.id "
+                        "WHERE c.deleted = 0")]
+                    if subs:
+                        db.commit(Delete(CONTENTS, rng.choice(subs)), author=rng.choice(['u1', 'u2']))
+                elif op == 'purge':
+                    deleted = [r[0] for r in db.conn.execute(
+                        "SELECT id FROM file_sources WHERE deleted = 1")]
+                    if deleted:
+                        sid = rng.choice(deleted)
+                        seq = db.seq()
+                        done = compaction.erase_source(db.conn, sid)
+                        assert db.seq() > seq and done.count >= 1
+                        # a second erase is a no-op without a new sequence
+                        seq2 = db.seq()
+                        again = compaction.erase_source(db.conn, sid)
+                        assert again == compaction.Erased(0) and db.seq() == seq2
+                elif op == 'undo':
+                    db.undo(rng.choice(['u1', 'u2']))
+                else:
+                    db.redo(rng.choice(['u1', 'u2']))
+            except (WriteError, ValueTypeError):
+                pass
+            db.check()
+            assert db.conn.execute("SELECT 1 FROM content_zones z LEFT JOIN contents p ON p.id = z.parent_id "
+                                   "WHERE p.id IS NULL LIMIT 1").fetchone() is None
+            assert db.conn.execute("SELECT 1 FROM content_zones z LEFT JOIN contents c ON c.id = z.content_id "
+                                   "WHERE c.id IS NULL LIMIT 1").fetchone() is None
+        assert db.conn.execute("PRAGMA integrity_check").fetchone() == ('ok',)
+    finally:
+        db.close()

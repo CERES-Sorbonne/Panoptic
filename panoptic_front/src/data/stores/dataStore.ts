@@ -281,9 +281,19 @@ export const useDataStore = defineStore('dataStore', () => {
     // keeping them. Small edits keep their slots (stable scroll, selection, overlays).
     const SPARSE_DEAD_RATIO = 0.25
     const SPARSE_DEAD_MIN = 10_000
+    // One reload per page: several writers may ask while it is already on its way.
+    let reloadRequested = false
+
+    function reloadPage(reason: string): boolean {
+        if (reloadRequested) return false
+        reloadRequested = true
+        console.warn(`[dataStore] ${reason}: reloading`)
+        location.reload()
+        return true
+    }
 
     function reloadIfSparse(ratio = SPARSE_DEAD_RATIO, minDead = SPARSE_DEAD_MIN): boolean {
-        if (!isLoaded.value) return false
+        if (!isLoaded.value || reloadRequested) return false
         for (const kind of ROW_KINDS) {
             const store = rowStore(kind)
             const count = store.slotCount()
@@ -291,11 +301,7 @@ export const useDataStore = defineStore('dataStore', () => {
             const mask = store.deletedMask()
             let dead = 0
             for (let s = 0; s < count; s++) if (mask[s]) dead++
-            if (dead >= minDead && dead / count >= ratio) {
-                console.warn('[dataStore] many deleted rows: reloading')
-                location.reload()
-                return true
-            }
+            if (dead >= minDead && dead / count >= ratio) return reloadPage('many deleted rows')
         }
         return false
     }
@@ -329,8 +335,7 @@ export const useDataStore = defineStore('dataStore', () => {
                 const delta = await apiGetDelta(lastSequence.value)
                 if (at !== epoch) return
                 if (delta.reset === true) {
-                    console.warn('[dataStore] too far behind the backend, reloading')
-                    location.reload()
+                    reloadPage('too far behind the backend')
                     return
                 }
                 await applyDelta(delta)
@@ -492,6 +497,7 @@ export const useDataStore = defineStore('dataStore', () => {
 
     function clear() {
         epoch++
+        reloadRequested = false
         baseRows = Promise.resolve()
         for (const kind of ROW_KINDS) {
             rowStore(kind).clear()
@@ -643,10 +649,6 @@ export const useDataStore = defineStore('dataStore', () => {
     }
 
     async function deleteTag(tagId: number, dontAsk?: boolean) {
-        if (!dontAsk) {
-            const tag = tags.value[tagId]
-            if (!confirm('Delete tag: ' + tag.value + ' (ID: ' + tagId + ') ?')) return
-        }
         await commit({ delete: { tags: [tagId] } })
     }
 

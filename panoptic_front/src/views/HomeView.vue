@@ -203,6 +203,9 @@ watch(() => panoptic.isConnected && panoptic.projectsLoaded, (ready) => {
                                 </option>
                             </select>
                         </div>
+                        <div class="ui-showcase-link">
+                            <router-link to="/showcase"><i class="bi bi-palette me-1"></i>UI showcase</router-link>
+                        </div>
                     </div>
                     <div v-if="!panoptic.isConnected" class="backend-status mt-5 pt-5 text-center">
                         <template v-if="panoptic.failedConnected">
@@ -256,6 +259,19 @@ watch(() => panoptic.isConnected && panoptic.projectsLoaded, (ready) => {
 <style scoped>
 .dimmed-2 {
     color: rgb(90, 90, 90)
+}
+
+.ui-showcase-link {
+    margin-top: 8px;
+    font-size: 12px;
+}
+
+.ui-showcase-link a {
+    color: var(--text-tertiary);
+}
+
+.ui-showcase-link a:hover {
+    color: var(--primary);
 }
 
 .nowrap {

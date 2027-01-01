@@ -327,6 +327,58 @@ def test_erase(client):
     refused(400, client.post, '/undo')
 
 
+def test_source_delete_purges_and_raw_delete_stays_undoable(client):
+    copy = Copy(client)
+    sid, = copy.small['file_sources']
+    contents = set(copy.rows['content'])
+    files = set(copy.rows['file'])
+    # another deleted object, unrelated to the source: it stays listed and restorable
+    pid = client.commit(properties=[
+        {'id': -1, 'name': 'keep', 'dtype': 'text', 'mode': 'instance'}])['ids']['properties']['-1']
+    client.commit(delete={'properties': [pid]})
+
+    # a raw commit delete is still a soft delete that can be undone
+    client.commit(delete={'sources': [sid]})
+    synced(copy)
+    assert not copy.small['file_sources'] and not copy.rows['content'] and not copy.rows['file']
+    client.post('/undo')
+    synced(copy)
+    assert sid in copy.small['file_sources']
+    assert set(copy.rows['content']) == contents and set(copy.rows['file']) == files
+
+    # the action is the permanent path
+    history_before = [e['id'] for e in client.get('/history')['undo']]
+    result = client.run('source.delete', {'source_id': sid})
+    assert result is None
+    synced(copy)
+    assert not copy.small['file_sources'] and not copy.small['folders']
+    assert not copy.rows['content'] and not copy.rows['file']
+    # the purge left no undo entry of its own
+    assert [e['id'] for e in client.get('/history')['undo']] == history_before
+    assert client.run('data.integrity')['count'] == 0
+    assert [d['id'] for d in client.get('/deleted/properties')] == [pid]
+    client.post('/undo')   # the unrelated deleted property is still restorable; the source is not
+    state = synced(copy).small
+    assert pid in state['properties'] and not state['file_sources'] and not copy.rows['content']
+
+
+def test_source_purge_action_erases_a_soft_deleted_source(client):
+    copy = Copy(client)
+    sid, = copy.small['file_sources']
+    contents = set(copy.rows['content'])
+    client.commit(delete={'sources': [sid]})
+    synced(copy)
+    assert not copy.rows['content']
+    done = client.run('source.purge', {'source_id': sid})
+    assert done['kind'] == 'maintenance' and done['reload'] is True and done['count'] == len(contents) + 1
+    synced(copy)
+    assert not copy.small['file_sources'] and not copy.rows['content']
+    refused(400, client.post, '/undo')
+    assert client.run('data.integrity')['count'] == 0
+    again = client.run('source.purge', {'source_id': sid})
+    assert again['count'] == 0 and again['reload'] is False
+
+
 # --- CSV
 
 def upload(client, text: str) -> dict:

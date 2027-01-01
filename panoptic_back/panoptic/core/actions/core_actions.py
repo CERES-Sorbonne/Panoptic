@@ -51,6 +51,8 @@ def add_core_actions(panel: ActionPanel, project: Project) -> None:
                    unique=True, makes_task=True)
     panel.add_core('source.delete', core.delete_source, label='Delete source', run='queued',
                    unique=True, stoppable=False, makes_task=True)
+    panel.add_core('source.purge', core.purge_source, label='Purge source', exclusive='data',
+                   stoppable=False)
     panel.add_core('import.csv', core.import_csv, label='Import CSV', run='queued', makes_task=True)
     panel.add_core('thumbnails.generate', core.generate_thumbnails, label='Generate thumbnails',
                    run='queued', unique=True, makes_task=True)
@@ -130,14 +132,24 @@ class CoreActions:
         """Read the root of a file source again. Missing files are flagged, not deleted: their contents stay."""
         return self.project.import_task(self.project.source_reader(source_id))
 
-    def delete_source(self, ctx: ActionContext, source_id: int):
-        """Remove a source and the contents that have files only in it."""
+    def delete_source(self, ctx: ActionContext, source_id: int, purge: bool = True):
+        """Remove a source and the contents that have files only in it. By default the removal is
+        permanent: the source, its folders and files and those contents are erased, not kept for undo.
+        `purge=False` only soft-deletes them, and undo brings everything back."""
         with self.project.data.reader() as reader:
             source = reader.file_sources().get(source_id)
         if source is None:
             raise NotFoundError('file source', [source_id])
         return DeleteSourceTask(self.project, {'id': source_id, 'dtype': source['dtype'],
-                                               'root': source['root_url']})
+                                               'root': source['root_url']}, purge=purge)
+
+    def purge_source(self, ctx: ActionContext, source_id: int) -> Maintenance:
+        """Erase for good a source that is already deleted, with its folders/files and the deleted
+        contents that have files only in it. A source that is not deleted is refused; one already
+        erased is a no-op."""
+        ctx.progress.step('purge')
+        erased = self.project.erasure.purge_source(source_id)
+        return Maintenance(count=erased.count, reload=bool(erased.count))
 
     def generate_thumbnails(self, ctx: ActionContext, type_ids: list[int] | None = None):
         """Make the missing images: the small ones, and the large ones of the given types (all of them by default)."""

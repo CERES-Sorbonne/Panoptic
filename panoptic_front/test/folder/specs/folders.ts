@@ -57,6 +57,7 @@ test('deleting a source replaces the folder tree and hides every folder of that 
     await store.init()
     await store.sync()   // let init's own sync finish
     assert.equal(store.rootNodes.length, 2)
+    const revisionBefore = store.foldersRevision
 
     mock.deltas.push(deletionDelta)
     await store.sync()
@@ -68,8 +69,8 @@ test('deleting a source replaces the folder tree and hides every folder of that 
     assert.deepEqual(store.rootNodes[0].children.map(f => f.name), ['animals'])
     // No folder of the deleted source is promoted to a loose root.
     assert.ok(!store.rootNodes.some(n => n.name.includes('archive') || n.name.includes('celeba')))
-    // The revision changed so the virtualized list is rebuilt, not left with recycled views.
-    assert.ok(store.foldersRevision > 0)
+    // The revision changed once, so the virtualized list is rebuilt, not left with recycled views.
+    assert.equal(store.foldersRevision, revisionBefore + 1)
 })
 
 test('a folder whose parent is missing is not reachable from a root', () => {
